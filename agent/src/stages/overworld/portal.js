@@ -27,6 +27,7 @@ import {
 } from "./lava-mold.js";
 import { cancelSteps } from "../../stepctl.js";
 import {
+  adaptiveHopSteps,
   bridgeStep as shorelineBridgeStep,
   clearWaterRoute,
   directRayBlocked,
@@ -34,10 +35,8 @@ import {
   flankHop as shorelineFlankHop,
   paceHop as shorelinePaceHop,
   sectorWaterCovered,
-  SHORELINE_BRIDGE_MIN_COBBLE,
-  SHORELINE_SECTOR_FAIL_LIMIT,
-  SHORELINE_WATER_TTL_MS,
-  waterState,
+  SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
+  terrainScore, waterState,
 } from "./shoreline.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
@@ -85,7 +84,7 @@ const SCOUT_STEP_MAX = 18;
 // around the lake. Each ring walks its full radius; only the advancement step
 // between beats stays short (14-18m).
 const SCOUT_RING_RADII = [18, 36, 54, 72, 96, 120, 144, 160];
-const SCOUT_TIMEOUT_MS = 11000;
+const SCOUT_TIMEOUT_MS = 6000, SCOUT_TERRAIN_TTL_MS = 180000, SCOUT_TERRAIN_FAIL_LIMIT = 2, SCOUT_RECENT_TIMEOUT_MS = 20000, SCOUT_GOTO_RANGE_FLAT = 2.5, SCOUT_GOTO_RANGE_HILL = 2.0;
 const SCOUT_FAIL_TTL_MS = 90000;
 const SCOUT_REACHED_RANGE = 3;
 const SCOUT_PROGRESS_MIN = 4;
@@ -110,7 +109,7 @@ const SCOUT_BEARING_CASCADE_LIMIT = 5;
 const SCOUT_RETREAT_MIN = 20;
 const SCOUT_RETREAT_MAX = 26;
 const SCOUT_RETREAT_KEEP_DIST = 22;
-const SCOUT_RETREAT_TIMEOUT_MS = 8000;
+const SCOUT_RETREAT_TIMEOUT_MS = 6000;
 const SCOUT_RETREAT_PROGRESS = 8;
 const SCOUT_RANGED_THREATS = new Set(["skeleton", "stray", "bogged", "pillager", "witch", "blaze", "ghast", "illusioner", "evoker"]);
 const SCOUT_UNREACHABLE_MELEE = new Set(["phantom"]);
@@ -1257,6 +1256,7 @@ function approachHopTarget(bot, from, goal, maxStep = SCOUT_APPROACH_MAX) {
   for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const y = projectSurfaceStand(bot, x + ox, z + oz, hint);
     if (y == null) continue;
+    if (maxStep <= 12 && Math.hypot(x + ox - Number(from.x), z + oz - Number(from.z)) > 12) continue;
     if (!surfaceStandable(bot, x + ox, y, z + oz)) continue;
     if (!shoreUnderSky(bot, { x: x + ox, y, z: z + oz })) continue;
     return { x: x + ox, y, z: z + oz };
@@ -3460,7 +3460,9 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
       ) {
         return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
       }
-      const hop = approachHopTarget(bot, nowPos, goal);
+      const approachCourse = ctx.state?._portalLavaCourse || {};
+      const approachMax = scoutHillMode(approachCourse, nowPos, goal) ? 12 : SCOUT_APPROACH_MAX;
+      const hop = approachHopTarget(bot, nowPos, goal, approachMax);
       // m2j8: no dry 20m hop toward the shore is water (or a cliff), not a dead
       // pool. Counting it would ban the mirror and silently drop the far beacon
       // that is still driving the dry shoreline route. The seek step below owns
@@ -3538,6 +3540,9 @@ function portalCourse(state, me) {
   course.sweepWater = course.sweepWater && typeof course.sweepWater === "object" ? course.sweepWater : Object.create(null);
   course.sweepWaterFails = course.sweepWaterFails && typeof course.sweepWaterFails === "object" ? course.sweepWaterFails : Object.create(null);
   course.boomerangs = course.boomerangs && typeof course.boomerangs === "object" ? course.boomerangs : Object.create(null);
+  course.terrainBlocked = course.terrainBlocked && typeof course.terrainBlocked === "object" ? course.terrainBlocked : Object.create(null);
+  course.terrainFails = course.terrainFails && typeof course.terrainFails === "object" ? course.terrainFails : Object.create(null);
+  course.scoutDone = course.scoutDone && typeof course.scoutDone === "object" ? course.scoutDone : Object.create(null);
   course.beaconWater = course.beaconWater && typeof course.beaconWater === "object" ? course.beaconWater : null;
   course.hopAreas = Array.isArray(course.hopAreas) ? course.hopAreas : [];
   course.sweepTarget = course.sweepTarget && typeof course.sweepTarget === "object" ? course.sweepTarget : null;
@@ -3553,6 +3558,9 @@ function portalCourse(state, me) {
     course.sweepWater = Object.create(null);
     course.sweepWaterFails = Object.create(null);
     course.boomerangs = Object.create(null);
+    course.terrainBlocked = Object.create(null);
+    course.terrainFails = Object.create(null);
+    course.scoutDone = Object.create(null);
     course.beaconWater = null;
     course.sweepTarget = null;
     course.sweepLock = false;
@@ -3620,12 +3628,68 @@ function noteScoutFailure(course, target, now = Date.now()) {
   course.failed[`b:${target.bearing}`] = now + Math.min(45000, SCOUT_FAIL_TTL_MS);
   trimScoutMemory(course);
 }
+const terrainBlocked = (course, sweep, ring, bearing, now = Date.now()) =>
+  Number(course?.terrainBlocked?.[`${sweep ? "w" : "s"}:${ring}:${bearing}`]) > now;
+function noteTerrainFailure(course, sector, { timeout = false, sweep = false } = {}, log = null, now = Date.now()) {
+  if (!course || !sector) return { fails: 0, blocked: false };
+  const ring = Math.max(0, Number(sector.ring) || 0), bearing = ((Number(sector.bearing) || 0) % 8 + 8) % 8;
+  const key = `${sweep ? "w" : "s"}:${ring}:${bearing}`;
+  if (timeout) course.terrainTimeoutAt = now;
+  course.terrainBlocked ||= Object.create(null); course.terrainFails ||= Object.create(null);
+  const fails = (Number(course.terrainFails[key]) || 0) + 1;
+  course.terrainFails[key] = fails;
+  if (fails < SCOUT_TERRAIN_FAIL_LIMIT) return { fails, blocked: false };
+  course.terrainBlocked[key] = now + SCOUT_TERRAIN_TTL_MS; course.terrainFails[key] = 0;
+  try { log?.(`[scout] sector bearing=${bearing} ring=${ring} terrain_blocked (${fails} ${timeout ? "timeouts" : "no-progress"}) — excluded`); } catch { /* ignore */ }
+  return { fails, blocked: true };
+}
+function resetTerrainFailure(course, sector, sweep = false) {
+  if (!course || !sector) return;
+  const bearing = ((Number(sector.bearing) || 0) % 8 + 8) % 8;
+  course.terrainFails ||= Object.create(null);
+  course.terrainFails[`${sweep ? "w" : "s"}:${Math.max(0, Number(sector.ring) || 0)}:${bearing}`] = 0;
+}
+function scoutHillMode(course, me, target, now = Date.now()) {
+  const my = Number(me?.y) || 64, ty = Number.isFinite(Number(target?.y)) ? Number(target.y) : my;
+  return Math.abs(ty - my) >= 4 || ty >= 82 || Number(course?.terrainTimeoutAt || 0) > now - SCOUT_RECENT_TIMEOUT_MS;
+}
+const hillJumpBad = (me, cell, hill, use) =>
+  (hill || Math.abs(Number(cell.y) - Number(me.y)) >= 4 || Number(cell.y) >= 82)
+  && (use > 12 || Math.hypot(Number(cell.x) - Number(me.x), Number(cell.z) - Number(me.z)) > 12);
+function cellTerrainScore(bot, cell, me = null) {
+  const y = Number(cell?.y);
+  if (!Number.isFinite(y)) return 0;
+  const bx = Math.floor(Number(cell.x)), by = y - 1, bz = Math.floor(Number(cell.z));
+  let slope = 0;
+  for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) {
+    for (let dy = 3; dy >= -3; dy -= 1) {
+      if (blockAt(bot, bx + dx, by + dy, bz + dz)?.boundingBox === "block") { slope = Math.max(slope, Math.abs(dy)); break; }
+    }
+  }
+  return terrainScore(y, slope) + (me ? Math.abs(y - (Number(me.y) || y)) * 0.1 : 0);
+}
+async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, timeoutMs = SCOUT_TIMEOUT_MS }) {
+  const bound = Math.max(1000, Math.min(6500, Number(timeoutMs) || SCOUT_TIMEOUT_MS));
+  let timer;
+  try {
+    return await Promise.race([
+      withoutPathDigging(bot, () => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound })),
+      new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "scout hop timeout" }), bound + 250); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    try { bot?.pathfinder?.setGoal?.(null); } catch { /* ignore */ }
+  }
+}
 // A sector is explored only after the bot actually stood there. Reserving it
 // before the walk treated repeated one-metre dithering as coverage.
 function noteScoutReached(course, target, now = Date.now()) {
   if (!course || !target) return;
   course.visited[scoutTargetKey(target)] = now;
   course.sectors[scoutSectorKey(target)] = now;
+  if (Number.isFinite(Number(target.ring)) && Number.isFinite(Number(target.bearing))) {
+    (course.scoutDone ||= Object.create(null))[`${Number(target.ring)}:${((Number(target.bearing) % 8) + 8) % 8}`] = now;
+  }
   trimScoutMemory(course);
 }
 function scoutRingRadius(ring) {
@@ -3900,46 +3964,55 @@ export function nextScoutTarget(bot, state) {
       course.stretch = 0;
     }
   }
+  const maxRing = SCOUT_RING_RADII.length - 1;
+  const startRing = Math.max(0, Math.min(maxRing, Number(course.ring) || 0));
+  const baseRef = ((Number.isFinite(Number(course.lastScoutBearing)) ? Number(course.lastScoutBearing) : Number(course.heading) || 0) % 8 + 8) % 8;
+  const circ = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
   for (let pass = 0; pass < 2; pass += 1) {
-    // Stay on the current heading; if a trident/timeout ban covers it, turn to
-    // the nearest free azimuth instead of resetting the whole course.
-    let heading = ((Number(course.heading) || 0) % 8 + 8) % 8;
-    for (let turn = 1; turn < 8; turn += 1) {
-      if (!(Number(course.failed[`b:${heading}`]) > now)) break;
-      heading = ((Number(course.heading) || 0) + turn) % 8;
-    }
-    course.heading = heading;
-    for (let tries = 0; tries < 64; tries += 1) {
-      const ring = Math.min(course.ring, SCOUT_RING_RADII.length - 1);
+    let expanded = false;
+    for (let ring = startRing; ring <= maxRing; ring += 1) {
       const ringRadius = scoutRingRadius(ring);
-      const bearing = heading;
-      const step = Math.min(SCOUT_STEP_MAX, SCOUT_STEP_MIN + (course.slot % 3) * 3);
-      const angle = bearing * (Math.PI / 4) + (ring % 2) * (Math.PI / 8);
-      const x = Math.round(course.anchor.x + Math.cos(angle) * ringRadius);
-      const z = Math.round(course.anchor.z + Math.sin(angle) * ringRadius);
-      const slot = course.slot;
-      course.slot += 1;
-      if (course.slot % 8 === 0 && course.ring < SCOUT_RING_RADII.length - 1) course.ring += 1;
-      const y = projectSurfaceStand(bot, x, z, Math.max(Number(course.anchor.y) || me.y, me.y));
-      if (y == null) continue;
-      const target = { x, y, z, slot, ring, bearing, step, radius: ringRadius, ringRadius };
-      if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
-      if (!safeSurfaceScoutCell(bot, x, y, z)) continue;
-      if (drownedNear(bot, target)) continue;
-      return target;
+      const hint = Math.max(Number(course.anchor.y) || me.y, me.y);
+      const point = (b) => {
+        const a = b * (Math.PI / 4) + (ring % 2) * (Math.PI / 8);
+        return { x: Math.round(course.anchor.x + Math.cos(a) * ringRadius), z: Math.round(course.anchor.z + Math.sin(a) * ringRadius) };
+      };
+      const order = [0, 1, 2, 3, 4, 5, 6, 7];
+      const spatial = (b) => { const p = point(b); return Math.hypot(p.x - Number(me.x), p.z - Number(me.z)); };
+      const flat = (b) => { if (!expanded) return 0; const p = point(b); const y = projectSurfaceStand(bot, p.x, p.z, hint); return y == null ? Infinity : cellTerrainScore(bot, { x: p.x, y, z: p.z }); };
+      order.sort((a, b) => (flat(a) - flat(b)) || (circ(a, baseRef) - circ(b, baseRef)) || (spatial(a) - spatial(b)));
+      let chosen = null;
+      for (const bearing of order) {
+        if (Number(course.scoutDone[`${ring}:${bearing}`]) > 0) continue;
+        if (terrainBlocked(course, false, ring, bearing, now)) continue;
+        const p = point(bearing);
+        const y = projectSurfaceStand(bot, p.x, p.z, hint);
+        if (y == null) continue;
+        const target = { x: p.x, y, z: p.z, slot: course.slot, ring, bearing, step: SCOUT_STEP_MAX, radius: ringRadius, ringRadius };
+        if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
+        if (!safeSurfaceScoutCell(bot, p.x, y, p.z) || drownedNear(bot, target)) continue;
+        chosen = target;
+        break;
+      }
+      if (chosen) {
+        chosen.step = scoutHillMode(course, me, chosen, now) ? SHORELINE_HILL_STEPS[0] : Math.min(SCOUT_STEP_MAX, SCOUT_STEP_MIN + ((Number(course.slot) || 0) % 3) * 3);
+        const sel = ring === startRing ? (Number(course.ringSelections) || 0) + 1 : 1;
+        course.ringSelections = sel >= 8 ? 0 : sel;
+        course.ring = sel >= 8 ? Math.min(maxRing, ring + 1) : ring;
+        course.slot = (Number(course.slot) || 0) + 1;
+        course.lastScoutBearing = chosen.bearing;
+        course.heading = chosen.bearing;
+        return chosen;
+      }
+      if (ring === startRing) course.ring = Math.min(maxRing, ring + 1);
+      expanded = true;
     }
-    // m2e: a fixed anchor plus a monotonically widening ring ends at radius
-    // 160m, where every probe column is outside the loaded world (run #11:
-    // ring-7 scans returned null and the scout parked in "no reachable").
-    // Clear the temporary azimuth bans, move the course onto the bot's own
-    // dry ground and restart the ladder there instead of staring at unloaded
-    // chunks or orbiting the old centre.
-    for (const key of Object.keys(course.failed)) {
-      if (key.startsWith("b:") || key.startsWith("s:")) delete course.failed[key];
-    }
+    for (const key of Object.keys(course.failed)) if (key.startsWith("b:") || key.startsWith("s:")) delete course.failed[key];
     course.anchor = { x: Math.round(me.x), y: Math.round(me.y), z: Math.round(me.z) };
     course.ring = 0;
     course.slot = 0;
+    course.ringSelections = 0;
+    course.lastScoutBearing = null;
   }
   return null;
 }
@@ -4056,21 +4129,25 @@ function shortScoutHop(bot, me, target, course) {
   const dx = Number(target.x) - Number(me.x);
   const dz = Number(target.z) - Number(me.z);
   const span = Math.hypot(dx, dz);
-  const step = Math.max(SCOUT_STEP_MIN, Math.min(SCOUT_STEP_MAX, Number(target.step) || SCOUT_STEP_MIN));
-  if (!Number.isFinite(span) || !(span > step + 0.5)) return { ...target, hop: false };
-  const k = step / span;
-  const x = Math.round(Number(me.x) + dx * k);
-  const z = Math.round(Number(me.z) + dz * k);
-  const hint = Math.max(Number(me.y) || 64, Number(target.y) || 64);
-  const now = Date.now();
-  for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    const y = projectSurfaceStand(bot, x + ox, z + oz, hint);
-    if (y == null) continue;
-    if (scoutHopBanned(course, x + ox, y, z + oz, now)) continue;
-    if (!surfaceStandable(bot, x + ox, y, z + oz)) continue;
-    if (!safeSurfaceScoutCell(bot, x + ox, y, z + oz)) continue;
-    if (!shoreUnderSky(bot, { x: x + ox, y, z: z + oz })) continue;
-    return { ...target, x: x + ox, y, z: z + oz, hop: true };
+  if (!Number.isFinite(span) || span <= 1) return null;
+  const hint = Math.max(Number(me.y) || 64, Number(target.y) || 64), now = Date.now();
+  const hill = scoutHillMode(course, me, target, now);
+  const flatStep = Math.max(SCOUT_STEP_MIN, Math.min(SCOUT_STEP_MAX, Number(target.step) || SCOUT_STEP_MIN));
+  if (!hill && span <= flatStep + 0.5) return { ...target, hop: false };
+  for (const step of hill ? SHORELINE_HILL_STEPS : [flatStep]) {
+    const use = hill ? Math.min(step, span) : step;
+    if ((hill && use < 6) || use > span + 0.5) continue;
+    const k = use / span, x = Math.round(Number(me.x) + dx * k), z = Math.round(Number(me.z) + dz * k);
+    for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const y = projectSurfaceStand(bot, x + ox, z + oz, hint);
+      if (y == null) continue;
+      if (hill && Math.hypot(x + ox - Number(me.x), z + oz - Number(me.z)) > 12) continue;
+      if (scoutHopBanned(course, x + ox, y, z + oz, now)) continue;
+      if (!surfaceStandable(bot, x + ox, y, z + oz)) continue;
+      if (!safeSurfaceScoutCell(bot, x + ox, y, z + oz)) continue;
+      if (!shoreUnderSky(bot, { x: x + ox, y, z: z + oz })) continue;
+      return { ...target, x: x + ox, y, z: z + oz, step: use, hop: true, hill };
+    }
   }
   return null;
 }
@@ -4099,9 +4176,7 @@ async function scoutDisengageStep(bot, ctx, threat, { aborted = false, budget = 
   // A hurt on the second hop must never launch a third goto in the same beat.
   if (!budget || spendGotoBudget(budget)) {
     try {
-      await withoutPathDigging(bot, () => runAction(bot, ctx, {
-        type: "goto", x: target.x, y: target.y, z: target.z, range: 2, timeoutMs: SCOUT_RETREAT_TIMEOUT_MS,
-      }));
+      await scoutGoto(bot, ctx, { x: target.x, y: target.y, z: target.z, range: 2, timeoutMs: SCOUT_RETREAT_TIMEOUT_MS });
     } catch {
       /* the reflex took the body; the post-check below owns the verdict */
     }
@@ -4246,18 +4321,23 @@ function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = R
   if (!Number.isFinite(span) || span <= 1) return null;
   const base = Math.atan2(dz, dx);
   const hint = Math.max(Number(me.y) || 64, Number(target?.y) || 64);
+  const hill = scoutHillMode(course, me, target);
+  const useSteps = hill ? SHORELINE_HILL_STEPS : steps;
   let best = null;
   for (const deg of offsets) {
     const angle = base + (deg * Math.PI) / 180;
-    for (const step of steps) {
+    for (const step of useSteps) {
       const use = Math.min(step, span);
       if (use < 6) continue;
       const x = Math.round(Number(me.x) + Math.cos(angle) * use);
       const z = Math.round(Number(me.z) + Math.sin(angle) * use);
       const cell = dryScoutCell(bot, course, x, z, hint);
       if (!cell) continue;
-      const score = Math.hypot(Number(cell.x) - Number(target.x), Number(cell.z) - Number(target.z)) - (deg === 0 ? 1 : 0);
-      if (!best || score < best.score) best = { ...cell, step: use, deg, score, hop: true };
+      if (hillJumpBad(me, cell, hill, use)) continue;
+      const score = Math.hypot(Number(cell.x) - Number(target.x), Number(cell.z) - Number(target.z))
+        - (deg === 0 ? 1 : 0)
+        + cellTerrainScore(bot, cell, me);
+      if (!best || score < best.score) best = { ...cell, step: use, deg, score, hop: true, hill: hill || Math.abs(Number(cell.y) - Number(me.y)) >= 4 || Number(cell.y) >= 82 };
     }
   }
   return best;
@@ -4269,25 +4349,25 @@ function beaconHop(bot, course, me, beacon) {
   if (!Number.isFinite(span) || span <= 1) return null;
   const base = Math.atan2(dz, dx);
   const hint = Math.max(Number(me.y) || 64, Number(beacon.y) || 64);
+  const hill = scoutHillMode(course, me, beacon);
+  const useSteps = hill ? SHORELINE_HILL_STEPS : BEACON_STEPS;
   let best = null;
   for (const deg of BEACON_FLANK_DEG) {
     // The ray that just refused is banned from this stance: only a real
     // lateral fan (+-30/60/90) may answer a refused direct hop.
     if (beaconRayBanned(course, me, deg, beacon.key)) continue;
     const angle = base + (deg * Math.PI) / 180;
-    for (const step of BEACON_STEPS) {
+    for (const step of useSteps) {
       const use = Math.min(step, span);
       if (use < 6) continue;
       const x = Math.round(Number(me.x) + Math.cos(angle) * use);
       const z = Math.round(Number(me.z) + Math.sin(angle) * use);
       const cell = dryScoutCell(bot, course, x, z, hint);
       if (!cell) continue;
-      // Distance to the mirror plus a shallow drop penalty: a narrow ditch with
-      // its only exit at y+2 is not a landing pad, so a level/rising flank wins
-      // over a dead-end pocket.
+      if (hillJumpBad(me, cell, hill, use)) continue;
       const drop = Math.max(0, Number(me.y) - Number(cell.y));
-      const d = dist(cell, beacon) + Math.min(4, drop) * 1.5;
-      if (!best || d < best.d) best = { ...cell, step: use, deg, d };
+      const d = dist(cell, beacon) + Math.min(4, drop) * 1.5 + cellTerrainScore(bot, cell, me) * 0.1;
+      if (!best || d < best.d) best = { ...cell, step: use, deg, d, hill: hill || Math.abs(Number(cell.y) - Number(me.y)) >= 4 || Number(cell.y) >= 82 };
     }
   }
   return best;
@@ -6014,6 +6094,8 @@ function sweepKey(ring, bearing) {
 // with a TTL; only a real dry stand that is walked to may close it.
 function sweepStand(bot, course, x, z, hint) {
   let deferred = false;
+  let best = null;
+  const now = Date.now();
   for (const [ox, oz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2], [4, 0], [-4, 0], [0, 4], [0, -4]]) {
     const cx = x + ox;
     const cz = z + oz;
@@ -6030,11 +6112,17 @@ function sweepStand(bot, course, x, z, hint) {
       continue;
     }
     // A threat zone is temporary: the sector is deferred, never inspected.
-    if (scoutThreatBanned(course, { x: cx, z: cz }, Date.now())) {
+    if (scoutThreatBanned(course, { x: cx, z: cz }, now)) {
       deferred = true;
       continue;
     }
-    return { x: cx, y, z: cz };
+    const cell = { x: cx, y, z: cz };
+    const score = cellTerrainScore(bot, cell) + Math.hypot(ox, oz) * 0.5;
+    if (!best || score < best.score) best = { ...cell, score };
+  }
+  if (best) {
+    const { score, ...cell } = best;
+    return cell;
   }
   return deferred ? { deferred: true } : null;
 }
@@ -6055,6 +6143,7 @@ export function baseSweepPending(course, now = Date.now()) {
     // m2j8: a water-covered sector is excluded, not deferred forever: the base
     // ring must be able to finish so the sweeping lock releases.
     if (sweepWaterBlocked(course, key, now)) continue;
+    if (terrainBlocked(course, true, 0, bearing, now)) continue;
     return true;
   }
   return false;
@@ -6073,6 +6162,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
     const key = sweepKey(pending.ring, pending.bearing);
     if (Number(course.sweep[key]) > 0) course.sweepTarget = null;
     else if (sweepWaterBlocked(course, key, now)) course.sweepTarget = null;
+    else if (terrainBlocked(course, true, pending.ring, pending.bearing, now)) course.sweepTarget = null;
     else {
       const hint = Math.max(Number(pending.y) || 64, Number(me.y) || 64);
       const y = projectSurfaceStand(bot, pending.x, pending.z, hint);
@@ -6097,14 +6187,26 @@ export function sweepTargetFor(bot, course, me, log = null) {
     }
   }
   const hint = Math.max(Number(course.origin.y) || 64, Number(me.y) || 64);
+  const refBearing = scoutBearingTowards(course.origin, me);
+  const circ = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
+  let expanded = false;
   for (let ring = 0; ring < COVER_RING_RADII.length; ring += 1) {
     const radius = COVER_RING_RADII[ring];
-    for (let bearing = 0; bearing < 8; bearing += 1) {
+    const controlOf = (b) => {
+      const a = b * (Math.PI / 4);
+      return { bx: Math.round(Number(course.origin.x) + Math.cos(a) * radius), bz: Math.round(Number(course.origin.z) + Math.sin(a) * radius) };
+    };
+    const spatial = (b) => { const p = controlOf(b); return Math.hypot(p.bx - Number(me.x), p.bz - Number(me.z)); };
+    const order = [0, 1, 2, 3, 4, 5, 6, 7].filter((b) => {
+      const key = sweepKey(ring, b);
+      return !(Number(course.sweep[key]) > 0) && !(Number(course.sweepFailed[key]) > now) && !(Number(course.sweepDeferred[key]) > now)
+        && !sweepWaterBlocked(course, key, now) && !terrainBlocked(course, true, ring, b, now);
+    });
+    if (!order.length) { expanded = true; continue; }
+    const flat = (b) => { if (!expanded) return 0; const p = controlOf(b); const y = projectSurfaceStand(bot, p.bx, p.bz, hint); return y == null ? Infinity : cellTerrainScore(bot, { x: p.bx, y, z: p.bz }); };
+    order.sort((a, b) => (flat(a) - flat(b)) || (circ(a, refBearing) - circ(b, refBearing)) || (spatial(a) - spatial(b)));
+    for (const bearing of order) {
       const key = sweepKey(ring, bearing);
-      if (Number(course.sweep[key]) > 0) continue;
-      if (Number(course.sweepFailed[key]) > now) continue;
-      if (Number(course.sweepDeferred[key]) > now) continue;
-      if (sweepWaterBlocked(course, key, now)) continue;
       // m2j10: a sector that already boomeranged more than once is closed, not
       // re-walked. Run #18P re-selected the same outer-ring bay sectors nine
       // times; the second return is the last legal one.
@@ -6116,9 +6218,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
         } catch { /* logging is best-effort */ }
         continue;
       }
-      const angle = bearing * (Math.PI / 4);
-      const bx = Math.round(Number(course.origin.x) + Math.cos(angle) * radius);
-      const bz = Math.round(Number(course.origin.z) + Math.sin(angle) * radius);
+      const { bx, bz } = controlOf(bearing);
       const stand = sweepStand(bot, course, bx, bz, hint);
       // m2j5: a sector with no safe stand is temporary unavailability, never
       // coverage. The old base-ring shortcut marked every such bearing visited
@@ -6173,6 +6273,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
       course.sweepTarget = target;
       return target;
     }
+    expanded = true;
   }
   return null;
 }
@@ -6321,9 +6422,12 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   state._portalScoutDepth = 0;
   const maxAttempts = Math.max(1, Math.min(2, Number(opts.maxAttempts) || 2));
   let lastMessage = "no reachable lava scout bearing";
+  let retryTarget = null;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const at = posOf(bot?.entity?.position) || me;
-    let target = nextScoutTarget(bot, state);
+    let target = retryTarget;
+    retryTarget = null;
+    if (!target) target = nextScoutTarget(bot, state);
     if (!target) target = nearestDryScoutCell(bot, at);
     if (!target) return blocked(lastMessage, { reason: "seek-lava-pool" });
     // m2j: a loaded surface mirror beyond the 48m findBlocks window is the real
@@ -6344,6 +6448,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const water = waterState(course, beacon.key);
         hop = shorelineFlankHop(bot, course, at, beacon, {
           dryCell,
+          recentTimeout: Number(course.terrainTimeoutAt || 0) > Date.now() - SCOUT_RECENT_TIMEOUT_MS,
           rayBanned: (deg) => beaconRayBanned(course, at, deg, beacon.key),
         });
         if (hop) {
@@ -6366,9 +6471,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             }
             await equipCheapestPickaxe(bot, ctx);
             const before = dist(at, beacon);
-            const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
-              type: "goto", x: bridged.hop.x, y: bridged.hop.y, z: bridged.hop.z, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS),
-            }));
+            const walked = await scoutGoto(bot, ctx, { x: bridged.hop.x, y: bridged.hop.y, z: bridged.hop.z, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS) });
             const after = posOf(bot?.entity?.position) || at;
             const landed = Math.abs(Number(after.y) - Number(bridged.hop.y)) <= 1.2
               && Math.hypot(Number(after.x) - Number(bridged.hop.x), Number(after.z) - Number(bridged.hop.z)) <= 1.2;
@@ -6422,6 +6525,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const pace = paceReady
           ? shorelinePaceHop(bot, course, at, beacon, {
             dryCell,
+            recentTimeout: Number(course.terrainTimeoutAt || 0) > Date.now() - SCOUT_RECENT_TIMEOUT_MS,
             rayBanned: (deg) => beaconRayBanned(course, at, deg, beacon.key),
           })
           : null;
@@ -6443,9 +6547,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const hpStart = Number(bot.health);
         let result = { ok: false, message: "no dry beacon hop" };
         try {
-          result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
-            type: "goto", x: hop.x, y: hop.y, z: hop.z, range: 2.5, timeoutMs: SCOUT_TIMEOUT_MS,
-          }));
+          const hopHill = hop.hill === true || scoutHillMode(course, at, hop);
+          result = await scoutGoto(bot, ctx, { x: hop.x, y: hop.y, z: hop.z, range: hopHill ? SCOUT_GOTO_RANGE_HILL : SCOUT_GOTO_RANGE_FLAT, timeoutMs: SCOUT_TIMEOUT_MS });
         } catch (err) {
           if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
             noteScoutHopArea(course, hop);
@@ -6454,6 +6557,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           }
           throw err;
         }
+        if (result?.reason === "pathfinder_timeout") course.terrainTimeoutAt = Date.now();
         if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
           noteScoutHopArea(course, hop);
           noteBeaconRayBan(course, at, hop.deg, beacon.key);
@@ -6642,9 +6746,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         break;
       }
       try {
-        result = await withoutPathDigging(bot, () => runAction(bot, ctx, {
-          type: "goto", x: goal.x, y: goal.y, z: goal.z, range: 3, timeoutMs: SCOUT_TIMEOUT_MS,
-        }));
+        const goalHill = goal.hill === true || scoutHillMode(course, at, goal);
+        result = await scoutGoto(bot, ctx, { x: goal.x, y: goal.y, z: goal.z, range: goalHill ? SCOUT_GOTO_RANGE_HILL : SCOUT_GOTO_RANGE_FLAT, timeoutMs: SCOUT_TIMEOUT_MS });
       } catch (err) {
         // The combat reflex cancelled the step for a trident volley. Ban only
         // the live threat's sector and disengage away from it.
@@ -6662,8 +6765,13 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     }
     const afterScout = posOf(bot?.entity?.position);
     const movedDist = afterScout ? dist(afterScout, at) : 0;
+    const timedOut = result?.reason === "pathfinder_timeout";
+    if (timedOut) course.terrainTimeoutAt = Date.now();
+    const terrainSector = goal?.sweep ? goal.sweep : target;
+    const terrainSweep = !!goal?.sweep;
     const reached = !!goal && !!afterScout && Math.hypot(afterScout.x - goal.x, afterScout.z - goal.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - goal.y) <= 2;
     if (reached) {
+      resetTerrainFailure(course, terrainSector, terrainSweep);
       noteScoutReached(course, goal);
       noteCover(course, afterScout.x, afterScout.z);
       const sweepClosed = noteSweepArrived(course, afterScout, bot);
@@ -6720,11 +6828,18 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // honest, and the sector stays unvisited until the bot actually stands on it.
     // m2j3: a pathfinder timeout that still moved the body >=2m is progress —
     // close the beat instead of an immediate same-lane retry.
-    const timedOutWithMove = result?.reason === "pathfinder_timeout" && movedDist >= 2;
+    const timedOutWithMove = timedOut && movedDist >= 2;
     if (movedDist >= SCOUT_PROGRESS_MIN || timedOutWithMove) {
+      if (timedOut) {
+        const tf = noteTerrainFailure(course, terrainSector, { timeout: true, sweep: terrainSweep }, ctx.log);
+        if (tf.blocked) { noteScoutFailure(course, target); if (goal?.sweep) noteSweepFailure(course, goal.sweep); }
+        state._portalScoutStuck = tf.blocked ? 0 : stuck;
+      } else {
+        resetTerrainFailure(course, terrainSector, terrainSweep);
+        state._portalScoutStuck = 0;
+      }
       noteCover(course, afterScout.x, afterScout.z);
       noteSweepArrived(course, afterScout, bot);
-      state._portalScoutStuck = 0;
       turnScoutHeading(course, { failed: false });
       state._portalScout = {
         ...state._portalScout,
@@ -6739,16 +6854,27 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         { reason: "seek-lava-pool" }
       );
     }
-    state._portalScoutStuck = stuck + 1;
-    if (goal?.sweep) noteSweepFailure(course, goal.sweep);
-    noteScoutFailure(course, target);
-    turnScoutHeading(course, { failed: true });
+    const terrainFail = noteTerrainFailure(course, terrainSector, { timeout: timedOut, sweep: terrainSweep }, ctx.log);
+    if (terrainFail.blocked) {
+      state._portalScoutStuck = 0;
+      if (goal?.sweep) noteSweepFailure(course, goal.sweep);
+      noteScoutFailure(course, target);
+      turnScoutHeading(course, { failed: true });
+    } else if (timedOut) {
+      state._portalScoutStuck = stuck;
+    } else {
+      if (goal?.sweep) noteSweepFailure(course, goal.sweep);
+      noteScoutFailure(course, target);
+      turnScoutHeading(course, { failed: true });
+      state._portalScoutStuck = stuck + 1;
+    }
     state._portalScout = { ...state._portalScout, at: Date.now(), phase: "failed", moved: Math.round(movedDist), until: Date.now() + NIGHT_WORK_MS };
     // m2e: a blocked bearing rotates to the next azimuth in this same beat, but
     // the course ring is NOT reset to 0 (run #11 did that five times and spent
     // 11 minutes orbiting 18-54m around the old centre).
     if (attempt + 1 < maxAttempts) {
       const retry = nextScoutTarget(bot, state);
+      retryTarget = retry;
       if (retry && `${retry.x},${retry.z}` !== `${target.x},${target.z}`) {
         ctx.log?.(`[scout] bearing=${target.bearing} blocked — rotating to bearing=${retry.bearing} ring=${retry.ring} in the same beat`);
       }

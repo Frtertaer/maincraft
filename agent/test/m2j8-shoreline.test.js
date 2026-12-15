@@ -703,3 +703,311 @@ test("m2j10 outer-ring water sector and an over-limit boomerang sector are water
   }
   assert.equal(reselected, 0, "no closed outer sector returns after the waiver (bounded boomerangs)");
 });
+
+// ---------------------------------------------------------------------------
+// m2j12 #18W: 20 minutes trapped in the NW hills x=46..99, z=68..92, y=95,
+// oscillating bearings 1->3->7 while every 14-18m hill hop burned the 11s
+// pathfinder timeout (and the final step hit the watchdog). The start is the
+// real split3 hills at (57,95,83); the target is the real surface lava lake at
+// (107,61,188). Hops longer than 14m through steep hills emulate the real
+// pathfinder timeout; the scout must stay angular-continuous, shorten hills to
+// <=12m, leave the 60m hills box and let farLavaBeacon + shoreline.js reach
+// the shore in <=40 dry scout beats.
+// ---------------------------------------------------------------------------
+const START_18W = { x: 57.5, y: 95, z: 83.5 };
+test("m2j12 #18W NW hills scout is angular-continuous, hill-adaptive and reaches the real lake shore in <=40 dry beats", async () => {
+  const world = loadRegionWorld();
+  const bot = makeKitBot(world, START_18W);
+  const me = bot.entity.position;
+  assert.equal(surfaceColumn(bot, 57, 83, me.y)?.water, false, "the #18W start stance is dry hillside");
+  const startDist = Math.hypot(START_18W.x - BEACON.x, START_18W.z - BEACON.z);
+  assert.ok(startDist > 112, `the NW hills start is outside the 112m scan radius: ${startDist.toFixed(1)}m`);
+
+  const surfCache = new Map();
+  const drySurfaceY = (x, z) => {
+    const key = `${x},${z}`;
+    if (surfCache.has(key)) return surfCache.get(key);
+    const column = surfaceColumn(bot, x, z, 70);
+    const y = column && !column.water && !column.fluid ? column.y + 1 : null;
+    surfCache.set(key, y);
+    return y;
+  };
+  const routeDry = (from, to) => {
+    const sx = Math.floor(from.x);
+    const sz = Math.floor(from.z);
+    const gx = Math.floor(to.x);
+    const gz = Math.floor(to.z);
+    const sy = drySurfaceY(sx, sz);
+    if (sy == null || drySurfaceY(gx, gz) == null) return false;
+    const seen = new Set([`${sx},${sz}`]);
+    const queue = [[sx, sz, sy]];
+    let head = 0;
+    while (head < queue.length) {
+      const [x, z, y] = queue[head++];
+      if (x === gx && z === gz) return true;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx;
+        const nz = z + dz;
+        if (nx < 25 || nx > 155 || nz < 25 || nz > 230) continue;
+        const key = `${nx},${nz}`;
+        if (seen.has(key)) continue;
+        const ny = drySurfaceY(nx, nz);
+        if (ny == null || Math.abs(ny - y) > 1) continue;
+        seen.add(key);
+        queue.push([nx, nz, ny]);
+      }
+    }
+    return false;
+  };
+
+  const stage = createOverworldPortalStage();
+  const state = {};
+  const logs = [];
+  const gotos = [];
+  const sectorBearings = [];
+  const positions = [];
+  let gotosThisBeat = 0;
+  let maxGotos = 0;
+  let waterEntries = 0;
+  let timeouts = 0;
+  let afterTimeout = false;
+  const executeAction = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    gotosThisBeat += 1;
+    if (gotosThisBeat > maxGotos) maxGotos = gotosThisBeat;
+    const from = bot.entity.position;
+    const destination = { x: action.x, y: action.y, z: action.z };
+    const horiz = Math.hypot(destination.x - from.x, destination.z - from.z);
+    const feet = realBlockAt(world, new Vec3(Math.floor(destination.x), Math.floor(destination.y), Math.floor(destination.z)));
+    if (feet?.name === "water" || feet?.name === "flowing_water") {
+      waterEntries += 1;
+      return { ok: false, message: "water" };
+    }
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let d = 0; d <= horiz; d += 2) {
+      const t = horiz > 0 ? d / horiz : 0;
+      const x = Math.round(from.x + (destination.x - from.x) * t);
+      const z = Math.round(from.z + (destination.z - from.z) * t);
+      const y = drySurfaceY(x, z);
+      if (y != null) {
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+    const steepEnds = Math.abs(destination.y - from.y) >= 4 || destination.y >= 82 || Math.abs(from.y) >= 82;
+    const steepLine = Number.isFinite(minY) && maxY - minY > 3;
+    const lastLog = logs[logs.length - 1] || "";
+    const scoutHop = state._portalScout?.phase === "moving"
+      || lastLog.includes(`hop=${Math.round(action.x)},${Math.round(action.y)},${Math.round(action.z)}`);
+    const record = {
+      from: { x: from.x, y: from.y, z: from.z },
+      to: destination,
+      horiz,
+      timeoutMs: action.timeoutMs,
+      steepEnds,
+      steepLine,
+      scoutHop,
+    };
+    gotos.push(record);
+    if (horiz > 14.5 && (steepEnds || steepLine)) {
+      timeouts += 1;
+      afterTimeout = true;
+      record.timedOut = true;
+      return { ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" };
+    }
+    if (!routeDry(from, destination)) return { ok: false, message: "no path" };
+    record.afterTimeout = afterTimeout;
+    afterTimeout = false;
+    bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+
+  const results = [];
+  let inRangeBeat = -1;
+  let beaconCapturedBeat = -1;
+  let handedOff = false;
+  let beatsUsed = 0;
+  for (let beat = 0; beat < 40; beat += 1) {
+    gotosThisBeat = 0;
+    const result = await runStageBeat(stage, bot, state, executeAction, logs);
+    results.push(result);
+    beatsUsed = beat + 1;
+    const phase = state._portalScout?.phase;
+    if (Number.isFinite(Number(state._portalScout?.bearing)) && phase !== "beacon") {
+      sectorBearings.push(Number(state._portalScout.bearing) % 8);
+    }
+    const position = bot.entity.position;
+    positions.push({ x: position.x, y: position.y, z: position.z });
+    const lakeDist = Math.hypot(position.x - BEACON.x, position.z - BEACON.z);
+    if (inRangeBeat < 0 && Math.hypot(position.x - BEACON.x, position.y - BEACON.y, position.z - BEACON.z) <= 112) inRangeBeat = beat;
+    if (state._portalLavaBeacon && beaconCapturedBeat < 0) beaconCapturedBeat = beat;
+    if (/near-pool window/.test(result.message || "")) handedOff = true;
+    if (lakeDist <= 25) break;
+    if (!state._portalLavaBeacon && handedOff) break;
+  }
+  const final = bot.entity.position;
+  assert.equal(
+    handedOff || Math.hypot(final.x - BEACON.x, final.z - BEACON.z) <= 26,
+    true,
+    `the scout reaches the real lake shore within 40 beats: beats=${beatsUsed} @${final.x.toFixed(1)},${final.y},${final.z.toFixed(1)} tail=${JSON.stringify(logs.slice(-8))}`
+  );
+  assert.ok(
+    Math.hypot(final.x - BEACON.x, final.z - BEACON.z) <= 26,
+    `final stance is in the near-pool window: @${final.x.toFixed(1)},${final.y},${final.z.toFixed(1)}`
+  );
+  assert.equal(beatsUsed <= 40, true, `the route finishes within 40 scout beats, took ${beatsUsed}`);
+  // 0 watchdog hangs / bounded gotos / goto budget
+  assert.ok(gotos.length > 0, "the scout issued real hops");
+  assert.equal(gotos.every((g) => Number(g.timeoutMs) <= 6500), true, `every scout goto is <=6.5s: ${JSON.stringify(gotos.map((g) => g.timeoutMs))}`);
+  assert.equal(results.every((r) => !/watchdog/i.test(String(r.message || ""))), true, "no step hit the global watchdog");
+  assert.equal(maxGotos <= 2, true, `gotoBudget stays <=2 per stage beat, max ${maxGotos}`);
+  // terrain-adaptive hops: steep ridges and the beat after a timeout stay <=12.5m
+  const steepLong = gotos.filter((g) => g.scoutHop && g.steepEnds && g.horiz > 12.5);
+  assert.equal(
+    steepLong.length,
+    0,
+    `hill hops are shortened to <=12m: ${JSON.stringify(steepLong.slice(0, 4))}`
+  );
+  const afterTimeoutLong = gotos.filter((g) => g.scoutHop && g.afterTimeout && g.horiz > 12.5);
+  assert.equal(afterTimeoutLong.length, 0, `the hop after a pathfinder timeout is <=12m: ${JSON.stringify(afterTimeoutLong.slice(0, 4))}`);
+  // angular continuity: a sector change never jumps across the ring (1 -> 7)
+  let maxJump = 0;
+  for (let i = 1; i < sectorBearings.length; i += 1) {
+    const raw = Math.abs(sectorBearings[i] - sectorBearings[i - 1]) % 8;
+    maxJump = Math.max(maxJump, Math.min(raw, 8 - raw));
+  }
+  assert.equal(maxJump <= 1, true, `sector changes stay adjacent (|delta bearing| <= 1), saw ${maxJump} in ${JSON.stringify(sectorBearings)}`);
+  // it leaves the 60m hills box, never enters water, never wears the iron pick
+  const escaped = positions.some((p) => Math.hypot(p.x - START_18W.x, p.z - START_18W.z) > 60);
+  assert.equal(escaped, true, `the scout leaves the 60m hills box: max ${Math.max(...positions.map((p) => Math.hypot(p.x - START_18W.x, p.z - START_18W.z))).toFixed(1)}m`);
+  assert.equal(waterEntries, 0, "the body never steps into a water cell");
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed), 0, "the scouting route spends zero iron_pickaxe durability");
+  // farLavaBeacon captures the real 107,61,188 lake in <=6 calls once it is in range
+  assert.ok(beaconCapturedBeat >= 0, `farLavaBeacon captured the real lake: ${JSON.stringify(logs.filter((line) => /far beacon/.test(line)).slice(0, 4))}`);
+  assert.equal(
+    logs.some((line) => /\[pool\] far beacon .* pos=107,61,188 n=\d+ dist=\d+m/.test(line)),
+    true,
+    `the beacon acquisition logs the real lake center: ${JSON.stringify(logs.filter((line) => /far beacon/.test(line)).slice(0, 4))}`
+  );
+  assert.ok(inRangeBeat >= 0, "the route entered the 112m scan radius");
+  const inRangePos = positions[inRangeBeat];
+  const savedPos = bot.entity.position.clone();
+  bot.entity.position = new Vec3(inRangePos.x, inRangePos.y, inRangePos.z);
+  const freshState = {};
+  let calls = 0;
+  for (; calls < 12; calls += 1) {
+    farLavaBeacon(bot, freshState, bot.entity.position);
+    if (freshState._portalLavaBeacon) break;
+  }
+  bot.entity.position = savedPos;
+  assert.ok(freshState._portalLavaBeacon, "the in-range window scan finds the lake");
+  assert.equal(calls + 1 <= 6, true, `the real lake is captured in <=6 beacon calls, took ${calls + 1}`);
+  assert.ok(Math.hypot(freshState._portalLavaBeacon.x - BEACON.x, freshState._portalLavaBeacon.z - BEACON.z) <= 3, "the captured beacon is the real 107,61,188 lake");
+  assert.ok(timeouts >= 0);
+});
+
+// ---------------------------------------------------------------------------
+// m2j12 terrain_blocked + angular continuity on the real split3 chunks. Two
+// adjacent sectors (ring 0 bearings 1 and 2) refuse the pathfinder twice each;
+// each must be terrain_blocked (180s TTL) after <=2 attempts, the scout never
+// jumps to the opposite side of the ring (1 -> 7), and it immediately walks
+// the adjacent passable sector 3.
+// ---------------------------------------------------------------------------
+test("m2j12 adjacent timeout sectors become terrain_blocked in <=2 attempts and the scout continues to the adjacent passable sector", async () => {
+  const world = loadRegionWorld();
+  const START_TB = { x: 70.5, y: 77, z: 83.5 };
+  const bot = makeKitBot(world, START_TB);
+  const me = bot.entity.position;
+  assert.equal(surfaceColumn(bot, 70, 83, me.y)?.water, false, "the terrain_blocked start stance is dry");
+  assert.equal(surfaceColumn(bot, 83, 96, me.y)?.water, false, "the adjacent SE sector control point is dry land");
+  assert.equal(surfaceColumn(bot, 70, 101, me.y)?.water, false, "the next adjacent S sector control point is dry land");
+  assert.equal(surfaceColumn(bot, 57, 96, me.y)?.water, false, "the next adjacent SW sector control point is dry land");
+  const now = Date.now();
+  const course = {
+    origin: { x: 70, y: 77, z: 83 },
+    anchor: { x: 70, y: 77, z: 83 },
+    ring: 0,
+    slot: 0,
+    ringSelections: 0,
+    heading: 1,
+    stretch: 0,
+    lastScoutBearing: 1,
+    terrainTimeoutAt: 0,
+    visited: {},
+    failed: {},
+    sectors: {},
+    hops: {},
+    hopAreas: [],
+    cover: {},
+    sweep: {},
+    sweepFailed: {},
+    sweepDeferred: {},
+    sweepWater: {},
+    sweepWaterFails: {},
+    boomerangs: {},
+    terrainBlocked: {},
+    terrainFails: {},
+    // 0 and 4..7 are already covered; only the contiguous 1,2,3 are open.
+    scoutDone: { "0:0": now, "0:4": now, "0:5": now, "0:6": now, "0:7": now },
+    beaconWater: null,
+    sweepTarget: null,
+    sweepLock: false,
+  };
+  const state = {
+    _portalLavaCourse: course,
+    // No far lake in this isolated terrain-blocking check.
+    _portalLavaScan: { at: Date.now(), pos: { x: me.x, y: me.y, z: me.z } },
+  };
+  const stage = createOverworldPortalStage();
+  const logs = [];
+  const actions = [];
+  let moveOnThird = false;
+  const executeAction = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    actions.push({ x: action.x, y: action.y, z: action.z, timeoutMs: action.timeoutMs, bearing: state._portalScout?.bearing });
+    const bearing = Number(state._portalScout?.bearing);
+    if (bearing === 1 || bearing === 2) {
+      return { ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" };
+    }
+    const feet = realBlockAt(world, new Vec3(Math.floor(action.x), Math.floor(action.y), Math.floor(action.z)));
+    if (feet?.name === "water" || feet?.name === "flowing_water") return { ok: false, message: "water" };
+    if (!dryRoute(bot, bot.entity.position, { x: action.x, y: action.y, z: action.z })) return { ok: false, message: "no path" };
+    moveOnThird = true;
+    bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  const bearings = [];
+  const results = [];
+  for (let beat = 0; beat < 7; beat += 1) {
+    state._portalLavaScan = { at: Date.now(), pos: { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z } };
+    results.push(await runStageBeat(stage, bot, state, executeAction, logs));
+    if (Number.isFinite(Number(state._portalScout?.bearing))) bearings.push(Number(state._portalScout.bearing) % 8);
+    if (moveOnThird) break;
+  }
+  const ttlNow = Date.now();
+  assert.ok(
+    Number(course.terrainBlocked["s:0:1"]) > ttlNow + 150000,
+    `sector 1 is terrain_blocked with a ~180s TTL: ${JSON.stringify(course.terrainBlocked)}`
+  );
+  assert.ok(
+    Number(course.terrainBlocked["s:0:2"]) > ttlNow + 150000,
+    `sector 2 is terrain_blocked with a ~180s TTL: ${JSON.stringify(course.terrainBlocked)}`
+  );
+  assert.ok(logs.some((line) => /sector bearing=1 ring=0 terrain_blocked/.test(line)), `sector 1 terrain_blocked is logged: ${JSON.stringify(logs)}`);
+  assert.ok(logs.some((line) => /sector bearing=2 ring=0 terrain_blocked/.test(line)), `sector 2 terrain_blocked is logged: ${JSON.stringify(logs)}`);
+  const attempts1 = actions.filter((a) => a.bearing === 1).length;
+  const attempts2 = actions.filter((a) => a.bearing === 2).length;
+  assert.equal(attempts1 >= 1 && attempts1 <= 2, true, `sector 1 takes <=2 attempts, saw ${attempts1}`);
+  assert.equal(attempts2 >= 1 && attempts2 <= 2, true, `sector 2 takes <=2 attempts, saw ${attempts2}`);
+  assert.equal(bearings.includes(7), false, `the scout never jumps to the opposite bearing 7: ${JSON.stringify(bearings)}`);
+  for (let i = 1; i < bearings.length; i += 1) {
+    const raw = Math.abs(bearings[i] - bearings[i - 1]) % 8;
+    assert.ok(Math.min(raw, 8 - raw) <= 1, `adjacent continuity holds: ${JSON.stringify(bearings)}`);
+  }
+  assert.equal(bearings.includes(3), true, `the scout continues to the adjacent passable sector 3: ${JSON.stringify(bearings)}`);
+  assert.equal(moveOnThird, true, "the passable adjacent sector is walked immediately");
+  assert.equal(actions.every((a) => Number(a.timeoutMs) <= 6500), true, `scout gotos stay <=6.5s: ${JSON.stringify(actions.map((a) => a.timeoutMs))}`);
+  assert.equal(results.every((r) => !/watchdog/i.test(String(r.message || ""))), true, "no watchdog cancellation");
+});

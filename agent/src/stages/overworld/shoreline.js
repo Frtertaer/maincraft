@@ -19,7 +19,21 @@ export const SHORELINE_FLANK_STEPS = [18, 16, 14, 12, 10];
 // leg instead of a chain of 7-14m micro-steps. The full leg is still verified
 // column by column (dry + level) before it is taken, so this raises the pace
 // without ever stepping into water.
-export const SHORELINE_PACE_STEPS = [26, 24, 22, 20];
+export const SHORELINE_PACE_STEPS = [24, 22, 20];
+export const SHORELINE_HILL_STEPS = [12, 10, 8];
+export function terrainScore(y, slope = 0) {
+  const yy = Number(y);
+  if (!Number.isFinite(yy)) return 0;
+  let score = yy > 82 ? (yy - 82) * 3 : yy >= 63 && yy <= 78 ? -3 : 0;
+  if (Number(slope) > 3) score += (Number(slope) - 3) * 4;
+  return score;
+}
+export function adaptiveHopSteps(from, target, opts = {}) {
+  const fy = Number(from?.y);
+  const ty = Number.isFinite(Number(target?.y)) ? Number(target.y) : fy;
+  const steep = Number.isFinite(fy) && Number.isFinite(ty) && (Math.abs(ty - fy) >= 4 || ty >= 82);
+  return steep || opts.recentTimeout === true ? SHORELINE_HILL_STEPS : SHORELINE_PACE_STEPS;
+}
 export const SHORELINE_FLANK_BUDGET_M = 48;
 export const SHORELINE_WATER_TTL_MS = 5 * 60 * 1000;
 export const SHORELINE_SECTOR_FAIL_LIMIT = 2;
@@ -268,25 +282,29 @@ export function paceHop(bot, course, me, beacon, opts = {}) {
   const dx = goal.x - from.x;
   const dz = goal.z - from.z;
   const span = Math.hypot(dx, dz);
-  if (!Number.isFinite(span) || span <= 20) return null;
+  const steps = adaptiveHopSteps(from, goal, { recentTimeout: opts.recentTimeout === true });
+  const hill = steps === SHORELINE_HILL_STEPS;
+  const minSpan = hill ? 6 : 20;
+  if (!Number.isFinite(span) || span <= minSpan) return null;
   if (typeof opts.rayBanned === "function" && opts.rayBanned(0)) return null;
   const ux = dx / span;
   const uz = dz / span;
   const hint = Math.max(Number(from.y) || 64, Number(goal.y) || 64);
-  const reach = Math.min(26, span - 1);
+  const reach = Math.min(hill ? 12 : 24, span - 1);
   for (let d = 1; d <= reach; d += 1) {
     const column = surfaceColumn(bot, Math.round(from.x + ux * d), Math.round(from.z + uz * d), hint);
     if (!column || column.water || column.fluid || HOT_RE.test(column.name)) return null;
-    if (Math.abs(Number(column.y) - Number(from.y)) > 1.5) return null;
+    if (Math.abs(Number(column.y) - Number(from.y)) > (hill ? 3 : 1.5)) return null;
   }
-  for (const step of SHORELINE_PACE_STEPS) {
+  for (const step of steps) {
     const use = Math.min(step, span - 1);
-    if (use < 18) continue;
+    if (use < (hill ? 6 : 18)) continue;
     const x = Math.round(from.x + ux * use);
     const z = Math.round(from.z + uz * use);
     const cell = dryCell(x, z, hint);
     if (!cell) continue;
-    return { ...cell, step: use, deg: 0, pace: true };
+    if (hill && Math.hypot(Number(cell.x) - from.x, Number(cell.z) - from.z) > 12) continue;
+    return { ...cell, step: use, deg: 0, pace: true, hill };
   }
   return null;
 }
