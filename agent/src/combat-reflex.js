@@ -150,6 +150,30 @@ const RANGED = new Set([
 
 const EXPLODER = new Set(["creeper"]);
 
+// m3a-aggro: zero-tolerance perimeter sweep. A hostile body is acquired and
+// cleared before it lands the first hit — underground the sweep reaches 11m,
+// on the open surface (lake shore, lava reconnaissance) 15m, and a diving
+// phantom is tracked out to 20m. Neutrals stay off the list: looking at an
+// enderman is the aggro trigger, and a zombified piglin is a pack, not prey.
+const SWEEP_RANGE_UNDERGROUND = 11;
+const SWEEP_RANGE_SURFACE = 15;
+const SWEEP_MIN_HP = 8;
+const PHANTOM_TRACK_RANGE = 20;
+const PHANTOM_COUNTER_RANGE = 4.5;
+const PHANTOM_SHIELD_RANGE = 9;
+const CREEPER_STRIKE_MIN = 2.4;
+const CREEPER_STRIKE_MAX = 3.6;
+const CREEPER_BACKOFF_DIST = 4.6;
+const SWEEP_IGNORE = new Set([
+  "enderman",
+  "zombified_piglin",
+  "iron_golem",
+  "snow_golem",
+  "villager",
+  "wandering_trader",
+  "player",
+]);
+
 // Drowned carrying a trident are a ranged threat: a thrown trident hits for
 // 8 from ~16m and Paper reports mob equipment to every tracking client. The
 // reflex used to treat only RANGED (skeleton/pillager/...) as ranged, while
@@ -247,6 +271,7 @@ export class CombatReflex {
       blocks: 0,
       eats: 0,
       kills: 0,
+      sweeps: 0,
       lastTickMs: 0,
       maxTickMs: 0,
       sumTickMs: 0,
@@ -258,6 +283,9 @@ export class CombatReflex {
     this._onEntitySwingArm = null;
     this._lastHurtAt = 0;
     this._tickInFlight = false;
+    this._hitInFlight = false;
+    this._creeperRetreatUntil = 0;
+    this._creeperStrikes = 0;
     this._lastYawOwner = "none";
     this._lastYawDeltaDeg = 0;
     this._shieldUpAt = 0;
@@ -1414,7 +1442,11 @@ export class CombatReflex {
     if (this.bot._placingTower) return; // tower hop+place owns the hand
     if (this._eatLockActive() || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
     const moldUntil = Math.max(Number(this.bot?._moldPlacingUntil || 0), Number(this.bot?.state?._moldPlacingUntil || 0));
-    if (moldUntil > now && !this._hostileContactWithin(2.5)) return; // mold equip→click owns the hand
+    // m3a-aggro arbitration (m2m6 lock preserved): during the mold window the
+    // hand belongs to placeBlock unless a hostile is inside 6m (or just hit),
+    // in which case combat takes the hand, kills the mob, and m2m5 resumes
+    // from the saved _lavaMold pad.
+    if (moldUntil > now && !this._hostileContactWithin(6.0)) return; // mold equip→click owns the hand
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {
@@ -1429,6 +1461,7 @@ export class CombatReflex {
       const needShield =
         !name ||
         RANGED.has(name) ||
+        name === "phantom" ||
         name === "vindicator" ||
         name === "ravager" ||
         name === "piglin_brute" ||
@@ -1894,6 +1927,8 @@ export class CombatReflex {
     if (RANGED.has(name) && name !== "blaze" && dist > 2.5 && dist < 16) return true;
     if (name === "drowned" && this._rangedDrownedEntity(target) && dist <= TRIDENT_HOLD_RANGE) return true;
     if (name === "piglin" && dist < 4.5) return true;
+    // m3a-aggro: a diving phantom is a shield block, not a footrace (#18S).
+    if (name === "phantom" && dist <= PHANTOM_SHIELD_RANGE) return true;
     if (name === "enderman" && dist <= 6.0 && this._endermanAggro(target, dist)) return true;
     if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
@@ -3115,7 +3150,10 @@ export class CombatReflex {
       const edge = this._sneakGuard();
       bot.setControlState("left", this._strafeDir < 0);
       bot.setControlState("right", this._strafeDir > 0);
-      bot.setControlState("forward", true);
+      // m3a-aggro: strafe AROUND the target, never into it. Pressing forward
+      // with the yaw locked on the mob walked the bot through its hitbox and
+      // let a zombie sit at 0.6m (#18S); orbit at the strike radius instead.
+      bot.setControlState("forward", false);
       if (this.cfg.sprintHit) bot.setControlState("sprint", !edge);
     } catch {
       /* ignore */
@@ -3153,6 +3191,201 @@ export class CombatReflex {
     if (/^iron_axe$/.test(held)) return 1112;
     if (/^(golden|diamond|netherite)_axe$/.test(held)) return 1000;
     return 0;
+  }
+
+  // m3a-aggro: surface vs underground decides how far the sweep reaches.
+  // Open sky above the head means the lake shore / scouting field (15m); rock
+  // overhead means a tunnel (11m), where a 15m approach would dig.
+  _sweepRange() {
+    if (this._inNether()) return SWEEP_RANGE_UNDERGROUND;
+    const feet = this.bot?.entity?.position;
+    if (!feet) return SWEEP_RANGE_UNDERGROUND;
+    try {
+      const head = this.bot.blockAt(feet.offset(0, 1, 0));
+      const sky = this.bot.blockAt(feet.offset(0, 3, 0));
+      const open = head?.boundingBox !== "block" && sky?.boundingBox !== "block";
+      return open ? SWEEP_RANGE_SURFACE : SWEEP_RANGE_UNDERGROUND;
+    } catch {
+      return SWEEP_RANGE_UNDERGROUND;
+    }
+  }
+
+  // A cell that burns, soaks or drops more than two blocks. Chasing a mob
+  // across it is a suicide, not a kill: the bot holds the dry edge instead.
+  _hotOrWetCell(pos) {
+    if (!pos) return true;
+    const bot = this.bot;
+    const x = Math.floor(Number(pos.x));
+    const y = Math.floor(Number(pos.y));
+    const z = Math.floor(Number(pos.z));
+    if (![x, y, z].every(Number.isFinite)) return true;
+    try {
+      const at = (yy) => bot.blockAt(new Vec3(x, yy, z));
+      const name = String(at(y)?.name || "");
+      if (/^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/.test(name)) return true;
+      if (/^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/.test(String(at(y - 1)?.name || ""))) return true;
+      const below = at(y - 1);
+      const below2 = at(y - 2);
+      return below?.boundingBox !== "block" && below2?.boundingBox !== "block";
+    } catch {
+      return true;
+    }
+  }
+
+  // One step toward the target must land on dry, level ground. Ranged cues
+  // (skeleton at 12m) are handled by the shield, never by a blind walk.
+  _geoStepSafeToward(target) {
+    const me = this.bot?.entity?.position;
+    if (!me || !target?.position) return false;
+    const dx = Number(target.position.x) - Number(me.x);
+    const dz = Number(target.position.z) - Number(me.z);
+    const span = Math.hypot(dx, dz);
+    if (!Number.isFinite(span) || span < 1e-3) return true;
+    const x = Math.floor(Number(me.x) + dx / span);
+    const z = Math.floor(Number(me.z) + dz / span);
+    const y = Math.floor(Number(me.y) + 0.05);
+    return !this._hotOrWetCell({ x, y, z }) && !this._hotOrWetCell({ x, y: y + 1, z });
+  }
+
+  // m3a-aggro: the proactive perimeter pick. Unlike _pickBestThreat this
+  // ignores the 30s no-LOS/0-hit attack ban — the whole point is to clear a
+  // body before it becomes a hurt event. Bodies standing in lava, water or a
+  // pit are left to the dry-edge melee branch.
+  _pickSweepThreat(now = Date.now()) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me) return null;
+    const baseRange = this._sweepRange();
+    let best = null;
+    let bestScore = -Infinity;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      if (SWEEP_IGNORE.has(name) || NEVER_ATTACK.has(name)) continue;
+      if (!this._isHostile(e)) continue;
+      const d = e.position.distanceTo(me);
+      const maxD = name === "phantom" ? PHANTOM_TRACK_RANGE : baseRange;
+      if (!Number.isFinite(d) || d > maxD) continue;
+      if (name !== "phantom" && this._hotOrWetCell(e.position)) continue;
+      if (d > 4.2) {
+        let los = true;
+        try {
+          los = hasLosTo(bot, e.position);
+        } catch {
+          /* keep the candidate when LOS is unavailable */
+        }
+        if (!los) continue;
+      }
+      const score = this._threatScore(e, d) + (maxD - d);
+      if (score > bestScore) {
+        bestScore = score;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  // m3a-aggro phantom profile (#18S: phantoms bombed a 1-2m bubble for two
+  // minutes while the reflex chased a flier it could never reach). Track to
+  // 20m, shield the dive from 9m, counter-swing inside 4.5m — never path into
+  // the air.
+  async _phantomTactic(target, dist, now = Date.now()) {
+    const bot = this.bot;
+    if (!target?.position || !Number.isFinite(dist)) return false;
+    if (dist > PHANTOM_TRACK_RANGE) return false;
+    if (!this._isArmed()) return false;
+    this._faceThreat(target.position, "phantom");
+    if (dist <= PHANTOM_COUNTER_RANGE) {
+      // The counter window is 2.9-4.5m. Inside 2.9m the phantom is on top of
+      // us: keep the shield raised through the strike instead of dropping it
+      // for a swing the dive would beat (the re-raised block needs 250ms).
+      if (dist > 2.9) {
+        await this._meleeHit(target, { plain: true, reblock: true });
+        this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
+      } else {
+        await this._startBlock();
+      }
+      return true;
+    }
+    if (dist <= PHANTOM_SHIELD_RANGE) await this._startBlock();
+    this._chaseGoal(null);
+    try {
+      if (!bot._phaseMove) {
+        bot.setControlState("forward", false);
+        bot.setControlState("sprint", false);
+        bot.setControlState("jump", false);
+      }
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+
+  _backstepFor(ms = 520) {
+    const bot = this.bot;
+    try {
+      if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
+      bot.setControlState("back", true);
+      bot.setControlState("sprint", true);
+      setTimeout(() => {
+        try {
+          bot.setControlState("back", false);
+          bot.setControlState("sprint", false);
+        } catch {
+          /* ignore */
+        }
+      }, ms);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // m3a-aggro creeper profile: walk in, strike from 2.4-3.6m, sprint back past
+  // 4.6m (the fuse resets), repeat. Never a standing trade inside the blast
+  // radius, never a swing that keeps walking into the hiss.
+  async _creeperTactic(target, dist, now = Date.now()) {
+    const bot = this.bot;
+    if (!this._isArmed()) {
+      this._lockedId = null;
+      this._engagedUntil = 0;
+      if (dist < 12) this._kiteAway(target);
+      return;
+    }
+    this._stopBlock();
+    if (now < this._creeperRetreatUntil) {
+      this._faceThreat(target.position, "creeper");
+      if (dist < 4) await this._startBlock();
+      return;
+    }
+    if (dist > CREEPER_BACKOFF_DIST) {
+      if (!this._geoStepSafeToward(target)) {
+        this._faceThreat(target.position, "creeper");
+        await this._startBlock();
+        if (dist <= 3.2) await this._meleeHit(target, { plain: true });
+        return;
+      }
+      this._chaseGoal(new goals.GoalFollow(target, 2.6));
+      try {
+        if (!bot._phaseMove) bot.setControlState("sprint", !this._sneakGuard());
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    const cd = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
+    if (dist >= CREEPER_STRIKE_MIN - 0.2 && now - Number(this._lastHitAt || 0) >= cd) {
+      this._creeperStrikes += 1;
+      await this._meleeHit(target, { plain: true });
+      this._creeperRetreatUntil = now + 640;
+      this._backstepFor(520);
+      return;
+    }
+    if (dist < CREEPER_STRIKE_MIN) {
+      this._faceThreat(target.position, "creeper");
+      await this._startBlock();
+      this._creeperRetreatUntil = now + 420;
+      this._backstepFor(320);
+    }
   }
 
   _blazeSwarmPinInfo() {
@@ -3215,8 +3448,18 @@ export class CombatReflex {
     let cd = this.cfg.cooldownMs;
     if (name === "vindicator" || name === "ravager") cd = Math.min(cd, 480);
     cd = Math.max(cd, this._weaponChargeMs());
-    if (now - this._lastHitAt < cd) return;
-    if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return false;
+    // m3a-aggro: the 50ms loop can re-enter while a swing is still awaiting
+    // lookAt, and every copy passed the cooldown check before _lastHitAt was
+    // stamped — that is the 150ms spam at 20% charge. Reserve the swing
+    // synchronously and reject overlapping calls outright.
+    if (this._hitInFlight) return false;
+    if (now - this._lastHitAt < cd) return false;
+    this._hitInFlight = true;
+    this._lastHitAt = now;
+    if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) {
+      this._hitInFlight = false;
+      return false;
+    }
 
     const aimY = Math.max(0.4, (target.height || 1.6) * 0.55);
     // enderman: look at feet only (pumpkin also helps)
@@ -3233,9 +3476,11 @@ export class CombatReflex {
           }
         }, 120);
       }
-      // sprint-reset for knockback
+      // sprint-attack: the knockback (and the 1.21.1 sweep) needs the sprint
+      // flag live when the packet lands — setting it after the attack was a
+      // no-op that let a zombie walk back into 0.6m between swings.
       if (!plain && this.cfg.sprintHit) {
-        bot.setControlState("sprint", false);
+        bot.setControlState("sprint", true);
       }
       // enderman: never look at head
       if (name === "enderman") {
@@ -3263,9 +3508,6 @@ export class CombatReflex {
       if (!this._preparedMutationValid()) return false;
       await Promise.resolve(bot.attack(target));
       if (!this._preparedMutationValid()) return false;
-      if (!plain && this.cfg.sprintHit) {
-        bot.setControlState("sprint", true);
-      }
       // hit-and-block vs heavy melee; wither-class contact cannot spend
       // even one extra melee-tick window with the shield down.
       if (opts.reblock || NETHER_SHIELD_MELEE.has(name)) {
@@ -3275,7 +3517,6 @@ export class CombatReflex {
           void this._startBlock();
         }, 80);
       }
-      this._lastHitAt = now;
       this._stats.hits += 1;
       try {
         bot._combatReflexHitAt = now;
@@ -3283,6 +3524,8 @@ export class CombatReflex {
       } catch {}
     } catch {
       /* swing failed */
+    } finally {
+      this._hitInFlight = false;
     }
   }
 
@@ -3522,6 +3765,34 @@ export class CombatReflex {
         }
         void this._startBlock(); // shield back up for the next contact
         return;
+      }
+    }
+
+    // m3a-aggro: proactive perimeter sweep before the gear refresh. An armed,
+    // healthy bot takes the nearest hostile in range on sight — not after the
+    // first hurt. A flier owning the lock (phantom) never starves the ground
+    // body that is actually in reach.
+    if (this.cfg.autoEngageHostiles && this.mode !== "off" && !this._eatLockActive()
+      && Number(bot.health ?? 20) >= SWEEP_MIN_HP && this._isArmed()) {
+      const sweep = this._pickSweepThreat(now);
+      if (sweep) {
+        const locked = this._lockedId != null ? bot.entities[this._lockedId] : null;
+        const lockedName = locked ? this._mobName(locked) : "";
+        const sweepD = sweep.position.distanceTo(bot.entity.position);
+        const lockedD = locked?.position ? locked.position.distanceTo(bot.entity.position) : Infinity;
+        const earLock = RANGED.has(lockedName) || lockedName === "phantom" || OVERMATCHED.has(lockedName);
+        if (!locked || locked.isValid === false || (earLock && sweepD < lockedD)) {
+          try {
+            bot._attackBan?.delete?.(sweep.id);
+          } catch {
+            /* map absent */
+          }
+          this._lockedId = sweep.id;
+          this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
+          this._stats.engages += 1;
+          this._stats.sweeps += 1;
+          this._stats.lastTarget = this._mobName(sweep);
+        }
       }
     }
 
@@ -3807,6 +4078,14 @@ export class CombatReflex {
 
     const name = tName;
 
+    // m3a-aggro: phantoms are a shield-and-counter fight, not a foot chase.
+    // #18S took 20+ phantom hits at 0.7-2.8m while the reflex ran GoalFollow
+    // at a flier that never came down to path. Shield the dive, swing inside
+    // 4.5m, hold the ground under it.
+    if (name === "phantom" && !isBossMobName(name)) {
+      if (await this._phantomTactic(target, dist, now)) return;
+    }
+
     // Bare hands lose every trade — never engage unarmed, just create
     // distance (the respawn-camp death spiral lesson: punching a zombie
     // bare-handed is a guaranteed loss). Ranged plinks from ~30 though —
@@ -3863,19 +4142,11 @@ export class CombatReflex {
       }
     }
 
-    // Creeper kite — and bare hands never close on a bomb: no swing at
-    // all, just keep >4m until it de-aggros
-    if (EXPLODER.has(name) && !this._isArmed()) {
-      this._lockedId = null;
-      this._engagedUntil = 0;
-      if (dist < 12) this._kiteAway(target);
-      return;
-    }
+    // Creeper: armed bots run the hit-and-back profile (strike 2.4-3.6m,
+    // sprint out past 4.6m to reset the fuse, repeat). Bare hands still only
+    // create distance.
     if (EXPLODER.has(name)) {
-      this._stopBlock();
       // A farm or dig sets _phaseMove and used to keep walking into the hiss.
-      // Cancel that and leave. Hitting inside 5m is how the iron run exploded
-      // on the seed farm.
       if (dist < 7) {
         try {
           bot.pathfinder?.setGoal(null);
@@ -3883,15 +4154,8 @@ export class CombatReflex {
         } catch {
           /* ignore */
         }
-        this._kiteAway(target);
-      } else {
-        try {
-          if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
-          bot.clearControlStates();
-        } catch {
-          /* ignore */
-        }
       }
+      await this._creeperTactic(target, dist, now);
       return;
     }
 
@@ -4009,6 +4273,22 @@ export class CombatReflex {
     }
 
     if (dist > this.cfg.meleeDistance) {
+      // m3a-aggro geo safety: never step into lava, the lake or a drop to close
+      // on a mob. Hold the dry edge behind the shield and swing only inside
+      // reach (<=3.2m); the chase waits for the mob to come back to dry land.
+      if (!this._geoStepSafeToward(target)) {
+        this._chaseGoal(null);
+        try {
+          bot.setControlState("forward", false);
+          bot.setControlState("sprint", false);
+        } catch {
+          /* ignore */
+        }
+        this._faceThreat(target.position, name);
+        await this._startBlock();
+        if (dist <= 3.2) void this._meleeHit(target, { plain: true });
+        return;
+      }
       // ranged: close gap aggressively
       const range = RANGED.has(name) ? 1.8 : 2.2;
       this._chaseGoal(new goals.GoalFollow(target, range));

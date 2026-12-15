@@ -3539,8 +3539,35 @@ function nearestScoutThreat(bot, radius = SCOUT_THREAT_RADIUS) {
   }
   return defense || best;
 }
-function scoutThreatNeedsRetreat(bot, threat) {
+// m3a-aggro: an armed, healthy bot never abandons its scouting sector. With a
+// sword and armor in hand a lone zombie/spider/skeleton/phantom is the reflex's
+// kill, not a reason to ban the bearing and walk away (#18S banned its own
+// sector on three phantom dives and stalled at 0m). The passive dry disengage
+// survives only for the true emergency: hp < 8, or six+ hostiles on top of us.
+function scoutArmedForClear(bot) {
+  const hp = Number(bot?.health ?? 20);
+  if (!(hp >= 8)) return false;
+  const items = bot?.inventory?.items?.() || [];
+  const weapon = items.some((i) => /_(sword|axe)$/.test(String(i?.name || "")));
+  const armorSlots = bot?.inventory?.slots || [];
+  const carried = items.concat([5, 6, 7, 8].map((slot) => armorSlots[slot]).filter(Boolean));
+  const armor = carried.some((i) =>
+    /^(iron|diamond|netherite|golden|chainmail|leather)_(helmet|chestplate|leggings|boots)$/.test(String(i?.name || ""))
+  );
+  if (!weapon || !armor) return false;
+  const me = posOf(bot?.entity?.position);
+  const mobs = Object.values(bot?.entities || {}).filter((e) => {
+    if (!e?.position || e === bot?.entity || e.isValid === false) return false;
+    const name = mobName(e);
+    if (!(isHostileMobName(name) || e.kind === "Hostile mobs")) return false;
+    const d = dist(me, e.position);
+    return Number.isFinite(d) && d <= 12;
+  }).length;
+  return mobs < 6;
+}
+export function scoutThreatNeedsRetreat(bot, threat) {
   if (!threat) return false;
+  if (scoutArmedForClear(bot)) return false;
   const hp = Number(bot?.health ?? 20);
   const dryLand = !threat.inWater && Math.abs(threat.dy) <= 3
     && surfaceStandable(bot, Math.floor(threat.position.x), Math.floor(threat.position.y), Math.floor(threat.position.z));
@@ -3596,6 +3623,16 @@ function noteScoutThreatZone(course, bot, threat, now = Date.now()) {
   threats[key] = { x: Math.round(threat.position.x), z: Math.round(threat.position.z), until: now + SCOUT_THREAT_ZONE_MS, banned, at: now };
   trimScoutMemory(course);
   return threats[key];
+}
+// m3a-aggro: even the emergency disengage may never ban the sector that holds
+// the active far lake beacon — that lake is the errand itself.
+function scoutThreatZoneSafeToBan(state, threat) {
+  const beacon = state?._portalLavaBeacon;
+  if (!beacon || !threat?.position) return true;
+  return Math.hypot(
+    Number(threat.position.x) - Number(beacon.x),
+    Number(threat.position.z) - Number(beacon.z)
+  ) > SCOUT_THREAT_ZONE_RADIUS;
 }
 function scoutBannedBearingCount(course, now) {
   let banned = 0;
@@ -3932,7 +3969,7 @@ function spendGotoBudget(budget) {
   budget.used = used + 1;
   return true;
 }
-async function handleScoutDefense(bot, ctx, target, { aborted = false, banBearing = true, budget = null, hop = null } = {}) {
+export async function handleScoutDefense(bot, ctx, target, { aborted = false, banBearing = true, budget = null, hop = null } = {}) {
   const state = ctx.state || {};
   const course = portalCourse(state, posOf(bot?.entity?.position));
   // m2j3: a hurt on the beacon route carries the beacon, never the stale
@@ -3957,7 +3994,7 @@ async function handleScoutDefense(bot, ctx, target, { aborted = false, banBearin
   if (threat) {
     const label = `${threat.name}@${threat.d.toFixed(1)}m`;
     if (scoutThreatNeedsRetreat(bot, threat)) {
-      noteScoutThreatZone(course, bot, threat);
+      if (scoutThreatZoneSafeToBan(state, threat)) noteScoutThreatZone(course, bot, threat);
       return await scoutDisengageStep(bot, ctx, threat, { aborted, budget });
     }
     // Reachable melee / safely killable ranged: the reflex owns the body and
@@ -6098,7 +6135,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // threat cannot be safely killed on dry land, leave its bubble instead.
     const threat = nearestScoutThreat(bot);
     if (threat && scoutThreatNeedsRetreat(bot, threat)) {
-      noteScoutThreatZone(course, bot, threat);
+      if (scoutThreatZoneSafeToBan(state, threat)) noteScoutThreatZone(course, bot, threat);
       return await scoutDisengageStep(bot, ctx, threat, { budget: gotoBudget });
     }
     return waiting("lava scout holding for ranged defense", {
