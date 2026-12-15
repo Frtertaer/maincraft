@@ -1623,3 +1623,252 @@ test("m2m5 damage interruption at Phase B keeps the graded site and resumes on t
   verifyFullFrame({ world, bot, events: env.events }, siteAfterGrade);
   assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
 });
+
+// ---------------------------------------------------------------------------
+// m2m6: run #18Q evidence — 34 equip-guard lines (held=iron_sword,
+// expected=undefined) and 29 pathfinder timeouts. The first test reproduces
+// the iron_sword hand race with cobblestone in the backpack and a real hotbar
+// slot path for the tools/buckets; the second reproduces the stuck shore cell
+// and the local stair hop timeout.
+// ---------------------------------------------------------------------------
+
+test("m2m6 equip-guard: iron_sword swaps via equip/hotbar never reach placeBlock, 0 expected=undefined, 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  env.counts.set("iron_sword", 1);
+  const hotbarNames = new Set(["water_bucket", "bucket", "flint_and_steel", "stone_pickaxe", "iron_pickaxe", "stone_axe", "iron_sword", "log"]);
+  let hotbarSelects = 0;
+  let equipCalls = 0;
+  bot.inventory.items = () => {
+    let hot = 0;
+    let back = 9;
+    const stacks = [...env.counts.entries()]
+      .filter(([, n]) => n > 0)
+      .map(([name, n]) => {
+        const slot = hotbarNames.has(name) && hot < 9 ? 36 + hot++ : back++;
+        return { ...itemStack(name, n), slot };
+      });
+    bot.inventory.slots = stacks;
+    return stacks;
+  };
+  bot.quickBarSlot = 8;
+  bot.setQuickBarSlot = (slot) => {
+    const name = bot.inventory.slots?.find((it) => it.slot === 36 + Number(slot))?.name || null;
+    bot.quickBarSlot = Number(slot);
+    bot.held = name;
+    hotbarSelects += 1;
+  };
+  const state = {};
+  bot.state = state;
+  placeAt18L(bot);
+  bot.held = "iron_sword";
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+  const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+  assert.ok(pool, "the checkpoint must hold the accessible #18G lava lake");
+  const allowed = new Set(MOLD_SCAFFOLD_BLOCKS);
+  const badPlacements = [];
+  let markerSeen = 0;
+  let midEquipSwaps = 0;
+  let betweenStepSwaps = 0;
+  const origPlace = bot.placeBlock;
+  bot.placeBlock = async (ref, faceVec) => {
+    if (!bot.held || !allowed.has(bot.held)) {
+      badPlacements.push(bot.held || "empty");
+      throw new Error(`non-scaffold placeBlock with ${bot.held || "empty"}`);
+    }
+    if (Number(state._moldPlacingUntil) > Date.now() || Number(bot._moldPlacingUntil) > Date.now()) markerSeen += 1;
+    return origPlace(ref, faceVec);
+  };
+  const origEquip = bot.equip;
+  let swapTick = 0;
+  const maybeSwap = (name) => {
+    if (name !== "cobblestone") return;
+    swapTick += 1;
+    if (swapTick % 3 === 0) {
+      midEquipSwaps += 1;
+      bot.held = "iron_sword";
+    }
+  };
+  bot.equip = async (item) => {
+    equipCalls += 1;
+    await origEquip(item);
+    maybeSwap(item?.name);
+  };
+  const origQuick = bot.setQuickBarSlot;
+  bot.setQuickBarSlot = (slot) => {
+    origQuick(slot);
+    maybeSwap(bot.held);
+  };
+  let maxGotos = 0;
+  let maxBudget = 0;
+  let finalMold = null;
+  let armedPhaseB = false;
+  try {
+    for (let beat = 0; beat < 800; beat += 1) {
+      if (!armedPhaseB && state._lavaMold?.i === 1) {
+        armedPhaseB = true;
+        bot.held = "iron_sword";
+        betweenStepSwaps += 1;
+      } else if (state._lavaMold && beat % 5 === 0 && bot.held !== "iron_sword") {
+        bot.held = "iron_sword";
+        betweenStepSwaps += 1;
+      }
+      ctx.gotoBudget = { count: 0, max: 2 };
+      env.events.goto.length = 0;
+      const call = await executeLavaMoldStep(bot, ctx, runOptions(pool));
+      assert.notEqual(call?.ok, false, `beat ${beat} failed: ${call?.message}`);
+      maxGotos = Math.max(maxGotos, env.events.goto.length);
+      maxBudget = Math.max(maxBudget, ctx.gotoBudget.count);
+      assert.ok(ctx.gotoBudget.count <= 2, `beat ${beat} spent ${ctx.gotoBudget.count} gotos`);
+      if (call?.lit) {
+        finalMold = call.mold;
+        break;
+      }
+    }
+  } finally {
+    tracker.detach();
+  }
+  assert.equal(armedPhaseB, true, "the cast reached Phase B with iron_sword in hand");
+  assert.ok(betweenStepSwaps >= 2, `forced between-step swaps fired (${betweenStepSwaps})`);
+  assert.ok(midEquipSwaps >= 1, `forced mid-equip swaps fired (${midEquipSwaps})`);
+  assert.ok(equipCalls >= 1, "the backpack cobblestone path used bot.equip");
+  assert.ok(hotbarSelects >= 1, "the hotbar bucket/lighter path used setQuickBarSlot");
+  assert.equal(badPlacements.length, 0, `placeBlock was called with a non-scaffold item: ${JSON.stringify(badPlacements)}`);
+  assert.ok(markerSeen >= 1, "state._moldPlacingUntil was armed during placement");
+  assert.equal(logs.some((line) => /expected=undefined/.test(line)), false, `expected=undefined must never be logged: ${logs.join(" | ")}`);
+  assert.ok(finalMold, "the guard must not prevent the cast from finishing");
+  assert.equal(Number(finalMold.wet), 10, "10 water caps");
+  assert.equal(Number(finalMold.pit), 10, "10 real lava scoops");
+  verifyFullFrame({ world, bot, events: env.events }, finalMold);
+  assert.equal(bot.health, 20, "no damage or death");
+  assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+  assert.ok(maxGotos <= 2 && maxBudget <= 2, `goto budget stayed <=2 per beat (events=${maxGotos}, budget=${maxBudget})`);
+});
+
+test("m2m6 pathfinder timeout: stair local fallback and alternate shore stand complete 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  placeAt18L(bot);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+  const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+  assert.ok(pool, "the checkpoint must hold the accessible #18G lava lake");
+  const controls = { forward: false, jump: false };
+  bot.setControlState = (name, value) => {
+    controls[name] = !!value;
+  };
+  bot.clearControlStates = () => {
+    controls.forward = false;
+    controls.jump = false;
+  };
+  const origLookAt = bot.lookAt;
+  let lookTarget = null;
+  bot.lookAt = async (point) => {
+    lookTarget = { x: Number(point.x), y: Number(point.y), z: Number(point.z) };
+    return origLookAt(point);
+  };
+  ctx.moldSleep = async (ms) => {
+    if (!controls.forward) return;
+    const dir = bot.lookDir;
+    const p = bot.entity.position;
+    if (!dir) return;
+    const h = Math.hypot(dir.x, dir.z) || 1;
+    let step = Math.min(0.75, 0.0043 * Number(ms || 350) * 0.5);
+    if (lookTarget && Number.isFinite(lookTarget.x) && Number.isFinite(lookTarget.z)) {
+      const rem = Math.hypot(lookTarget.x - p.x, lookTarget.z - p.z);
+      step = rem > 0.18 ? Math.min(step, rem - 0.15) : 0;
+    }
+    p.x += (dir.x / h) * step;
+    p.z += (dir.z / h) * step;
+    if (controls.jump) p.y = Math.round(p.y) + 1;
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  let blockedShoreKey = null;
+  let stairTargetKey = null;
+  let stairTimeoutCount = 0;
+  let shoreTimeoutCount = 0;
+  const shoreTargets = new Set();
+  const liveGoto = async (_bot, action) => {
+    env.events.goto.push({ x: action.x, y: action.y, z: action.z, range: action.range, timeoutMs: action.timeoutMs });
+    bot.entity.position.set(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  ctx.executeAction = async (_bot, action) => {
+    if (action.type !== "goto") throw new Error(`unexpected action ${action.type}`);
+    const key = `${Math.floor(action.x)},${Math.floor(action.y)},${Math.floor(action.z)}`;
+    const p = bot.entity.position;
+    const flat = Math.hypot(action.x - p.x, action.z - p.z);
+    const dy = action.y - p.y;
+    if (!stairTargetKey && state._lavaMold?.i === 1 && flat <= 2.5 && dy > 0.5 && dy <= 1.5) {
+      stairTargetKey = key;
+    }
+    if (stairTargetKey && state._lavaMold?.i === 1 && key === stairTargetKey && !(Math.abs(bot.entity.position.y - action.y) <= 0.8)) {
+      stairTimeoutCount += 1;
+      return { ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" };
+    }
+    const shoreish = pool.sources.some((s) => Math.hypot(Number(s.x) - action.x, Number(s.z) - action.z) <= 5.5 && action.y >= Number(s.y) && action.y <= Number(s.y) + 3);
+    if (shoreish) {
+      shoreTargets.add(key);
+      if (!blockedShoreKey) blockedShoreKey = key;
+      if (key === blockedShoreKey) {
+        shoreTimeoutCount += 1;
+        return { ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" };
+      }
+    }
+    return liveGoto(_bot, action);
+  };
+  let maxGotos = 0;
+  let maxBudget = 0;
+  let timeoutMessages = 0;
+  let finalMold = null;
+  try {
+    for (let beat = 0; beat < 800; beat += 1) {
+      ctx.gotoBudget = { count: 0, max: 2 };
+      env.events.goto.length = 0;
+      const call = await executeLavaMoldStep(bot, ctx, runOptions(pool));
+      assert.notEqual(call?.ok, false, `beat ${beat} failed: ${call?.message}`);
+      if (/pathfinder timeout/.test(String(call?.message || ""))) timeoutMessages += 1;
+      maxGotos = Math.max(maxGotos, env.events.goto.length);
+      maxBudget = Math.max(maxBudget, ctx.gotoBudget.count);
+      assert.ok(ctx.gotoBudget.count <= 2, `beat ${beat} spent ${ctx.gotoBudget.count} gotos`);
+      if (call?.lit) {
+        finalMold = call.mold;
+        break;
+      }
+    }
+  } finally {
+    tracker.detach();
+  }
+  assert.ok(blockedShoreKey, `a shore stand timeout was injected (${blockedShoreKey})`);
+  assert.equal(shoreTimeoutCount, 2, `the blocked shore stand failed exactly twice before switching (${shoreTimeoutCount})`);
+  assert.ok(shoreTargets.size >= 2, `the engine switched to another dry shore cell: ${JSON.stringify([...shoreTargets])}`);
+  assert.ok(stairTargetKey, "a local stair hop timeout was injected");
+  assert.ok(stairTimeoutCount >= 1, `the stair hop timed out (${stairTimeoutCount})`);
+  assert.ok(shoreTimeoutCount + stairTimeoutCount <= 4, `injected timeout cycles stayed bounded (${shoreTimeoutCount + stairTimeoutCount})`);
+  assert.ok(timeoutMessages >= 2 && timeoutMessages <= 3, `timeout beats stayed bounded (${timeoutMessages})`);
+  assert.ok(finalMold, `the cast must finish despite the injected timeouts: ${logs.join(" | ")}`);
+  assert.equal(Number(finalMold.wet), 10, "10 water caps");
+  assert.equal(Number(finalMold.pit), 10, "10 real lava scoops");
+  verifyFullFrame({ world, bot, events: env.events }, finalMold);
+  assert.equal(bot.health, 20, "no damage or death");
+  assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+  assert.equal(logs.some((line) => /expected=undefined/.test(line)), false, `expected=undefined must never be logged: ${logs.join(" | ")}`);
+  assert.ok(maxGotos <= 2 && maxBudget <= 2, `goto budget stayed <=2 per beat (events=${maxGotos}, budget=${maxBudget})`);
+});

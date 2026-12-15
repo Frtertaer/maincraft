@@ -1413,6 +1413,8 @@ export class CombatReflex {
     const now = Date.now();
     if (this.bot._placingTower) return; // tower hop+place owns the hand
     if (this._eatLockActive() || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
+    const moldUntil = Math.max(Number(this.bot?._moldPlacingUntil || 0), Number(this.bot?.state?._moldPlacingUntil || 0));
+    if (moldUntil > now && !this._hostileContactWithin(2.5)) return; // mold equip→click owns the hand
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {

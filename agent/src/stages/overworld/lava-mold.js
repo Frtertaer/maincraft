@@ -704,24 +704,80 @@ function moldSleep(ctx, options, ms) {
   if (!(ms > 0)) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-async function moldEquipScaffold(bot, item, ctx = null, options = null) {
-  let wanted = moldScaffoldValid(item) ? normalizeName(item) : moldScaffoldItem(bot);
+function moldMarkPlacing(bot, ctx = null, ms = 1500) {
+  const until = Date.now() + Math.max(100, Number(ms) || 1500);
+  const state = ctx?.state && typeof ctx.state === "object"
+    ? ctx.state
+    : bot?.state && typeof bot.state === "object" ? bot.state : null;
+  if (state) state._moldPlacingUntil = until;
+  try {
+    if (bot && typeof bot === "object") bot._moldPlacingUntil = until;
+  } catch {
+    /* marker is best-effort */
+  }
+  return until;
+}
+
+// m2m6: every hand-change and placement goes through one confirmed helper. The
+// expected item is always a real name, the hotbar slot is selected explicitly,
+// and bot.heldItem must confirm the whitelist before anyone may click.
+export async function ensureMoldItemEquipped(bot, allowedSet, preferredNames = [], extra = {}) {
+  const allowed = allowedSet instanceof Set ? allowedSet : new Set((Array.isArray(allowedSet) ? allowedSet : [allowedSet]).map(normalizeName));
+  const prefs = (Array.isArray(preferredNames) ? preferredNames : [preferredNames]).map(normalizeName).filter(Boolean);
+  const order = [];
+  for (const name of [...prefs, ...allowed]) {
+    if (allowed.has(name) && !order.includes(name)) order.push(name);
+  }
+  const fallbackExpected = order[0] || prefs[0] || "item";
+  const ctx = extra.ctx || null;
+  const options = extra.options || null;
+  const heldAllowed = () => {
+    const name = moldHeldName(bot);
+    return name && allowed.has(name) ? name : null;
+  };
+  moldMarkPlacing(bot, ctx, Number(extra.holdMs) || 1500);
+  const already = heldAllowed();
+  if (already) return { ok: true, item: already, held: already, expected: already };
+  let expected = fallbackExpected;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!wanted || moldCount(bot, wanted) <= 0) wanted = moldScaffoldItem(bot);
-    if (!wanted) return { ok: false, held: moldHeldName(bot) || "empty", expected: String(item || "scaffold") };
-    const found = moldFindItem(bot, wanted);
-    if (found && typeof bot?.equip === "function") {
-      try {
-        await bot.equip(found, "hand");
-      } catch {
-        /* the heldItem guard below decides whether placement may proceed */
+    let found = null;
+    for (const name of order) {
+      const item = moldFindItem(bot, name);
+      if (item) {
+        found = item;
+        expected = name;
+        break;
       }
     }
-    const held = moldHeldName(bot);
-    if (moldScaffoldValid(held)) return { ok: true, item: wanted, held };
+    if (!found) return { ok: false, held: moldHeldName(bot) || "empty", expected };
+    const slot = Number(found.slot);
+    const inHotbar = Number.isFinite(slot) && slot >= 36 && slot <= 44;
+    let requested = false;
+    if (inHotbar && typeof bot?.setQuickBarSlot === "function") {
+      try {
+        bot.setQuickBarSlot(slot - 36);
+        requested = true;
+      } catch {
+        requested = false;
+      }
+    }
+    if (!requested && typeof bot?.equip === "function") {
+      try {
+        await bot.equip(found, "hand");
+        requested = true;
+      } catch {
+        requested = false;
+      }
+    }
+    let held = heldAllowed();
+    for (let poll = 0; !held && poll < 4; poll += 1) {
+      await moldSleep(ctx, options, 40);
+      held = heldAllowed();
+    }
+    if (held) return { ok: true, item: held, held, expected: held };
     if (attempt < 2) await moldSleep(ctx, options, 60);
   }
-  return { ok: false, held: moldHeldName(bot) || "empty", expected: wanted || String(item || "scaffold") };
+  return { ok: false, held: moldHeldName(bot) || "empty", expected };
 }
 
 function moldHitboxOverlapsCell(bot, cell) {
@@ -772,19 +828,15 @@ function moldRetreatPoint(bot, cell) {
   return null;
 }
 
-async function moldEquip(bot, name) {
-  const item = moldFindItem(bot, name);
-  if (!item || typeof bot?.equip !== "function") return false;
-  try {
-    await bot.equip(item, "hand");
-    return true;
-  } catch {
-    return false;
-  }
+async function moldEquip(bot, name, ctx = null, options = null) {
+  const wanted = normalizeName(name);
+  if (!wanted) return false;
+  const result = await ensureMoldItemEquipped(bot, new Set([wanted]), [wanted], { ctx, options });
+  return result.ok && result.held === wanted;
 }
-async function moldEquipCheapPickaxe(bot) {
+async function moldEquipCheapPickaxe(bot, ctx = null, options = null) {
   for (const name of MOLD_PICK_ORDER) {
-    if (moldCount(bot, name) > 0 && (await moldEquip(bot, name))) return name;
+    if (moldCount(bot, name) > 0 && (await moldEquip(bot, name, ctx, options))) return name;
   }
   return null;
 }
@@ -998,7 +1050,7 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
       lastWhy = `ref ${refPos.x},${refPos.y},${refPos.z} hit face ${hit.face}, want ${face}`;
       continue;
     }
-    const equip = await moldEquipScaffold(bot, scaffold, ctx, options);
+    const equip = await ensureMoldItemEquipped(bot, MOLD_SCAFFOLD_SET, [scaffold], { ctx, options });
     if (!equip.ok) {
       const why = `equip-guard: held=${equip.held} expected=${equip.expected}`;
       try {
@@ -1009,7 +1061,7 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
       return { ok: false, retry: true, why };
     }
     const heldName = moldHeldName(bot);
-    if (!moldScaffoldValid(heldName)) {
+    if (!heldName || !MOLD_SCAFFOLD_SET.has(heldName)) {
       const why = `equip-guard: held=${heldName || "empty"} expected=${equip.expected}`;
       try {
         ctx?.log?.(`[mold] ${why}`);
@@ -1020,6 +1072,17 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
     }
     if (moldHitboxOverlapsCell(bot, cell)) {
       return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}` };
+    }
+    moldMarkPlacing(bot, ctx);
+    const gateHeld = moldHeldName(bot);
+    if (!gateHeld || !MOLD_SCAFFOLD_SET.has(gateHeld)) {
+      const why = `equip-guard: held=${gateHeld || "empty"} expected=${equip.expected}`;
+      try {
+        ctx?.log?.(`[mold] ${why}`);
+      } catch {
+        /* diagnostics only */
+      }
+      return { ok: false, retry: true, why };
     }
     try {
       await bot.placeBlock(ref, faceVec);
@@ -1063,11 +1126,11 @@ async function moldDigSoft(bot, cell) {
   return moldAir(blockAt(bot, cell.x, cell.y, cell.z));
 }
 
-async function moldDigInterior(bot, cell) {
+async function moldDigInterior(bot, cell, ctx = null, options = null) {
   const b = blockAt(bot, cell.x, cell.y, cell.z);
   if (moldAir(b) || normalizeName(b?.name) === "nether_portal") return true;
   if (moldFluid(b) || moldHot(b) || moldUnbreakable(b)) return false;
-  if (!(await moldEquipCheapPickaxe(bot))) return false;
+  if (!(await moldEquipCheapPickaxe(bot, ctx, options))) return false;
   try {
     await bot.lookAt?.(moldCenter(cell), true);
   } catch {
@@ -1206,10 +1269,14 @@ function moldPickStance(bot, mold, u, v, { planned = false } = {}) {
   return best;
 }
 
-function moldStanceCurrent(bot, stance) {
+function moldStanceNear(bot, stance, tol = 0.8) {
   const p = bot?.entity?.position;
   if (!p || !stance) return false;
-  return Math.abs(Number(p.y) - stance.y) <= 0.7 && Math.hypot(Number(p.x) - stance.x, Number(p.z) - stance.z) <= 0.8;
+  const yTol = tol > 0.9 ? 1.0 : 0.7;
+  return Math.abs(Number(p.y) - Number(stance.y)) <= yTol && Math.hypot(Number(p.x) - Number(stance.x), Number(p.z) - Number(stance.z)) <= tol;
+}
+function moldStanceCurrent(bot, stance) {
+  return moldStanceNear(bot, stance, Number(stance?.tol) || 0.8);
 }
 
 // The face stance can see the pour face yet miss the fluid source centre behind
@@ -1249,6 +1316,105 @@ function moldSpendGoto(ctx) {
   return true;
 }
 
+function moldShoreKey(cell) {
+  return `${Math.floor(Number(cell?.x))},${Math.floor(Number(cell?.y))},${Math.floor(Number(cell?.z))}`;
+}
+function moldShoreCache(mold) {
+  if (!mold || typeof mold !== "object") return { stand: null, entry: null, fails: {} };
+  if (!mold.shoreCache || typeof mold.shoreCache !== "object") mold.shoreCache = { stand: null, entry: null, fails: {} };
+  if (!mold.shoreCache.fails || typeof mold.shoreCache.fails !== "object") mold.shoreCache.fails = {};
+  return mold.shoreCache;
+}
+function moldShoreFailed(mold, cell) {
+  const cache = moldShoreCache(mold);
+  return (Number(cache.fails[moldShoreKey(cell)]) || 0) >= 2;
+}
+function moldNoteShoreFailure(mold, cell) {
+  if (!mold || !cell) return;
+  const cache = moldShoreCache(mold);
+  const key = moldShoreKey(cell);
+  cache.fails[key] = (Number(cache.fails[key]) || 0) + 1;
+  if (cache.stand && moldShoreKey(cache.stand) === key) cache.stand = null;
+}
+function moldNoteShoreSuccess(mold, cell) {
+  if (!mold || !cell) return;
+  const cache = moldShoreCache(mold);
+  const key = moldShoreKey(cell);
+  delete cache.fails[key];
+  cache.stand = { x: Math.floor(Number(cell.x)), y: Math.floor(Number(cell.y)), z: Math.floor(Number(cell.z)) };
+}
+
+function moldStairEntry(bot, mold) {
+  if (!mold) return null;
+  const cache = moldShoreCache(mold);
+  if (cache.entry && moldLocalDestSafe(bot, cache.entry)) return cache.entry;
+  cache.entry = null;
+  const stances = moldStanceCandidates(mold, { planned: false, bot }).filter((s) => s.kind === "ground" || s.kind === "stair");
+  if (!stances.length) return null;
+  const pick = stances.find((s) => s.kind === "ground") || stances.find((s) => s.u === 0) || stances[0];
+  cache.entry = {
+    x: pick.x,
+    y: pick.y,
+    z: pick.z,
+    kind: "entry",
+    stairEntry: true,
+    range: 1.0,
+    tol: 1.0,
+  };
+  return cache.entry;
+}
+
+function moldLocalDestSafe(bot, stance) {
+  const tx = Math.floor(Number(stance?.x));
+  const ty = Math.floor(Number(stance?.y));
+  const tz = Math.floor(Number(stance?.z));
+  if (![tx, ty, tz].every(Number.isFinite)) return false;
+  const floor = blockAt(bot, tx, ty - 1, tz);
+  const foot = blockAt(bot, tx, ty, tz);
+  const head = blockAt(bot, tx, ty + 1, tz);
+  if (!moldCellIsSolid(floor)) return false;
+  if (moldHot(floor) || moldFluid(floor)) return false;
+  if (!moldAir(foot) && !moldSoft(foot)) return false;
+  if (!moldAir(head) && !moldSoft(head)) return false;
+  if (moldHot(foot) || moldFluid(foot) || moldHot(head) || moldFluid(head)) return false;
+  return true;
+}
+
+async function moldManualLocalStep(bot, ctx, stance) {
+  if (!moldLocalDestSafe(bot, stance)) return { ok: false, why: "local step unsafe" };
+  const p0 = bot?.entity?.position;
+  if (!p0) return { ok: false, why: "no position" };
+  const start = { x: Number(p0.x), y: Number(p0.y), z: Number(p0.z) };
+  for (let pulse = 0; pulse < 2; pulse += 1) {
+    const p = bot.entity.position;
+    const dy = Number(stance.y) - Number(p.y);
+    const remaining = Math.hypot(Number(stance.x) - Number(p.x), Number(stance.z) - Number(p.z));
+    const pulseMs = Math.max(250, Math.min(450, Math.round((remaining / 4.317) * 1000) || 250));
+    try {
+      await bot.lookAt?.(new Vec3(Number(stance.x), Number(stance.y) + 1.2, Number(stance.z)), true);
+    } catch {
+      /* look is best-effort */
+    }
+    try {
+      bot.setControlState?.("forward", true);
+      if (dy > 0.4) bot.setControlState?.("jump", true);
+      else bot.setControlState?.("jump", false);
+    } catch {
+      /* controls absent in a mock */
+    }
+    await moldSleep(ctx, null, pulseMs);
+    try {
+      bot.setControlState?.("forward", false);
+      bot.setControlState?.("jump", false);
+    } catch {
+      /* controls absent in a mock */
+    }
+    if (moldStanceNear(bot, stance, 0.35)) return { ok: true };
+  }
+  const moved = Math.hypot(Number(bot.entity.position.x) - start.x, Number(bot.entity.position.z) - start.z);
+  return { ok: false, why: moved > 0.2 ? "manual local step short" : "manual local step blocked" };
+}
+
 async function moldGoto(bot, ctx, stance, move) {
   if (moldStanceCurrent(bot, stance)) return { ok: true, moved: false };
   if (move.moved) return { ok: false, deferred: true, why: "already moved this beat" };
@@ -1260,26 +1426,68 @@ async function moldGoto(bot, ctx, stance, move) {
   // missing" on the live server.
   const action = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction;
   if (!moldSpendGoto(ctx)) return { ok: false, deferred: true, reason: "goto-budget", why: "goto budget spent" };
+  const mold = ctx?.state?._lavaMold || null;
+  let target = stance;
+  if (mold && !stance?.shoreKey && !stance?.stairEntry) {
+    const p = bot?.entity?.position;
+    const entry = moldStairEntry(bot, mold);
+    if (p && entry && !moldStanceNear(bot, entry, Number(entry.tol) || 1.0)) {
+      const far = Math.hypot(Number(stance.x) - Number(p.x), Number(stance.z) - Number(p.z)) > 7;
+      if (far) target = entry;
+    }
+  }
+  const p = bot?.entity?.position;
+  const flat = p ? Math.hypot(Number(target.x) - Number(p.x), Number(target.z) - Number(p.z)) : 99;
+  const dy = p ? Math.abs(Number(target.y) - Number(p.y)) : 99;
+  const local = flat <= 2.5 && dy <= 1.0;
+  const range = Number(target?.range) || (local ? 0.75 : flat <= 12 ? 0.9 : 1.0);
+  const timeoutMs = local ? 3000 : flat <= 12 ? 5000 : 6000;
   move.moved = true;
-  const result = await action(bot, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 5000 }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
-  if (result && result.ok === false) return { ok: false, blocked: true, why: result.message || "goto refused" };
-  if (!moldStanceCurrent(bot, stance)) return { ok: false, blocked: true, why: "goto did not land on the stance" };
+  const result = await action(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  if (result && result.ok === false) {
+    const why = result.message || "goto refused";
+    const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
+    if (local) {
+      const manual = await moldManualLocalStep(bot, ctx, target);
+      if (manual.ok) return { ok: true, moved: true, manual: true };
+    }
+    return { ok: false, blocked: true, timeout: timedOut, why };
+  }
+  if (!moldStanceNear(bot, target, Number(target?.tol) || 0.8)) {
+    if (local) {
+      const manual = await moldManualLocalStep(bot, ctx, target);
+      if (manual.ok) return { ok: true, moved: true, manual: true };
+    }
+    return { ok: false, blocked: true, why: "goto did not land on the stance" };
+  }
   return { ok: true, moved: true };
 }
 
 // A terrace mold cannot always see the lake. The scoop may be made from any dry
 // shore stance within 4.2m of a live source; the pour returns to the stair on
-// the next beat.
+// the next beat. A verified stand is cached, and a stand that produced two
+// failed gos is skipped for the next dry cell around the same lake.
 async function moldShoreScoopChoice(bot, mold, used) {
   const sources = Array.isArray(mold?.pool?.sources) ? mold.pool.sources : [];
   const stances = moldShoreStances(bot, mold.pool);
   if (!stances.length) return null;
   const me = bot?.entity?.position;
-  const ordered = [...stances].sort((a, b) => {
-    const da = me ? Math.hypot(Number(me.x) - (a.x + 0.5), Number(me.z) - (a.z + 0.5)) : a.d;
-    const db = me ? Math.hypot(Number(me.x) - (b.x + 0.5), Number(me.z) - (b.z + 0.5)) : b.d;
-    return da - db;
-  });
+  const cache = moldShoreCache(mold);
+  const ordered = [...stances]
+    .filter((shore) => !moldShoreFailed(mold, shore))
+    .sort((a, b) => {
+      const da = me ? Math.hypot(Number(me.x) - (a.x + 0.5), Number(me.z) - (a.z + 0.5)) : a.d;
+      const db = me ? Math.hypot(Number(me.x) - (b.x + 0.5), Number(me.z) - (b.z + 0.5)) : b.d;
+      return da - db;
+    });
+  if (cache.stand && !moldShoreFailed(mold, cache.stand)) {
+    const key = moldShoreKey(cache.stand);
+    const idx = ordered.findIndex((s) => moldShoreKey(s) === key);
+    if (idx > 0) ordered.unshift(ordered.splice(idx, 1)[0]);
+    else if (idx < 0 && surfaceStandable(bot, cache.stand.x, cache.stand.y, cache.stand.z) && surfaceCliffFree(bot, cache.stand.x, cache.stand.y, cache.stand.z)) {
+      ordered.unshift({ x: cache.stand.x, y: cache.stand.y, z: cache.stand.z, d: 1 });
+    }
+  }
   for (const shore of ordered.slice(0, 40)) {
     const eye = new Vec3(shore.x + 0.5, shore.y + MOLD_EYE_HEIGHT, shore.z + 0.5);
     for (const source of sources) {
@@ -1290,7 +1498,16 @@ async function moldShoreScoopChoice(bot, mold, used) {
       if (!(d <= MOLD_SHORE_SCOOP_REACH + 0.001)) continue;
       if (!(await moldRayClearToCell(bot, eye, p))) continue;
       if (!moldFluidRayReaches(bot, eye, p, d)) continue;
-      return { p, shore };
+      const stance = {
+        x: shore.x + 0.5,
+        y: shore.y,
+        z: shore.z + 0.5,
+        kind: "shore",
+        shoreKey: moldShoreKey(shore),
+        range: 1.2,
+        tol: 1.35,
+      };
+      return { p, shore, stance };
     }
   }
   return null;
@@ -1336,18 +1553,24 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
       if (shore) {
         choice = {
           p: shore.p,
-          stance: { x: shore.shore.x + 0.5, y: shore.shore.y, z: shore.shore.z + 0.5 },
+          stance: shore.stance,
           score: 0,
         };
       }
     }
     if (!choice) return { ok: false, fail: "no reachable lava source left in the chosen pool" };
     const moved = await moldGoto(bot, ctx, choice.stance, move);
-    if (!moved.ok) return { ok: false, deferred: true, why: moved.why || "scoop stance" };
-    return { ok: true, moved: true, message: "repositioned for a lava scoop" };
+    if (!moved.ok) {
+      if (choice.stance?.shoreKey && moved.reason !== "goto-budget") {
+        moldNoteShoreFailure(mold, choice.stance);
+      }
+      return { ok: false, deferred: true, why: moved.why || "scoop stance" };
+    }
+    if (choice.stance?.shoreKey) moldNoteShoreSuccess(mold, choice.stance);
+    return { ok: true, moved: moved.moved, message: "repositioned for a lava scoop" };
   }
-  if (moldHeldName(bot) !== "bucket") {
-    if (!(await moldEquip(bot, "bucket"))) return { ok: false, fail: "empty bucket missing for the lava scoop" };
+  if (!(await moldEquip(bot, "bucket", ctx, options))) {
+    return { ok: false, fail: "empty bucket missing for the lava scoop" };
   }
   const aim = await moldAimFluidSource(bot, best.p, { reach: MOLD_SCOOP_REACH });
   if (!aim.ok) return { ok: false, fail: `lava scoop aim: ${aim.why}` };
@@ -1567,14 +1790,14 @@ function moldGradeToolNames(name) {
     : ["stone_pickaxe", "wooden_pickaxe", "golden_pickaxe", "copper_pickaxe"];
 }
 
-async function moldEquipGradeTool(bot, name) {
+async function moldEquipGradeTool(bot, name, ctx = null, options = null) {
   for (const tool of moldGradeToolNames(name)) {
-    if (moldCount(bot, tool) > 0 && (await moldEquip(bot, tool))) return tool;
+    if (moldCount(bot, tool) > 0 && (await moldEquip(bot, tool, ctx, options))) return tool;
   }
   return null;
 }
 
-async function moldDigGrade(bot, cell) {
+async function moldDigGrade(bot, cell, ctx = null, options = null) {
   const live = blockAt(bot, cell.x, cell.y, cell.z);
   if (moldAir(live)) return { ok: true, already: true };
   const name = normalizeName(live?.name);
@@ -1583,7 +1806,7 @@ async function moldDigGrade(bot, cell) {
   }
   const unsafe = moldGradeShellUnsafe(bot, cell);
   if (unsafe) return { ok: false, why: unsafe };
-  if (!(await moldEquipGradeTool(bot, name))) return { ok: false, why: `no stone/wood tool for ${name}` };
+  if (!(await moldEquipGradeTool(bot, name, ctx, options))) return { ok: false, why: `no stone/wood tool for ${name}` };
   try {
     await bot.lookAt?.(moldCenter(cell), true);
   } catch {
@@ -1638,7 +1861,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
       dug = { ok: await moldDigSoft(bot, target) };
       if (!dug.ok) dug.why = `soft grading cell ${target.x},${target.y},${target.z} would not clear`;
     } else {
-      dug = await moldDigGrade(bot, target);
+      dug = await moldDigGrade(bot, target, ctx, options);
     }
     moldCommit(ctx, mold);
     if (!dug.ok) return { ok: false, fail: dug.why || `grading cell ${target.x},${target.y},${target.z} would not clear` };
@@ -1882,7 +2105,7 @@ async function moldPourLava(bot, ctx, mold, pour, options, move) {
   if (!verified.ok) return { ok: false, fail: `pour face ${pour.u},${pour.v}: ${verified.why}` };
   const aim = await moldAimBackFace(bot, mold, pour.u, pour.v, { reach: MOLD_REACH });
   if (!aim.ok) return { ok: false, fail: `lava pour face ${pour.u},${pour.v}: ${aim.why}` };
-  if (!(await moldEquip(bot, "lava_bucket"))) return { ok: false, fail: "lava bucket missing for the pour" };
+  if (!(await moldEquip(bot, "lava_bucket", ctx, options))) return { ok: false, fail: "lava bucket missing for the pour" };
   if (!(await moldActivate(bot))) return { ok: false, fail: "lava pour activate failed" };
   await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
   const after = blockAt(bot, ring.x, ring.y, ring.z);
@@ -1920,7 +2143,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
       if (!verified.ok) return { ok: false, fail: `cooling face ${cool.u},${cool.v}: ${verified.why}` };
       const aim = await moldAimBackFace(bot, mold, cool.u, cool.v, { reach: MOLD_REACH });
       if (!aim.ok) return { ok: false, fail: `water face: ${aim.why}` };
-      if (!(await moldEquip(bot, "water_bucket"))) return { ok: false, fail: "water bucket missing for the cap" };
+      if (!(await moldEquip(bot, "water_bucket", ctx, options))) return { ok: false, fail: "water bucket missing for the cap" };
       if (!(await moldActivate(bot))) return { ok: false, fail: "water cap activate failed" };
       await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
       if (normalizeName(blockAt(bot, coolCell.x, coolCell.y, coolCell.z)?.name) !== "water") {
@@ -1941,7 +2164,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
         const moved = await moldGoto(bot, ctx, stance, move);
         return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the water scoop" : null } : { ok: false, deferred: true, why: moved.why };
       }
-      if (!(await moldEquip(bot, "bucket"))) return { ok: false, fail: "empty bucket missing for the water scoop" };
+      if (!(await moldEquip(bot, "bucket", ctx, options))) return { ok: false, fail: "empty bucket missing for the water scoop" };
       const aim = await moldAimFluidSource(bot, coolCell, { reach: MOLD_SCOOP_REACH });
       if (!aim.ok) return { ok: false, fail: `water scoop aim: ${aim.why}` };
       if (!(await moldActivate(bot))) return { ok: false, fail: "water scoop activate failed" };
@@ -1965,6 +2188,7 @@ async function moldCleanInterior(bot, ctx, mold, options, move) {
     const b = blockAt(bot, cell.x, cell.y, cell.z);
     if (moldAir(b) || normalizeName(b?.name) === "nether_portal") continue;
     if (moldFluid(b)) {
+      if (!(await moldEquip(bot, "bucket", ctx, options))) return { ok: false, fail: "empty bucket missing for the doorway scoop" };
       const scooped = await moldAimFluidSource(bot, cell, { reach: MOLD_SCOOP_REACH }).then((r) => r.ok && moldActivate(bot));
       if (!scooped) return { ok: false, fail: `water in doorway cell ${cell.x},${cell.y},${cell.z} would not scoop` };
       await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
@@ -1978,7 +2202,7 @@ async function moldCleanInterior(bot, ctx, mold, options, move) {
       const moved = await moldGoto(bot, ctx, stance, move);
       return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the doorway cleanup" : null } : { ok: false, deferred: true, why: moved.why };
     }
-    const dug = await moldDigInterior(bot, cell);
+    const dug = await moldDigInterior(bot, cell, ctx, options);
     moldCommit(ctx, mold);
     if (!dug) return { ok: false, fail: `doorway cell ${cell.x},${cell.y},${cell.z} would not clear` };
     cleaned += 1;
@@ -2044,7 +2268,7 @@ async function moldLightFrame(bot, ctx, mold, options, move) {
     break;
   }
   if (!rim) return { ok: false, fail: "no visible rim top face for the lighter" };
-  if (!(await moldEquip(bot, lighter))) return { ok: false, fail: `cannot hold ${lighter}` };
+  if (!(await moldEquip(bot, lighter, ctx, options))) return { ok: false, fail: `cannot hold ${lighter}` };
   try {
     await bot.lookAt(rim.top, true);
   } catch {
@@ -2533,6 +2757,7 @@ export function createMoldState(site, pool) {
     placed: [],
     fireTries: 0,
     lit: false,
+    shoreCache: { stand: null, entry: null, fails: {} },
   };
 }
 
@@ -2752,6 +2977,9 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   if (!mold.pool || !Array.isArray(mold.pool.sources) || !mold.pool.sources.length) {
     const pool = options.pool || ctx.pool || null;
     if (pool?.sources?.length) mold.pool = { key: pool.key || null, sources: pool.sources.map(posOf).filter(Boolean), count: pool.sources.length };
+  }
+  if (!mold.shoreCache || typeof mold.shoreCache !== "object") {
+    mold.shoreCache = { stand: null, entry: null, fails: {} };
   }
   reconstructLavaMold(bot, mold);
   moldCommit(ctx, mold);
