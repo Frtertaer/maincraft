@@ -1,0 +1,214 @@
+openapi: 3.0.3
+info:
+  title: Maincraft show-service API
+  version: "1.0.0"
+  description: |
+    REST часть API v1 show-сервиса Maincraft (Rust и Node отвечают одинаково). Полное описание с примерами —
+    docs/WEB_API.md. WebSocket `/api/v1/bridge` — Bridge Protocol v1 (proto `mc-bridge/1`), OpenAPI его не описывает:
+    hello с токеном → welcome, затем батчи world.keyframe/world.delta, bot.status, warden.state, director.state,
+    persona.update, chaos.event, telemetry.server, mode.state и команды control.* с ack.
+
+    Токены: `Authorization: Bearer <токен>`. Токен — HMAC-SHA256 на SHOW_API_SECRET, срок до 24 ч
+    (`maincraft-show token`). Долгий ключ оверлея `ovk_…` (`maincraft-show overlay-key`) даёт только роль overlay.
+    Роли: overlay и tool читают; app (сайт) управляет шоу; operator (консоль владельца) — как app, и только он
+    переключает режим clean ↔ show.
+servers:
+  - url: http://127.0.0.1:8792
+security:
+  - bearer: []
+paths:
+  /api/v1/health:
+    get:
+      summary: Жив ли сервис и мост плагина (без токена)
+      security: []
+      responses:
+        "200":
+          description: Ответ 200, пока жив процесс; ok=true — открыта связь с плагином
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /api/v1/state:
+    get:
+      summary: Режим, HUD стримера, Варден, Директор, телеметрия, мир
+      parameters:
+        - { name: world, in: query, required: false, schema: { type: string, enum: ["1"] }, description: "1 — с сущностями мира" }
+      responses:
+        "200":
+          description: Состояние
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/State" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/events:
+    get:
+      summary: Последние события (хаос, режим, личности, связь с плагином)
+      parameters:
+        - { name: after, in: query, schema: { type: integer, minimum: 0 }, description: id последнего прочитанного события }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+        - { name: types, in: query, schema: { type: string }, description: "типы через запятую, например chaos.event,mode.state" }
+      responses:
+        "200":
+          description: События по возрастанию id
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, last]
+                properties:
+                  events: { type: array, items: { $ref: "#/components/schemas/Event" } }
+                  last: { type: integer, description: id последнего события журнала }
+                  oldest: { type: integer, nullable: true, description: id самого старого хранимого события }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/mode:
+    post:
+      summary: Переключить режим сервера (CLEAN RUN / SHOW MODE) — команда уходит плагину
+      description: Только роль operator (токен сайта app получает 403 forbidden). 2 команды в секунду на токен.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [clean, show] }
+      responses:
+        "200": { $ref: "#/components/responses/Ack" }
+        "400": { $ref: "#/components/responses/Ack" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "413": { $ref: "#/components/responses/Ack" }
+        "429": { $ref: "#/components/responses/Ack" }
+        "503": { $ref: "#/components/responses/Ack" }
+        "504": { $ref: "#/components/responses/Ack" }
+  /api/v1/chaos:
+    post:
+      summary: Воздействие на мир (только в SHOW MODE)
+      description: Роль app или operator. В CLEAN RUN — 409 clean_mode, до плагина команда не доходит.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [effect, source]
+              properties:
+                effect: { type: string, example: taunt }
+                params: { type: object, additionalProperties: true }
+                amount: { type: number, minimum: 0 }
+                source: { type: string, enum: [app, site, director, donation, chat, vote], description: "обязательно, строго из списка (с учётом регистра); иное — 400 bad_source. app, site, director — команды владельца, остальное — зрители" }
+      responses:
+        "200": { $ref: "#/components/responses/Ack" }
+        "400": { $ref: "#/components/responses/Ack" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Ack" }
+        "409": { $ref: "#/components/responses/Ack" }
+        "413": { $ref: "#/components/responses/Ack" }
+        "422": { $ref: "#/components/responses/Ack" }
+        "429": { $ref: "#/components/responses/Ack" }
+        "503": { $ref: "#/components/responses/Ack" }
+        "504": { $ref: "#/components/responses/Ack" }
+  /api/v1/openapi.yaml:
+    get:
+      summary: Это описание (без токена)
+      security: []
+      responses:
+        "200": { description: OpenAPI 3.0, content: { application/yaml: {} } }
+  /overlay:
+    get:
+      summary: Короткий адрес оверлея для OBS — 302 на /m/stream-overlay/overlay.html с теми же параметрами и source=live
+      security: []
+      parameters:
+        - { name: token, in: query, schema: { type: string }, description: токен роли overlay или ключ ovk_… }
+      responses:
+        "302": { description: Редирект на страницу оверлея }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Unauthorized:
+      description: "Нет токена или он не подходит: no_token, malformed, bad_signature, expired, too_long, bad_role"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Ack" }
+    Ack:
+      description: |
+        Ответ на команду. Код по reason: bad_mode/bad_request/bad_json → 400, forbidden → 403, clean_mode → 409,
+        too_big → 413, rate_limited → 429, upstream_down → 503, timeout → 504, иной отказ плагина → 422.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Ack" }
+  schemas:
+    Ack:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        reason: { type: string, nullable: true }
+        data: { type: object, additionalProperties: true, nullable: true }
+    Mode:
+      type: object
+      properties:
+        mode: { type: string, enum: [clean, show] }
+        label: { type: string, example: CLEAN RUN }
+        since: { type: integer, description: мс Unix }
+        source: { type: string }
+    Health:
+      type: object
+      properties:
+        ok: { type: boolean }
+        live: { type: boolean }
+        service: { type: string, example: maincraft-show }
+        version: { type: string }
+        uptimeS: { type: integer }
+        upstream: { type: string, enum: [idle, connecting, open, reconnecting, unauthorized, protocol_error, stopped] }
+        mode: { $ref: "#/components/schemas/Mode" }
+        clients: { type: integer }
+        impl: { type: string, enum: [rust], description: "только у Rust-сервиса" }
+    State:
+      type: object
+      properties:
+        mode: { $ref: "#/components/schemas/Mode" }
+        upstream:
+          type: object
+          properties:
+            state: { type: string }
+            since: { type: integer }
+            rttMs: { type: integer, nullable: true }
+            reconnects: { type: integer }
+            resumed: { type: integer }
+            messages: { type: integer }
+            tokenExp: { type: integer, nullable: true }
+        bot: { type: object, nullable: true, additionalProperties: true }
+        warden: { type: object, nullable: true, additionalProperties: true }
+        director: { type: object, nullable: true, additionalProperties: true }
+        telemetry: { type: object, nullable: true, additionalProperties: true }
+        world:
+          type: object
+          properties:
+            ready: { type: boolean }
+            tick: { type: integer }
+            count: { type: integer }
+            entities: { type: array, items: { $ref: "#/components/schemas/Entity" } }
+        events: { type: object, properties: { last: { type: integer } } }
+        clients: { type: integer }
+        donations: { type: object, properties: { enabled: { type: boolean } }, additionalProperties: true }
+    Entity:
+      type: object
+      properties:
+        id: { type: integer }
+        type: { type: string }
+        x: { type: number }
+        y: { type: number }
+        z: { type: number }
+        yaw: { type: number }
+        hp: { type: number }
+        maxHp: { type: number }
+        flags: { type: integer }
+    Event:
+      type: object
+      properties:
+        id: { type: integer }
+        at: { type: integer, description: мс Unix }
+        t: { type: string, example: chaos.event }
+        d: { type: object, additionalProperties: true }

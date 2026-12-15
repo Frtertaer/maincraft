@@ -1,0 +1,52 @@
+# Rust show-сервис Maincraft как служба systemd.
+#   install -m 755 rust/target/release/maincraft-show /opt/maincraft-show/bin/
+#   cp -r modules /opt/maincraft-show/            # оверлей OBS
+#   install -m 600 rust/show-service/.env.example /etc/maincraft/show-rust.env   # заполнить
+#   cp rust/deploy/maincraft-show.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now maincraft-show
+# Слушает 127.0.0.1:8792 (SHOW_HTTP_PORT); Paper, его мир и порт 25565 не трогает.
+[Unit]
+Description=Maincraft show-service (Rust): bridge to Paper, REST + WS API v1, OBS overlay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/maincraft/show-rust.env
+Environment=SHOW_STATIC_ROOT=/opt/maincraft-show/modules
+ExecStart=/opt/maincraft-show/bin/maincraft-show serve
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+# код 2 — ошибка настроек: перезапуск не поможет
+RestartPreventExitStatus=2
+
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+ReadOnlyPaths=/opt/maincraft-show /etc/maincraft
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

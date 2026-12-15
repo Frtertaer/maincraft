@@ -1,0 +1,24 @@
+# Только Rust show-сервис. Порты 25565, 80 и 443 не занимает: сеть хоста, сервис слушает 127.0.0.1:8792
+# (SHOW_HTTP_PORT в .env), к мосту плагина ходит на 127.0.0.1. Наружу — через уже настроенный TLS-прокси.
+#   cp rust/show-service/.env.example rust/show.env   # заполнить секреты, chmod 600
+#   docker compose -f rust/docker-compose.yml up -d --build
+services:
+  maincraft-show:
+    build:
+      context: ..
+      dockerfile: rust/Dockerfile
+    image: maincraft-show:local
+    network_mode: host
+    env_file: ./show.env
+    environment:
+      SHOW_HTTP_HOST: 127.0.0.1
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    # долгие ключи оверлея: раскомментировать и указать SHOW_OVERLAY_KEYS_FILE=/keys/overlay-keys
+    # volumes:
+    #   - /etc/maincraft/overlay-keys:/keys/overlay-keys:ro
