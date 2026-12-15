@@ -1753,6 +1753,336 @@ test("m2m6 equip-guard: iron_sword swaps via equip/hotbar never reach placeBlock
   assert.ok(maxGotos <= 2 && maxBudget <= 2, `goto budget stayed <=2 per beat (events=${maxGotos}, budget=${maxBudget})`);
 });
 
+// ---------------------------------------------------------------------------
+// m2m7: run #18T forensics — false "water recovered", lost water_bucket after
+// the first obsidian, and the back wall at 115,64,179 refused from a centre
+// stance. All three tests run on the real split3 chunks (r.0.0.mca).
+// ---------------------------------------------------------------------------
+
+function aimedFluidSourceCell(bot, world) {
+  const from = new Vec3(Number(bot.entity.position.x), Number(bot.entity.position.y) + 1.62, Number(bot.entity.position.z));
+  const dir = bot.lookDir;
+  if (!dir) return null;
+  const iter = new RaycastIterator(from, dir, 4.5);
+  let pos = from;
+  while (pos) {
+    const cell = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+    const block = world.getBlock(cell);
+    if (block) {
+      const level = Number(block.getProperties?.().level ?? block.stateProperties?.level ?? 0);
+      if ((block.name === "lava" || block.name === "water") && level === 0) {
+        return { name: block.name, x: cell.x, y: cell.y, z: cell.z };
+      }
+      if (block.boundingBox === "block" && block.name !== "nether_portal") return null;
+    }
+    pos = iter.next();
+  }
+  return null;
+}
+
+function aimedFluidSourceName(bot, world) {
+  return aimedFluidSourceCell(bot, world)?.name ?? null;
+}
+
+function footprintKeySet(mold) {
+  const out = new Set();
+  for (let u = 0; u <= 3; u += 1) {
+    for (let v = -1; v <= 4; v += 1) {
+      for (let w = -1; w <= 2; w += 1) {
+        const p = moldCellAtForTest(mold, u, v, w);
+        out.add(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`);
+      }
+    }
+  }
+  return out;
+}
+
+function placeNearbyWaterSource(world, bot, mold) {
+  const footprint = footprintKeySet(mold);
+  const isFluid = (b) => b && /^(water|lava|flowing_water|flowing_lava)$/.test(b.name);
+  const free = (b) => !b || /^(air|cave_air|void_air|short_grass|tall_grass|fern)$/.test(b.name);
+  const standable = (x, y, z) => {
+    const floor = world.getBlock(new Vec3(x, y - 1, z));
+    const foot = world.getBlock(new Vec3(x, y, z));
+    const head = world.getBlock(new Vec3(x, y + 1, z));
+    if (!floor || floor.boundingBox !== "block" || isFluid(floor)) return false;
+    return free(foot) && free(head);
+  };
+  const cx = mold.axis === "x" ? mold.ox + 1.5 : mold.ox + 0.5;
+  const cz = mold.axis === "x" ? mold.oz + 0.5 : mold.oz + 1.5;
+  const candidates = [];
+  for (let dx = -7; dx <= 7; dx += 1) {
+    for (let dz = -7; dz <= 7; dz += 1) {
+      for (let dy = -2; dy <= 3; dy += 1) {
+        const x = Math.floor(cx) + dx;
+        const y = mold.oy + dy;
+        const z = Math.floor(cz) + dz;
+        const key = `${x},${y},${z}`;
+        if (footprint.has(key)) continue;
+        if (!standable(x, y, z)) continue;
+        let fluidNeighbour = false;
+        for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nb = world.getBlock(new Vec3(x + ox, y, z + oz));
+          if (isFluid(nb)) fluidNeighbour = true;
+        }
+        if (fluidNeighbour) continue;
+        const stance = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([ox, oz]) => standable(x + ox, y, z + oz));
+        if (!stance) continue;
+        const bx = bot.entity.position;
+        const d = Math.hypot(x + 0.5 - Number(bx.x), y - Number(bx.y), z + 0.5 - Number(bx.z));
+        candidates.push({ x, y, z, d });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.d - b.d);
+  const pick = candidates[0];
+  if (!pick) return null;
+  setBlock(world, pick.x, pick.y, pick.z, WATER);
+  return { x: pick.x, y: pick.y, z: pick.z };
+}
+
+function moldSiteOf(mold) {
+  return { ox: mold.ox, oy: mold.oy, oz: mold.oz, axis: mold.axis, front: mold.front };
+}
+
+async function driveRealChunkMold(env, ctx, pool, { maxCalls = 800, onCall = null } = {}) {
+  const calls = [];
+  let last = null;
+  for (let beat = 0; beat < maxCalls; beat += 1) {
+    ctx.gotoBudget = { count: 0, max: 2 };
+    env.events.goto.length = 0;
+    const call = await executeLavaMoldStep(env.bot, ctx, runOptions(pool));
+    calls.push(call);
+    last = call;
+    assert.notEqual(call?.ok, false, `beat ${beat} failed: ${call?.message}`);
+    assert.ok(ctx.gotoBudget.count <= 2, `beat ${beat} spent ${ctx.gotoBudget.count} gotos`);
+    assert.ok(env.events.goto.length <= 2, `beat ${beat} issued ${env.events.goto.length} gotos`);
+    if (onCall) {
+      const stop = await onCall(call, beat);
+      if (stop) break;
+    }
+    if (call?.lit) break;
+  }
+  return { calls, last };
+}
+
+test("m2m7 false water recovered: first water scoop silently yields no water_bucket, retry confirms inventory and finishes 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  placeAt18L(bot);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = () => {};
+  const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+  const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+  assert.ok(pool, "the checkpoint must hold the accessible #18G lava lake");
+
+  let dropped = false;
+  let waterScoopClicks = 0;
+  const origActivate = bot.activateItem;
+  bot.activateItem = async () => {
+    const aimed = bot.held === "bucket" ? aimedFluidSourceCell(bot, world) : null;
+    if (aimed?.name === "water") {
+      waterScoopClicks += 1;
+      if (!dropped) {
+        dropped = true;
+        // Paper can deliver the block update (the source vanishes) before the
+        // window update that would carry water_bucket. Leave the bucket empty
+        // and expose an adjacent source so the honest retry has real water.
+        setBlock(world, aimed.x, aimed.y, aimed.z, 0);
+        const mold = state._lavaMold;
+        if (mold) {
+          const front = mold.axis === "z" ? { x: mold.front, z: 0 } : { x: 0, z: mold.front };
+          const neighbours = [
+            { x: aimed.x + front.x, y: aimed.y, z: aimed.z + front.z },
+            { x: aimed.x, y: aimed.y + 1, z: aimed.z },
+            { x: aimed.x, y: aimed.y, z: aimed.z - front.z },
+            { x: aimed.x - front.x, y: aimed.y, z: aimed.z },
+          ];
+          for (const n of neighbours) {
+            const b = world.getBlock(new Vec3(n.x, n.y, n.z));
+            if (!b || /^(air|cave_air|void_air)$/.test(b.name)) {
+              setBlock(world, n.x, n.y, n.z, WATER);
+              break;
+            }
+          }
+        }
+        return;
+      }
+    }
+    return origActivate();
+  };
+
+  let recoveredMessages = 0;
+  let recoveredWithoutBucket = 0;
+  let finalMold = null;
+  try {
+    const { last } = await driveRealChunkMold(env, ctx, pool, {
+      onCall: (call) => {
+        const message = String(call?.message || "");
+        if (/water recovered/.test(message)) {
+          recoveredMessages += 1;
+          if (countOf(env.counts, "water_bucket") <= 0) recoveredWithoutBucket += 1;
+        }
+        if (call?.lit) finalMold = call.mold;
+      },
+    });
+    assert.ok(last?.lit, `the cast must still light the frame: ${last?.message}`);
+    assert.ok(finalMold, "final mold geometry");
+    assert.equal(dropped, true, "the first water bucket click was silently dropped");
+    assert.ok(waterScoopClicks >= 11, `the water scoop was retried (clicks=${waterScoopClicks})`);
+    assert.equal(recoveredWithoutBucket, 0, "no 'water recovered' may be logged while water_bucket is absent");
+    assert.equal(recoveredMessages, 10, "exactly ten honest water recoveries");
+    assert.equal(Number(finalMold.wet), 10, "10 water caps");
+    assert.equal(Number(finalMold.pit), 10, "10 real lava scoops");
+    assert.equal(countOf(env.counts, "water_bucket"), 1, "the water_bucket was really confirmed in inventory");
+    verifyFullFrame(env, finalMold);
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+  } finally {
+    tracker.detach();
+  }
+});
+
+test("m2m7 water_bucket lost after the 1st obsidian: refill from the nearest source keeps the same site to 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  placeAt18L(bot);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = () => {};
+  const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+  const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+  assert.ok(pool, "the checkpoint must hold the accessible #18G lava lake");
+
+  let placedWater = null;
+  let originalSite = null;
+  let lostWater = false;
+  let injected = false;
+  let finalMold = null;
+  let refillSeen = false;
+  let lastProgressI = -1;
+  let waterRestored = false;
+  try {
+    const { last } = await driveRealChunkMold(env, ctx, pool, {
+      onCall: (call, beat) => {
+        const message = String(call?.message || "");
+        if (!originalSite && state._lavaMold) {
+          originalSite = moldSiteOf(state._lavaMold);
+          placedWater = placeNearbyWaterSource(world, bot, state._lavaMold);
+          assert.ok(placedWater, "a nearby real water source must exist for the refill");
+        }
+        if (!injected && state._lavaMold && /obsidian at /.test(message)) {
+          injected = true;
+          env.counts.set("water_bucket", 0);
+          env.counts.set("bucket", countOf(env.counts, "bucket") + 1);
+          if (bot.held === "water_bucket") bot.held = "bucket";
+          lostWater = true;
+        }
+        if (lostWater && state._lavaMold) {
+          assert.deepEqual(moldSiteOf(state._lavaMold), originalSite, `beat ${beat} changed the site after water loss`);
+          const iNow = Number(state._lavaMold.i) || 0;
+          if (lastProgressI >= 0) {
+            assert.ok(iNow >= lastProgressI, `beat ${beat} reset the mold progress from ${lastProgressI} to ${iNow}`);
+          }
+          lastProgressI = iNow;
+        }
+        if (lostWater && countOf(env.counts, "water_bucket") >= 1) waterRestored = true;
+        if (/refilled water_bucket|water cap placed|obsidian at /.test(message) && lostWater) refillSeen = true;
+        assert.equal(/site \d+,\d+,\d+ .*failed|— banned/.test(message), false, `site was banned after water loss: ${message}`);
+        if (call?.lit) finalMold = call.mold;
+      },
+    });
+    assert.ok(last?.lit, `the cast must finish on the preserved site: ${last?.message}`);
+    assert.ok(finalMold, "final mold geometry");
+    assert.equal(injected, true, "water_bucket loss was injected after the first obsidian");
+    assert.deepEqual(moldSiteOf(finalMold), originalSite, "the final frame sits on the original site");
+    assert.equal(lostWater, true);
+    assert.equal(waterRestored, true, "water_bucket was restored after the loss");
+    assert.equal(refillSeen, true, "the cast continued after the water refill");
+    assert.ok(countOf(env.counts, "water_bucket") >= 1, "water_bucket was refilled from the nearest water source");
+    assert.equal(Number(finalMold.wet), 10, "10 water caps");
+    assert.equal(Number(finalMold.pit), 10, "10 real lava scoops");
+    verifyFullFrame(env, finalMold);
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+  } finally {
+    tracker.detach();
+  }
+});
+
+test("m2m7 #18T site 112,64,180 axis=x: back wall built from front terrace before stair, 0 reach errors, 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  bot.entity.position.set(112.5, 64, 182.5);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = () => {};
+  const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+  const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+  assert.ok(pool, "the checkpoint must hold the accessible #18G lava lake");
+  const site = { ox: 112, oy: 64, oz: 180, axis: "x", front: 1 };
+  state._lavaMold = createMoldState(site, pool);
+  assert.ok(state._lavaMold, "explicit #18T platform state");
+
+  const reachErrors = [];
+  const gotoBehind = [];
+  let finalMold = null;
+  try {
+    const { last } = await driveRealChunkMold(env, ctx, pool, {
+      onCall: (call) => {
+        const message = String(call?.message || "");
+        if (/no reachable reference face|unreachable from the front terrace|no stance sees the back-wall/i.test(message)) reachErrors.push(message);
+        for (const g of env.events.goto) {
+          if (Number(g.z) < 180) gotoBehind.push({ ...g });
+        }
+        if (call?.lit) finalMold = call.mold;
+      },
+    });
+    assert.ok(last?.lit, `the #18T platform must light: ${last?.message}`);
+    assert.equal(reachErrors.length, 0, `back wall reach errors: ${JSON.stringify(reachErrors)}`);
+    assert.equal(gotoBehind.length, 0, `the solver walked behind the wall (w<=-1): ${JSON.stringify(gotoBehind)}`);
+
+    const backWallBase = env.events.place.filter((p) => p.z === 179 && (p.y === 64 || p.y === 65) && p.x >= 112 && p.x <= 115);
+    const stairPlaces = env.events.place.filter((p) => p.z === 182 && p.y >= 64 && p.y <= 66 && p.x >= 112 && p.x <= 115);
+    assert.ok(stairPlaces.length >= 9, `the stair was built (${stairPlaces.length} blocks)`);
+    assert.ok(backWallBase.length >= 4, `the lower back wall was built (${backWallBase.length} blocks)`);
+    const firstStairIndex = env.events.place.findIndex((p) => p.z === 182 && p.y >= 64 && p.y <= 66 && p.x >= 112 && p.x <= 115);
+    for (const cell of backWallBase) {
+      const idx = env.events.place.indexOf(cell);
+      assert.ok(idx < firstStairIndex, `back wall base ${cell.x},${cell.y},${cell.z} was placed after the stair (${idx} vs ${firstStairIndex})`);
+    }
+    assert.ok(
+      env.events.place.some((p) => p.x === 115 && p.y === 64 && p.z === 179),
+      "the 115,64,179 back wall cell was placed from the front terrace"
+    );
+    assert.ok(finalMold, "final mold geometry");
+    assert.equal(Number(finalMold.wet), 10, "10 water caps");
+    assert.equal(Number(finalMold.pit), 10, "10 real lava scoops");
+    verifyFullFrame(env, site);
+    assert.equal(bot.health, 20, "no damage or death on the real #18T terrain");
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+  } finally {
+    tracker.detach();
+  }
+});
+
 test("m2m6 pathfinder timeout: stair local fallback and alternate shore stand complete 10/10 + 6/6", async () => {
   const world = await buildCheckpointWorld({ light: true });
   const env = makeRuntimeHarness(world);

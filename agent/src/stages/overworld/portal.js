@@ -1716,6 +1716,23 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
       reason: "cast-lava-portal-hurt",
     });
   }
+  // m2m7: a missing water_bucket is a refill request, never a dead site. Keep
+  // _lavaMold (coordinates, axis and already-cast obsidian) and let the kit
+  // supply path fill the bucket; the next beat resumes the same platform.
+  if (cast.needsWater) {
+    const prep = await prepareCastKit(bot, ctx);
+    if (prep.result) return prep.result;
+    if (prep.ready) {
+      return waiting("lava portal cast: water_bucket refilled — resuming the preserved mold", {
+        phase: "portal",
+        reason: "cast-water-refill",
+      });
+    }
+    return waiting(`lava portal cast: water_bucket refill pending (${cast.message || "site preserved"})`, {
+      phase: "portal",
+      reason: "cast-water-refill",
+    });
+  }
   const lit = cast.lit || cast.portal || (normalizeName(cast.name) === "nether_portal" ? cast : null);
   if (lit) {
     const litPos = posOf(lit);
