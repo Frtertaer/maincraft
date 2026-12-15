@@ -1,0 +1,16 @@
+{
+  "name": "maincraft-hardcore-v3",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One supervised Paper 1.21.1 Hardcore trial and local audit",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "npm --prefix agent ci --ignore-scripts --no-audit --no-fund",
+    "test": "node --test agent/hardcore-journal.test.mjs agent/run-hardcore.test.mjs agent/src/hardcore-end.test.js agent/src/hardcore-mining.test.js agent/src/hardcore-navigation.test.js agent/src/hardcore-portal.test.js agent/src/hardcore-resources.test.js agent/src/hardcore-route.test.js agent/src/hardcore-stall.test.js agent/src/hardcore-stronghold.test.js agent/src/hardcore-survival.test.js",
+    "start": "node agent/run-hardcore.mjs",
+    "recover": "node agent/hardcore-journal.mjs"
+  }
+}
