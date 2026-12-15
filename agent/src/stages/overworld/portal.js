@@ -141,11 +141,13 @@ const FAR_LAVA_SCAN_COUNT = 512;
 // the slice includes one DSU growth; the allocation slices are prepared apart.
 const FAR_LAVA_SCAN_BUDGET_MS = 4.5;
 // m2j8: one beat used to run exactly one 4.5ms slice, so a loaded 225-chunk
-// window needed 14 beats to reach the lake. Up to three light 4ms slices share
-// a hard 12ms step wall; each slice keeps its own unconditional budget, so the
-// per-call CPU audit (<18ms) still holds.
-const FAR_LAVA_SCAN_SLICES = 3;
-const FAR_LAVA_SCAN_SLICE_BUDGET_MS = 4;
+// window needed 14 beats to reach the lake. m2j10: up to eight light 3ms slices
+// share the same hard 12ms step wall. Smaller slices leave more headroom for
+// re-entry and avoid one heavy slice eating the whole wall, so a moving scout
+// (and a CPU-contended test runner) finishes the 225-chunk pass in <=6 beats
+// while the per-call CPU audit (<18ms) still holds.
+const FAR_LAVA_SCAN_SLICES = 8;
+const FAR_LAVA_SCAN_SLICE_BUDGET_MS = 3;
 const FAR_LAVA_SCAN_STEP_BUDGET_MS = 12;
 // m2j7: the wall/CPU budget alone cannot bound a call when the platform clock is
 // coarse (a 16ms tick let a 4.5ms slice run 25-28ms on the audit host). Every
@@ -194,6 +196,10 @@ const BEACON_RAY_TTL_MS = 90000;
 // A lateral hop that really moved the body is not a refusal: only a streak of
 // four useless flanks (no approach, no way out) counts as one beacon fail.
 const BEACON_LATERAL_FAIL_LIMIT = 4;
+// m2j10: re-walking covered ground is not exploration. A sweep sector that
+// boomerangs more than once is closed (water_blocked) instead of being
+// re-selected, so the scout cannot orbit a bay edge nine times (run #18P).
+const BOOMERANG_SECTOR_LIMIT = 1;
 const PORTAL_SCAN_COUNT = 32;
 const RECOVERY_FLANK_DEG = [0, 30, -30, 60, -60, 90, -90];
 const RECOVERY_STEPS = [18, 16, 14, 12, 10, 8];
@@ -3361,6 +3367,7 @@ function portalCourse(state, me) {
   course.sweepDeferred = course.sweepDeferred && typeof course.sweepDeferred === "object" ? course.sweepDeferred : Object.create(null);
   course.sweepWater = course.sweepWater && typeof course.sweepWater === "object" ? course.sweepWater : Object.create(null);
   course.sweepWaterFails = course.sweepWaterFails && typeof course.sweepWaterFails === "object" ? course.sweepWaterFails : Object.create(null);
+  course.boomerangs = course.boomerangs && typeof course.boomerangs === "object" ? course.boomerangs : Object.create(null);
   course.beaconWater = course.beaconWater && typeof course.beaconWater === "object" ? course.beaconWater : null;
   course.hopAreas = Array.isArray(course.hopAreas) ? course.hopAreas : [];
   course.sweepTarget = course.sweepTarget && typeof course.sweepTarget === "object" ? course.sweepTarget : null;
@@ -3375,6 +3382,7 @@ function portalCourse(state, me) {
     course.sweepDeferred = Object.create(null);
     course.sweepWater = Object.create(null);
     course.sweepWaterFails = Object.create(null);
+    course.boomerangs = Object.create(null);
     course.beaconWater = null;
     course.sweepTarget = null;
     course.sweepLock = false;
@@ -5736,6 +5744,12 @@ export function farLavaBeacon(bot, state, me, log = null) {
   if (!pick) {
     // A complete pass that no longer holds the active mirror is real evidence.
     if (beacon) note(`[pool] far beacon ${beacon.key} dropped (complete rescan no longer holds it)`);
+    else if (found.complete && found.candidates.length) {
+      // m2j10: run #18P logged zero beacon lines because every candidate was
+      // filtered silently by the 20m arrive window, a ban or a pool opt-out.
+      // Surface that suppression so the next forensic has the exact reason.
+      note(`[pool] far beacon suppressed (${found.candidates.length} candidate(s) filtered by arrive-window/ban/pool) at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
+    }
     state._portalLavaBeacon = null;
     return null;
   }
@@ -5884,6 +5898,17 @@ export function sweepTargetFor(bot, course, me, log = null) {
       if (Number(course.sweepFailed[key]) > now) continue;
       if (Number(course.sweepDeferred[key]) > now) continue;
       if (sweepWaterBlocked(course, key, now)) continue;
+      // m2j10: a sector that already boomeranged more than once is closed, not
+      // re-walked. Run #18P re-selected the same outer-ring bay sectors nine
+      // times; the second return is the last legal one.
+      const booms = Number(course.boomerangs?.[key]) || 0;
+      if (booms > BOOMERANG_SECTOR_LIMIT) {
+        course.sweepWater[key] = now + SHORELINE_WATER_TTL_MS;
+        try {
+          log?.(`[scout] sector bearing=${bearing} ring=${ring} water_blocked (${booms} boomerangs) — excluded from baseSweepPending`);
+        } catch { /* logging is best-effort */ }
+        continue;
+      }
       const angle = bearing * (Math.PI / 4);
       const bx = Math.round(Number(course.origin.x) + Math.cos(angle) * radius);
       const bz = Math.round(Number(course.origin.z) + Math.sin(angle) * radius);
@@ -6322,10 +6347,15 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         continue;
       }
     }
-    let goal = shortScoutHop(bot, at, target, course);
+    // m2j10: a confirmed, non-banned far beacon owns the beat. It never falls
+    // through to the ring sweep/boomerang: run #18P let the boomerang drag the
+    // scout east while the lake sat west. When the beacon produced no dry hop
+    // this attempt, drive a dry lateral toward it (or hold), never the sweep.
+    const beaconOwned = !!(beacon && state._portalLavaBeacon);
+    let goal = beaconOwned ? null : shortScoutHop(bot, at, target, course);
     if (goal?.hop) noteScoutHop(course, goal);
     const stuck = Number(state._portalScoutStuck) || 0;
-    const boomerang = !!(goal && coveredElsewhere(course, at, goal));
+    const boomerang = !beaconOwned && !!(goal && coveredElsewhere(course, at, goal));
     // m2j: hard priority for unvisited ground. The base 8 azimuths are walked
     // when the scout stalls (run #16: 12 blocked beats at @115,65,122), when the
     // ring/heading target would re-enter a 24m cell the bot already walked (the
@@ -6338,10 +6368,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // inside the guard does not abandon the unvisited half of the ring.
     if (!course.sweepLock && originDist >= SWEEP_BASE_GUARD && baseSweepPending(course)) course.sweepLock = true;
     if (course.sweepLock && !baseSweepPending(course)) course.sweepLock = false;
-    const sweepDue = stuck >= COVER_STUCK_LIMIT
+    const sweepDue = !beaconOwned && (stuck >= COVER_STUCK_LIMIT
       || boomerang
       || !!course.sweepTarget
-      || course.sweepLock;
+      || course.sweepLock);
     if (sweepDue) {
       const sweep = sweepTargetFor(bot, course, at, ctx.log);
       if (sweep) {
@@ -6349,8 +6379,30 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         if (hop) {
           const why = stuck >= COVER_STUCK_LIMIT ? `stuck ${stuck}x` : boomerang ? "boomerang" : "base sector";
           ctx.log?.(`[scout] ${why} — covering unvisited sector bearing=${sweep.bearing} ring=${sweep.ring} toward ${sweep.x},${sweep.z}`);
+          if (boomerang) {
+            // m2j10: count the return per sweep sector so a repeat is bounded.
+            course.boomerangs = course.boomerangs && typeof course.boomerangs === "object" ? course.boomerangs : Object.create(null);
+            const bkey = sweepKey(sweep.ring, sweep.bearing);
+            course.boomerangs[bkey] = (Number(course.boomerangs[bkey]) || 0) + 1;
+          }
           goal = { ...hop, sweep };
         }
+      }
+    }
+    if (beaconOwned) {
+      const lateral = fanHop(bot, course, at, beacon, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
+      if (lateral) {
+        ctx.log?.(`[pool] far beacon ${beacon.key} no dry direct hop — lateral dry reposition ${lateral.deg}° at ${Math.round(lateral.step)}m (beacon owns the beat)`);
+        goal = { ...lateral, beaconSweep: true };
+      } else {
+        // Hold the beacon-owned beat. A real refused hop already counted its
+        // fail above; a no-route beat must not ban a reachable lake (run #18P
+        // was on the far shore and this must not release it to a boomerang).
+        ctx.log?.(`[pool] far beacon ${beacon.key} no dry hop and no dry lateral flank — holding the causeway route`);
+        return waiting(`lava beacon ${beacon.key} water-locked with no dry flank — holding for the causeway`, {
+          reason: "seek-lava-pool",
+          expectedWait: true,
+        });
       }
     }
     if (!goal) {

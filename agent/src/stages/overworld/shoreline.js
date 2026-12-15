@@ -15,7 +15,11 @@ const COBBLE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
 // ceiling stays 18m because the frozen scout contract caps every dry leg.
 export const SHORELINE_FLANK_DEG = [30, -30, 45, -45, 60, -60, 75, -75, 90, -90, 105, -105, 120, -120];
 export const SHORELINE_FLANK_STEPS = [18, 16, 14, 12, 10];
-export const SHORELINE_PACE_STEPS = [20, 19, 18];
+// m2j10: on a clean, level, dry ray the dry scout takes one confident 20-26m
+// leg instead of a chain of 7-14m micro-steps. The full leg is still verified
+// column by column (dry + level) before it is taken, so this raises the pace
+// without ever stepping into water.
+export const SHORELINE_PACE_STEPS = [26, 24, 22, 20];
 export const SHORELINE_FLANK_BUDGET_M = 48;
 export const SHORELINE_WATER_TTL_MS = 5 * 60 * 1000;
 export const SHORELINE_SECTOR_FAIL_LIMIT = 2;
@@ -269,7 +273,7 @@ export function paceHop(bot, course, me, beacon, opts = {}) {
   const ux = dx / span;
   const uz = dz / span;
   const hint = Math.max(Number(from.y) || 64, Number(goal.y) || 64);
-  const reach = Math.min(20, span - 1);
+  const reach = Math.min(26, span - 1);
   for (let d = 1; d <= reach; d += 1) {
     const column = surfaceColumn(bot, Math.round(from.x + ux * d), Math.round(from.z + uz * d), hint);
     if (!column || column.water || column.fluid || HOT_RE.test(column.name)) return null;

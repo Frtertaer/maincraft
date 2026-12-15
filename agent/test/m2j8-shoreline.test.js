@@ -26,6 +26,7 @@ import {
   bridgeStep,
   directRayBlocked,
   flankHop,
+  sectorWaterCovered,
   surfaceColumn,
   SHORELINE_WATER_TTL_MS,
 } from "../src/stages/overworld/shoreline.js";
@@ -543,4 +544,162 @@ test("m2j8 a continuous 20-block river is crossed by a dry face-placed cobble ca
   assert.equal(Number(iron?.durabilityUsed), 0, "the bridge spends zero iron_pickaxe durability");
   const cobble = bot.inventory.items().find((entry) => entry.name === "cobblestone");
   assert.equal(Number(cobble?.count), 64 - steps.length, "each causeway block consumes exactly one cobblestone");
+});
+
+// ---------------------------------------------------------------------------
+// #18P reproduction: the scout stalled around (169,67,163), 67m / 4 chunks from
+// the real 107,61,188 lake, and logged NOT ONE `[pool] far beacon` line. The
+// root cause (Step 0) is that the 225-chunk far scan never completed inside a
+// moving scout's slice window, so `if (!pick) return null` fired silently every
+// beat and the ring sweep/boomerang owned the movement. This test starts from
+// that exact stance on the real split3 chunks: the scan must capture the lake
+// in <=6 calls, an active beacon must never be pre-empted by a boomerang, and
+// the body must cross to the west shore in <=25 dry hops with zero water steps.
+// ---------------------------------------------------------------------------
+const START_18P = { x: 169.5, y: 67, z: 163.5 };
+test("m2j10 #18P from (169,67,163) the far beacon captures 107,61,188 in <=6 calls and owns the crossing over any boomerang", async () => {
+  const world = loadRegionWorld();
+  const bot = makeKitBot(world, START_18P);
+  const me = bot.entity.position;
+  assert.equal(surfaceColumn(bot, 169, 163, me.y)?.water, false, "the #18P stance is dry bank");
+  const startDist = Math.hypot(me.x - BEACON.x, me.z - BEACON.z);
+  assert.ok(startDist <= 68, `the #18P stance is ~67m from the lake: ${startDist.toFixed(1)}m`);
+
+  const beaconState = {};
+  const beaconLogs = [];
+  let calls = 0;
+  for (; calls < 12; calls += 1) {
+    farLavaBeacon(bot, beaconState, me, (line) => beaconLogs.push(line));
+    if (beaconState._portalLavaBeacon) break;
+  }
+  const beacon = beaconState._portalLavaBeacon;
+  assert.ok(beacon, `the far scan finds the #18P lake: ${JSON.stringify(beaconLogs)}`);
+  assert.equal(calls + 1 <= 6, true, `the beacon is captured in <=6 calls, took ${calls + 1}`);
+  assert.ok(Math.hypot(beacon.x - BEACON.x, beacon.z - BEACON.z) <= 3, `the beacon is the real 107,61,188 lake: ${JSON.stringify(beacon)}`);
+  assert.ok(
+    beaconLogs.some((line) => /^\[pool\] far beacon .* pos=107,61,188 n=\d+ dist=\d+m/.test(line)),
+    `the acquisition is logged: ${JSON.stringify(beaconLogs)}`
+  );
+
+  // The #18P course still has every base sector pending: unvisited internal and
+  // water sectors that can trigger a boomerang. The active beacon must outrank
+  // that sweep and drive the crossing.
+  const state = beaconState;
+  state._portalLavaCourse = {
+    origin: { x: 169, y: 67, z: 163 },
+    anchor: { x: 169, y: 67, z: 163 },
+    ring: 0, slot: 0, heading: 0, stretch: 0,
+    visited: {}, failed: {}, sectors: {}, hops: {}, cover: {},
+    sweep: {}, sweepFailed: {}, sweepDeferred: {}, sweepWater: {}, sweepWaterFails: {}, boomerangs: {},
+    beaconWater: null, sweepTarget: null, sweepLock: false,
+  };
+  const stage = createOverworldPortalStage();
+  const logs = [];
+  let gotosThisBeat = 0;
+  let maxGotos = 0;
+  const hops = [];
+  let waterEntries = 0;
+  const executeAction = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    gotosThisBeat += 1;
+    if (gotosThisBeat > maxGotos) maxGotos = gotosThisBeat;
+    const from = bot.entity.position;
+    const destination = { x: action.x, y: action.y, z: action.z };
+    if (!dryRoute(bot, from, destination)) return { ok: false, message: "no path" };
+    const feet = realBlockAt(world, new Vec3(Math.floor(action.x), Math.floor(action.y), Math.floor(action.z)));
+    if (feet?.name === "water" || feet?.name === "flowing_water") {
+      waterEntries += 1;
+      return { ok: false, message: "water" };
+    }
+    hops.push({ ...destination, from: { x: from.x, y: from.y, z: from.z } });
+    bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+
+  let handedOff = false;
+  let reached = false;
+  for (let beat = 0; beat < 80; beat += 1) {
+    gotosThisBeat = 0;
+    const result = await runStageBeat(stage, bot, state, executeAction, logs);
+    if (/near-pool window/.test(result.message || "")) handedOff = true;
+    const position = bot.entity.position;
+    if (Math.hypot(position.x - BEACON.x, position.z - BEACON.z) <= 25) {
+      reached = true;
+      break;
+    }
+    if (!state._portalLavaBeacon && handedOff) break;
+  }
+  const final = bot.entity.position;
+  assert.equal(reached || handedOff, true, `the bot reaches the real lake's west bank: @${final.x},${final.y},${final.z} logs=${JSON.stringify(logs.slice(-8))}`);
+  assert.ok(Math.hypot(final.x - BEACON.x, final.z - BEACON.z) <= 26, `the final stance is on the lake's west bank: @${final.x},${final.y},${final.z}`);
+  assert.equal(hops.length <= 25, true, `the crossing takes <=25 dry hops, took ${hops.length}`);
+  assert.equal(
+    logs.some((line) => /\[scout\] boomerang/.test(line)),
+    false,
+    `an active beacon is never pre-empted by a boomerang: ${JSON.stringify(logs.filter((line) => /boomerang/.test(line)).slice(0, 6))}`
+  );
+  assert.equal(waterEntries, 0, "the body never steps into a water cell");
+  assert.equal(maxGotos <= 2, true, `gotoBudget stays <=2 per stage step, max ${maxGotos}`);
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed), 0, "the crossing spends zero iron_pickaxe durability");
+});
+
+// ---------------------------------------------------------------------------
+// #18P outer-ring boomerang trap: the scout kept re-selecting outer-ring bay
+// sectors nine times. On the real split3 chunks ring-1 bearing 2 (164,223) is
+// open water and ring-1 bearing 3 (124,207) is a dry bay edge the heading keeps
+// re-entering. m2j10 closes a water-covered outer sector and any sector that
+// already boomeranged more than once, instead of looping forever.
+// ---------------------------------------------------------------------------
+test("m2j10 outer-ring water sector and an over-limit boomerang sector are water_blocked instead of re-selected", () => {
+  const world = loadRegionWorld();
+  const bot = makeKitBot(world, { x: 164.5, y: 65, z: 167.5 });
+  const me = bot.entity.position;
+  const hint = me.y;
+
+  const waterEdge = sectorWaterCovered(bot, 164, 223, hint);
+  assert.equal(waterEdge.centerWater, true, "ring-1 b2 control point is real water");
+  assert.equal(waterEdge.covered, true, "ring-1 b2 is a fully water-covered outer sector");
+  assert.equal(surfaceColumn(bot, 124, 207, hint)?.water, false, "ring-1 b3 is a dry bay-edge sector");
+
+  const now = Date.now();
+  const sweep = {};
+  for (let b = 0; b < 8; b += 1) sweep[`0:${b}`] = now;
+  for (let b = 0; b < 8; b += 1) if (b !== 2 && b !== 3) sweep[`1:${b}`] = now;
+  for (let b = 0; b < 8; b += 1) sweep[`2:${b}`] = now;
+  const course = {
+    origin: { x: 164, y: 65, z: 167 },
+    anchor: { x: 164, y: 65, z: 167 },
+    ring: 2, slot: 0, heading: 0, stretch: 0,
+    visited: {}, failed: {}, sectors: {},
+    sweep,
+    sweepFailed: {},
+    sweepDeferred: {},
+    sweepWater: {},
+    sweepWaterFails: {},
+    // Ring-1 b3 already boomeranged twice (limit is one retry).
+    boomerangs: { "1:3": 2 },
+    beaconWater: null,
+    sweepTarget: null,
+    sweepLock: false,
+  };
+  const logs = [];
+  const target = sweepTargetFor(bot, course, me, (line) => logs.push(line));
+  assert.equal(
+    target === null || !((target.ring === 1 && target.bearing === 2) || (target.ring === 1 && target.bearing === 3)),
+    true,
+    `the sweep never returns a water/boomerang outer sector: ${JSON.stringify(target)}`
+  );
+  assert.ok(Number(course.sweepWater["1:2"]) > Date.now(), `ring-1 b2 (water) is closed: ${JSON.stringify(course.sweepWater)}`);
+  assert.ok(Number(course.sweepWater["1:3"]) > Date.now(), `ring-1 b3 is closed after its boomerang retries: ${JSON.stringify(course.sweepWater)}`);
+  assert.ok(Number(course.sweepWater["1:3"]) > Date.now() + SHORELINE_WATER_TTL_MS - 60000, "the waiver carries a real TTL");
+  assert.ok(logs.some((line) => /sector bearing=2 ring=1 water_blocked \(control point is water\)/.test(line)), `the outer water sector is logged: ${JSON.stringify(logs)}`);
+  assert.ok(logs.some((line) => /sector bearing=3 ring=1 water_blocked \(2 boomerangs\)/.test(line)), `the boomerang limit is logged: ${JSON.stringify(logs)}`);
+
+  let reselected = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const again = sweepTargetFor(bot, course, me, (line) => logs.push(line));
+    if (again && ((again.ring === 1 && again.bearing === 2) || (again.ring === 1 && again.bearing === 3))) reselected += 1;
+  }
+  assert.equal(reselected, 0, "no closed outer sector returns after the waiver (bounded boomerangs)");
 });
