@@ -15,7 +15,7 @@ const COBBLE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
 // ceiling stays 18m because the frozen scout contract caps every dry leg.
 export const SHORELINE_FLANK_DEG = [30, -30, 45, -45, 60, -60, 75, -75, 90, -90, 105, -105, 120, -120];
 const SHORELINE_DESCENT_DEG = [0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120];
-const SHORELINE_DESCENT_STEPS = [4, 6, 8, 10, 12];
+const SHORELINE_DESCENT_STEPS = [2, 4, 6, 8, 10, 12];
 
 function descentStand(bot, x, z, hint) {
   const top = Math.min(92, Math.max(66, hint + 2)), bottom = Math.max(40, hint - 16);
@@ -27,12 +27,35 @@ function descentStand(bot, x, z, hint) {
     if (FLUID_RE.test(name) || HOT_RE.test(name)) return null;
     if (block.boundingBox !== "block") continue;
     const feet = blockAt(bot, x, y + 1, z), head = blockAt(bot, x, y + 2, z);
-    if (!feet || !head || feet.boundingBox === "block" || head.boundingBox === "block") return null;
+    if (!feet || !head) return null;
     const fn = normalizeName(feet.name), hn = normalizeName(head.name);
     if (FLUID_RE.test(fn) || HOT_RE.test(fn) || FLUID_RE.test(hn) || HOT_RE.test(hn)) return null;
+    if (feet.boundingBox === "block" || head.boundingBox === "block") continue;
     const standY = y + 1;
-    if (standY < 62 || standY > 63 || standY > hint) return null;
+    if (standY < 62 || standY > 63) continue;
     return { x: Math.floor(x), y: standY, z: Math.floor(z) };
+  }
+  return null;
+}
+
+// m2b1-fix: probe the real dry floor under the current track level instead of
+// the blind top-of-column surface. A stone/grass overhang above the brow no
+// longer masks the shelf below, while any water/lava in the window refuses.
+function dryStepStand(bot, x, z, curY) {
+  for (let yf = curY + 1; yf >= curY - 3; yf -= 1) {
+    const floor = blockAt(bot, x, yf, z);
+    if (!floor) return null;
+    const fname = normalizeName(floor.name);
+    if (fluidName(fname) || HOT_RE.test(fname)) return null;
+    if (floor.boundingBox !== "block") continue;
+    const feet = blockAt(bot, x, yf + 1, z), head = blockAt(bot, x, yf + 2, z);
+    if (!feet || !head) return null;
+    const fn = normalizeName(feet.name), hn = normalizeName(head.name);
+    if (fluidName(fn) || fluidName(hn) || HOT_RE.test(fn) || HOT_RE.test(hn)) return null;
+    if (feet.boundingBox === "block" || head.boundingBox === "block") continue;
+    const standY = yf + 1;
+    if (standY > curY + 1 || standY < curY - 2) continue;
+    return standY;
   }
   return null;
 }
@@ -46,13 +69,8 @@ function dryDescentLine(bot, from, cell) {
   for (let i = 1; i <= steps; i += 1) {
     const t = i / steps;
     const x = Math.round(sx + (gx - sx) * t), z = Math.round(sz + (gz - sz) * t);
-    const col = surfaceColumn(bot, x, z, Math.max(from.y, 64));
-    if (!col || col.water || col.fluid || HOT_RE.test(col.name)) return false;
-    const standY = col.y + 1;
-    if (Math.abs(standY - prevY) > 2) return false;
-    const feet = blockAt(bot, x, standY, z), head = blockAt(bot, x, standY + 1, z);
-    if (!feet || !head || fluidName(feet.name) || fluidName(head.name)) return false;
-    if (HOT_RE.test(normalizeName(feet.name)) || HOT_RE.test(normalizeName(head.name))) return false;
+    const standY = dryStepStand(bot, x, z, prevY);
+    if (standY == null) return false;
     prevY = standY;
   }
   return Math.abs(prevY - cell.y) <= 2;
@@ -73,19 +91,28 @@ export function shoreDescentHop(bot, me, beacon, opts = {}) {
   const banned = typeof opts.banned === "function" ? opts.banned : () => false;
   const hint = Math.max(fy, 64);
   let best = null;
+  const probe = (deg, angle, step) => {
+    if (step > span + 4) return;
+    const x = Math.round(Number(from.x) + Math.cos(angle) * step);
+    const z = Math.round(Number(from.z) + Math.sin(angle) * step);
+    if (banned(x, z)) return;
+    const cell = descentStand(bot, x, z, hint);
+    if (!cell) return;
+    const score = dist(cell, goal) + (deg === 0 ? 0 : 1.5) + Math.abs(step - 8) * 0.05;
+    if (best && score >= best.score) return;
+    if (!dryDescentLine(bot, from, cell)) return;
+    best = { x: cell.x, y: cell.y, z: cell.z, step, deg, score, descent: true, hill: true };
+  };
   for (const deg of SHORELINE_DESCENT_DEG) {
     const angle = base + (deg * Math.PI) / 180;
-    for (const step of SHORELINE_DESCENT_STEPS) {
-      if (step > span + 4) continue;
-      const x = Math.round(Number(from.x) + Math.cos(angle) * step);
-      const z = Math.round(Number(from.z) + Math.sin(angle) * step);
-      if (banned(x, z)) continue;
-      const cell = descentStand(bot, x, z, hint);
-      if (!cell) continue;
-      const score = dist(cell, goal) + (deg === 0 ? 0 : 1.5) + Math.abs(step - 8) * 0.05;
-      if (best && score >= best.score) continue;
-      if (!dryDescentLine(bot, from, cell)) continue;
-      best = { x: cell.x, y: cell.y, z: cell.z, step, deg, score, descent: true, hill: true };
+    for (const step of SHORELINE_DESCENT_STEPS) probe(deg, angle, step);
+  }
+  if (!best) {
+    // m2b1-fix: a roofed brow can hide its real dry shelf off the beacon cone.
+    // Sweep the full circle (short steps included) before refusing.
+    for (let k = 0; k < 16; k += 1) {
+      const angle = (k * 22.5 * Math.PI) / 180;
+      for (const step of SHORELINE_DESCENT_STEPS) probe(k * 22.5, angle, step);
     }
   }
   if (!best) return null;

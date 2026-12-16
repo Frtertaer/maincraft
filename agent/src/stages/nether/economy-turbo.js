@@ -257,15 +257,15 @@ export async function smeltIronTurbo(bot, ctx, opts = {}) {
   if (!furnaces.some((f) => f.x === around.x && f.y === around.y && f.z === around.z)) furnaces.unshift({ ...around });
   const needMore = Math.max(0, desired - furnaces.length);
   const spots = needMore > 0 ? placementSpots(bot, around, needMore, furnaces) : [];
-  const placed = [], carried = countName(bot, FURNACE_RE), cobble = countName(bot, COBBLE_RE);
-  const toCraft = Math.max(0, needMore - Math.min(needMore, carried));
-  if (toCraft * FURNACE_COST > cobble || spots.length < needMore) return { handled: false, message: "tight site fallback" };
+  const extra = Math.min(needMore, spots.length), placed = [], carried = countName(bot, FURNACE_RE), cobble = countName(bot, COBBLE_RE);
+  const toCraft = Math.max(0, extra - Math.min(extra, carried));
+  if ((needMore > 0 && extra < 1) || toCraft * FURNACE_COST > cobble) return { handled: false, message: "tight site fallback" };
   try {
     if (toCraft > 0 && typeof opts.craftFurnace === "function") {
       const before = countName(bot, FURNACE_RE); await opts.craftFurnace(toCraft);
       if (countName(bot, FURNACE_RE) - before < toCraft) return { handled: false, message: "furnace craft shortfall" };
     }
-    for (let i = 0; i < spots.length && furnaces.length < desired; i += 1) {
+    for (let i = 0; i < extra && furnaces.length < desired; i += 1) {
       if (countName(bot, FURNACE_RE) <= 0) break;
       const spot = spots[i];
       const ok = await runAction(bot, ctx, { type: "place", item: "furnace", x: spot.x, y: spot.y, z: spot.z, face: "top" });
