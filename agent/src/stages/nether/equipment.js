@@ -1,6 +1,6 @@
 import { Vec3 } from "vec3";
 import { executeAction, isWaterSource } from "../../actions.js";
-import { armorPoints, ironFuelPick } from "../../insurance.js";
+import { armorPoints, FOOD_NUTRITION, ironFuelPick } from "../../insurance.js";
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting, yielded, STAGE_STATUS } from "../../planner/stage.js";
 import { carriedItems, countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
@@ -296,7 +296,7 @@ function lighterUsable(item) {
  * (live bot) use the same numbers. `ready` gates portal entry; `ascentReady`
  * additionally demands the reserve stone pick for the climb.
  */
-export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
+export function portalSupplyDeficits(bot, snapshot, { onSurface = null, state = null } = {}) {
   const snap = snapshot || {};
   const items = supplyItems(bot, snap);
   const stoneRequirement = getStonePickaxeRequirement(bot, { onSurface });
@@ -334,9 +334,10 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
   );
   const hpBypassed =
     hp < PORTAL_SUPPLY_MIN.hp && hp >= PORTAL_HP_BYPASS_MIN && hpBypassUntil > Date.now();
+  const foodBypassed = portalFoodSoftBypass(bot, snapshot, state);
   if (armor < PORTAL_SUPPLY_MIN.armor || strongPieces < PORTAL_SUPPLY_MIN.strongArmorPieces) missing.push("armor");
   if (!shield) missing.push("shield");
-  if (foodPoints < PORTAL_SUPPLY_MIN.food) missing.push("food");
+  if (foodPoints < PORTAL_SUPPLY_MIN.food && !foodBypassed) missing.push("food");
   if (hp < PORTAL_SUPPLY_MIN.hp && !hpBypassed) missing.push("hp");
   if (ironPickUses < PORTAL_SUPPLY_MIN.ironPickUses) missing.push("iron_pickaxe");
   // m2k6: one predicate for the entry floor and the ascent reserve. The
@@ -374,6 +375,7 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null } = {}) {
     foodPoints,
     hp,
     hpBypassed,
+    foodBypassed,
     ironPickUses,
     stonePickUses,
     stonePickTarget: stoneRequirement.targetUses,
@@ -404,13 +406,32 @@ function botFoodLevel(bot, snapshot) {
 
 export function pickSafePortalRation(bot, snapshot) {
   const items = supplyItems(bot, snapshot || {});
-  const have = new Set();
+  const have = new Map();
   for (const it of items) {
     const name = normalizeName(it?.name);
-    if ((Number(it?.count) || 0) > 0 && SAFE_RATION_RE.test(name)) have.add(name);
+    const points = Number(FOOD_NUTRITION[name]) || 0;
+    if ((Number(it?.count) || 0) > 0 && points > 0) have.set(name, points);
   }
   for (const name of SAFE_RATION_PRIORITY) if (have.has(name)) return name;
-  return null;
+  let best = null;
+  for (const [name, points] of have) if (!best || points > best.points) best = { name, points };
+  return best ? best.name : null;
+}
+
+export function portalFoodSoftBypass(bot, snapshot, state = null) {
+  if (!state || typeof state !== "object") return false;
+  const snap = snapshot || {};
+  const bank = Number(snap?.inventory?.foodPoints) || 0;
+  if (bank >= PORTAL_SUPPLY_MIN.food) return false;
+  const hp = Number(snap?.hp ?? bot?.health ?? 0);
+  const food = botFoodLevel(bot, snap);
+  if (!(hp >= PORTAL_HP_BYPASS_MIN && food >= 14)) return false;
+  const atCast = !!(state._lavaMold || state._portalPoolChoice || Number(state._portalOwnedUntil || 0) > Date.now());
+  if (!atCast) return false;
+  const ration = pickSafePortalRation(bot, snap);
+  const points = ration ? Number(FOOD_NUTRITION[ration]) || 0 : 0;
+  const reaches18 = food < HP_REGEN_FOOD_MIN && !!ration && food + points >= HP_REGEN_FOOD_MIN;
+  return !reaches18;
 }
 
 export function portalHpRegenPlan(bot, snapshot, supply = null) {
@@ -7610,8 +7631,15 @@ export async function equipmentStep(bot, ctx) {
   ensurePickaxeMaterialSpeeds(bot);
   const before = equipmentDeficits(snapshot);
   const inNetherDim = isNetherDimension(snapshot?.dimension);
-  const supply = inNetherDim ? null : portalSupplyDeficits(bot, snapshot);
-  if (before.ready && (!supply || supply.ready)) {
+  const supply = inNetherDim ? null : portalSupplyDeficits(bot, snapshot, { state });
+  const foodBypass = !inNetherDim && portalFoodSoftBypass(bot, snapshot, state);
+  const missing = before.missing.filter((m) => !(foodBypass && m === "food"));
+  const coreMissing = before.coreMissing.filter((m) => !(foodBypass && m === "food"));
+  if (foodBypass && state && !state._portalFoodSoftBypassLogged) {
+    state._portalFoodSoftBypassLogged = true;
+    ctx.log?.(`[supply-food] supply food soft-bypass hp=${Number(snapshot?.hp ?? bot?.health ?? 0)} food=${botFoodLevel(bot, snapshot)} bank=${Number(snapshot?.inventory?.foodPoints) || 0}`);
+  }
+  if (missing.length === 0 && (!supply || supply.ready)) {
     state.plannerMetrics = state.plannerMetrics || {};
     if (!state.plannerMetrics.preparationDoneAt) state.plannerMetrics.preparationDoneAt = Date.now();
     return done(`equipment ready armor=${before.armor} food=${before.foodPoints}`, { reason: "equipment-ready" });
@@ -7640,7 +7668,7 @@ export async function equipmentStep(bot, ctx) {
     if (relocated) return relocated;
   }
 
-  const foodMissing = before.foodPoints < EXPEDITION_MIN_FOOD_POINTS;
+  const foodMissing = before.foodPoints < EXPEDITION_MIN_FOOD_POINTS && !foodBypass;
   const hpPlan = portalHpRegenPlan(bot, snapshot, supply);
   const hpGateActive = hpPlan.hpDeficit && supply?.hpBypassed !== true;
   let hpEatTried = false;
@@ -7692,8 +7720,8 @@ export async function equipmentStep(bot, ctx) {
   const supplyRecovery = await portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried });
   if (supplyRecovery) return supplyRecovery;
 
-  if (!before.coreReady) {
-    return waiting(`holding overworld armor preparation armor=${before.armor} missing=${before.coreMissing.join("+") || "none"}`, {
+  if (coreMissing.length > 0) {
+    return waiting(`holding overworld armor preparation armor=${before.armor} missing=${coreMissing.join("+") || "none"}`, {
       phase: "nether_prep",
       reason: "armor-prep-hold",
     });

@@ -4,7 +4,7 @@ import { fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCel
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
+import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalFoodSoftBypass, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
 import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
 import { isHostileMobName } from "../../world.js";
 import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
@@ -638,7 +638,7 @@ export async function enterLitPortal(bot, ctx) {
   const liveSnapshot = ctx?.snapshot
     ? { ...ctx.snapshot, inventory: { ...(ctx.snapshot.inventory || {}), exact: null, items: null } }
     : null;
-  const supply = portalSupplyDeficits(bot, liveSnapshot);
+  const supply = portalSupplyDeficits(bot, liveSnapshot, { state: ctx?.state });
   if (!supply.ready) {
     return {
       ok: false,
@@ -7037,7 +7037,8 @@ export function createOverworldPortalStage(deps = {}) {
     canRun(ctx) {
       if (isNetherDimension(ctx?.snapshot?.dimension)) return false;
       if (!normalizeName(ctx?.snapshot?.dimension).includes("overworld")) return false;
-      if (equipmentDeficits(ctx?.snapshot).coreReady !== true) return false;
+      const core = equipmentDeficits(ctx?.snapshot);
+      if (core.coreReady !== true && !(core.coreMissing.every((m) => m === "food") && portalFoodSoftBypass(null, ctx?.snapshot, ctx?.state))) return false;
       // An active mold owns the world state (staged fluids, its chosen shore).
       // A temporarily filled bucket pair (water_bucket + lava_bucket, so no
       // empty "bucket") must not hand the beat to supply recovery and strand
@@ -7046,13 +7047,14 @@ export function createOverworldPortalStage(deps = {}) {
       // Core armor is not enough to leave the overworld. While any supply item
       // is short, nether.expedition owns the recovery so the portal path can
       // never be admitted without a pick/wood/table/bucket/lighter contract.
-      return portalSupplyDeficits(null, ctx?.snapshot).ready === true;
+      return portalSupplyDeficits(null, ctx?.snapshot, { state: ctx?.state }).ready === true;
     },
     estimate(snapshot, ctx) {
       if (isNetherDimension(snapshot?.dimension)) return { deficit: 0, cost: 1, utility: 0, goal: "done" };
-      if (!equipmentDeficits(snapshot).coreReady) return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
+      const core = equipmentDeficits(snapshot);
+      if (core.coreReady !== true && !(core.coreMissing.every((m) => m === "food") && portalFoodSoftBypass(null, snapshot, ctx?.state))) return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
       if (activeMold(ctx?.state)) return { deficit: 8, cost: 30, utility: 0.4, goal: "enter_nether" };
-      if (!portalSupplyDeficits(null, snapshot).ready) return { deficit: 5, cost: 60, utility: 0.05, goal: "armor_shield_food" };
+      if (!portalSupplyDeficits(null, snapshot, { state: ctx?.state }).ready) return { deficit: 5, cost: 60, utility: 0.05, goal: "armor_shield_food" };
       return { deficit: 6, cost: 60, utility: 0.1, goal: "enter_nether" };
     },
     isDone(ctx) {

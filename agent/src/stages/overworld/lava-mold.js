@@ -279,6 +279,19 @@ export const MOLD_RING_UV = [
   [1, 4],
   [2, 4],
 ];
+const POUR_SET = new Set(MOLD_RING_UV.map(([u, v]) => `${u},${v}`));
+const INTERIOR_SET = new Set(MOLD_INTERIOR_UV.map(([u, v]) => `${u},${v}`));
+const WATER_CHANNEL = new Set([...POUR_SET, ...INTERIOR_SET]);
+const MOLD_POUR_CLEAR_RE = /^(cobblestone|stone|dirt|andesite|diorite|granite|grass_block)$/;
+function moldFrameUV(geom, cell) {
+  const dx = Math.floor(cell?.x) - geom?.ox, dy = Math.floor(cell?.y) - geom?.oy, dz = Math.floor(cell?.z) - geom?.oz;
+  if (!geom || !cell || ![dx, dy, dz].every(Number.isFinite)) return null;
+  return geom.axis === "z" ? { u: dz, v: dy, w: dx * geom.front } : { u: dx, v: dy, w: dz * geom.front };
+}
+function moldProtectedAuxCell(geom, cell) {
+  const uv = moldFrameUV(geom, cell);
+  return !!uv && uv.w === 0 && WATER_CHANNEL.has(`${uv.u},${uv.v}`);
+}
 
 export function moldGeometry(mold) {
   const ox = Math.floor(Number(mold?.ox));
@@ -2446,6 +2459,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
     if (poolSourceAt(mold.pool, target.x, target.y, target.z)) {
       return { ok: false, fail: `support fill cell ${target.x},${target.y},${target.z} is a lake source` };
     }
+    if (moldProtectedAuxCell(geom, target)) return { ok: false, fail: `support fill cell ${target.x},${target.y},${target.z} is a protected pour/water cell` };
     const stance = await moldPrepFillStance(bot, stances, target);
     if (!stance) {
       const why = `no prep stance reaches support fill ${target.x},${target.y},${target.z}`;
@@ -2540,6 +2554,7 @@ async function moldBuildStair(bot, ctx, mold, options, move) {
   for (const u of order) {
     const cell = moldCellAt(geom, u, phase.v, 2);
     if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) continue;
+    if (moldProtectedAuxCell(geom, cell)) return { ok: false, fail: `stair cell ${cell.x},${cell.y},${cell.z} is a protected pour/water cell` };
     const placed = await moldPlaceSolid(bot, cell, item, ctx, options, move);
     if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
     moldCommit(ctx, mold);
@@ -2570,6 +2585,7 @@ async function moldBuildWall(bot, ctx, mold, options, move, phase = null) {
       if (live && (moldFluid(live) || moldHot(live) || moldUnbreakable(live))) {
         return { ok: false, fail: `back wall cell ${cell.x},${cell.y},${cell.z} holds ${normalizeName(live.name)}` };
       }
+      if (moldProtectedAuxCell(geom, cell)) return { ok: false, fail: `back wall cell ${cell.x},${cell.y},${cell.z} is a protected pour/water cell` };
       let found = null;
       const currentEye = moldEye(bot);
       if (currentEye) {
@@ -2688,6 +2704,26 @@ async function moldEnsureSupportBlock(bot, ctx, mold, u, v, options, move) {
   return { ok: true, done: true, message: "temporary support is in place" };
 }
 
+async function moldClearPourCell(bot, ctx, cell, existing, options) {
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
+  const key = `_moldPourClears:${cell.x},${cell.y},${cell.z}`;
+  if ((Number(state?.[key]) || 0) >= 2) return { ok: false, fail: `pour cell ${cell.x},${cell.y},${cell.z} clear limit reached` };
+  if (state) state[key] = (Number(state[key]) || 0) + 1;
+  const unsafe = NEIGHBOUR_FACES.find(([dx, dy, dz]) => { const nb = blockAt(bot, cell.x + dx, cell.y + dy, cell.z + dz); return !nb || moldFluid(nb) || moldHot(nb); });
+  if (unsafe) return { ok: false, fail: `pour cell neighbour unsafe at ${cell.x + unsafe[0]},${cell.y + unsafe[1]},${cell.z + unsafe[2]}` };
+  if (!(await moldEquip(bot, "stone_pickaxe", ctx, options))) return { ok: false, fail: "no stone_pickaxe for pour-cell clear" };
+  try {
+    await bot.lookAt?.(moldCenter(cell), true);
+    await bot.dig(existing, true);
+  } catch (err) {
+    return { ok: false, fail: err?.message || "pour-cell dig threw" };
+  }
+  if (moldAir(blockAt(bot, cell.x, cell.y, cell.z))) {
+    if (state) delete state[key];
+    return { ok: true };
+  }
+  return { ok: false, fail: `pour cell ${cell.x},${cell.y},${cell.z} still holds ${normalizeName(existing?.name)}` };
+}
 async function moldPourLava(bot, ctx, mold, pour, options, move) {
   const geom = moldGeometry(mold);
   const ring = moldCellAt(geom, pour.u, pour.v, 0);
@@ -2697,7 +2733,14 @@ async function moldPourLava(bot, ctx, mold, pour, options, move) {
     mold.sub = 1;
     return { ok: true, done: false };
   }
-  if (!moldAir(existing)) return { ok: false, fail: `pour cell ${ring.x},${ring.y},${ring.z} holds ${normalizeName(existing?.name) || "unknown"}` };
+  if (!moldAir(existing)) {
+    if (MOLD_POUR_CLEAR_RE.test(normalizeName(existing?.name))) {
+      const cleared = await moldClearPourCell(bot, ctx, ring, existing, options);
+      if (cleared.ok) return { ok: true, deferred: true, message: `cleared pour cell ${ring.x},${ring.y},${ring.z}` };
+      return { ok: false, fail: cleared.fail };
+    }
+    return { ok: false, fail: `pour cell ${ring.x},${ring.y},${ring.z} holds ${normalizeName(existing?.name) || "unknown"}` };
+  }
   if (!moldFrameBottom(bot, mold)) return { ok: false, fail: "frame bottom support row is not solid" };
   const hasLava = moldCount(bot, "lava_bucket") > 0;
   const doneObsidian = moldRingObsidianCount(bot, mold);

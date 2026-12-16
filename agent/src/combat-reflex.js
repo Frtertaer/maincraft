@@ -158,10 +158,11 @@ const EXPLODER = new Set(["creeper"]);
 const SWEEP_RANGE_UNDERGROUND = 11;
 const SWEEP_RANGE_SURFACE = 15;
 const SWEEP_MIN_HP = 8;
-const PHANTOM_DIVE_DIST = 6.5;
+const PHANTOM_DIVE_DIST = 14;
+const PHANTOM_CIRCLING_DIST = 7.5;
 const PHANTOM_DIVE_DY = 4.5;
 const PHANTOM_COUNTER_RANGE = 4.5;
-const PHANTOM_HOLD_MAX_MS = 2500;
+const PHANTOM_HOLD_MAX_MS = 2200;
 const CREEPER_STRIKE_MIN = 2.4;
 const CREEPER_STRIKE_MAX = 3.6;
 const CREEPER_BACKOFF_DIST = 4.6;
@@ -256,6 +257,9 @@ export class CombatReflex {
     this._coverMoveUntil = 0;
     this._coverSteps = 0;
     this._phantomHoldSince = 0;
+    this._phantomTrack = new Map();
+    this._phantomContactAt = 0;
+    this._lastShieldOffhandAt = 0;
     this._meleeRecoverUntilHp = 0;
     this._frontStepUntil = 0;
     this._blockSince = 0;
@@ -1445,11 +1449,14 @@ export class CombatReflex {
     if (this.bot._placingTower) return; // tower hop+place owns the hand
     if (this._eatLockActive() || this.bot._toolLock) return; // eat or a diamond-pick dig owns the hand
     const moldUntil = Math.max(Number(this.bot?._moldPlacingUntil || 0), Number(this.bot?.state?._moldPlacingUntil || 0));
+    if (!this._inNether() && this.bot.inventory?.slots?.[45]?.name !== "shield" && (this.bot.inventory?.items?.() || []).some((i) => i.name === "shield") && now - Number(this._lastShieldOffhandAt || 0) > 2000) {
+      this._lastShieldOffhandAt = now;
+      try { await equipBestShield(this.bot); } catch { /* keep hand */ }
+    }
     // m3a-aggro arbitration (m2m6 lock preserved): during the mold window the
-    // hand belongs to placeBlock unless a hostile is inside 6m (or just hit),
-    // in which case combat takes the hand, kills the mob, and m2m5 resumes
-    // from the saved _lavaMold pad.
-    if (moldUntil > now && !this._hostileContactWithin(6.0)) return; // mold equip→click owns the hand
+    // hand belongs to placeBlock unless a hostile is inside 6m (or just hit) or
+    // a phantom is mid-dive — an inevitable attack ~0.4s away pierces the lock.
+    if (moldUntil > now && !this._hostileContactWithin(6.0) && !this._divingPhantom()) return; // mold equip→click owns the hand
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {
@@ -3289,12 +3296,38 @@ export class CombatReflex {
     return best;
   }
 
-  // m2j13: phantoms circling at height never stop the march; intercept only the real dive.
+  _updatePhantomTracks(now = Date.now()) {
+    const bot = this.bot, me = bot?.entity?.position;
+    if (!me || !this._phantomTrack) return;
+    const seen = new Set();
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false || this._mobName(e) !== "phantom") continue;
+      const d = Number(e.position.distanceTo(me)), dy = Number(e.position.y) - Number(me.y), vy = Number(e.velocity?.y ?? 0);
+      const prev = this._phantomTrack.get(e.id);
+      const streak = !!prev && dy < prev.dy - 0.02 && d < prev.d - 0.02 ? (Number(prev?.streak) || 0) + 1 : 0;
+      const closeLow = d <= PHANTOM_CIRCLING_DIST && dy <= PHANTOM_DIVE_DY;
+      this._phantomTrack.set(e.id, { d, dy, vy, streak, diving: Number.isFinite(d) && d <= PHANTOM_DIVE_DIST && (vy < -0.10 || streak >= 2 || closeLow), at: now });
+      seen.add(e.id);
+    }
+    for (const id of this._phantomTrack.keys()) if (!seen.has(id)) this._phantomTrack.delete(id);
+  }
+
   _phantomDiveWindow(entity, me = this.bot?.entity?.position) {
     if (!entity?.position || !me) return false;
+    const track = this._phantomTrack?.get(entity.id);
+    if (track) return track.diving === true;
     const dy = Number(entity.position.y) - Number(me.y);
     const d = Number(entity.position.distanceTo(me));
-    return Number.isFinite(d) && d <= PHANTOM_DIVE_DIST && dy <= PHANTOM_DIVE_DY;
+    return Number.isFinite(d) && d <= PHANTOM_DIVE_DIST && (Number(entity.velocity?.y ?? 0) < -0.10 || (d <= PHANTOM_CIRCLING_DIST && dy <= PHANTOM_DIVE_DY));
+  }
+
+  _divingPhantom() {
+    const bot = this.bot, me = bot?.entity?.position;
+    if (!me) return null;
+    for (const e of Object.values(bot.entities || {})) {
+      if (e?.position && e !== bot.entity && e.isValid !== false && this._mobName(e) === "phantom" && this._phantomDiveWindow(e, me)) return e;
+    }
+    return null;
   }
 
   async _phantomTactic(target, dist, now = Date.now()) {
@@ -3302,29 +3335,43 @@ export class CombatReflex {
     const me = bot?.entity?.position;
     if (!target?.position || !me) return false;
     const diving = this._phantomDiveWindow(target, me) && Number.isFinite(dist) && dist <= PHANTOM_DIVE_DIST;
-    if (!diving) {
+    const vy = Number(target.velocity?.y ?? 0);
+    const released = Number.isFinite(vy) && vy > 0.05 && dist > PHANTOM_CIRCLING_DIST;
+    if (!diving || released || !this._isArmed()) {
       if (this._lockedId === target.id) this._lockedId = null;
       this._engagedUntil = 0;
       this._phantomHoldSince = 0;
+      this._phantomContactAt = 0;
       if (this._blocking) this._stopBlock();
       return false;
     }
-    if (!this._isArmed()) return false;
     if (!this._phantomHoldSince) this._phantomHoldSince = now;
-    if (now - this._phantomHoldSince > PHANTOM_HOLD_MAX_MS) {
+    if (dist <= PHANTOM_COUNTER_RANGE) this._phantomContactAt = now;
+    if (now - this._phantomHoldSince > PHANTOM_HOLD_MAX_MS && (!this._phantomContactAt || now - this._phantomContactAt > PHANTOM_HOLD_MAX_MS)) {
       if (this._lockedId === target.id) this._lockedId = null;
       this._engagedUntil = 0;
       this._phantomHoldSince = 0;
+      this._phantomContactAt = 0;
       if (this._blocking) this._stopBlock();
       return false;
     }
     this._faceThreat(target.position, "phantom");
-    await this._startBlock();
-    if (dist <= PHANTOM_COUNTER_RANGE && dist > 2.9) {
-      const before = this._stats.hits;
-      await this._meleeHit(target, { plain: true, reblock: true });
-      if (this._stats.hits > before) this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
+    if (dist > PHANTOM_COUNTER_RANGE) {
+      if (bot.inventory?.slots?.[45]?.name !== "shield" && (bot.inventory?.items?.() || []).some((i) => i.name === "shield")) await equipBestShield(bot).catch(() => null);
+      await this._startBlock();
+      return true;
     }
+    if (/_sword|_axe/.test(bot.heldItem?.name || "")) {
+      if (dist > 2.9 && now - Number(this._lastHitAt || 0) >= Math.max(this.cfg.cooldownMs, this._weaponChargeMs())) {
+        await this._stopBlock();
+        const before = this._stats.hits;
+        await this._meleeHit(target, { plain: true, reblock: true });
+        if (this._stats.hits > before) this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
+      }
+    } else {
+      await equipBestWeapon(bot).catch(() => null);
+    }
+    if (!this._blocking) await this._startBlock();
     return true;
   }
 
@@ -3573,6 +3620,7 @@ export class CombatReflex {
     }
 
     const now = Date.now();
+    this._updatePhantomTracks(now);
     this._pruneAggroPiglins(now);
     const hp = Number(bot.health);
     if (hp > 16) this._coverSteps = 0;
