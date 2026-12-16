@@ -1928,6 +1928,12 @@ function ascentMemory(state) {
     : [];
   return mem;
 }
+function resetAscentGuard(mem, y, plan = false) {
+  if (!mem || typeof mem !== "object") return;
+  Object.assign(mem, { trailAbandoned: false, trailRollbacks: 0, trailLastIndex: null, trailSeen: [], stuckDigY: null, stuckDigCount: 0, exhausted: false, noProgress: 0, blockedStreak: 0 });
+  if (plan) { mem.planIndex = 0; mem.plan = "trail"; }
+  if (Number.isFinite(Number(y))) mem.trailAnchorY = Number(y);
+}
 // m2j11: a dry staircase interruption must not restart the climb from the
 // bottom in a new direction. Keep the achieved top, the heading and the dry
 // cells that were already walked so the next beat resumes from that ladder.
@@ -2936,6 +2942,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
   const gotoBudget = opts?.gotoBudget || null;
   noteConfirmedY(ctx.state, start);
   if (skyExit(bot, start)) {
+    resetAscentGuard(mem, start.y, true);
     noteSurfaceAnchor(ctx.state, start);
     return { ok: true, rise: 0, escaped: 0, cleared: 0, trailProgress: 0, columnProgress: 0, moved: false, message: `surface y=${Math.floor(start.y)}` };
   }
@@ -2946,9 +2953,10 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     const idx = nearestTrailIndex(trailPoints(ctx.state), start);
     const seen = mem.trailSeen;
     if (mem.trailAnchorY == null) mem.trailAnchorY = start.y;
-    if (start.y >= mem.trailAnchorY + 2) { mem.trailAnchorY = start.y; mem.trailRollbacks = 0; seen.length = 0; }
+    if (start.y >= mem.trailAnchorY + 2) { mem.trailAnchorY = start.y; mem.trailRollbacks = 0; mem.trailLastIndex = null; seen.length = 0; }
+    const prevIdx = mem.trailLastIndex;
     const repeat = idx >= 0 && seen.includes(idx);
-    const rollback = (mem.trailLastIndex != null && idx >= mem.trailLastIndex) || repeat;
+    const rollback = (prevIdx != null && idx >= 0 && idx >= prevIdx) || repeat;
     if (rollback) mem.trailRollbacks += 1;
     if (idx >= 0 && !seen.includes(idx)) { seen.push(idx); if (seen.length > 12) seen.shift(); }
     if (repeat || mem.trailRollbacks >= 2) {
@@ -2959,7 +2967,8 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     } else {
       const trail = await walkTrailBackward(bot, ctx, start, guard, within, 6, gotoBudget);
       trailProgress += trail.moved;
-      mem.trailLastIndex = trail.index;
+      if (trail.moved > 0 && prevIdx != null && idx >= 0 && idx < prevIdx) mem.trailRollbacks = 0;
+      mem.trailLastIndex = idx;
       if (trail.moved > 0) {
         const at = posOf(bot?.entity?.position) || start;
         mem.noProgress = 0;
@@ -3015,6 +3024,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     const feet = posOf(bot?.entity?.position);
     if (!feet) break;
     if (skyExit(bot, feet)) {
+      resetAscentGuard(mem, feet.y, true);
       noteSurfaceAnchor(ctx.state, feet);
       if (ctx.state) ctx.state._portalAscentDir = dir % 4;
       return { ok: true, rise, escaped, cleared, trailProgress, columnProgress, moved: true, plan: mem.plan, exhausted: false, message: `surface y=${Math.floor(feet.y)}` };
@@ -3100,7 +3110,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         turnAway();
         continue;
       }
-      if (ascentClass(above.name) === "falling") { block("gravity"); turnAway(); continue; }
+      if (ascentClass(above.name) === "falling" || [4, 5, 6].some((dy) => ascentClass(cell(dy).name) === "falling")) { block("gravity"); turnAway(); continue; }
       // A pickless bot never spends the 4s budget on a stone face. Dirt,
       // sand and gravel still count as progress; stone requires retreating to
       // an open cave or a water route.
@@ -3189,6 +3199,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       if (walked?.ok === false || !reached) { last = walked?.message || "stair move failed"; block("move"); turnAway(); continue; }
       rise += 1;
       noteConfirmedY(ctx.state, after);
+      resetAscentGuard(mem, after?.y);
       // m2j9: the cells the staircase really walked are the step-back trail.
       noteAscentVisited(ctx.state, cx, feet.y + 1, cz);
       noteAscentLadder(ctx.state, after, dir);

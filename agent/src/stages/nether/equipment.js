@@ -924,7 +924,7 @@ const IRON_FULL_TRIP_MAX_RAW = 15;
 const SMELT_PLANKS_CAPACITY = 1.5;
 const SMELT_WOOD_RESERVE_PLANKS = 4;
 const STONE_PICK_CRAFT_BATCH = 2;
-const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
+const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|bubble_column)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
 // A descent step carved under gravel/sand is a burial: the column above the
 // new void drops straight onto the bot (death @140,38,103).
@@ -2927,15 +2927,10 @@ export async function mineOreStep(bot, ctx, ore, label) {
   if (label === "coal-ore" && ore?.position) {
     const target = { x: Math.floor(Number(ore.position.x)), y: Math.floor(Number(ore.position.y)), z: Math.floor(Number(ore.position.z)) };
     const block = blockAt(bot, target.x, target.y, target.z);
-    const blockedPath = cellCenterDistance(bot, target) > MINE_REACH + APPROACH_TUNNEL_REACH_SLACK && !(block && findVisibleDigFace(bot, block)) && !digStandCandidates(bot, target).length;
-    if (blockedPath) {
-      const cell = block ? nearbyOreBlockers(bot, block).find((b) => !b.line)?.cell : null;
-      const cut = cell ? await guardedDig(bot, ctx, cell, { timeoutMs: 4000, noApproach: true, skipApproach: true, action: "dig" }) : null;
-      if (!cut?.ok && !(cell && isAirBlock(blockAt(bot, cell.x, cell.y, cell.z)))) {
-        blacklistOreVein(bot, ctx?.state, ore, oreRe);
-        banOreFailCell(bot, ctx?.state, ore.position);
-        return blocked(`${label} dig failed: cannot reach the dig target with canDig=false`, { reason: `${label}-unreachable` });
-      }
+    if (cellCenterDistance(bot, target) > MINE_REACH + APPROACH_TUNNEL_REACH_SLACK && !(block && findVisibleDigFace(bot, block)) && !digStandCandidates(bot, target).length) {
+      blacklistOreVein(bot, ctx?.state, ore, oreRe);
+      banOreFailCell(bot, ctx?.state, ore.position);
+      return blocked(`${label} dig failed: cannot reach the dig target with canDig=false`, { reason: `${label}-unreachable` });
     }
   }
   const beforeCut = dropRe ? dropItemCount(bot, dropRe) : 0;
@@ -3652,22 +3647,26 @@ function findOpenCaveCavity(bot, maxDistance = 16, blockedTargets = {}, tunnelMe
   }
 }
 
-function gravityColumnPlan(bot, cells) {
+function wetBlock(b) {
+  return !b || PROBE_UNSAFE_RE.test(normalizeName(b?.name)) || b?.getProperties?.()?.waterlogged === true || b?._properties?.waterlogged === true || b?.stateProperties?.waterlogged === true;
+}
+export function gravityColumnPlan(bot, cells) {
   const grav = cells.map((c) => ({ x: Math.floor(c.x), y: Math.floor(c.y), z: Math.floor(c.z) })).find((c) => isGravityBlock(blockAt(bot, c.x, c.y, c.z)));
   if (!grav) return { ok: false, column: [] };
   const column = [];
-  for (let y = grav.y; column.length <= GRAVITY_CLEAR_LIMIT; y += 1) {
+  for (let y = grav.y; ; y += 1) {
     const b = blockAt(bot, grav.x, y, grav.z);
-    if (!b || !isGravityBlock(b)) return { ok: !!b, column };
+    if (!b) return { ok: false, column, reason: "unloaded" };
+    if (!isGravityBlock(b)) break;
     column.push({ x: grav.x, y, z: grav.z });
+    if (column.length > GRAVITY_CLEAR_LIMIT) return { ok: false, column, reason: "too-tall" };
   }
-  if (column.length > GRAVITY_CLEAR_LIMIT) return { ok: false, column };
-  const wet = (b) => !b || PROBE_UNSAFE_RE.test(normalizeName(b.name));
-  const topY = grav.y + column.length; if (wet(blockAt(bot, grav.x, topY, grav.z))) return { ok: false, column, reason: "fluid" };
-  for (const c of column) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (wet(blockAt(bot, c.x + dx, c.y, c.z + dz))) return { ok: false, column, reason: "fluid" };
+  const topY = grav.y + column.length;
+  if (wetBlock(blockAt(bot, grav.x, topY, grav.z))) return { ok: false, column, reason: "fluid" };
+  for (const c of [...column, { x: grav.x, y: topY, z: grav.z }]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (wetBlock(blockAt(bot, c.x + dx, c.y, c.z + dz))) return { ok: false, column, reason: "fluid" };
   return { ok: true, column };
 }
-async function clearDryGravityColumn(bot, ctx, foot, vertical) {
+export async function clearDryGravityColumn(bot, ctx, foot, vertical, options = {}) {
   const me = typeof bot?.dig === "function" ? flooredEntityPosition(bot?.entity?.position) : null;
   const cells = [foot, { x: foot.x, y: foot.y + 1, z: foot.z }, { x: foot.x, y: foot.y + 2, z: foot.z }];
   const blocks = cells.map((c) => blockAt(bot, c.x, c.y, c.z));
@@ -3675,24 +3674,34 @@ async function clearDryGravityColumn(bot, ctx, foot, vertical) {
   if (!blocks.some((b) => isGravityBlock(b))) return { ok: true };
   if (vertical === 0 && !isGravityBlock(blocks[0]) && !isAirBlock(blocks[0])) return { ok: false };
   if (Math.hypot(me.x - foot.x - 0.5, me.z - foot.z - 0.5) > 2.5) return { ok: false };
-  const tool = inventoryItems(bot).find((i) => /^stone_shovel$/.test(normalizeName(i?.name)) || (normalizeName(i?.name) === "stone_pickaxe" && pickRemainingUses(i) > 0));
-  if (!tool) return { ok: false };
-  if (normalizeName(bot.heldItem?.name) !== tool.name) await runEquipmentAction(bot, ctx, { type: "equip", item: tool.name, destination: "hand" });
-  if (normalizeName(bot.heldItem?.name) !== tool.name) return { ok: false };
+  const settleMs = Math.max(0, Number(options.settleMs ?? ctx?.gravityClearSettleMs ?? GRAVITY_CLEAR_PAUSE_MS));
+  const validTool = () => { const n = normalizeName(bot?.heldItem?.name); return (n === "stone_shovel" || n === "stone_pickaxe") && pickRemainingUses(bot?.heldItem) > 0; };
+  const ensureTool = async () => { if (validTool()) return true; const t = inventoryItems(bot).find((i) => { const n = normalizeName(i?.name); return (n === "stone_shovel" || n === "stone_pickaxe") && pickRemainingUses(i) > 0; }); if (!t) return false; await runEquipmentAction(bot, ctx, { type: "equip", item: t.name, destination: "hand" }); return validTool(); };
+  const gate = (target) => { const cur = flooredEntityPosition(bot?.entity?.position); if (!cur || (cur.x === foot.x && cur.z === foot.z)) return { ok: false, reason: "inside-column" }; const floor = blockAt(bot, cur.x, cur.y - 1, cur.z); if (!floor || floor.boundingBox !== "block" || wetBlock(floor)) return { ok: false, reason: "unsafe-stand" }; if (cellCenterDistance(bot, target) > MINE_REACH) return { ok: false, reason: "out-of-reach" }; return { ok: true }; };
+  const settle = async (target) => { let reverted = false; const listener = (pos, block) => { if (pos && Math.floor(pos.x) === target.x && Math.floor(pos.y) === target.y && Math.floor(pos.z) === target.z && block && !isAirBlock(block)) reverted = true; }; if (typeof bot?.on === "function") bot.on("blockUpdate", listener); try { if (settleMs > 0) await sleep(settleMs); } finally { if (typeof bot?.removeListener === "function") bot.removeListener("blockUpdate", listener); } return reverted; };
+  const clean = (cell, depth) => isAirBlock(blockAt(bot, cell.x, cell.y, cell.z)) && !fallingBlockEntityNear(bot, cell.x, cell.y, cell.z, depth) && !hasGravityOverhead(bot, cell.x, cell.y, cell.z, depth);
+  let plan = gravityColumnPlan(bot, cells);
+  if (!plan.ok || !plan.column.length) return { ok: false, reason: plan.reason || "no-column" };
+  let depth = Math.max(6, plan.column.length + 2);
+  const initial = gate(plan.column[plan.column.length - 1]);
+  if (!initial.ok) return initial;
+  if (!(await ensureTool())) return { ok: false, reason: "no-stone-tool" };
   for (let pass = 0; pass < GRAVITY_CLEAR_LIMIT; pass += 1) {
-    const plan = gravityColumnPlan(bot, cells);
-    if (!plan.ok || !plan.column.length) break;
-    const top = plan.column[plan.column.length - 1]; let cleared = false;
+    if (pass > 0) { plan = gravityColumnPlan(bot, cells); if (!plan.ok || !plan.column.length) break; depth = Math.max(6, plan.column.length + 2); }
+    const top = plan.column[plan.column.length - 1];
+    let cleared = false;
     for (let attempt = 0; attempt < 2 && !cleared; attempt += 1) {
       const block = blockAt(bot, top.x, top.y, top.z);
-      if (!block || !isGravityBlock(block)) { cleared = true; break; }
-      await controlled(ctx.control, ctx.token, async () => { try { await bot.dig(block, true); } catch { /* gone */ } });
-      await sleep(GRAVITY_CLEAR_PAUSE_MS);
-      cleared = !isGravityBlock(blockAt(bot, top.x, top.y, top.z));
+      if (!block || !isGravityBlock(block)) { cleared = clean(top, depth); break; }
+      const g = gate(top); if (!g.ok) return g;
+      if (!(await ensureTool())) return { ok: false, reason: "no-stone-tool" };
+      const hadLock = !!bot._toolLock; bot._toolLock = true;
+      try { await controlled(ctx.control, ctx.token, async () => { try { await bot.dig(block, true); } catch { /* gone */ } }); } finally { bot._toolLock = hadLock; }
+      cleared = !(await settle(top)) && clean(top, depth);
     }
     if (!cleared) return { ok: false };
   }
-  return { ok: ![0, 1, 2, 3].some((dy) => isGravityBlock(blockAt(bot, foot.x, foot.y + dy, foot.z))) && !hasGravityOverhead(bot, foot.x, foot.y, foot.z, 2) };
+  return { ok: ![0, 1, 2, 3].some((dy) => isGravityBlock(blockAt(bot, foot.x, foot.y + dy, foot.z))) && !hasGravityOverhead(bot, foot.x, foot.y, foot.z, depth) };
 }
 
 function tunnelCellCheck(bot, foot) {
@@ -3953,13 +3962,7 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (ironTunnelCellBanned(memory, foot, now)) {
     return { ok: false, rotate: true, reason: "hazard-banned", message: `hazard-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
   }
-  const banTunnelGravity = (gravityKind) => {
-    if (gravityKind === "overhead" || (gravityKind === "self" && vertical === 0)) {
-      banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
-    } else {
-      banIronTunnelHazardCell(memory, foot, now);
-    }
-  };
+  const banTunnelGravity = () => { if (typeof bot?.dig === "function") banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now }); else banIronTunnelHazardCell(memory, foot, now); };
   let check = tunnelCellCheck(bot, foot);
   if (!check.safe && check.reason === "falling-block") {
     const cleared = await clearDryGravityColumn(bot, ctx, foot, vertical);
@@ -7259,7 +7262,7 @@ export async function supplySkyOpen(bot) {
 // tunnel. Turning the stair, dropping the 10-minute cell bans and rebuilding
 // the portal ascent plan is what lets the beat try a different heading instead
 // of repeating the refused column forever.
-function rotateSupplyClimb(state) {
+export function rotateSupplyClimb(state, bot) {
   if (!state || typeof state !== "object") return;
   state._supplyClimbDir = ((Number(state._supplyClimbDir) || 0) + 1) % ASCENT_DIRS.length;
   const blocked = supplyClimbBlockedCells(state);
@@ -7268,12 +7271,9 @@ function rotateSupplyClimb(state) {
   // wrong for a stuck ascent, so the rotation starts the column/stair plans.
   const mem = state._portalAscentMemory;
   if (mem && typeof mem === "object") {
-    mem.planIndex = 1;
-    mem.plan = "column";
-    mem.noProgress = 0;
-    mem.exhausted = false;
-    mem.visitedEdges = {};
-    mem.lastEdge = null;
+    mem.planIndex = 1; mem.plan = "column";
+    mem.visitedEdges = {}; mem.lastEdge = null;
+    Object.assign(mem, { noProgress: 0, exhausted: false, trailAbandoned: false, trailRollbacks: 0, trailLastIndex: null, trailSeen: [], trailAnchorY: flooredEntityPosition(bot?.entity?.position)?.y ?? null, stuckDigY: null, stuckDigCount: 0, blockedStreak: 0 });
   }
   delete state._portalAscentColumn;
   delete state._portalAscentVisited;
@@ -7295,7 +7295,7 @@ async function ascendForSupply(bot, ctx) {
   // iron tunnel; a supply beat consumes it by choosing a new way up.
   if (forcedTunnelRelocateRequested(ctx)) {
     clearForcedTunnelRelocate(ctx);
-    rotateSupplyClimb(state);
+    rotateSupplyClimb(state, bot);
   }
   const blocked = supplyClimbBlockedCells(state);
   const key = supplyClimbKey(flooredEntityPosition(bot?.entity?.position));
@@ -7324,7 +7324,7 @@ async function ascendForSupply(bot, ctx) {
   if (key) blocked[key] = Date.now() + SUPPLY_CLIMB_BLOCKED_MS;
   // Two empty ascents mean the heading is wrong, not that the wood will
   // appear: turn the stair and forget the poisoned plan before the next beat.
-  if (noteSupplyAscentStall(state, climb) >= 2) rotateSupplyClimb(state);
+  if (noteSupplyAscentStall(state, climb) >= 2) rotateSupplyClimb(state, bot);
   return waiting(`surface ascent for the portal supply blocked: ${climb.message}${up?.message ? `; ${up.message}` : ""}`, {
     phase: "nether_prep",
     reason: "supply-ascent-blocked",
