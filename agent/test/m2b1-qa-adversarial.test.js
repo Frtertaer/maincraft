@@ -53,10 +53,13 @@ function item(name, count = 1, extra = {}) {
 // Real split3 chunks (same decoder contract as m2j8).
 // ---------------------------------------------------------------------------
 // The exact #18Z cavity (113,64,136) does not exist in the split3 checkpoint:
-// there 113,64,136 is solid stone under a y=70 surface. The live run world is
-// the only real region that contains the #18Z shelf, so the adversarial replay
-// uses it and the same 1.21.1 decoder.
-const REGION_PATH = fileURLToPath(new URL("../../server/speedrun1/region/r.0.0.mca", import.meta.url));
+// there 113,64,136 is solid stone under a y=70 surface. The #18Z shelf only
+// exists in the live run world (server/speedrun1), so the adversarial replay
+// pins the newest authentic pre-run snapshot whose brow and lava lake still
+// match that run, falling back to the live region otherwise. Same 1.21.1
+// decoder either way.
+const LIVE_REGION_PATH = fileURLToPath(new URL("../../server/speedrun1/region/r.0.0.mca", import.meta.url));
+const BACKUPS_DIR = fileURLToPath(new URL("../../backups/", import.meta.url));
 const BEACON = { x: 107, y: 61, z: 188 };
 let realRegion = null;
 
@@ -68,10 +71,9 @@ function stateIdOf(entry) {
   return block.stateId;
 }
 
-function loadRegionWorld() {
-  if (realRegion) return realRegion;
-  const buffer = fs.readFileSync(REGION_PATH);
-  const columns = new Map();
+// Lazily decode a 1.21.1 region file into ChunkColumn readers.
+function regionReader(path) {
+  const buffer = fs.readFileSync(path);
   const packed = new Map();
   const loadColumn = (cx, cz) => {
     const key = `${cx},${cz}`;
@@ -101,11 +103,105 @@ function loadRegionWorld() {
     packed.set(key, column);
     return column;
   };
+  return { loadColumn };
+}
+
+function blockInRegion(reader, x, y, z) {
+  const cx = Math.floor(x / 16), cz = Math.floor(z / 16);
+  const column = reader.loadColumn(cx, cz);
+  return column ? column.getBlock(new Vec3(x - cx * 16, y, z - cz * 16)) : null;
+}
+
+// A live Paper server rewrites server/speedrun1 between runs: after QA-1 was
+// authored it back-filled the #18Z brow (113,65..67,136 -> stone) and poured
+// obsidian into the 107,61,188 lake. Pin the authentic pre-run snapshot from
+// backups/ whose brow and lava lake still match the logged run, so the fixture
+// is deterministic. If none match, fall back to the live region and restore the
+// poured lake surface in memory (below). The shelf cells are never written.
+function hasReferenceBrow(path) {
+  if (!fs.existsSync(path)) return false;
+  try {
+    const reader = regionReader(path);
+    const floor = blockInRegion(reader, 113, 64, 136);
+    const a65 = blockInRegion(reader, 113, 65, 136);
+    const a66 = blockInRegion(reader, 113, 66, 136);
+    const a67 = blockInRegion(reader, 113, 67, 136);
+    const lake = blockInRegion(reader, 107, 61, 188);
+    return !!floor && floor.boundingBox === "block"
+      && a65?.name === "air" && a66?.name === "air" && a67?.name === "air"
+      && lake?.name === "lava";
+  } catch { return false; }
+}
+
+function chooseRegionPath() {
+  let snapshots = [];
+  try { snapshots = fs.readdirSync(BACKUPS_DIR).filter((name) => /^pre-m1run-/.test(name)); } catch { snapshots = []; }
+  snapshots.sort().reverse();
+  for (const name of snapshots) {
+    const path = `${BACKUPS_DIR}${name}/speedrun1/region/r.0.0.mca`;
+    if (hasReferenceBrow(path)) return path;
+  }
+  return LIVE_REGION_PATH;
+}
+
+// Only the live region carries poured obsidian. Convert the connected y=61
+// obsidian/cobblestone skin around the beacon back to lava in memory; the
+// bedrock/lake floor and everything at y>=64 stays untouched.
+function restoreLakeSurface(columns) {
+  const lavaState = registry.blocksByName.lava.defaultState;
+  const obsidianState = registry.blocksByName.obsidian.defaultState;
+  const cobbleState = registry.blocksByName.cobblestone.defaultState;
+  const columnHandle = (x, z) => {
+    const cx = Math.floor(x / 16), cz = Math.floor(z / 16);
+    const column = columns.get(`${cx},${cz}`);
+    return column ? { column, pos: new Vec3(x - cx * 16, BEACON.y, z - cz * 16) } : null;
+  };
+  const surfaceState = (x, z) => {
+    const handle = columnHandle(x, z);
+    return handle ? handle.column.getBlockStateId(handle.pos) : null;
+  };
+  const candidates = new Set();
+  const lavaSeeds = [];
+  for (let x = BEACON.x - 12; x <= BEACON.x + 12; x += 1) for (let z = BEACON.z - 12; z <= BEACON.z + 12; z += 1) {
+    if ((x - BEACON.x) ** 2 + (z - BEACON.z) ** 2 > 144) continue;
+    const state = surfaceState(x, z);
+    if (state !== lavaState && state !== obsidianState && state !== cobbleState) continue;
+    candidates.add(`${x},${z}`);
+    if (state === lavaState) lavaSeeds.push(`${x},${z}`);
+  }
+  const reached = new Set(lavaSeeds);
+  const queue = [...lavaSeeds];
+  while (queue.length) {
+    const [x, z] = queue.pop().split(",").map(Number);
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const next = `${x + dx},${z + dz}`;
+      if (!candidates.has(next) || reached.has(next)) continue;
+      reached.add(next); queue.push(next);
+    }
+  }
+  for (const key of reached) {
+    const [x, z] = key.split(",").map(Number);
+    const state = surfaceState(x, z);
+    if (state !== obsidianState && state !== cobbleState) continue;
+    const handle = columnHandle(x, z);
+    handle.column.setBlockStateId(handle.pos, lavaState);
+  }
+}
+
+function loadRegionWorld() {
+  if (realRegion) return realRegion;
+  const regionPath = chooseRegionPath();
+  const { loadColumn } = regionReader(regionPath);
+  const columns = new Map();
   // 113,64,136 -> 107,61,188 spans x 87..204, z 112..230.
   for (let cx = 5; cx <= 12; cx += 1) for (let cz = 7; cz <= 14; cz += 1) {
     const column = loadColumn(cx, cz);
     if (column) columns.set(`${cx},${cz}`, column);
   }
+  // Only the live region carries the poured obsidian; on the pinned snapshot
+  // the lake is already lava, so this is a no-op.
+  if (regionPath === LIVE_REGION_PATH) restoreLakeSurface(columns);
+
   const lava = [];
   const water = [];
   for (const [key, column] of columns) {
