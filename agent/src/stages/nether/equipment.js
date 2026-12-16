@@ -818,6 +818,13 @@ const WATER_HAZARD_MAX = 128;
 const WATER_RETREAT_MIN_M = 4;
 const WATER_RETREAT_MAX_M = 8;
 const WATER_RETREAT_STEP_MS = 4200;
+const DRY_NICHE_ROCK_RE = /^(stone|deepslate|tuff|andesite|diorite|granite|dirt|cobblestone|cobbled_deepslate)$/;
+const AQUIFER_ZONE_RADIUS = 16;
+const AQUIFER_ZONE_TTL_MS = 300000;
+const AQUIFER_LOWAIR_LIMIT = 3;
+const AQUIFER_BANNED_LIMIT = 4;
+const AQUIFER_RELOCATE_LIMIT = 2;
+const AQUIFER_RESITE_DISTANCE = 18;
 // m1y: run 20261212_081042 retried the same unreachable upward step for 26
 // beats. Two failed canDig=false gotos quarantine that stair for a minute; if
 // every upward stair is a hazard, the ascent retreats along the trail instead
@@ -2845,6 +2852,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     : null;
   if (finalVacuum) banked = Math.max(banked, Number(finalVacuum.gained) || 0);
   if (finalVacuum?.gained > 0) resetIronTunnelLeg(ironTunnelMemory(ctx.state || {}));
+  if (banked > 0 && !botWet(bot)) { const tunnel = ctx?.state?.memory?.ironTunnel; if (tunnel) delete tunnel._aquiferEscalate; }
   // A wet stand is the same 5x dig the tunnel already refuses to enter: drop
   // the vein for the blacklist TTL and let the dry tunnel find another one.
   if (wetRefusal) {
@@ -3949,17 +3957,26 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   const maxY = Number.isFinite(Number(options.maxY)) ? Number(options.maxY) : Infinity;
   if (foot.y < minY) return { ok: false, rotate: false, reason: "iron-band-floor", message: "iron tunnel would leave the safe descent floor", foot };
   if (foot.y > maxY) return { ok: false, rotate: false, reason: "iron-band-too-high", message: "iron tunnel would leave the safe relocation ceiling", foot };
+  const now = equipmentNow(ctx);
+  if (aquiferZoneBanned(memory, foot, now)) {
+    return { ok: false, rotate: true, reason: "aquifer-banned", message: `aquifer-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
+  }
   if (!options.ignoreVisited && ironTunnelCellVisited(memory, foot)) {
     return { ok: false, rotate: true, reason: "visited-corridor", message: `visited tunnel corridor ${foot.x},${foot.z}`, foot };
   }
-  const now = equipmentNow(ctx);
   if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) {
     return { ok: false, rotate: true, reason: "gravity-banned", message: `suffocation-banned tunnel column ${foot.x},${foot.z}`, foot };
   }
   if (waterHazardColumnBanned(ctx, foot.x, foot.z, now)) {
+    const e = aquiferRead(memory);
+    const at = Number(ctx?.state?._waterHazardCols?.[`${Math.floor(foot.x)},${Math.floor(foot.z)}`]) || 0;
+    if (!e?.center || at > (Number(e.center.at) || 0)) aquiferNote(ctx, memory, "banned", foot, now);
     return { ok: false, rotate: true, reason: "water-banned", message: `water-banned tunnel column ${foot.x},${foot.z}`, foot };
   }
   if (ironTunnelCellBanned(memory, foot, now)) {
+    const e = aquiferRead(memory);
+    const at = Number(memory.hazardCells?.[caveTargetKey(foot)]) || 0;
+    if (e?.center && at > (Number(e.center.at) || 0)) aquiferNote(ctx, memory, "banned", foot, now);
     return { ok: false, rotate: true, reason: "hazard-banned", message: `hazard-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
   }
   const banTunnelGravity = () => { if (typeof bot?.dig === "function") banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now }); else banIronTunnelHazardCell(memory, foot, now); };
@@ -4201,47 +4218,36 @@ function gravitySafeStand(bot, ctx, cell, now = equipmentNow(ctx)) {
   return true;
 }
 
-function gravityNichePlan(bot, ctx, feet, now = equipmentNow(ctx)) {
-  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
-    const head = { x: foot.x, y: foot.y + 1, z: foot.z };
-    const ceilingCell = { x: foot.x, y: foot.y + 2, z: foot.z };
-    const floor = blockAt(bot, foot.x, foot.y - 1, foot.z);
-    const footBlock = blockAt(bot, foot.x, foot.y, foot.z);
-    const headBlock = blockAt(bot, head.x, head.y, head.z);
-    const ceiling = blockAt(bot, ceilingCell.x, ceilingCell.y, ceilingCell.z);
-    if (!floor || !footBlock || !headBlock || !ceiling) continue;
-    if (isGravityBlock(floor) || isGravityBlock(footBlock) || isGravityBlock(headBlock) || isGravityBlock(ceiling)) continue;
-    if (isAirBlock(floor) || PROBE_UNSAFE_RE.test(normalizeName(floor.name))) continue;
-    if (PROBE_UNSAFE_RE.test(normalizeName(ceiling.name))) continue;
-    if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 3)) continue;
-    if (suffocationHazardBanned(ctx, foot.x, foot.z, now)) continue;
-    let diggable = true;
-    for (const [cell, block] of [[foot, footBlock], [head, headBlock]]) {
-      if (isAirBlock(block)) continue;
-      if (block.boundingBox !== "block" || PROBE_NO_DIG_RE.test(normalizeName(block.name))) {
-        diggable = false;
-        break;
-      }
-      for (const [ddx, ddy, ddz] of SIX_NEIGHBOR_DIRS) {
-        const side = blockAt(bot, cell.x + ddx, cell.y + ddy, cell.z + ddz);
-        if (!side) {
-          diggable = false;
-          break;
-        }
-        const sideName = normalizeName(side.name);
-        if (PROBE_UNSAFE_RE.test(sideName)) {
-          diggable = false;
-          break;
-        }
-      }
-      if (!diggable) break;
-    }
-    if (!diggable) continue;
-    return { foot, head };
-  }
-  return null;
-}
+function nichePlan(bot, feet, opts = {}) { if (!feet) return null; const now = opts.now ?? equipmentNow(opts.ctx || {});
+for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { for (const dy of opts.dy || [0]) {
+const foot = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz }; const head = { x: foot.x, y: foot.y + 1, z: foot.z };
+const floor = blockAt(bot, foot.x, foot.y - 1, foot.z); const ceiling = blockAt(bot, foot.x, foot.y + 2, foot.z);
+const footBlock = blockAt(bot, foot.x, foot.y, foot.z); const headBlock = blockAt(bot, head.x, head.y, head.z);
+if (!floor || !ceiling || !footBlock || !headBlock || cellCenterDistance(bot, foot) > MINE_REACH || cellCenterDistance(bot, head) > MINE_REACH) continue;
+if (isAirBlock(floor) || wetBlock(floor) || wetBlock(ceiling) || (opts.solidCeiling && isAirBlock(ceiling))) continue;
+if (isGravityBlock(floor) || isGravityBlock(footBlock) || isGravityBlock(headBlock) || isGravityBlock(ceiling)) continue;
+if (hasGravityOverhead(bot, foot.x, foot.y, foot.z, 3)) continue;
+if (opts.ctx && suffocationHazardBanned(opts.ctx, foot.x, foot.z, now)) continue; let ok = true, solid = 0;
+for (const [cell, block] of [[foot, footBlock], [head, headBlock]]) { if (!isAirBlock(block)) { solid += 1; const name = normalizeName(block.name);
+ok = block.boundingBox === "block" && !PROBE_NO_DIG_RE.test(name) && !wetBlock(block) && !isGravityBlock(block) && (!opts.rockRe || opts.rockRe.test(name));
+} if (!ok) break; for (const [ddx, ddy, ddz] of SIX_NEIGHBOR_DIRS) { const nx = cell.x + ddx, ny = cell.y + ddy, nz = cell.z + ddz;
+if (nx === feet.x && nz === feet.z && (ny === feet.y || ny === feet.y + 1)) continue; const side = blockAt(bot, nx, ny, nz);
+if (!side || wetBlock(side) || /water|lava|bubble_column|kelp|seagrass/.test(normalizeName(side.name))) { ok = false; break; } } if (!ok) break;
+} if (ok && (!opts.solidRock || solid > 0)) return { foot, head }; } } return null; } function gravityNichePlan(bot, ctx, feet, now = equipmentNow(ctx)) {
+return nichePlan(bot, feet, { ctx, now }); } function waterNichePlan(bot, feet) {
+return nichePlan(bot, feet, { dy: [0, 1], rockRe: DRY_NICHE_ROCK_RE, solidCeiling: true, solidRock: true }); }
+async function carveDryNiche(bot, ctx, niche) { let carved = 0; for (const cell of [niche.head, niche.foot]) {
+const block = blockAt(bot, cell.x, cell.y, cell.z); if (!block) return { ok: false, carved }; if (isAirBlock(block)) continue;
+const stone = bestStonePick(bot); if (!stone || pickRemainingUses(stone) <= 0) return { ok: false, carved };
+if (normalizeName(bot?.heldItem?.name) !== "stone_pickaxe") {
+await runEquipmentAction(bot, ctx, { type: "equip", item: "stone_pickaxe", destination: "hand" }).catch(() => null); }
+if (normalizeName(bot?.heldItem?.name) !== "stone_pickaxe" || pickRemainingUses(bot.heldItem) <= 0) return { ok: false, carved };
+const hadLock = !!bot._toolLock; bot._toolLock = true; try { if (typeof bot?.dig === "function") {
+const ms = Math.max(3000, Math.min(20000, (Number(bot.digTime?.(block)) || 6000) + 2000));
+await boundedCraftPromise(Promise.resolve().then(() => bot.dig(block, true)), ms, "dry niche dig timeout");
+} else await runEquipmentAction(bot, ctx, { type: "dig", x: cell.x, y: cell.y, z: cell.z, timeoutMs: 9000 }); } catch {
+return { ok: false, carved }; } finally { bot._toolLock = hadLock; } if (isAirBlock(blockAt(bot, cell.x, cell.y, cell.z))) carved += 1; }
+const open = [niche.head, niche.foot].every((c) => isAirBlock(blockAt(bot, c.x, c.y, c.z))); return { ok: open, carved }; }
 
 async function evacuateGravityColumn(bot, ctx, cur, memory) {
   const now = equipmentNow(ctx);
@@ -4630,7 +4636,7 @@ async function sealFloodedTrailBehind(bot, ctx, from) {
 
 // m2k9: a dry 1x2 stand behind the wet front. The trail the bot already dug is
 // preferred (0 penalty), then the bearing opposite the last tunnel heading.
-function findWaterRetreatStand(bot, ctx, cur, memory, now = equipmentNow(ctx)) {
+function findWaterRetreatStand(bot, ctx, cur, memory, now = equipmentNow(ctx), minM = WATER_RETREAT_MIN_M) {
   const trail = Array.isArray(memory?.trail) ? memory.trail : [];
   const trailKeys = new Set(trail.map((point) => caveTargetKey(point)).filter(Boolean));
   const forward = memory?.lastDirIndex != null
@@ -4641,7 +4647,7 @@ function findWaterRetreatStand(bot, ctx, cur, memory, now = equipmentNow(ctx)) {
   for (let dx = -limit; dx <= limit; dx += 1) {
     for (let dz = -limit; dz <= limit; dz += 1) {
       const horizontal = Math.hypot(dx, dz);
-      if (horizontal < WATER_RETREAT_MIN_M || horizontal > WATER_RETREAT_MAX_M) continue;
+      if (horizontal < minM || horizontal > WATER_RETREAT_MAX_M) continue;
       for (const dy of [0, 1, -1, 2]) {
         const cell = { x: cur.x + dx, y: cur.y + dy, z: cur.z + dz };
         if (waterHazardColumnBanned(ctx, cell.x, cell.z, now)) continue;
@@ -5007,6 +5013,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
         noteIronTunnelLegStep(memory, dirIndex, trial.foot);
         markIronTunnelVisited(memory, trial.foot, dir);
         noteIronTunnelTrail(memory, trial.foot);
+        if (!floodedAt(bot, trial.foot)) aquiferNote(ctx, memory, "progress", trial.foot, equipmentNow(ctx));
         cellAdvanced = true;
         break;
       }
@@ -5347,7 +5354,7 @@ async function openAscendCell(bot, ctx, foot) {
 }
 
 export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
-  const firstOre = computeIronAndFuelPlan(bot).ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
+  const firstOre = !options.skipOre && computeIronAndFuelPlan(bot).ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
   if (firstOre?.position) return await mineOreStep(bot, ctx, firstOre, "iron-ore");
   const targetY = Number.isFinite(Number(options.targetY)) ? Number(options.targetY) : IRON_ASCEND_TARGET_Y;
   const shift = Math.min(IRON_ASCEND_CELLS_PER_STEP, Math.max(0, targetY - me.y));
@@ -5399,6 +5406,11 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
       if (waterHazardColumnBanned(ctx, foot.x, foot.z, now)) {
         lastFailure = { reason: "water-banned", message: `water-banned ascent column ${foot.x},${foot.z}` };
         failures.push({ reason: "water-banned", message: lastFailure.message, rotate: true });
+        continue;
+      }
+      if (aquiferZoneBanned(memory, foot, now)) {
+        lastFailure = { reason: "aquifer-banned", message: `aquifer-banned ascent cell ${foot.x},${foot.y},${foot.z}` };
+        failures.push({ reason: "aquifer-banned", message: lastFailure.message, rotate: true });
         continue;
       }
       const plan = ascendCellPlan(bot, foot, ascendSupportItem(bot));
@@ -5456,7 +5468,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
     }
     if (!movedStep) break;
     if (surfaced) break;
-    interruptedOre = computeIronAndFuelPlan(bot).ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
+    interruptedOre = !options.skipOre && computeIronAndFuelPlan(bot).ironNeed > 0 ? findSafeIronOre(bot, 32, ctx.state) : null;
     if (interruptedOre?.position) break;
     if (junkDropDue(bot, ctx)) break;
   }
@@ -5561,29 +5573,76 @@ function clearForcedSupplyResolve(ctx) {
   if (state.memory && typeof state.memory === "object") delete state.memory._forceSupplyResolve;
 }
 
-// m2k2 #3: the planner escalates after three stationary route-cooldown holds.
-// The equipment side consumes that flag in the very same planner beat: turn
-// away from the stuck heading, forget the local visited set, and walk the dry
-// trail back before probing again.
-async function consumeForcedTunnelRelocate(bot, ctx, cur, memory) {
-  if (!forcedTunnelRelocateRequested(ctx)) return null;
-  clearForcedTunnelRelocate(ctx);
-  const state = ctx?.state;
-  if (state?.memory && typeof state.memory === "object") {
-    delete state.memory.routeStrategyHint;
-    state.memory.forcedTunnelRelocations = (Number(state.memory.forcedTunnelRelocations) || 0) + 1;
-    state.memory.lastForcedTunnelRelocate = { x: cur.x, y: cur.y, z: cur.z, at: equipmentNow(ctx) };
-  }
-  rotateIronTunnel(memory);
-  memory.moveFailures = {};
-  clearIronTunnelVisitedNear(memory, cur, 10);
-  const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory);
-  if (corridor) return corridor;
-  return await relocateIronTunnelDeadEnd(bot, ctx, cur, memory, {
-    maxY: Math.floor(Number(cur.y)) + IRON_SURFACE_ESCAPE_CELLS,
-  });
-}
-
+function aquiferRead(memory) { const e = memory && memory._aquiferEscalate; return e && typeof e === "object" ? e : null; }
+function aquiferState(memory) { let e = aquiferRead(memory); if (!e) e = memory._aquiferEscalate = { center: null, radius: AQUIFER_ZONE_RADIUS, until: 0, lowAir: 0, banned: 0, relocations: 0, escalatedAt: 0 };
+e.radius = Math.max(AQUIFER_ZONE_RADIUS, Number(e.radius) || AQUIFER_ZONE_RADIUS); return e; } function aquiferDist(a, b) { if (!a || !b) return 0; const ax = Number(a.x), az = Number(a.z), bx = Number(b.x), bz = Number(b.z);
+return [ax, az, bx, bz].every(Number.isFinite) ? Math.hypot(ax - bx, az - bz) : 0; } function aquiferEscalateNow(ctx, memory, e, now) {
+if (!e || !e.center || e.escalatedAt) return e; e.escalatedAt = now; e.until = now + AQUIFER_ZONE_TTL_MS;
+e.radius = Math.max(AQUIFER_ZONE_RADIUS, Number(e.radius) || AQUIFER_ZONE_RADIUS); e.x = Math.floor(Number(e.center.x));
+e.y = Math.floor(Number(e.center.y)) || 0; e.z = Math.floor(Number(e.center.z));
+e.escapeY = Math.min(48, Math.max(24, (Number.isFinite(Number(e.center.y)) ? Math.floor(Number(e.center.y)) : 15) + 10));
+const old = (e.oldCells = e.oldCells && typeof e.oldCells === "object" ? e.oldCells : {});
+const inZone = (x, z) => Math.hypot(Number(x) - e.x, Number(z) - e.z) <= e.radius; for (const key of Object.keys(memory.visited || {})) {
+const p = tunnelCellKeyParts(key); if (p && p.x != null && p.z != null && p.y != null && inZone(p.x, p.z)) old[`${p.x},${p.y},${p.z}`] = 1;
+} for (const p of memory.trail || []) if (inZone(p.x, p.z)) old[`${p.x},${p.y},${p.z}`] = 1;
+for (const key of Object.keys(memory.hazardCells || {})) { const p = String(key).split(",").map(Number);
+if (p.length === 3 && inZone(p[0], p[2])) old[key] = 1; }
+Object.assign(memory, { moveFailures: {}, ascentMoveFailures: {}, surfaceRelocateCooldownUntil: 0, bypassCooldownUntil: 0, floodEscapeCooldownUntil: 0, ascentEscapeUntil: 0, branchGrace: 0 });
+if (ctx && ctx.state && ctx.state.memory && typeof ctx.state.memory === "object") { delete ctx.state.memory.routeStrategyHint;
+delete ctx.state.memory._forceTunnelRelocate; ctx.state.memory.aquiferEscalations = (Number(ctx.state.memory.aquiferEscalations) || 0) + 1;
+} clearForcedTunnelRelocate(ctx);
+if (typeof ctx?.log === "function") ctx.log(`[aquifer] escalated at ${e.x},${e.y},${e.z} r=${e.radius} until=${e.until}`); return e; }
+function aquiferNote(ctx, memory, kind, cell, now) { const hit = aquiferRead(memory); if (kind === "progress") {
+if (hit) hit.relocations = 0; return hit; } if (!cell) return hit; const e = aquiferState(memory);
+if (!e.center) e.center = { x: Math.floor(Number(cell.x)), y: Math.floor(Number(cell.y)), z: Math.floor(Number(cell.z)), at: now };
+else if (aquiferDist(e.center, cell) > e.radius) return e; if (kind === "banned") { const seen = (e.bannedSeen = e.bannedSeen && typeof e.bannedSeen === "object" ? e.bannedSeen : {}); const key = `${Math.floor(Number(cell.x))},${Math.floor(Number(cell.y))},${Math.floor(Number(cell.z))}`; if (!seen[key]) { seen[key] = 1; e.banned = (Number(e.banned) || 0) + 1; } }
+else if (kind === "relocation") e.relocations = (Number(e.relocations) || 0) + 1;
+else if (kind === "lowAir") e.lowAir = (Number(e.lowAir) || 0) + 1;
+if (!e.escalatedAt && ((Number(e.lowAir) || 0) >= AQUIFER_LOWAIR_LIMIT || (Number(e.banned) || 0) >= AQUIFER_BANNED_LIMIT || (Number(e.relocations) || 0) >= AQUIFER_RELOCATE_LIMIT)) aquiferEscalateNow(ctx, memory, e, now);
+return e; } function aquiferSync(bot, ctx, memory, me, now) { let e = aquiferRead(memory);
+if (e && ((e.escalatedAt && now >= (Number(e.until) || 0)) || (e.center && me && !floodedAt(bot, me) && aquiferDist(e.center, me) >= AQUIFER_RESITE_DISTANCE))) {
+delete memory._aquiferEscalate; e = null; } const wh = ctx?.state?.memory?.waterHazardAt; const at = Number(wh?.at);
+const fresh = !!wh && Number.isFinite(at) && at > (Number(e?.lastHazardAt) || 0); const submerged = !!me && floodedAt(bot, me);
+if (!fresh && !submerged && !e) return null; e = aquiferState(memory); if (fresh) { e.lastHazardAt = at;
+if (!e.center) e.center = { x: Math.floor(Number(wh.x)), y: Math.floor(Number(wh.y)), z: Math.floor(Number(wh.z)), at }; }
+if (submerged && !e.center) e.center = { x: Math.floor(Number(me.x)), y: Math.floor(Number(me.y)), z: Math.floor(Number(me.z)), at: now };
+if ((fresh || submerged) && e.center && aquiferDist(e.center, submerged ? me : wh) <= e.radius) { e.lowAir = (Number(e.lowAir) || 0) + 1;
+if (!e.escalatedAt && e.lowAir >= AQUIFER_LOWAIR_LIMIT) aquiferEscalateNow(ctx, memory, e, now); } return e; }
+function aquiferZoneBanned(memory, cell, now) { const e = aquiferRead(memory);
+if (!e || !e.escalatedAt || now >= (Number(e.until) || 0) || !e.center || aquiferDist(e.center, cell) > e.radius) return false;
+const key = `${Math.floor(Number(cell.x))},${Math.floor(Number(cell.y))},${Math.floor(Number(cell.z))}`;
+return !!(e.oldCells && e.oldCells[key]) || ironTunnelCellVisited(memory, cell); }
+async function aquiferEscapeStep(bot, ctx, cur, memory, e) { const now = equipmentNow(ctx); const flooded = floodedAt(bot, cur); if (flooded) {
+const pocket = findWaterRetreatStand(bot, ctx, cur, memory, now, 1); if (pocket) {
+const moved = await directWaterRetreatWalk(bot, ctx, pocket, WATER_RETREAT_STEP_MS);
+if (moved?.ok) return acted(`aquifer dry air ${pocket.x},${pocket.y},${pocket.z}`, { phase: "nether_prep", reason: "aquifer-escape" }); }
+const niche = waterNichePlan(bot, cur); if (niche) { const carved = await carveDryNiche(bot, ctx, niche); if (carved.ok) {
+const moved = await directWaterRetreatWalk(bot, ctx, niche.foot, Math.min(3600, WATER_RETREAT_STEP_MS));
+if (!moved?.ok) await withoutPathWater(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: niche.foot.x, y: niche.foot.y, z: niche.foot.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS }));
+return acted(`aquifer dry niche ${niche.foot.x},${niche.foot.y},${niche.foot.z} dug=${carved.carved}`, { phase: "nether_prep", reason: "aquifer-escape" });
+} } const stand = findWaterRetreatStand(bot, ctx, cur, memory, now); if (stand) {
+const moved = await directWaterRetreatWalk(bot, ctx, stand, WATER_RETREAT_STEP_MS);
+if (moved?.ok) return acted(`aquifer retreat to ${stand.x},${stand.y},${stand.z}`, { phase: "nether_prep", reason: "aquifer-escape" }); }
+} const aim = Number(e.escapeY) || 24; if (cur.y < aim) {
+const climbed = await ascendIronBandStep(bot, ctx, cur, memory, { targetY: aim, reason: "aquifer-escape", label: "escaped flooded aquifer", skipOre: true });
+if (climbed) return climbed; } if (e.center && aquiferDist(e.center, cur) <= e.radius) {
+const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory, { maxY: Math.max(cur.y + 12, aim) }); if (corridor) return corridor; }
+let best = Number.isInteger(memory.dirIndex) ? memory.dirIndex : 0; let bestScore = -Infinity;
+for (let i = 0; i < IRON_TUNNEL_DIRECTIONS.length; i += 1) { const d = IRON_TUNNEL_DIRECTIONS[i];
+const score = (cur.x - e.x) * d.dx + (cur.z - e.z) * d.dz; if (score > bestScore) { bestScore = score; best = i; } } memory.dirIndex = best;
+memory.lastDirIndex = null; memory.moveFailures = {}; memory.branchGrace = IRON_BRANCH_GRACE_CELLS;
+return flooded ? waiting(`aquifer flooded at ${cur.x},${cur.y},${cur.z}; dry niche unavailable`, { phase: "nether_prep", reason: "aquifer-escape" }) : null; }
+async function consumeForcedTunnelRelocate(bot, ctx, cur, memory) { if (!forcedTunnelRelocateRequested(ctx)) return null;
+const now = equipmentNow(ctx); const aquiferNow = aquiferSync(bot, ctx, memory, cur, now); clearForcedTunnelRelocate(ctx);
+const state = ctx?.state; if (state?.memory && typeof state.memory === "object") { delete state.memory.routeStrategyHint;
+state.memory.forcedTunnelRelocations = (Number(state.memory.forcedTunnelRelocations) || 0) + 1;
+state.memory.lastForcedTunnelRelocate = { x: cur.x, y: cur.y, z: cur.z, at: now }; }
+if (aquiferNow?.center && aquiferDist(aquiferNow.center, cur) <= aquiferNow.radius) aquiferNote(ctx, memory, "relocation", cur, now);
+const escalated = aquiferRead(memory); if (escalated?.escalatedAt && now < Number(escalated.until || 0)) {
+const escaped = await aquiferEscapeStep(bot, ctx, cur, memory, escalated); if (escaped) return escaped; } rotateIronTunnel(memory);
+memory.moveFailures = {}; clearIronTunnelVisitedNear(memory, cur, 10);
+const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory); if (corridor) return corridor;
+return await relocateIronTunnelDeadEnd(bot, ctx, cur, memory, { maxY: Math.floor(Number(cur.y)) + IRON_SURFACE_ESCAPE_CELLS }); }
 export async function ironTunnelBandStep(bot, ctx) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return blocked("iron tunnel unavailable: no position", { reason: "no-position" });
@@ -5592,6 +5651,12 @@ export async function ironTunnelBandStep(bot, ctx) {
   const plan = computeIronAndFuelPlan(bot);
   if (plan.ironNeed <= 0 && plan.coalNeed <= 0) return null;
   const memory = ironTunnelMemory(ctx.state || {});
+  const now = equipmentNow(ctx);
+  const aquifer = aquiferSync(bot, ctx, memory, me, now);
+  if (aquifer?.escalatedAt && now < Number(aquifer.until || 0)) {
+    const escaped = await aquiferEscapeStep(bot, ctx, me, memory, aquifer);
+    if (escaped) return escaped;
+  }
   const forced = await consumeForcedTunnelRelocate(bot, ctx, me, memory);
   if (forced) return forced;
   if (me.y < IRON_TUNNEL_MIN_Y) {
