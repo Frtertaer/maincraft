@@ -604,3 +604,85 @@ test("m3a #7 _moldPlacingUntil arbitration: cobblestone stays in hand until a mo
     clock.restore();
   }
 });
+
+test("m2j13 #18Y phantom circling at 15m never stops the march; dive is shielded, countered on cooldown and killed", async () => {
+  const { world } = makeWorld();
+  const phantom = {
+    id: 951, name: "phantom", type: "mob", kind: "Hostile mobs",
+    position: new Vec3(23.5, 74, 8.5), velocity: new Vec3(0, 0, 0), hp: 20, height: 0.5, isValid: true,
+  };
+  const bot = makeBot({
+    world,
+    entities: { 951: phantom },
+    inventory: [item("iron_sword")],
+    armor: [item("iron_helmet"), item("iron_chestplate"), item("iron_leggings")],
+    offhand: item("shield"),
+    held: item("iron_sword"),
+  });
+  swordFixture(bot);
+  const reflex = new CombatReflex({ bot, cfg: { engageDistance: 20 }, log: (line) => logs.push(line) });
+  const clock = useVirtualClock();
+  const state = {};
+  const logs = [];
+  const marchGoal = { x: 30, z: 8.5, rangeSq: 0 };
+  bot.pathfinder.goal = marchGoal;
+  bot.setControlState("forward", true);
+  let holdingCount = 0;
+  let deaths = 0;
+  let blockedDives = 0;
+  try {
+    for (let i = 0; i < 10; i += 1) {
+      phantom.position.x = 23.5;
+      phantom.position.y = 74 + (i % 2) * 0.4;
+      phantom.position.z = 8.5;
+      clock.advance(100);
+      await reflex._tickImpl();
+      await flush();
+      const defend = await handleScoutDefense(
+        bot,
+        { state, log: (line) => logs.push(line) },
+        { x: 30, y: 64, z: 8.5, bearing: 0, beacon: false },
+        { banBearing: false }
+      );
+      logs.push(`[defend] ${defend?.message || ""}`);
+      if (/holding for melee defense/.test(String(defend?.message || ""))) holdingCount += 1;
+      assert.equal(reflex._lockedId, null, `airborne phantom is not locked (tick ${i})`);
+      assert.equal(bot.pathfinder.goal, marchGoal, `path goal survives the airborne phantom (tick ${i})`);
+      assert.equal(bot.states.forward, true, `forward march continues (tick ${i})`);
+      assert.equal(reflex.shouldYield(), false, `reflex does not yield for airborne phantom (tick ${i})`);
+    }
+    assert.equal(holdingCount, 0, "holding for melee defense === 0 while phantom circles at 15m");
+    assert.equal(logs.some((line) => /holding for melee defense/.test(String(line))), false, "no hold line in logs");
+
+    const diveX = 8.5 + Math.sqrt(4.5 * 4.5 - 2 * 2);
+    const holdDive = () => { phantom.position.x = diveX; phantom.position.y = 66; phantom.position.z = 8.5; };
+    holdDive();
+    clock.advance(100);
+    await reflex._tickImpl();
+    await flush();
+    assert.equal(reflex._blocking, true, "shield raised on the real dive");
+    assert.equal(phantom.hp, 14, "first counter-hit landed at 4.5m");
+    let lastStrike = Date.now();
+    for (let i = 0; i < 80 && phantom.hp > 0; i += 1) {
+      holdDive();
+      if (Date.now() - lastStrike >= 1200) {
+        lastStrike = Date.now();
+        if (reflex._blocking === true && Date.now() - Number(reflex._shieldUpAt || 0) >= 250) blockedDives += 1;
+        else { bot.health -= 4; if (bot.health <= 0) deaths += 1; }
+      }
+      clock.advance(100);
+      await reflex._tickImpl();
+      await flush();
+    }
+    assert.equal(phantom.hp, 0, "phantom killed by counter-swings");
+    assert.equal(deaths, 0, "bot deaths === 0");
+    assert.equal(blockedDives >= 1, true, "shield absorbed at least one dive strike");
+    const times = (bot.attacks || []).filter((a) => a.id === 951).map((a) => a.at);
+    assert.equal(times.length >= 4, true, `at least four counter-swings landed: ${times.length}`);
+    for (let i = 1; i < times.length; i += 1) {
+      assert.equal(times[i] - times[i - 1] >= 625, true, `swing interval ${times[i] - times[i - 1]}ms respects 1.21.1 sword cooldown`);
+    }
+  } finally {
+    clock.restore();
+  }
+});

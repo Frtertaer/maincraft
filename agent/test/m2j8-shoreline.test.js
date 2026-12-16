@@ -18,13 +18,16 @@ import { MotionControl } from "../src/planner/control.js";
 import { collectSnapshot, FireResistanceTracker } from "../src/planner/snapshot.js";
 import {
   baseSweepPending,
+  chooseAscentTrajectoryDir,
   createOverworldPortalStage,
   farLavaBeacon,
+  nextScoutTarget,
   sweepTargetFor,
 } from "../src/stages/overworld/portal.js";
 import {
   bridgeStep,
   directRayBlocked,
+  dryLowlandAllowed,
   flankHop,
   sectorWaterCovered,
   surfaceColumn,
@@ -1010,4 +1013,137 @@ test("m2j12 adjacent timeout sectors become terrain_blocked in <=2 attempts and 
   assert.equal(moveOnThird, true, "the passable adjacent sector is walked immediately");
   assert.equal(actions.every((a) => Number(a.timeoutMs) <= 6500), true, `scout gotos stay <=6.5s: ${JSON.stringify(actions.map((a) => a.timeoutMs))}`);
   assert.equal(results.every((r) => !/watchdog/i.test(String(r.message || ""))), true, "no watchdog cancellation");
+});
+
+const START_18Y = { x: 175.5, y: 67, z: 137.5 };
+test("m2j13 #18Y east start (175,67,137): beacon catches lake in <=6 calls at 85m, dry frontier reaches shore in <=30 beats", async () => {
+  const world = loadRegionWorld();
+  const bot = makeKitBot(world, START_18Y);
+  const me = bot.entity.position;
+  assert.equal(surfaceColumn(bot, 175, 137, me.y)?.water, false, "start is dry");
+  assert.equal(surfaceColumn(bot, 160, 140, me.y)?.water, true, "the bay lowland at 160,140 is real water y=62");
+  assert.equal(dryLowlandAllowed(bot, 160, 61, 140), false, "real wet y<=62 bay lowland is rejected as a scout target");
+  const startDist = Math.hypot(me.x - BEACON.x, me.z - BEACON.z);
+  assert.ok(startDist >= 84 && startDist <= 86, `start is ~85m from lake: ${startDist.toFixed(1)}m`);
+  const beaconState = {};
+  const beaconLogs = [];
+  let calls = 0;
+  const callMs = [];
+  for (; calls < 12; calls += 1) {
+    const t0 = performance.now();
+    farLavaBeacon(bot, beaconState, me, (line) => beaconLogs.push(line));
+    callMs.push(performance.now() - t0);
+    if (beaconState._portalLavaBeacon) break;
+  }
+  const beacon = beaconState._portalLavaBeacon;
+  assert.ok(beacon, `85m far scan finds lake: ${JSON.stringify(beaconLogs)}`);
+  assert.equal(calls + 1 <= 6, true, `225-chunk window finishes in <=6 calls, took ${calls + 1}`);
+  const steadyCallMs = callMs.length > 1 ? Math.max(...callMs.slice(1)) : callMs[0];
+  assert.equal(steadyCallMs <= 16, true, `steady-state far beacon CPU <=16ms (first cold call ${callMs[0].toFixed(2)}ms), saw ${JSON.stringify(callMs.map((ms) => Number(ms.toFixed(2))))}`);
+  assert.ok(Math.hypot(beacon.x - BEACON.x, beacon.z - BEACON.z) <= 3, `beacon is real 107,61,188: ${JSON.stringify(beacon)}`);
+  assert.ok(beaconLogs.some((line) => /^\[pool\] far beacon .* pos=107,61,188 n=\d+ dist=85m/.test(line)), "85m acquisition logged");
+
+  const stage = createOverworldPortalStage();
+  const state = beaconState;
+  const logs = [];
+  const gotos = [];
+  let gotosThisBeat = 0;
+  let maxGotos = 0;
+  let waterEntries = 0;
+  let lowlandWetTargets = 0;
+  const wetLowland = (dest) => {
+    if (Number(dest.y) > 62) return false;
+    for (let dx = -2; dx <= 2; dx += 1) {
+      for (let dz = -2; dz <= 2; dz += 1) {
+        for (let dy = -1; dy <= 2; dy += 1) {
+          const b = realBlockAt(world, new Vec3(Math.floor(dest.x) + dx, Math.floor(dest.y) + dy, Math.floor(dest.z) + dz));
+          if (b && (b.name === "water" || b.name === "flowing_water")) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const executeAction = async (_bot, action) => {
+    if (action.type !== "goto") return { ok: true, message: `${action.type} ok` };
+    gotosThisBeat += 1;
+    if (gotosThisBeat > maxGotos) maxGotos = gotosThisBeat;
+    const from = bot.entity.position;
+    const dest = { x: action.x, y: action.y, z: action.z };
+    if (wetLowland(dest)) lowlandWetTargets += 1;
+    if (!dryRoute(bot, from, dest)) return { ok: false, message: "no path" };
+    const feet = realBlockAt(world, new Vec3(Math.floor(action.x), Math.floor(action.y), Math.floor(action.z)));
+    if (feet?.name === "water" || feet?.name === "flowing_water") {
+      waterEntries += 1;
+      return { ok: false, message: "water" };
+    }
+    gotos.push({ ...dest, from: { x: from.x, y: from.y, z: from.z } });
+    bot.entity.position = new Vec3(action.x, action.y, action.z);
+    return { ok: true, message: "went" };
+  };
+  let handedOff = false;
+  let reached = false;
+  let beatsUsed = 0;
+  for (let beat = 0; beat < 30; beat += 1) {
+    gotosThisBeat = 0;
+    const result = await runStageBeat(stage, bot, state, executeAction, logs);
+    beatsUsed = beat + 1;
+    if (/near-pool window/.test(result.message || "")) handedOff = true;
+    const p = bot.entity.position;
+    if (Math.hypot(p.x - BEACON.x, p.z - BEACON.z) <= 20) { reached = true; break; }
+    if (!state._portalLavaBeacon && handedOff) break;
+  }
+  const final = bot.entity.position;
+  assert.equal(reached || handedOff, true, `bot reaches lake shore: @${final.x},${final.y},${final.z} beats=${beatsUsed} logs=${JSON.stringify(logs.slice(-8))}`);
+  assert.ok(Math.hypot(final.x - BEACON.x, final.z - BEACON.z) <= 21, `final stance in near-pool window: @${final.x},${final.y},${final.z}`);
+  assert.equal(beatsUsed <= 30, true, `route finishes within 30 beats, took ${beatsUsed}`);
+  assert.equal(waterEntries, 0, "no water entries");
+  assert.equal(lowlandWetTargets, 0, "no wet y<=62 lowland target selected");
+  assert.equal(maxGotos <= 2, true, `gotoBudget <=2 per beat, max ${maxGotos}`);
+  assert.ok(Object.keys(state._portalLavaCourse?.chunks || {}).length >= 2, "frontier chunk memory recorded");
+  const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+  assert.equal(Number(iron?.durabilityUsed ?? 0), 0, "zero iron_pickaxe wear");
+});
+
+function flatScoutWorld() {
+  const columns = new Map();
+  const stone = registry.blocksByName.stone.defaultState;
+  const getColumn = (cx, cz) => {
+    const key = `${cx},${cz}`;
+    let col = columns.get(key);
+    if (!col) {
+      col = new Chunk({ minY: -64, worldHeight: 384 });
+      for (let x = 0; x < 16; x += 1) for (let z = 0; z < 16; z += 1) col.setBlockStateId(new Vec3(x, 63, z), stone);
+      columns.set(key, col);
+    }
+    return col;
+  };
+  return { getColumn, lava: [], water: [] };
+}
+
+test("m2j13 frontier memory prefers the unscanned dry lane over a scanned adjacent bearing", () => {
+  const bot = makeKitBot(flatScoutWorld(), { x: 0.5, y: 64, z: 0.5 });
+  const now = Date.now();
+  const chunks = {};
+  for (let cx = 0; cx <= 4; cx += 1) for (let cz = 0; cz <= 4; cz += 1) chunks[`${cx},${cz}`] = "scanned";
+  const course = {
+    origin: { x: 0, y: 64, z: 0 }, anchor: { x: 0, y: 64, z: 0 }, ring: 0, slot: 0, heading: 0, stretch: 0, lastScoutBearing: 0,
+    visited: {}, failed: {}, sectors: {}, hops: {}, cover: {}, sweep: {}, sweepFailed: {}, sweepDeferred: {},
+    sweepWater: {}, sweepWaterFails: {}, boomerangs: {}, terrainBlocked: {}, terrainFails: {},
+    scoutDone: { "0:0": now }, beaconWater: null, sweepTarget: null, sweepLock: false, chunks,
+  };
+  const state = { _portalLavaCourse: course };
+  const target = nextScoutTarget(bot, state);
+  assert.ok(target, "nextScoutTarget returns a surface target");
+  assert.equal(target.bearing, 7, `frontier picks the unscanned adjacent lane (bearing 7): ${JSON.stringify(target)}`);
+  assert.equal(course.chunks[`${target.x >> 4},${target.z >> 4}`], "scanned", "chosen chunk is recorded in frontier memory");
+});
+
+test("m2j13 surface anchor pulls a fresh underground ascent direction back toward the dry surface entry", () => {
+  const read = (x, y, z) => ({ name: y <= 80 ? "stone" : "air", solid: y <= 80, block: { skyLight: 15 } });
+  const start = { x: 0, y: 70, z: 0 };
+  const anchor = { x: -60, y: 80, z: 0 };
+  const picked = chooseAscentTrajectoryDir(read, start, anchor);
+  assert.ok(picked, "ascent trajectory direction is computed");
+  assert.equal(picked.dir, 2, `far surface anchor biases staircase west: ${JSON.stringify({ start, anchor, picked })}`);
+  assert.equal(picked.wet, 0, "anchor bonus only applies to a dry direction");
 });

@@ -152,15 +152,16 @@ const EXPLODER = new Set(["creeper"]);
 
 // m3a-aggro: zero-tolerance perimeter sweep. A hostile body is acquired and
 // cleared before it lands the first hit — underground the sweep reaches 11m,
-// on the open surface (lake shore, lava reconnaissance) 15m, and a diving
-// phantom is tracked out to 20m. Neutrals stay off the list: looking at an
-// enderman is the aggro trigger, and a zombified piglin is a pack, not prey.
+// on the open surface (lake shore, lava reconnaissance) 15m. Neutrals stay off
+// the list: looking at an enderman is the aggro trigger, and a zombified piglin
+// is a pack, not prey.
 const SWEEP_RANGE_UNDERGROUND = 11;
 const SWEEP_RANGE_SURFACE = 15;
 const SWEEP_MIN_HP = 8;
-const PHANTOM_TRACK_RANGE = 20;
+const PHANTOM_DIVE_DIST = 6.5;
+const PHANTOM_DIVE_DY = 4.5;
 const PHANTOM_COUNTER_RANGE = 4.5;
-const PHANTOM_SHIELD_RANGE = 9;
+const PHANTOM_HOLD_MAX_MS = 2500;
 const CREEPER_STRIKE_MIN = 2.4;
 const CREEPER_STRIKE_MAX = 3.6;
 const CREEPER_BACKOFF_DIST = 4.6;
@@ -254,6 +255,7 @@ export class CombatReflex {
     this._fireExitUntil = 0;
     this._coverMoveUntil = 0;
     this._coverSteps = 0;
+    this._phantomHoldSince = 0;
     this._meleeRecoverUntilHp = 0;
     this._frontStepUntil = 0;
     this._blockSince = 0;
@@ -1139,6 +1141,7 @@ export class CombatReflex {
     const hostiles = Object.values(bot.entities || {}).filter(
       (e) => e && e.position && e !== bot.entity
         && (this._isHostile(e) || isBossMobName(this._mobName(e)) || this._rangedDrownedEntity(e, now))
+        && (this._mobName(e) !== "phantom" || this._phantomDiveWindow(e))
     );
     // Nether ledge rule: on a rim, magma cubes and zombified piglins past
     // melee reach are never picked — the chase walks the edge. _tick holds
@@ -1928,7 +1931,7 @@ export class CombatReflex {
     if (name === "drowned" && this._rangedDrownedEntity(target) && dist <= TRIDENT_HOLD_RANGE) return true;
     if (name === "piglin" && dist < 4.5) return true;
     // m3a-aggro: a diving phantom is a shield block, not a footrace (#18S).
-    if (name === "phantom" && dist <= PHANTOM_SHIELD_RANGE) return true;
+    if (name === "phantom" && dist <= PHANTOM_DIVE_DIST && this._phantomDiveWindow(target)) return true;
     if (name === "enderman" && dist <= 6.0 && this._endermanAggro(target, dist)) return true;
     if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
@@ -3264,8 +3267,9 @@ export class CombatReflex {
       if (SWEEP_IGNORE.has(name) || NEVER_ATTACK.has(name)) continue;
       if (!this._isHostile(e)) continue;
       const d = e.position.distanceTo(me);
-      const maxD = name === "phantom" ? PHANTOM_TRACK_RANGE : baseRange;
+      const maxD = name === "phantom" ? PHANTOM_DIVE_DIST : baseRange;
       if (!Number.isFinite(d) || d > maxD) continue;
+      if (name === "phantom" && !this._phantomDiveWindow(e, me)) continue;
       if (name !== "phantom" && this._hotOrWetCell(e.position)) continue;
       if (d > 4.2) {
         let los = true;
@@ -3285,38 +3289,41 @@ export class CombatReflex {
     return best;
   }
 
-  // m3a-aggro phantom profile (#18S: phantoms bombed a 1-2m bubble for two
-  // minutes while the reflex chased a flier it could never reach). Track to
-  // 20m, shield the dive from 9m, counter-swing inside 4.5m — never path into
-  // the air.
+  // m2j13: phantoms circling at height never stop the march; intercept only the real dive.
+  _phantomDiveWindow(entity, me = this.bot?.entity?.position) {
+    if (!entity?.position || !me) return false;
+    const dy = Number(entity.position.y) - Number(me.y);
+    const d = Number(entity.position.distanceTo(me));
+    return Number.isFinite(d) && d <= PHANTOM_DIVE_DIST && dy <= PHANTOM_DIVE_DY;
+  }
+
   async _phantomTactic(target, dist, now = Date.now()) {
     const bot = this.bot;
-    if (!target?.position || !Number.isFinite(dist)) return false;
-    if (dist > PHANTOM_TRACK_RANGE) return false;
-    if (!this._isArmed()) return false;
-    this._faceThreat(target.position, "phantom");
-    if (dist <= PHANTOM_COUNTER_RANGE) {
-      // The counter window is 2.9-4.5m. Inside 2.9m the phantom is on top of
-      // us: keep the shield raised through the strike instead of dropping it
-      // for a swing the dive would beat (the re-raised block needs 250ms).
-      if (dist > 2.9) {
-        await this._meleeHit(target, { plain: true, reblock: true });
-        this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
-      } else {
-        await this._startBlock();
-      }
-      return true;
+    const me = bot?.entity?.position;
+    if (!target?.position || !me) return false;
+    const diving = this._phantomDiveWindow(target, me) && Number.isFinite(dist) && dist <= PHANTOM_DIVE_DIST;
+    if (!diving) {
+      if (this._lockedId === target.id) this._lockedId = null;
+      this._engagedUntil = 0;
+      this._phantomHoldSince = 0;
+      if (this._blocking) this._stopBlock();
+      return false;
     }
-    if (dist <= PHANTOM_SHIELD_RANGE) await this._startBlock();
-    this._chaseGoal(null);
-    try {
-      if (!bot._phaseMove) {
-        bot.setControlState("forward", false);
-        bot.setControlState("sprint", false);
-        bot.setControlState("jump", false);
-      }
-    } catch {
-      /* ignore */
+    if (!this._isArmed()) return false;
+    if (!this._phantomHoldSince) this._phantomHoldSince = now;
+    if (now - this._phantomHoldSince > PHANTOM_HOLD_MAX_MS) {
+      if (this._lockedId === target.id) this._lockedId = null;
+      this._engagedUntil = 0;
+      this._phantomHoldSince = 0;
+      if (this._blocking) this._stopBlock();
+      return false;
+    }
+    this._faceThreat(target.position, "phantom");
+    await this._startBlock();
+    if (dist <= PHANTOM_COUNTER_RANGE && dist > 2.9) {
+      const before = this._stats.hits;
+      await this._meleeHit(target, { plain: true, reblock: true });
+      if (this._stats.hits > before) this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
     }
     return true;
   }
@@ -4078,12 +4085,10 @@ export class CombatReflex {
 
     const name = tName;
 
-    // m3a-aggro: phantoms are a shield-and-counter fight, not a foot chase.
-    // #18S took 20+ phantom hits at 0.7-2.8m while the reflex ran GoalFollow
-    // at a flier that never came down to path. Shield the dive, swing inside
-    // 4.5m, hold the ground under it.
+    // m2j13: phantoms are never chased in the air; shield + counter only the dive.
     if (name === "phantom" && !isBossMobName(name)) {
-      if (await this._phantomTactic(target, dist, now)) return;
+      await this._phantomTactic(target, dist, now);
+      return;
     }
 
     // Bare hands lose every trade — never engage unarmed, just create

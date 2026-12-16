@@ -319,7 +319,35 @@ function bankStandable(bot, x, z, hint) {
   if (!foot || !head) return null;
   if (fluidName(foot.name) || fluidName(head.name)) return null;
   if (foot.boundingBox === "block" || head.boundingBox === "block") return null;
+  if (!dryLowlandAllowed(bot, x, column.y + 1, z)) return null;
   return { x, y: column.y + 1, z };
+}
+
+export const LOWLAND_MIN_Y = 63;
+function dryStandAt(bot, x, y, z) {
+  const foot = blockAt(bot, x, y, z), head = blockAt(bot, x, y + 1, z), floor = blockAt(bot, x, y - 1, z);
+  if (!foot || !head || !floor || fluidName(foot.name) || fluidName(head.name)) return false;
+  return foot.boundingBox !== "block" && head.boundingBox !== "block" && floor.boundingBox === "block" && !fluidName(floor.name);
+}
+function waterWithinTwo(bot, x, y, z) {
+  for (let dx = -2; dx <= 2; dx += 1) for (let dz = -2; dz <= 2; dz += 1) for (let dy = -1; dy <= 2; dy += 1) {
+    const block = blockAt(bot, x + dx, y + dy, z + dz); if (!block || WATER_RE.test(normalizeName(block.name))) return true;
+  }
+  return false;
+}
+function hasDryExit(bot, x, y, z, radius = 2) {
+  for (let dx = -radius; dx <= radius; dx += 1) for (let dz = -radius; dz <= radius; dz += 1) {
+    if (!dx && !dz) continue;
+    for (let dy = -1; dy <= 1; dy += 1) if (dryStandAt(bot, Math.floor(x) + dx, Math.floor(y) + dy, Math.floor(z) + dz)) return true;
+  }
+  return false;
+}
+export function dryLowlandAllowed(bot, x, y, z) {
+  const yy = Number(y);
+  if (!Number.isFinite(yy)) return false;
+  if (yy >= LOWLAND_MIN_Y) return true;
+  if (waterWithinTwo(bot, Math.floor(x), Math.floor(yy), Math.floor(z))) return false;
+  return hasDryExit(bot, x, yy, z);
 }
 
 function bridgeItem(bot) {
