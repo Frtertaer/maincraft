@@ -1928,6 +1928,7 @@ async function moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used,
   const placed = Array.isArray(mold.scoopScaffold) ? mold.scoopScaffold : (mold.scoopScaffold = []);
   if (placed.length >= 2) return { state: "none" };
   for (const spot of moldScaffoldScoopSpots(bot, live, used).slice(0, 8)) {
+    if (moldProtectedAuxCell(moldGeometry(mold), spot.cell)) continue;
     const key = `${spot.cell.x},${spot.cell.y},${spot.cell.z}`;
     if (placed.includes(key)) continue;
     let stance = null;
@@ -2685,6 +2686,7 @@ function moldCoolSpec(pour) {
 async function moldEnsureSupportBlock(bot, ctx, mold, u, v, options, move) {
   const geom = moldGeometry(mold);
   const cell = moldCellAt(geom, u, v, 0);
+  if (moldProtectedAuxCell(geom, cell)) return { ok: true, done: true, message: "protected frame cell needs no auxiliary support" };
   if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) return { ok: true, done: true };
   const stance = moldPickStance(bot, mold, u, v, { planned: false });
   if (!stance) return { ok: false, fail: `no stance for temporary support ${cell.x},${cell.y},${cell.z}` };
@@ -3632,8 +3634,8 @@ export function createMoldState(site, pool) {
     { u: 3, v: 2, cool: { u: 3, v: 3 } },
     { u: 0, v: 3, cool: { u: 0, v: 4 } },
     { u: 3, v: 3, cool: { u: 3, v: 4 } },
-    { u: 1, v: 4, cool: { u: 0, v: 4 }, support: { u: 1, v: 3 } },
-    { u: 2, v: 4, cool: { u: 3, v: 4 }, support: { u: 2, v: 3 } },
+    { u: 1, v: 4, cool: { u: 0, v: 4 } },
+    { u: 2, v: 4, cool: { u: 3, v: 4 } },
   ];
   for (const pour of pours) steps.push({ t: "cast", ...pour });
   steps.push({ t: "clean" });

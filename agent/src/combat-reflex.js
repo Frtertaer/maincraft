@@ -1457,6 +1457,7 @@ export class CombatReflex {
     // hand belongs to placeBlock unless a hostile is inside 6m (or just hit) or
     // a phantom is mid-dive — an inevitable attack ~0.4s away pierces the lock.
     if (moldUntil > now && !this._hostileContactWithin(6.0) && !this._divingPhantom()) return; // mold equip→click owns the hand
+    if (this._blocking && this._divingPhantom()) return; // a raised dive shield owns the hand; no mainhand swap
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {
@@ -3306,7 +3307,9 @@ export class CombatReflex {
       const prev = this._phantomTrack.get(e.id);
       const streak = !!prev && dy < prev.dy - 0.02 && d < prev.d - 0.02 ? (Number(prev?.streak) || 0) + 1 : 0;
       const closeLow = d <= PHANTOM_CIRCLING_DIST && dy <= PHANTOM_DIVE_DY;
-      this._phantomTrack.set(e.id, { d, dy, vy, streak, diving: Number.isFinite(d) && d <= PHANTOM_DIVE_DIST && (vy < -0.10 || streak >= 2 || closeLow), at: now });
+      const closing = !!prev && prev.diving === true && d < prev.d - 0.02;
+      const receding = !!prev && d > prev.d + 0.02;
+      this._phantomTrack.set(e.id, { d, dy, vy, streak, closing, receding, diving: Number.isFinite(d) && d <= PHANTOM_DIVE_DIST && (vy < -0.10 || streak >= 2 || closeLow), at: now });
       seen.add(e.id);
     }
     for (const id of this._phantomTrack.keys()) if (!seen.has(id)) this._phantomTrack.delete(id);
@@ -3356,20 +3359,31 @@ export class CombatReflex {
       return false;
     }
     this._faceThreat(target.position, "phantom");
-    if (dist > PHANTOM_COUNTER_RANGE) {
+    const track = this._phantomTrack?.get(target.id);
+    // Hold the warmed shield through the whole approach; no stopBlock or
+    // mainhand swap while the phantom is still closing on the dive.
+    if (dist > PHANTOM_COUNTER_RANGE || track?.closing === true) {
       if (bot.inventory?.slots?.[45]?.name !== "shield" && (bot.inventory?.items?.() || []).some((i) => i.name === "shield")) await equipBestShield(bot).catch(() => null);
       await this._startBlock();
       return true;
     }
+    let dropAfter = false;
     if (/_sword|_axe/.test(bot.heldItem?.name || "")) {
       if (dist > 2.9 && now - Number(this._lastHitAt || 0) >= Math.max(this.cfg.cooldownMs, this._weaponChargeMs())) {
-        await this._stopBlock();
+        const receding = track?.receding === true || (Number.isFinite(vy) && vy > 0.05);
         const before = this._stats.hits;
-        await this._meleeHit(target, { plain: true, reblock: true });
-        if (this._stats.hits > before) this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
+        await this._meleeHit(target, receding ? { plain: true } : { plain: true, reblock: true });
+        if (this._stats.hits > before) {
+          this._stats.phantomHits = (this._stats.phantomHits || 0) + 1;
+          dropAfter = receding;
+        }
       }
     } else {
       await equipBestWeapon(bot).catch(() => null);
+    }
+    if (dropAfter) {
+      if (this._blocking) this._stopBlock();
+      return true;
     }
     if (!this._blocking) await this._startBlock();
     return true;
