@@ -1235,7 +1235,10 @@ function footingSafe(bot) {
   const feet = blockAt(bot, me.x, me.y, me.z);
   const head = blockAt(bot, me.x, me.y + 1, me.z);
   const below = blockAt(bot, me.x, me.y - 1, me.z);
-  return !FLUID_RE.test(normalizeName(feet?.name)) && !FLUID_RE.test(normalizeName(head?.name)) && below?.boundingBox === "block" && !FLUID_RE.test(normalizeName(below.name));
+  const belowName = normalizeName(below?.name);
+  return !FLUID_RE.test(normalizeName(feet?.name)) && !HOT_RE.test(normalizeName(feet?.name))
+    && !FLUID_RE.test(normalizeName(head?.name)) && !HOT_RE.test(normalizeName(head?.name))
+    && below?.boundingBox === "block" && !FLUID_RE.test(belowName) && !HOT_RE.test(belowName);
 }
 function banPool(state, pool, ms = 60000) {
   if (!state || !pool?.key) return;
@@ -1730,6 +1733,20 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
     // m2b3: with an empty bucket in the bag the active mold owns a safe dry
     // refill; routing the generic kit fill here can walk into the spilled cap.
     // Keep the site and resume the same platform on the next active beat.
+    const afterPos = posOf(bot?.entity?.position);
+    const stillThere = exactCount(bot, "water_bucket") <= 0 && !(beforePos && afterPos && dist(beforePos, afterPos) > 0.25);
+    const fails = (Number(state._lavaMoldWaterFails) || 0) + (stillThere ? 1 : 0);
+    state._lavaMoldWaterFails = stillThere ? fails : 0;
+    if (stillThere && fails > 3) {
+      const siteKey = banMoldSite(state, moldOrigin(moldBefore));
+      delete state._lavaMold;
+      state._lavaMoldWaterFails = 0;
+      banPool(state, pool, 60000);
+      return acted(`lava portal cast: water_bucket dead-end ${fails}x at site ${siteKey || "unknown"} (${cast.message || "no dry refill water"}) — site banned, re-siting the waterless pad`, {
+        phase: "portal",
+        reason: "cast-water-refill-deadend",
+      });
+    }
     if (state._lavaMold && exactCount(bot, "bucket") >= 1) {
       return waiting("lava portal cast: water_bucket refill pending — dry shore refill keeps the preserved mold", {
         phase: "portal",
@@ -1823,6 +1840,7 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
   if (progressed) {
     state._lavaMoldDeclines = 0;
     state._moldScaffoldFail = null;
+    state._lavaMoldWaterFails = 0;
     return acted(`lava portal cast: ${cast.message || "working"}`, { phase: "portal", reason: "cast-lava-portal" });
   }
   return waiting(`lava portal cast reported no progress: ${cast.message || "working"}`, {
