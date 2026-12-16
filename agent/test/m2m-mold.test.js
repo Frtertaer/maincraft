@@ -20,8 +20,10 @@ import {
   executeLavaMoldStep,
   findAccessibleLavaPools,
   moldCellIsSolid,
+  moldGradePlan,
   moldPadPlan,
   moldPortalInsideFrame,
+  moldSiteMaxDrop,
   MOLD_GRADE_MAX_BLOCKS,
   MOLD_INTERIOR_UV,
   MOLD_SCAFFOLD_BLOCKS,
@@ -2421,6 +2423,130 @@ test("m2m8 brow-blocked shore + flowing decoy + missed lava_bucket: ban within 2
     verifyFullFrame(env, finalMold);
     assert.equal(logs.some((line) => /\[mold\] idle/.test(line)), false, `no idle diagnostics: ${logs.join(" | ")}`);
   } finally {
+    tracker.detach();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// m2m9: run #18X forensics on the real split3 chunks. A deep-pit site whose
+// support row drops >=2 under the frame/terrace must lose to a flat neighbour
+// around the same lake; and a forced unfulfillable support-fill site must be
+// banned after <=2 no-progress beats, release _moldPlacingUntil, and switch to
+// the next flat candidate without hanging.
+// ---------------------------------------------------------------------------
+test("m2m9 #18X deep-pit site rejected for a flat lake neighbour, 10/10 + 6/6, 0 support-fill loops", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  bot.entity.position.set(112.5, 68, 174.5);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  try {
+    const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+    const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+    assert.ok(pool, "the checkpoint must hold the accessible #18X lake");
+    const pitA = moldSiteMaxDrop(bot, { ox: 112, oy: 67, oz: 172, axis: "x", front: 1 });
+    const pitB = moldSiteMaxDrop(bot, { ox: 111, oy: 67, oz: 175, axis: "x", front: 1 });
+    assert.ok(pitA >= 2 && pitB >= 2, `real #18X pit candidates must have maxDrop >= 2: ${pitA}/${pitB}`);
+    ctx.gotoBudget = { count: 0, max: 2 };
+    const first = await executeLavaMoldStep(bot, ctx, runOptions(pool));
+    assert.equal(first.selected, true, `the engine must select a flat site: ${first.message}`);
+    const chosen = state._lavaMold;
+    assert.ok(chosen, "the selected mold carries its geometry");
+    const drop = moldSiteMaxDrop(bot, chosen);
+    assert.ok(drop <= 1, `flat site must outrank the #18X deep pit: selected ${chosen.ox},${chosen.oy},${chosen.oz} maxDrop=${drop}`);
+    assert.notEqual(`${chosen.ox},${chosen.oy},${chosen.oz}`, "112,67,172", "the #18X pit site must not be chosen");
+    const { last } = await driveRealChunkMold(env, ctx, pool, { maxCalls: 800 });
+    assert.ok(last?.lit, `the real flat site cast must light 6/6: ${last?.message}`);
+    assert.equal(Number(last.pit), 10, "10 real lava scoops");
+    assert.equal(Number(last.wet), 10, "10 water caps");
+    assert.equal(logs.some((line) => /support fill/i.test(line)), false, `no support-fill loop: ${logs.filter((l) => /support fill/i.test(l)).join(" | ")}`);
+    assert.equal(Object.keys(state._moldFillFails || {}).length, 0, "no support-fill failures were recorded");
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+    assert.equal(bot.health, 20, "no damage or death on the real terrain");
+    verifyFullFrame(env, last.mold);
+    assert.equal(typeof ctx.castPortalLavaMold, "undefined", "progression.js:castPortalLavaMold is never used");
+  } finally {
+    tracker.detach();
+  }
+});
+
+test("m2m9 forced unfulfillable support fill (114,66,175): ban after <=2 attempts, _moldPlacingUntil=0, switch and finish 10/10 + 6/6", async () => {
+  const world = await buildCheckpointWorld({ light: true });
+  const env = makeRuntimeHarness(world);
+  const { bot } = env;
+  const state = {};
+  bot.state = state;
+  bot.entity.position.set(112.5, 68, 174.5);
+  const control = new MotionControl({ generation: 1 });
+  const tracker = new FireResistanceTracker().attach(bot);
+  const logs = [];
+  const ctx = clearRunCtx(bot, state, { control, fireTracker: tracker });
+  ctx.log = (line) => logs.push(line);
+  const origPlace = bot.placeBlock;
+  let attempts = 0;
+  let armedAfterFailure = 0;
+  try {
+    const pools = findAccessibleLavaPools(bot, { maxDistance: 48, minSources: 10 });
+    const pool = pools.find((p) => Math.hypot(Number(p.pos.x) - 107, Number(p.pos.z) - 188) <= 8) || pools[0];
+    assert.ok(pool, "the checkpoint must hold the accessible #18X lake");
+    const forced = { ox: 111, oy: 67, oz: 175, axis: "x", front: 1 };
+    const grade = moldGradePlan(bot, forced, pool);
+    assert.equal(grade.ok, true, `the forced #18X site must be gradable: ${grade.why}`);
+    assert.ok(grade.fills.some((f) => f.x === 114 && f.y === 66 && f.z === 175), "the forced site needs the real support fill at 114,66,175");
+    state._lavaMold = createMoldState({ ...forced, grade }, pool);
+    assert.ok(state._lavaMold, "the forced site state exists");
+    bot.placeBlock = async (ref, faceVec) => {
+      const target = ref.position.plus(faceVec).floored();
+      if (target.x === 114 && target.y === 66 && target.z === 175) {
+        attempts += 1;
+        throw new Error(`Server refused to place cobblestone at (114, 66, 175)`);
+      }
+      return origPlace(ref, faceVec);
+    };
+    let banCall = null;
+    for (let beat = 0; beat < 400; beat += 1) {
+      ctx.gotoBudget = { count: 0, max: 2 };
+      env.events.goto.length = 0;
+      const call = await executeLavaMoldStep(bot, ctx, runOptions(pool));
+      assert.notEqual(call?.ok, false, `beat ${beat} failed: ${call?.message}`);
+      if (attempts > 0 && !banCall) {
+        if (Number(state._moldPlacingUntil || 0) > Date.now()) armedAfterFailure += 1;
+        assert.equal(Number(state._moldPlacingUntil || 0), 0, `state._moldPlacingUntil must be cleared in finally after refusal (beat ${beat})`);
+      }
+      if (call?.banned && call?.selected) {
+        banCall = call;
+        break;
+      }
+      assert.ok(attempts <= 2, `support fill must not exceed 2 no-progress attempts (saw ${attempts}, beat ${beat})`);
+    }
+    assert.equal(attempts, 2, `exactly two support-fill attempts before the site ban (saw ${attempts})`);
+    assert.equal(armedAfterFailure, 0, "no _moldPlacingUntil lock survived a refused placement");
+    assert.ok(banCall?.banned && banCall?.selected, `the broken site must be banned and switched: ${JSON.stringify(banCall)}`);
+    assert.ok(Number(state._moldSiteBans?.[`${forced.ox},${forced.oy},${forced.oz}`]) > Date.now(), "the broken site is banned for 180s");
+    assert.ok(state._lavaMold, "the next flat site is active");
+    const nextDrop = moldSiteMaxDrop(bot, state._lavaMold);
+    assert.ok(nextDrop <= 1, `the switched site must be flat: ${state._lavaMold.ox},${state._lavaMold.oy},${state._lavaMold.oz} maxDrop=${nextDrop}`);
+    bot.placeBlock = origPlace;
+    const { last } = await driveRealChunkMold(env, ctx, pool, { maxCalls: 800 });
+    assert.ok(last?.lit, `the switched flat site must finish 6/6: ${last?.message}`);
+    assert.equal(Number(last.pit), 10, "10 real lava scoops");
+    assert.equal(Number(last.wet), 10, "10 water caps");
+    assert.equal(logs.some((line) => /support fill at 114,66,175 from .*: .*Server refused/.test(line) && attempts > 2), false, "no support-fill hang");
+    assert.equal(env.events.ironUses, 0, "the iron pickaxe was never used");
+    const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
+    assert.equal(Number(iron?.durabilityUsed), 0, "iron_pickaxe wear is 0");
+    assert.equal(bot.health, 20, "no damage or death on the real terrain");
+    verifyFullFrame(env, last.mold);
+  } finally {
+    bot.placeBlock = origPlace;
     tracker.detach();
   }
 });

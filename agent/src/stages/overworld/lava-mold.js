@@ -707,6 +707,17 @@ function moldSleep(ctx, options, ms) {
   if (!(ms > 0)) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+function moldClearPlacing(bot, ctx = null) {
+  const state = ctx?.state && typeof ctx.state === "object"
+    ? ctx.state
+    : bot?.state && typeof bot.state === "object" ? bot.state : null;
+  if (state) state._moldPlacingUntil = 0;
+  try {
+    if (bot && typeof bot === "object") bot._moldPlacingUntil = 0;
+  } catch {
+    /* marker is best-effort */
+  }
+}
 function moldMarkPlacing(bot, ctx = null, ms = 1500) {
   const until = Date.now() + Math.max(100, Number(ms) || 1500);
   const state = ctx?.state && typeof ctx.state === "object"
@@ -1328,46 +1339,10 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
       lastWhy = `ref ${refPos.x},${refPos.y},${refPos.z} hit face ${hit.face}, want ${face}`;
       continue;
     }
-    const equip = await ensureMoldItemEquipped(bot, MOLD_SCAFFOLD_SET, [scaffold], { ctx, options });
-    if (!equip.ok) {
-      const why = `equip-guard: held=${equip.held} expected=${equip.expected}`;
-      try {
-        ctx?.log?.(`[mold] ${why}`);
-      } catch {
-        /* diagnostics only */
-      }
-      return { ok: false, retry: true, why };
-    }
-    const heldName = moldHeldName(bot);
-    if (!heldName || !MOLD_SCAFFOLD_SET.has(heldName)) {
-      const why = `equip-guard: held=${heldName || "empty"} expected=${equip.expected}`;
-      try {
-        ctx?.log?.(`[mold] ${why}`);
-      } catch {
-        /* diagnostics only */
-      }
-      return { ok: false, retry: true, why };
-    }
-    if (moldHitboxOverlapsCell(bot, cell)) {
-      return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}` };
-    }
-    moldMarkPlacing(bot, ctx);
-    const gateHeld = moldHeldName(bot);
-    if (!gateHeld || !MOLD_SCAFFOLD_SET.has(gateHeld)) {
-      const why = `equip-guard: held=${gateHeld || "empty"} expected=${equip.expected}`;
-      try {
-        ctx?.log?.(`[mold] ${why}`);
-      } catch {
-        /* diagnostics only */
-      }
-      return { ok: false, retry: true, why };
-    }
     try {
-      await bot.placeBlock(ref, faceVec);
-    } catch (err) {
-      const heldNow = moldHeldName(bot);
-      if (!moldScaffoldValid(heldNow)) {
-        const why = `equip-guard: held=${heldNow || "empty"} expected=${equip.expected} (${err?.message || "refused"})`;
+      const equip = await ensureMoldItemEquipped(bot, MOLD_SCAFFOLD_SET, [scaffold], { ctx, options });
+      if (!equip.ok) {
+        const why = `equip-guard: held=${equip.held} expected=${equip.expected}`;
         try {
           ctx?.log?.(`[mold] ${why}`);
         } catch {
@@ -1375,10 +1350,50 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
         }
         return { ok: false, retry: true, why };
       }
-      return { ok: false, why: err?.message || "placeBlock threw" };
+      const heldName = moldHeldName(bot);
+      if (!heldName || !MOLD_SCAFFOLD_SET.has(heldName)) {
+        const why = `equip-guard: held=${heldName || "empty"} expected=${equip.expected}`;
+        try {
+          ctx?.log?.(`[mold] ${why}`);
+        } catch {
+          /* diagnostics only */
+        }
+        return { ok: false, retry: true, why };
+      }
+      if (moldHitboxOverlapsCell(bot, cell)) {
+        return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}` };
+      }
+      moldMarkPlacing(bot, ctx);
+      const gateHeld = moldHeldName(bot);
+      if (!gateHeld || !MOLD_SCAFFOLD_SET.has(gateHeld)) {
+        const why = `equip-guard: held=${gateHeld || "empty"} expected=${equip.expected}`;
+        try {
+          ctx?.log?.(`[mold] ${why}`);
+        } catch {
+          /* diagnostics only */
+        }
+        return { ok: false, retry: true, why };
+      }
+      try {
+        await bot.placeBlock(ref, faceVec);
+      } catch (err) {
+        const heldNow = moldHeldName(bot);
+        if (!moldScaffoldValid(heldNow)) {
+          const why = `equip-guard: held=${heldNow || "empty"} expected=${equip.expected} (${err?.message || "refused"})`;
+          try {
+            ctx?.log?.(`[mold] ${why}`);
+          } catch {
+            /* diagnostics only */
+          }
+          return { ok: false, retry: true, why };
+        }
+        return { ok: false, why: err?.message || "placeBlock threw" };
+      }
+      const after = blockAt(bot, cell.x, cell.y, cell.z);
+      return moldCellIsSolid(after) ? { ok: true } : { ok: false, why: "placement did not verify" };
+    } finally {
+      moldClearPlacing(bot, ctx);
     }
-    const after = blockAt(bot, cell.x, cell.y, cell.z);
-    return moldCellIsSolid(after) ? { ok: true } : { ok: false, why: "placement did not verify" };
   }
   return {
     ok: false,
@@ -1749,24 +1764,24 @@ async function moldGoto(bot, ctx, stance, move) {
   const local = flat <= 2.5 && dy <= 1.0;
   const range = Number(target?.range) || (local ? 0.75 : flat <= 12 ? 0.9 : 1.0);
   const timeoutMs = local ? 3000 : flat <= 12 ? 5000 : 6000;
-  move.moved = true;
   const result = await action(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (result && result.ok === false) {
     const why = result.message || "goto refused";
     const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
     if (local) {
       const manual = await moldManualLocalStep(bot, ctx, target);
-      if (manual.ok) return { ok: true, moved: true, manual: true };
+      if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
     }
     return { ok: false, blocked: true, timeout: timedOut, why };
   }
   if (!moldStanceNear(bot, target, Number(target?.tol) || 0.8)) {
     if (local) {
       const manual = await moldManualLocalStep(bot, ctx, target);
-      if (manual.ok) return { ok: true, moved: true, manual: true };
+      if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
     }
     return { ok: false, blocked: true, why: "goto did not land on the stance" };
   }
+  move.moved = true;
   return { ok: true, moved: true };
 }
 
@@ -2237,48 +2252,59 @@ function moldPrepStanceFor(bot, stances, target) {
   return best;
 }
 
-// A support fill needs a solid reference face that is visible from the chosen
-// eye. A stance two blocks above the fill can be close enough yet see only the
-// top of the neighbouring grass; the east stance by the same notch sees the
-// west face. This is the same six-face/raycast contract moldPlaceSolid uses.
-async function moldPlacementFace(bot, cell, eye) {
-  if (!eye) return false;
+// m2m9: a support fill prefers a visible side wall at its own level, then the
+// floor below. The stance must be outside the target AABB so placing never
+// starts on the bot's own feet.
+async function moldPlacementFace(bot, cell, eye, maxReach = MOLD_REACH) {
+  if (!eye) return null;
   const dirs = [
+    [[1, 0, 0], MOLD_FACE_WEST, new Vec3(-1, 0, 0)],
+    [[-1, 0, 0], MOLD_FACE_EAST, new Vec3(1, 0, 0)],
+    [[0, 0, 1], MOLD_FACE_NORTH, new Vec3(0, 0, -1)],
+    [[0, 0, -1], MOLD_FACE_SOUTH, new Vec3(0, 0, 1)],
     [[0, -1, 0], MOLD_FACE_TOP, new Vec3(0, 1, 0)],
     [[0, 1, 0], MOLD_FACE_BOTTOM, new Vec3(0, -1, 0)],
-    [[0, 0, -1], MOLD_FACE_SOUTH, new Vec3(0, 0, 1)],
-    [[0, 0, 1], MOLD_FACE_NORTH, new Vec3(0, 0, -1)],
-    [[-1, 0, 0], MOLD_FACE_EAST, new Vec3(1, 0, 0)],
-    [[1, 0, 0], MOLD_FACE_WEST, new Vec3(-1, 0, 0)],
   ];
-  for (const [[dx, dy, dz], face, faceVec] of dirs) {
+  let best = null;
+  for (let i = 0; i < dirs.length; i += 1) {
+    const [[dx, dy, dz], face, faceVec] = dirs[i];
     const refPos = { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz };
     const ref = blockAt(bot, refPos.x, refPos.y, refPos.z);
     if (!moldCellIsSolid(ref)) continue;
     const facePoint = new Vec3(refPos.x + 0.5, refPos.y + 0.5, refPos.z + 0.5).add(faceVec.clone().scale(0.5));
     const distance = facePoint.distanceTo(eye);
-    if (!(distance <= MOLD_REACH + 0.001)) continue;
+    if (!(distance <= maxReach + 0.001)) continue;
     const delta = facePoint.clone().subtract(eye);
     const len = delta.norm();
+    if (!(len > 0.01)) continue;
     const hit = await moldWorldRaycast(bot, eye, delta.scale(1 / len), len + 0.5);
     const hitPos = hit ? moldOwnerCell(hit) : null;
     if (!hitPos || hitPos.x !== refPos.x || hitPos.y !== refPos.y || hitPos.z !== refPos.z) continue;
     if (Number(hit.face) !== face) continue;
-    return true;
+    const score = dy === 0 ? 0 : dy === -1 ? 1 : 2;
+    if (best == null || score < best) best = score;
+    if (best === 0) break;
   }
-  return false;
+  return best;
 }
 
 async function moldPrepFillStance(bot, stances, target) {
   const center = moldCenter(target);
+  const reach = Math.min(MOLD_REACH - 0.12, 4.0);
   let best = null;
   for (const stance of stances) {
+    if (moldHitboxOverlapsCell({
+      entity: { position: { x: stance.x, y: stance.y, z: stance.z } },
+      width: bot?.width,
+      height: bot?.height,
+    }, target)) continue;
     const current = moldStanceCurrent(bot, stance);
     const eye = current ? moldEye(bot) || stance.eye : stance.eye;
     const d = center.distanceTo(eye);
-    if (!(d <= MOLD_REACH - 0.12)) continue;
-    if (!(await moldPlacementFace(bot, target, eye))) continue;
-    const score = d - (current ? 5 : 0);
+    if (!(d <= reach)) continue;
+    const face = await moldPlacementFace(bot, target, eye, reach);
+    if (face == null) continue;
+    const score = d + face * 0.4 - (current ? 5 : 0);
     if (!best || score < best.score) best = { ...stance, eye, reach: d, score };
   }
   return best;
@@ -2321,6 +2347,43 @@ async function moldDigGrade(bot, cell, ctx = null, options = null) {
   return moldAir(blockAt(bot, cell.x, cell.y, cell.z))
     ? { ok: true }
     : { ok: false, why: `grading dig did not clear ${name}` };
+}
+
+// m2m9: two consecutive no-progress beats on one support-fill cell, or three
+// on the site's grading, ban the site for 180s instead of looping to STALL.
+function moldNoteFillFailure(ctx, mold, detail) {
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
+  if (!state) return null;
+  const key = moldSiteKey(mold) || "site";
+  const match = String(detail || "").match(/(-?\d+),(-?\d+),(-?\d+)/);
+  const cell = match ? `${match[1]},${match[2]},${match[3]}` : "shape";
+  const fails = state._moldFillFails && typeof state._moldFillFails === "object" ? state._moldFillFails : (state._moldFillFails = {});
+  const ck = `${key}:${cell}`;
+  const sk = `${key}:*`;
+  const nCell = (Number(fails[ck]) || 0) + 1;
+  const nSite = (Number(fails[sk]) || 0) + 1;
+  fails[ck] = nCell;
+  fails[sk] = nSite;
+  if (nCell >= 2 || nSite >= 3) {
+    banMoldSite(state, mold, MOLD_REACH_SITE_BAN_MS);
+    delete state._lavaMold;
+    delete fails[ck];
+    delete fails[sk];
+    return {
+      ok: false,
+      banned: true,
+      bannedMs: MOLD_REACH_SITE_BAN_MS,
+      fail: `${detail} — site ${key} support-fill no-progress ${nCell}/${nSite}, banned 180s`,
+    };
+  }
+  return null;
+}
+function moldResetFillFails(ctx, mold, cell = null) {
+  const state = ctx?.state;
+  if (!state || typeof state !== "object" || !state._moldFillFails) return;
+  const key = moldSiteKey(mold) || "site";
+  if (cell) delete state._moldFillFails[`${key}:${cell}`];
+  delete state._moldFillFails[`${key}:*`];
 }
 
 async function moldPrepare(bot, ctx, mold, options, move) {
@@ -2366,6 +2429,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
     moldCommit(ctx, mold);
     if (!dug.ok) return { ok: false, fail: dug.why || `grading cell ${target.x},${target.y},${target.z} would not clear` };
     mold.dug = (Number(mold.dug) || 0) + 1;
+    moldResetFillFails(ctx, mold);
     actions += 1;
     if (actions >= batch) return { ok: true, deferred: true, message: "grading the mold site" };
   }
@@ -2383,7 +2447,11 @@ async function moldPrepare(bot, ctx, mold, options, move) {
       return { ok: false, fail: `support fill cell ${target.x},${target.y},${target.z} is a lake source` };
     }
     const stance = await moldPrepFillStance(bot, stances, target);
-    if (!stance) return { ok: false, fail: `no prep stance reaches support fill ${target.x},${target.y},${target.z}` };
+    if (!stance) {
+      const why = `no prep stance reaches support fill ${target.x},${target.y},${target.z}`;
+      const banned = moldNoteFillFailure(ctx, mold, why);
+      return banned || { ok: false, fail: why };
+    }
     if (!moldStanceCurrent(bot, stance)) {
       try {
         ctx?.log?.(`[mold] fill ${target.x},${target.y},${target.z} from stance ${stance.x},${stance.y},${stance.z}`);
@@ -2398,10 +2466,15 @@ async function moldPrepare(bot, ctx, mold, options, move) {
     const item = moldScaffoldItem(bot);
     if (!item) return { ok: false, fail: "no cobblestone for the terrain support" };
     const placed = await moldPlaceSolid(bot, target, item, ctx, options, move);
-    if (placed.ok) mold.built = (Number(mold.built) || 0) + 1;
+    if (placed.ok) {
+      mold.built = (Number(mold.built) || 0) + 1;
+      moldResetFillFails(ctx, mold, `${target.x},${target.y},${target.z}`);
+    }
     moldCommit(ctx, mold);
     if (!placed.ok) {
       const detail = `support fill at ${target.x},${target.y},${target.z} from ${stance.x},${stance.y},${stance.z}: ${placed.why}`;
+      const banned = moldNoteFillFailure(ctx, mold, detail);
+      if (banned) return banned;
       return placed.retry ? { ok: false, retry: true, why: detail } : { ok: false, fail: detail };
     }
     actions += 1;
@@ -2880,6 +2953,30 @@ export function moldSiteFootprint(geom) {
   return out;
 }
 
+// m2m9: the real down-step under the whole form support: frame plane, back
+// wall, both bottom corners, the front terrace and the stair base. A site
+// needing two stacked support fills (drop >= 2) is a deep-pit site and must
+// lose to a flat neighbour (drop <= 1) around the same lake.
+export function moldSiteMaxDrop(bot, geom) {
+  let maxDrop = 0;
+  for (let u = 0; u <= 3; u += 1) {
+    for (let w = -1; w <= 2; w += 1) {
+      const cell = moldCellAt(geom, u, -1, w);
+      if (!cell) continue;
+      let drop = 0;
+      while (drop <= 3) {
+        const b = blockAt(bot, cell.x, geom.oy - drop, cell.z);
+        if (!b) { drop = 4; break; }
+        if (solidDry(b)) break;
+        if (moldFluid(b) || moldHot(b)) { drop = 4; break; }
+        drop += 1;
+      }
+      if (drop > maxDrop) maxDrop = drop;
+    }
+  }
+  return maxDrop;
+}
+
 async function moldRayClearToCell(bot, eye, cell) {
   const center = moldCenter(cell);
   const delta = center.clone().subtract(eye);
@@ -3224,6 +3321,38 @@ function moldMouldBuildReach(bot, geom, grade) {
       return { ok: false, why: `stair cell ${cell.x},${cell.y},${cell.z} unreachable from the front terrace` };
     }
   }
+  // m2m9: close support fills and both bottom corners in Phase A, before any
+  // stair block exists. A site whose pit can only be reached after the stair
+  // is built is rejected here instead of burning the whole cast.
+  const reachableCell = (cell, stances) => {
+    for (const [dx, dy, dz] of NEIGHBOUR_FACES) {
+      const nb = { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz };
+      if (!moldVirtualSolid(bot, sets, nb.x, nb.y, nb.z)) continue;
+      const ref = {
+        facePoint: { x: nb.x + 0.5 - dx * 0.5, y: nb.y + 0.5 - dy * 0.5, z: nb.z + 0.5 - dz * 0.5 },
+        ignore: new Set([`${nb.x},${nb.y},${nb.z}`, `${cell.x},${cell.y},${cell.z}`]),
+      };
+      const open = stances.filter((st) => !(Math.floor(st.x) === cell.x && Math.floor(st.y) === cell.y && Math.floor(st.z) === cell.z));
+      if (clear(ref, open)) return true;
+    }
+    return false;
+  };
+  const fillStances = groundStances.filter((st) => !sets.fills.has(`${Math.floor(st.x)},${Math.floor(st.y) - 1},${Math.floor(st.z)}`));
+  for (const u of [0, 3]) {
+    const cell = moldCellAt(geom, u, 0, 0);
+    const below = moldCellAt(geom, u, -1, 0);
+    if (!moldVirtualSolid(bot, sets, below.x, below.y, below.z)) {
+      return { ok: false, why: `bottom corner support missing at ${below.x},${below.y},${below.z}` };
+    }
+    if (!reachableCell(cell, fillStances)) {
+      return { ok: false, why: `bottom corner ${cell.x},${cell.y},${cell.z} unreachable before the stair` };
+    }
+  }
+  for (const fill of grade.fills || []) {
+    if (!reachableCell(fill, fillStances)) {
+      return { ok: false, why: `support fill ${fill.x},${fill.y},${fill.z} unreachable from the front terrace` };
+    }
+  }
   return { ok: true };
 }
 
@@ -3262,7 +3391,13 @@ async function moldSiteGeometry(bot, geom, pool, options = {}, shorePlan = null)
       why: `only ${shorePlan?.reachable || 0}/${shorePlan?.wanted || MOLD_CAST_BLOCKS} lake sources reach a dry shore`,
     };
   }
-  return { ok: true, reachable: shorePlan.reachable, fills: grade.fills.length, grade };
+  return {
+    ok: true,
+    reachable: shorePlan.reachable,
+    fills: grade.fills.length,
+    grade,
+    maxDrop: moldSiteMaxDrop(bot, geom),
+  };
 }
 
 function moldPoolKeyFor(pool, sources) {
@@ -3366,10 +3501,12 @@ export async function chooseLavaMoldSite(bot, ctx, pool, options = {}) {
       dcent * 0.2 -
       (meta.local && Number(meta.dy) !== 0 ? 12 : 0) -
       Math.abs(Number(meta.uOff) || 0) * 0.6 -
-      (meta.local ? 0 : dcent * 0.3);
+      (meta.local ? 0 : dcent * 0.3) -
+      Math.max(0, Number(geometry.maxDrop) - 1) * 80;
     candidates.push({
       ...geom,
       score,
+      maxDrop: geometry.maxDrop,
       reachable: shorePlan.reachable,
       frameReach,
       fills: geometry.fills,
@@ -3424,7 +3561,7 @@ export async function chooseLavaMoldSite(bot, ctx, pool, options = {}) {
       if (scanned >= maxTests) break;
     }
   }
-  candidates.sort((a, b) => b.score - a.score || a.ox - b.ox || a.oz - b.oz);
+  candidates.sort((a, b) => (Number(a.maxDrop) >= 2 ? 1 : 0) - (Number(b.maxDrop) >= 2 ? 1 : 0) || b.score - a.score || a.ox - b.ox || a.oz - b.oz);
   const best = candidates[0] || null;
   if (!best) logNoSite();
   else if (diagnostics) {
@@ -3790,7 +3927,9 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     };
   }
   if (result.ok === false && result.fail) {
-    const refusal = moldRefusal(ctx, mold, result.fail, options);
+    const refusal = result.banned && result.bannedMs
+      ? { ok: true, banned: true, bannedMs: result.bannedMs, message: result.fail, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }
+      : moldRefusal(ctx, mold, result.fail, options);
     if (refusal?.banned && state._lavaMold === undefined) {
       const pool = options.pool || ctx.pool || (mold.pool
         ? { key: mold.pool.key, sources: mold.pool.sources || [], count: mold.pool.count || (mold.pool.sources || []).length }
@@ -3831,7 +3970,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     } catch {
       /* diagnostics must never break the cast */
     }
-    if (idle.n >= MOLD_IDLE_ESCALATE) {
+    if (idle.n >= (/pathfinder|timeout|blocked|refused/i.test(detail) ? 2 : MOLD_IDLE_ESCALATE)) {
       // Same spot, same refusal, three beats: the pad is dead. Ban it and let
       // the next beat pick another approach instead of repeating the idle
       // route until the planner's five-second cooldown looks like a stall.
