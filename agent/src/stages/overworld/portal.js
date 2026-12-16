@@ -86,7 +86,7 @@ const SCOUT_STEP_MAX = 18;
 // around the lake. Each ring walks its full radius; only the advancement step
 // between beats stays short (14-18m).
 const SCOUT_RING_RADII = [18, 36, 54, 72, 96, 120, 144, 160];
-const SCOUT_TIMEOUT_MS = 6000, SCOUT_TERRAIN_TTL_MS = 180000, SCOUT_TERRAIN_FAIL_LIMIT = 2, SCOUT_RECENT_TIMEOUT_MS = 20000, SCOUT_GOTO_RANGE_FLAT = 2.5, SCOUT_GOTO_RANGE_HILL = 2.0;
+const SCOUT_TIMEOUT_MS = 4500, SCOUT_TERRAIN_TTL_MS = 180000, SCOUT_TERRAIN_FAIL_LIMIT = 2, SCOUT_RECENT_TIMEOUT_MS = 20000, SCOUT_GOTO_RANGE_FLAT = 2.5, SCOUT_GOTO_RANGE_HILL = 2.0;
 const SCOUT_FAIL_TTL_MS = 90000;
 const SCOUT_REACHED_RANGE = 3;
 const SCOUT_PROGRESS_MIN = 4;
@@ -1235,7 +1235,7 @@ function footingSafe(bot) {
   const feet = blockAt(bot, me.x, me.y, me.z);
   const head = blockAt(bot, me.x, me.y + 1, me.z);
   const below = blockAt(bot, me.x, me.y - 1, me.z);
-  return !HOT_RE.test(normalizeName(feet?.name)) && !HOT_RE.test(normalizeName(head?.name)) && below?.boundingBox === "block" && !HOT_RE.test(normalizeName(below.name));
+  return !FLUID_RE.test(normalizeName(feet?.name)) && !FLUID_RE.test(normalizeName(head?.name)) && below?.boundingBox === "block" && !FLUID_RE.test(normalizeName(below.name));
 }
 function banPool(state, pool, ms = 60000) {
   if (!state || !pool?.key) return;
@@ -1727,6 +1727,15 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
   // _lavaMold (coordinates, axis and already-cast obsidian) and let the kit
   // supply path fill the bucket; the next beat resumes the same platform.
   if (cast.needsWater) {
+    // m2b3: with an empty bucket in the bag the active mold owns a safe dry
+    // refill; routing the generic kit fill here can walk into the spilled cap.
+    // Keep the site and resume the same platform on the next active beat.
+    if (state._lavaMold && exactCount(bot, "bucket") >= 1) {
+      return waiting("lava portal cast: water_bucket refill pending — dry shore refill keeps the preserved mold", {
+        phase: "portal",
+        reason: "cast-water-refill",
+      });
+    }
     const prep = await prepareCastKit(bot, ctx);
     if (prep.result) return prep.result;
     if (prep.ready) {
@@ -4055,7 +4064,7 @@ export function nextScoutTarget(bot, state) {
       const spatial = (b) => { const p = point(b); return Math.hypot(p.x - Number(me.x), p.z - Number(me.z)); };
       const flat = (b) => { if (!expanded) return 0; const p = point(b), y = projectSurfaceStand(bot, p.x, p.z, hint); return y != null && dryLowlandAllowed(bot, p.x, y, p.z) ? cellTerrainScore(bot, { x: p.x, y, z: p.z }) : Infinity; };
       const turnTier = (b) => Math.min(2, circ(b, baseRef));
-      order.sort((a, b) => (turnTier(a) - turnTier(b)) || (flat(a) - flat(b)) || (frontierGain(course, me, b, ringRadius) - frontierGain(course, me, a, ringRadius)) || (circ(a, baseRef) - circ(b, baseRef)) || (spatial(a) - spatial(b)));
+      order.sort((a, b) => (turnTier(a) - turnTier(b)) || (frontierGain(course, me, b, ringRadius) - frontierGain(course, me, a, ringRadius)) || (flat(a) - flat(b)) || (circ(a, baseRef) - circ(b, baseRef)) || (spatial(a) - spatial(b)));
       let chosen = null;
       for (const bearing of order) {
         if (!farOk && circ(bearing, baseRef) > 1) continue;
@@ -4073,7 +4082,7 @@ export function nextScoutTarget(bot, state) {
       }
       if (chosen) {
         noteFrontierChunk(course, chosen.x, chosen.z, "scanned");
-        chosen.step = scoutHillMode(course, me, chosen, now) ? SHORELINE_HILL_STEPS[0] : Math.min(SCOUT_STEP_MAX, SCOUT_STEP_MIN + ((Number(course.slot) || 0) % 3) * 3);
+        chosen.step = scoutHillMode(course, me, chosen, now) ? SHORELINE_HILL_STEPS[0] : SCOUT_STEP_MAX;
         const sel = ring === startRing ? (Number(course.ringSelections) || 0) + 1 : 1;
         course.ringSelections = sel >= 8 ? 0 : sel;
         course.ring = sel >= 8 ? Math.min(maxRing, ring + 1) : ring;
@@ -4230,7 +4239,7 @@ function shortScoutHop(bot, me, target, course) {
   const hill = scoutHillMode(course, me, target, now);
   const flatStep = Math.max(SCOUT_STEP_MIN, Math.min(SCOUT_STEP_MAX, Number(target.step) || SCOUT_STEP_MIN));
   if (!hill && span <= flatStep + 0.5) return { ...target, hop: false };
-  for (const step of hill ? SHORELINE_HILL_STEPS : [flatStep]) {
+  for (const step of hill ? SHORELINE_HILL_STEPS : [SCOUT_STEP_MAX, 16, 14]) {
     const use = hill ? Math.min(step, span) : step;
     if ((hill && use < 6) || use > span + 0.5) continue;
     const k = use / span, x = Math.round(Number(me.x) + dx * k), z = Math.round(Number(me.z) + dz * k);

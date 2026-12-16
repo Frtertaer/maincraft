@@ -1036,13 +1036,13 @@ async function moldActivate(bot) {
   }
 }
 
-async function moldAwaitItem(bot, name, ctx, options, timeoutMs = 420, stepMs = 50) {
+async function moldAwaitItem(bot, name, ctx, options, timeoutMs = 420, stepMs = 50, minCount = 1) {
   const maxPolls = Math.max(1, Math.ceil(timeoutMs / stepMs));
   for (let i = 0; i < maxPolls; i += 1) {
-    if (moldCount(bot, name) > 0) return true;
+    if (moldCount(bot, name) >= minCount) return true;
     await moldSleep(ctx, options, stepMs);
   }
-  return moldCount(bot, name) > 0;
+  return moldCount(bot, name) >= minCount;
 }
 
 function moldFindWaterSourceNear(bot, cell, radius = 1) {
@@ -1178,15 +1178,18 @@ async function moldEnsureWaterSupply(bot, ctx, mold, options, move) {
     return { ok: false, soft: true, needsWater: true, message: "lava mold: water_bucket refill needed (no water source in range) — site preserved" };
   }
   const eye = moldEye(bot);
-  for (const src of sources) {
-    if (moldCount(bot, "water_bucket") > 0) return { ok: true };
-    const d = moldCenter(src).distanceTo(eye);
-    if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
-    if (!(await moldRayClearToCell(bot, eye, src))) continue;
-    if (!moldFluidRayReaches(bot, eye, src, d)) continue;
-    const scooped = await moldScoopWaterCell(bot, ctx, options, src);
-    if (scooped.ok) {
-      return { ok: true, refilled: true, message: `lava mold: refilled water_bucket from ${src.x},${src.y},${src.z} — continuing the same site` };
+  const meCell = moldFeet(bot);
+  if (meCell && moldLocalDestSafe(bot, { x: meCell.x, y: meCell.y, z: meCell.z })) {
+    for (const src of sources) {
+      if (moldCount(bot, "water_bucket") > 0) return { ok: true };
+      const d = moldCenter(src).distanceTo(eye);
+      if (!(d <= MOLD_SCOOP_REACH + 0.001)) continue;
+      if (!(await moldRayClearToCell(bot, eye, src))) continue;
+      if (!moldFluidRayReaches(bot, eye, src, d)) continue;
+      const scooped = await moldScoopWaterCell(bot, ctx, options, src);
+      if (scooped.ok) {
+        return { ok: true, refilled: true, message: `lava mold: refilled water_bucket from ${src.x},${src.y},${src.z} — continuing the same site` };
+      }
     }
   }
   const me = bot?.entity?.position;
@@ -1218,6 +1221,7 @@ async function moldEnsureWaterSupply(bot, ctx, mold, options, move) {
           return { ok: true, refilled: true, message: `lava mold: refilled water_bucket from ${src.x},${src.y},${src.z} — continuing the same site` };
         }
       }
+      if (/water|wet|shallow/i.test(String(moved.why || ""))) continue;
       return { ok: false, soft: true, needsWater: true, message: `lava mold: water refill not confirmed (${moved.why || "no route"}) — site preserved` };
     }
   }
@@ -1392,7 +1396,19 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
       } catch (err) {
         const heldNow = moldHeldName(bot);
         if (!moldScaffoldValid(heldNow)) {
-          const why = `equip-guard: held=${heldNow || "empty"} expected=${equip.expected} (${err?.message || "refused"})`;
+          // m2b3: a combat hand-swap between the guard and the click wasted a
+          // whole beat on the same refusal. Re-equip once and retry the click
+          // now, before the site starts accumulating idle strikes.
+          const again = await ensureMoldItemEquipped(bot, MOLD_SCAFFOLD_SET, [scaffold], { ctx, options });
+          if (again.ok) {
+            try {
+              await bot.placeBlock(ref, faceVec);
+            } catch {
+              /* the guarded verdict below still stands */
+            }
+            if (moldCellIsSolid(blockAt(bot, cell.x, cell.y, cell.z))) return { ok: true };
+          }
+          const why = `equip-guard: held=${moldHeldName(bot) || "empty"} expected=${equip.expected} (${err?.message || "refused"})`;
           try {
             ctx?.log?.(`[mold] ${why}`);
           } catch {
@@ -1627,6 +1643,7 @@ async function moldFluidScoopStance(bot, mold, cell) {
   for (const stance of ordered) {
     const distance = moldCenter(cell).distanceTo(stance.eye);
     if (!(distance <= MOLD_SCOOP_REACH + 0.001)) continue;
+    if (!moldLocalDestSafe(bot, { x: Math.floor(stance.x), y: Math.floor(stance.y), z: Math.floor(stance.z) })) continue;
     if (moldStanceCurrent(bot, stance)) {
       if ((await moldAimFluidSource(bot, cell, { reach: MOLD_SCOOP_REACH, aim: false })).ok) return stance;
       continue;
@@ -1777,10 +1794,16 @@ async function moldGoto(bot, ctx, stance, move) {
   const local = flat <= 2.5 && dy <= 1.0;
   const range = Number(target?.range) || (local ? 0.75 : flat <= 12 ? 0.9 : 1.0);
   const timeoutMs = local ? 3000 : flat <= 12 ? 5000 : 6000;
+  // m2b3: a wet stance is not a footing. Refuse the walk before the body can
+  // enter deep water; the site survives and the next selection stays dry.
+  if (!moldLocalDestSafe(bot, { x: Math.floor(Number(target.x)), y: Math.floor(Number(target.y)), z: Math.floor(Number(target.z)) })) {
+    return { ok: false, deferred: true, reason: "wet-stance", why: "destination stance is not dry" };
+  }
   const result = await action(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (result && result.ok === false) {
     const why = result.message || "goto refused";
     const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
+    if (/deep water|wet|shallow/i.test(why)) return { ok: false, deferred: true, reason: "wet-route", why };
     if (local) {
       const manual = await moldManualLocalStep(bot, ctx, target);
       if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
@@ -1876,7 +1899,7 @@ function moldSourceHasStand(state, src, stands) {
     && moldCenter(src).distanceTo(s.eye) <= MOLD_SCOOP_STAND_REACH + 0.001);
 }
 
-async function moldScoopLavaOnce(bot, ctx, options, cell) {
+async function moldScoopLavaOnce(bot, ctx, options, cell, minCount = 1) {
   const equip = await ensureMoldItemEquipped(bot, new Set(["bucket"]), ["bucket"], { ctx, options });
   if (!equip.ok || equip.held !== "bucket") return { ok: false, why: "empty bucket missing for the lava scoop" };
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -1886,10 +1909,10 @@ async function moldScoopLavaOnce(bot, ctx, options, cell) {
     }
     const aim = await moldAimFluidSource(bot, cell, { reach: MOLD_SCOOP_REACH });
     if (!aim.ok) return { ok: false, aim: true, why: `lava scoop aim: ${aim.why}` };
-    await moldSleep(ctx, options, Number(options?.aimSettleMs) || 90);
+    await moldSleep(ctx, options, Number(options?.aimSettleMs) || 45);
     if (!(await moldActivate(bot))) return { ok: false, aim: true, why: "lava scoop activate failed" };
-    const got = await moldAwaitItem(bot, "lava_bucket", ctx, options, 350, 50);
-    if (got && moldCount(bot, "lava_bucket") > 0) return { ok: true };
+    const got = await moldAwaitItem(bot, "lava_bucket", ctx, options, 350, 50, minCount);
+    if (got && moldCount(bot, "lava_bucket") >= minCount) return { ok: true };
   }
   return { ok: false, noItem: true, why: "lava_bucket not confirmed after scoop" };
 }
@@ -1976,16 +1999,33 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
     direct.push({ src, d });
   }
   direct.sort((a, b) => a.d - b.d);
+  const wantDouble = remainingMoldCasts(mold) >= 2 && moldCount(bot, "bucket") >= 2;
   for (const cand of direct) {
     if (!(await moldLavaAimOk(bot, eye, cand.src, MOLD_SCOOP_VERIFY_REACH)).ok) continue;
     const res = await moldScoopLavaOnce(bot, ctx, options, cand.src);
     if (res.ok) {
-      mold.scooped = [...used, cand.src.key];
-      mold.pit = (Number(mold.pit) || 0) + 1;
+      const loot = [cand.src];
+      if (wantDouble && moldCount(bot, "bucket") >= 1 && moldCount(bot, "lava_bucket") < 2) {
+        const eye2 = moldEye(bot) || eye;
+        const skip = new Set([...used, cand.src.key]);
+        for (const c2 of direct) {
+          if (loot.length >= 2) break;
+          if (skip.has(c2.src.key) || moldScoopBanned(state, c2.src.key, null) || moldCount(bot, "bucket") <= 0) continue;
+          if (!(await moldLavaAimOk(bot, eye2, c2.src, MOLD_SCOOP_VERIFY_REACH)).ok) continue;
+          if ((await moldScoopLavaOnce(bot, ctx, options, c2.src, 2)).ok) {
+            loot.push(c2.src);
+            skip.add(c2.src.key);
+            break;
+          }
+        }
+      }
+      mold.scooped = [...new Set([...used, ...loot.map((src) => src.key)])];
+      mold.pit = (Number(mold.pit) || 0) + loot.length;
       mold.sub = 0;
       mold.scoopFails = {};
       mold.scoopRepos = null;
-      return { ok: true, scooped: cand.src, message: `scooped lava at ${cand.src.x},${cand.src.y},${cand.src.z}` };
+      const extra = loot[1] ? ` (+ ${loot[1].x},${loot[1].y},${loot[1].z})` : "";
+      return { ok: true, scooped: cand.src, message: `scooped lava at ${cand.src.x},${cand.src.y},${cand.src.z}${extra}` };
     }
     if (res.noItem) {
       moldBanLavaScoop(state, cand.src.key, null, { sourceToo: true });
@@ -2817,15 +2857,21 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
           return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket missing for the cap — site preserved" };
         }
       }
-      await moldSleep(ctx, options, Number(options?.aimSettleMs) || 90);
+      await moldSleep(ctx, options, Number(options?.aimSettleMs) || 45);
       if (!(await moldActivate(bot))) return { ok: false, fail: "water cap activate failed" };
-      await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
+      await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 35);
       if (normalizeName(blockAt(bot, coolCell.x, coolCell.y, coolCell.z)?.name) !== "water") {
         return { ok: false, fail: "water did not land in the cooling cell" };
       }
       mold.wet = (Number(mold.wet) || 0) + 1;
       mold.sub = 2;
-      return { ok: true, message: `water cap placed at ${coolCell.x},${coolCell.y},${coolCell.z}` };
+      // m2b3: let the cap finish the conversion, then scoop it back in this
+      // same beat. One fewer planner round-trip means the water cannot spread
+      // into the corridor and strand the body in deep water.
+      await moldSleep(ctx, options, Number(options?.capConvertMs) || 120);
+      if (normalizeName(blockAt(bot, ring.x, ring.y, ring.z)?.name) !== "obsidian") {
+        return { ok: true, message: `water cap placed at ${coolCell.x},${coolCell.y},${coolCell.z}` };
+      }
     }
     mold.sub = 2;
   }
@@ -4008,6 +4054,10 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
       moldResetIdle(ctx);
       moldResetStepFails(ctx, mold);
       return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
+    }
+    if (result.reason === "wet-stance" || result.reason === "wet-route" || /deep water/i.test(detail)) {
+      moldResetIdle(ctx);
+      return { ok: true, message: `lava mold: ${detail} — site preserved, dry reroute next beat`, i: Number(mold.i) || 0, wet: mold.wet, pit: mold.pit, deferred: true };
     }
     const idle = moldNoteIdle(ctx, mold, detail, result.reason);
     try {

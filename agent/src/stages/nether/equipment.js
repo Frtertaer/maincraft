@@ -7640,6 +7640,10 @@ export async function equipmentStep(bot, ctx) {
     ctx.log?.(`[supply-food] supply food soft-bypass hp=${Number(snapshot?.hp ?? bot?.health ?? 0)} food=${botFoodLevel(bot, snapshot)} bank=${Number(snapshot?.inventory?.foodPoints) || 0}`);
   }
   if (missing.length === 0 && (!supply || supply.ready)) {
+    if (supply?.ready && supply.waterBuckets >= 1 && supply.buckets === 1 && count(snapshot, bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
+      const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
+      if (crafted?.ok) return acted("crafted a second bucket for the double lava scoop", { phase: "nether_prep", reason: "supply-bucket" });
+    }
     state.plannerMetrics = state.plannerMetrics || {};
     if (!state.plannerMetrics.preparationDoneAt) state.plannerMetrics.preparationDoneAt = Date.now();
     return done(`equipment ready armor=${before.armor} food=${before.foodPoints}`, { reason: "equipment-ready" });

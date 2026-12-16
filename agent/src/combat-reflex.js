@@ -1457,7 +1457,7 @@ export class CombatReflex {
     // hand belongs to placeBlock unless a hostile is inside 6m (or just hit) or
     // a phantom is mid-dive — an inevitable attack ~0.4s away pierces the lock.
     if (moldUntil > now && !this._hostileContactWithin(6.0) && !this._divingPhantom()) return; // mold equip→click owns the hand
-    if (this._blocking && this._divingPhantom()) return; // a raised dive shield owns the hand; no mainhand swap
+    if (this._divingPhantom()) return; // an active dive owns the hand; no foreign slotChange
     if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
     this._lastEquipAt = now;
     try {
@@ -3358,7 +3358,15 @@ export class CombatReflex {
       if (this._blocking) this._stopBlock();
       return false;
     }
+    const prevYaw = Number(bot.entity?.yaw);
+    const yawTo = Math.atan2(me.x - target.position.x, me.z - target.position.z);
     this._faceThreat(target.position, "phantom");
+    // m2b3: a rear dive (yaw delta near 180°) gets one instant lookAt so the
+    // off-hand shield meets the bite frontally, not with the back turned.
+    const yawDelta = Math.abs(Math.atan2(Math.sin(yawTo - prevYaw), Math.cos(yawTo - prevYaw))) * 180 / Math.PI;
+    if (yawDelta > 45 && typeof bot.lookAt === "function") {
+      await bot.lookAt(new Vec3(target.position.x, target.position.y + 0.25, target.position.z), true).catch(() => null);
+    }
     const track = this._phantomTrack?.get(target.id);
     // Hold the warmed shield through the whole approach; no stopBlock or
     // mainhand swap while the phantom is still closing on the dive.
@@ -3378,6 +3386,12 @@ export class CombatReflex {
           dropAfter = receding;
         }
       }
+    } else if (track?.receding !== true) {
+      // A live dive owns the hand: never swap a pickaxe/bucket to a sword and
+      // drop the raised shield before the impact. The receding frame is the
+      // one place a counter-swing may take the main hand.
+      await this._startBlock();
+      return true;
     } else {
       await equipBestWeapon(bot).catch(() => null);
     }
