@@ -936,6 +936,8 @@ const FALLING_BLOCK_RE = GRAVITY_BLOCK_RE;
 const SUFFOCATION_HAZARD_TTL_MS = 180000;
 const SUFFOCATION_HAZARD_MAX = 128;
 const GRAVITY_ENTITY_RADIUS = 2.5;
+const GRAVITY_CLEAR_LIMIT = 6;
+const GRAVITY_CLEAR_PAUSE_MS = 300;
 
 export function isGravityBlock(block) {
   const name = normalizeName(typeof block === "string" ? block : block?.name);
@@ -2922,6 +2924,20 @@ export async function mineOreStep(bot, ctx, ore, label) {
   // m2k #6: sample the bag strictly before the strike. Sampling after the dig
   // promise loses an auto-pickup that already happened and turns a banked drop
   // into a false no-drop strike.
+  if (label === "coal-ore" && ore?.position) {
+    const target = { x: Math.floor(Number(ore.position.x)), y: Math.floor(Number(ore.position.y)), z: Math.floor(Number(ore.position.z)) };
+    const block = blockAt(bot, target.x, target.y, target.z);
+    const blockedPath = cellCenterDistance(bot, target) > MINE_REACH + APPROACH_TUNNEL_REACH_SLACK && !(block && findVisibleDigFace(bot, block)) && !digStandCandidates(bot, target).length;
+    if (blockedPath) {
+      const cell = block ? nearbyOreBlockers(bot, block).find((b) => !b.line)?.cell : null;
+      const cut = cell ? await guardedDig(bot, ctx, cell, { timeoutMs: 4000, noApproach: true, skipApproach: true, action: "dig" }) : null;
+      if (!cut?.ok && !(cell && isAirBlock(blockAt(bot, cell.x, cell.y, cell.z)))) {
+        blacklistOreVein(bot, ctx?.state, ore, oreRe);
+        banOreFailCell(bot, ctx?.state, ore.position);
+        return blocked(`${label} dig failed: cannot reach the dig target with canDig=false`, { reason: `${label}-unreachable` });
+      }
+    }
+  }
   const beforeCut = dropRe ? dropItemCount(bot, dropRe) : 0;
   const dug = await verifiedOreDig(bot, ctx, { x: ore.position.x, y: ore.position.y, z: ore.position.z }, { timeoutMs: ORE_DIG_TIMEOUT_MS });
   if (dug.result) return dug.result;
@@ -3636,6 +3652,49 @@ function findOpenCaveCavity(bot, maxDistance = 16, blockedTargets = {}, tunnelMe
   }
 }
 
+function gravityColumnPlan(bot, cells) {
+  const grav = cells.map((c) => ({ x: Math.floor(c.x), y: Math.floor(c.y), z: Math.floor(c.z) })).find((c) => isGravityBlock(blockAt(bot, c.x, c.y, c.z)));
+  if (!grav) return { ok: false, column: [] };
+  const column = [];
+  for (let y = grav.y; column.length <= GRAVITY_CLEAR_LIMIT; y += 1) {
+    const b = blockAt(bot, grav.x, y, grav.z);
+    if (!b || !isGravityBlock(b)) return { ok: !!b, column };
+    column.push({ x: grav.x, y, z: grav.z });
+  }
+  if (column.length > GRAVITY_CLEAR_LIMIT) return { ok: false, column };
+  const wet = (b) => !b || PROBE_UNSAFE_RE.test(normalizeName(b.name));
+  const topY = grav.y + column.length; if (wet(blockAt(bot, grav.x, topY, grav.z))) return { ok: false, column, reason: "fluid" };
+  for (const c of column) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (wet(blockAt(bot, c.x + dx, c.y, c.z + dz))) return { ok: false, column, reason: "fluid" };
+  return { ok: true, column };
+}
+async function clearDryGravityColumn(bot, ctx, foot, vertical) {
+  const me = typeof bot?.dig === "function" ? flooredEntityPosition(bot?.entity?.position) : null;
+  const cells = [foot, { x: foot.x, y: foot.y + 1, z: foot.z }, { x: foot.x, y: foot.y + 2, z: foot.z }];
+  const blocks = cells.map((c) => blockAt(bot, c.x, c.y, c.z));
+  if (!me) return { ok: false };
+  if (!blocks.some((b) => isGravityBlock(b))) return { ok: true };
+  if (vertical === 0 && !isGravityBlock(blocks[0]) && !isAirBlock(blocks[0])) return { ok: false };
+  if (Math.hypot(me.x - foot.x - 0.5, me.z - foot.z - 0.5) > 2.5) return { ok: false };
+  const tool = inventoryItems(bot).find((i) => /^stone_shovel$/.test(normalizeName(i?.name)) || (normalizeName(i?.name) === "stone_pickaxe" && pickRemainingUses(i) > 0));
+  if (!tool) return { ok: false };
+  if (normalizeName(bot.heldItem?.name) !== tool.name) await runEquipmentAction(bot, ctx, { type: "equip", item: tool.name, destination: "hand" });
+  if (normalizeName(bot.heldItem?.name) !== tool.name) return { ok: false };
+  for (let pass = 0; pass < GRAVITY_CLEAR_LIMIT; pass += 1) {
+    const plan = gravityColumnPlan(bot, cells);
+    if (!plan.ok || !plan.column.length) break;
+    const top = plan.column[plan.column.length - 1]; let cleared = false;
+    for (let attempt = 0; attempt < 2 && !cleared; attempt += 1) {
+      const block = blockAt(bot, top.x, top.y, top.z);
+      if (!block || !isGravityBlock(block)) { cleared = true; break; }
+      await controlled(ctx.control, ctx.token, async () => { try { await bot.dig(block, true); } catch { /* gone */ } });
+      await sleep(GRAVITY_CLEAR_PAUSE_MS);
+      cleared = !isGravityBlock(blockAt(bot, top.x, top.y, top.z));
+    }
+    if (!cleared) return { ok: false };
+  }
+  return { ok: ![0, 1, 2, 3].some((dy) => isGravityBlock(blockAt(bot, foot.x, foot.y + dy, foot.z))) && !hasGravityOverhead(bot, foot.x, foot.y, foot.z, 2) };
+}
+
 function tunnelCellCheck(bot, foot) {
   const head = { x: foot.x, y: foot.y + 1, z: foot.z };
   const floor = { x: foot.x, y: foot.y - 1, z: foot.z };
@@ -3650,8 +3709,6 @@ function tunnelCellCheck(bot, foot) {
       return { safe: false, reason, message: `${reason} in tunnel cell ${cell.x},${cell.y},${cell.z}` };
     }
   }
-  // m2k4: gravel/sand in the tunnel face is not a diggable cell. Removing it
-  // (or the stone under it) drops the whole column onto the bot.
   for (const [key, cell] of [["foot", foot], ["head", head]]) {
     if (isGravityBlock(blocks[key])) {
       return { safe: false, reason: "falling-block", gravityKind: "self", message: `gravity block in tunnel cell ${cell.x},${cell.y},${cell.z}` };
@@ -3896,9 +3953,6 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (ironTunnelCellBanned(memory, foot, now)) {
     return { ok: false, rotate: true, reason: "hazard-banned", message: `hazard-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
   }
-  // A gravity cell met on a vertical descent/step is just a bad step: ban that
-  // foot cell and rotate, exactly like the m1v/m2d descents. Banning the whole
-  // column there would also ban the legal bypass one layer above the gravel.
   const banTunnelGravity = (gravityKind) => {
     if (gravityKind === "overhead" || (gravityKind === "self" && vertical === 0)) {
       banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
@@ -3906,15 +3960,17 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
       banIronTunnelHazardCell(memory, foot, now);
     }
   };
-  const check = tunnelCellCheck(bot, foot);
+  let check = tunnelCellCheck(bot, foot);
+  if (!check.safe && check.reason === "falling-block") {
+    const cleared = await clearDryGravityColumn(bot, ctx, foot, vertical);
+    if (cleared.ok) check = tunnelCellCheck(bot, foot);
+  }
   if (!check.safe) {
     if (check.reason === "falling-block") banTunnelGravity(check.gravityKind);
     return { ok: false, rotate: check.reason !== "unloaded", reason: check.reason, gravityKind: check.gravityKind, message: check.message, foot };
   }
   const dug = await digTunnelTarget(bot, ctx, foot, { vertical, from: cur });
   if (!dug.ok) {
-    // Water/lava/gravel in the step is a direction problem, not a dead end:
-    // rotate 90 degrees and look for a dry, non-collapsing bearing.
     if (dug.reason === "falling-block") banTunnelGravity(dug.gravityKind);
     else if (dug.reason === "collapse") banSuffocationHazardColumn(ctx, foot.x, foot.z, { memory, y: foot.y, now });
     const rotate = ["water", "lava", "fire", "falling-block", "gravity-banned", "collapse", "no-visible-face"].includes(dug.reason) || dug.reason === "no-dig";
@@ -4955,11 +5011,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
       lastFailure = trial;
       if (trial.result) lastToolResult = trial.result;
       failures.push({ ...trial, dirIndex, dir });
-      // m2k4: gravity overhead, a refilled cell, or a flat tunnel face of
-      // gravel is not a bearing to keep carving on the spot. The column is
-      // banned and the beat immediately walks the dry trail backwards. A
-      // vertical descent/step that merely probes a gravel column still rotates
-      // to the next bearing, as the m1v/m2d descents already did.
+      // A banned/wet gravity column still retreats; dry columns were cleared above.
       const retreatGravity =
         trial.reason === "collapse" ||
         trial.gravityKind === "overhead" ||

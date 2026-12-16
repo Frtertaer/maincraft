@@ -1909,6 +1909,13 @@ function ascentMemory(state) {
   mem.lastEdge = mem.lastEdge && typeof mem.lastEdge === "object" ? mem.lastEdge : null;
   mem.targetColumn = mem.targetColumn || null;
   mem.returnPathIndex = Number.isInteger(mem.returnPathIndex) ? mem.returnPathIndex : null;
+  mem.trailAbandoned = mem.trailAbandoned === true;
+  mem.trailRollbacks = Math.max(0, Number(mem.trailRollbacks) || 0);
+  mem.trailLastIndex = Number.isInteger(mem.trailLastIndex) ? mem.trailLastIndex : null;
+  mem.trailAnchorY = Number.isFinite(Number(mem.trailAnchorY)) ? Number(mem.trailAnchorY) : null;
+  mem.trailSeen = Array.isArray(mem.trailSeen) ? mem.trailSeen.filter((n) => Number.isInteger(n)).slice(-12) : [];
+  mem.stuckDigY = Number.isFinite(Number(mem.stuckDigY)) ? Number(mem.stuckDigY) : null;
+  mem.stuckDigCount = Math.max(0, Number(mem.stuckDigCount) || 0);
   mem.blockedStreak = Math.max(0, Number(mem.blockedStreak) || 0);
   mem.blockedAt = mem.blockedAt && typeof mem.blockedAt === "object" ? mem.blockedAt : null;
   mem.tunnelBans = Array.isArray(mem.tunnelBans) ? mem.tunnelBans : [];
@@ -2935,25 +2942,29 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
   let trailProgress = 0;
   let columnProgress = 0;
   let cleared = 0;
-  if (mem.plan === "trail") {
-    const trail = await walkTrailBackward(bot, ctx, start, guard, within, 6, gotoBudget);
-    trailProgress += trail.moved;
-    if (trail.moved > 0) {
-      const at = posOf(bot?.entity?.position) || start;
-      mem.noProgress = 0;
-      return {
-        ok: true,
-        rise: 0,
-        escaped: 0,
-        cleared: 0,
-        trailProgress,
-        columnProgress: 0,
-        returnPathIndex: trail.index,
-        moved: true,
-        plan: mem.plan,
-        exhausted: false,
-        message: `returned ${trail.moved} trail steps to index ${trail.index} at y=${Math.floor(at.y)}`,
-      };
+  if (mem.plan === "trail" && !mem.trailAbandoned) {
+    const idx = nearestTrailIndex(trailPoints(ctx.state), start);
+    const seen = mem.trailSeen;
+    if (mem.trailAnchorY == null) mem.trailAnchorY = start.y;
+    if (start.y >= mem.trailAnchorY + 2) { mem.trailAnchorY = start.y; mem.trailRollbacks = 0; seen.length = 0; }
+    const repeat = idx >= 0 && seen.includes(idx);
+    const rollback = (mem.trailLastIndex != null && idx >= mem.trailLastIndex) || repeat;
+    if (rollback) mem.trailRollbacks += 1;
+    if (idx >= 0 && !seen.includes(idx)) { seen.push(idx); if (seen.length > 12) seen.shift(); }
+    if (repeat || mem.trailRollbacks >= 2) {
+      // Monotonic guard: an oscillating trail (e.g. 86 <-> 85 at one y) is dead.
+      mem.trailAbandoned = true;
+      if (mem.planIndex < 2) { mem.planIndex = 2; mem.plan = "stair"; }
+      mem.noProgress = 0; mem.blockedStreak = 0; mem.blockedAt = null;
+    } else {
+      const trail = await walkTrailBackward(bot, ctx, start, guard, within, 6, gotoBudget);
+      trailProgress += trail.moved;
+      mem.trailLastIndex = trail.index;
+      if (trail.moved > 0) {
+        const at = posOf(bot?.entity?.position) || start;
+        mem.noProgress = 0;
+        return { ok: true, rise: 0, escaped: 0, cleared: 0, trailProgress, columnProgress: 0, returnPathIndex: trail.index, moved: true, plan: mem.plan, exhausted: false, message: `returned ${trail.moved} trail steps to index ${trail.index} at y=${Math.floor(at.y)}` };
+      }
     }
   }
   const trajectory = chooseAscentTrajectoryDir(read, start, ctx.state?._lastSurfaceAnchor);
@@ -3076,8 +3087,10 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         if (!lid.ok) {
           last = "current head ceiling dig failed";
           block("dig");
-          turnAway();
-          continue;
+          mem.trailAbandoned = true;
+          if (mem.planIndex < 2) { mem.planIndex = 2; mem.plan = "stair"; }
+          dir = (dir + 1) % 4;
+          break;
         }
       }
       const hardCell = [foot, head, above, cell(0)].some((b) => ascentClass(b.name) === "hard");
@@ -3182,7 +3195,19 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       noteAscentEdge(ctx.state, feet, after, signature);
       moved = true;
     }
-    if (moved) continue;
+    if (moved) { mem.stuckDigCount = 0; mem.stuckDigY = null; continue; }
+    if ((blockers.dig || 0) > 0) {
+      const yNow = Math.floor(feet.y);
+      mem.stuckDigCount = mem.stuckDigY === yNow ? mem.stuckDigCount + 1 : 1;
+      mem.stuckDigY = yNow;
+    }
+    if ((blockers.dig || 0) >= 2 || mem.stuckDigCount >= 2) {
+      mem.trailAbandoned = true;
+      if (mem.planIndex < 2) { mem.planIndex = 2; mem.plan = "stair"; }
+      dir = (dir + 1) % 4;
+      mem.stuckDigCount = 0;
+      if (ctx.state) ctx.state._portalAscentDir = dir % 4;
+    }
     if (!escalated && Object.values(blockers).some((value) => value > 0)) blockedBy = ascentBlockersText(blockers);
     // The recovery ladder owns more pathfinder calls: once the shared budget is
     // spent, the beat ends with the progress made instead of opening a third
