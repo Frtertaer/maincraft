@@ -5,6 +5,8 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting, yielded, STAGE_STATUS } from "../../planner/stage.js";
 import { carriedItems, countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid } from "../overworld/ascent.js";
+import { dropJunkIfNeeded, dropJunkInline, findOpenSurfaceIron, junkDropDue, smeltIronTurbo, tossJunkEntry, turboSmeltTarget } from "./economy-turbo.js";
+export { dropJunkIfNeeded };
 
 // m2f: the expedition kit is iron_chestplate + iron_leggings (8+7 ingots,
 // 6+5 = 11 armour points). Run #12 paid 4 ingots for iron_boots first (5
@@ -898,28 +900,9 @@ const IRON_SMELT_BATCH_MAX = 8;
 // selectable.
 const IRON_FULL_TRIP_MIN_COAL = 2;
 const IRON_FULL_TRIP_MAX_RAW = 15;
-const JUNK_DROP_COOLDOWN_MS = 15000;
-const JUNK_DROP_MIN_DISTANCE = 4;
-const JUNK_DROP_SLOT_THRESHOLD = 26;
-// m2k8: #18I spent 42 planner bits on drop-junk in 26 minutes. One call now
-// tosses every junk group and the cobble above the two-stack reserve, and a
-// repeat without 3 newly occupied slots stays on cooldown for a minute.
-const JUNK_DROP_REGROWTH_SLOTS = 3;
-const JUNK_DROP_REGROWTH_MS = 60000;
-// m2k8: planks burn 1.5 smelts each. The expedition wood floor is 4 planks
-// (one log): the fallback may only burn what leaves that reserve untouched.
 const SMELT_PLANKS_CAPACITY = 1.5;
 const SMELT_WOOD_RESERVE_PLANKS = 4;
-const JUNK_DROP_ALL_RE = /^(granite|diorite|andesite|tuff|dirt|gravel|sand|clay_ball|cobbled_deepslate|raw_copper|wheat_seeds|rotten_flesh)$/;
-// m2k8: #18I tossed a 32-cobble stack almost every 30s (the 96 reserve left the
-// bag re-crossing the junk threshold after one dig leg). The ascent reserve is
-// two stacks, the same 128 the inline pass already keeps.
-const COBBLESTONE_KEEP = 128;
-// m2c: the inline pass keeps the coarser 128 reserve; it runs inside the mine
-// beat and must not spend a planner bit or the loop pace on a drop.
-const INLINE_COBBLESTONE_KEEP = 128;
 const STONE_PICK_CRAFT_BATCH = 2;
-const FLINT_KEEP = 2;
 const PROBE_UNSAFE_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/;
 const PROBE_NO_DIG_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest|furnace|blast_furnace|smoker|infested_[a-z0-9_]+)$/;
 // A descent step carved under gravel/sand is a burial: the column above the
@@ -1885,7 +1868,7 @@ function woodFuelFallback(bot, ctx, plan) {
   if (!plan || plan.coalsInBag > 0 || plan.minStart < 1) return false;
   const input = rawIronInput(ctx?.snapshot, bot);
   if (input.total < plan.minStart) return false;
-  const batch = Math.max(1, Math.min(input.count, plan.rawNeeded, IRON_SMELT_BATCH_MAX));
+  const batch = turboSmeltTarget(bot, input.count, plan.rawNeeded) || Math.max(1, Math.min(input.count, plan.rawNeeded, IRON_SMELT_BATCH_MAX));
   return !!planksFuelPlan(bot, batch);
 }
 
@@ -3019,13 +3002,14 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
   if (input.total < startNeed) {
     return { unmet: "batch", message: `waiting for a ${startNeed}-ore batch (${input.total}/${rawNeeded})` };
   }
+  const turboTarget = turboSmeltTarget(bot, input.count, rawNeeded);
   let fuel = directIronFuel(bot, ctx);
   let woodReserve = null;
   if (!fuel) {
     // m2k8: no coal in the bag and enough raw iron for the planned piece is
     // exactly the #18I 19-minute stall. Burn planks only when the 4-plank
     // reserve survives; a single log cannot pay for a 6-ore batch.
-    const candidate = Math.max(1, Math.min(input.count, rawNeeded, IRON_SMELT_BATCH_MAX));
+    const candidate = turboTarget || Math.max(1, Math.min(input.count, rawNeeded, IRON_SMELT_BATCH_MAX));
     const wood = planksFuelPlan(bot, candidate);
     if (wood) {
       if (wood.craftReps > 0) {
@@ -3059,6 +3043,24 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
   const fuelSmelts = Math.max(1, Math.floor((fuel.cap || 0) * (fuel.count || 0) + 1e-9));
   const batch = Math.max(1, Math.min(input.count, rawNeeded, IRON_SMELT_BATCH_MAX, fuelSmelts));
   const pos = furnace.block?.position;
+  const temporary = ctx.state?._plannerTemporaryFurnace;
+  const temporaryAtPos = !!(pos && temporary && temporary.x === pos.x && temporary.y === pos.y && temporary.z === pos.z);
+  if (turboTarget >= 6) {
+    const turbo = await smeltIronTurbo(bot, ctx, {
+      input: input.name, fuel, rawCount: turboTarget, baseFurnace: furnace.block,
+      reclaimBase: furnace.placed || temporaryAtPos,
+      craftFurnace: (count) => craftEquipmentItem(bot, ctx, "furnace", count),
+    });
+    if (turbo?.handled) {
+      if (turbo.ok && temporaryAtPos && turbo.reclaimed) delete ctx.state._plannerTemporaryFurnace;
+      if (!turbo.ok) return blocked(`iron smelt failed: ${turbo.message || "no result"}`, { reason: "iron-smelt-failed" });
+      return acted(`${turbo.message}${turbo.reclaimed ? "; furnaces reclaimed" : ""}`, {
+        phase: "nether_prep",
+        reason: "smelt-iron",
+        milestone: "EXPEDITION_IRON_SMELT",
+      });
+    }
+  }
   const action = {
     type: "smelt",
     input: input.name,
@@ -3071,8 +3073,6 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
   ctx.log?.(`[fuel] ${fuel.name} fuelSmelts=${fuelSmelts} batch=${batch} iron=${input.name}${woodReserve != null ? ` woodReserve=${woodReserve}` : ""}`);
   const smelted = await runEquipmentAction(bot, ctx, action);
   let reclaimed = false;
-  const temporary = ctx.state?._plannerTemporaryFurnace;
-  const temporaryAtPos = !!(pos && temporary && temporary.x === pos.x && temporary.y === pos.y && temporary.z === pos.z);
   if (smelted?.ok && (furnace.placed || temporaryAtPos) && pos) {
     const dig = await runEquipmentAction(bot, ctx, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 10000 });
     reclaimed = dig?.ok === true;
@@ -5539,224 +5539,18 @@ export async function ironTunnelBandStep(bot, ctx) {
     const cave = await seekOpenCaveStep(bot, ctx, memory);
     if (cave) return cave;
   }
+  if (memory.descending === true && plan.ironNeed > 0 && me.y > IRON_TUNNEL_MAX_Y) {
+    const openIron = findOpenSurfaceIron(bot, ctx);
+    if (openIron) return await mineOreStep(bot, ctx, openIron, "iron-ore");
+  }
   return await driveIronTunnel(bot, ctx, me, memory.descending === true);
 }
 
-function occupiedInventorySlots(bot) {
-  return inventoryItems(bot).filter((item) => item?.name).length;
-}
-
-// m2f: a bag with no free slot cannot receive a crafted item. Run #12
-// @16:38:43 reported `craft stone_pickaxe did not increase inventory at
-// confirmed crafting_table` twice and then crafted it 3s later, immediately
-// after the junk toss that freed a slot (26s + 18s lost to the same heap).
 function inventoryFreeSlots(bot) {
   const slots = bot?.inventory?.slots || [];
   let free = 0;
   for (let slot = 9; slot < 45; slot += 1) if (!slots[slot]) free += 1;
   return free;
-}
-
-function junkDropPlan(bot) {
-  if (occupiedInventorySlots(bot) < JUNK_DROP_SLOT_THRESHOLD) return [];
-  const items = inventoryItems(bot);
-  const plan = [];
-  const groups = new Map();
-  const groupFor = (name) => {
-    if (!groups.has(name)) groups.set(name, { type: "drop", item: name, count: 0, itemType: null, stacks: [], excessOnly: false });
-    return groups.get(name);
-  };
-  for (const item of items) {
-    const name = normalizeName(item?.name);
-    const count = Math.max(0, Number(item?.count) || 0);
-    if (!count || !JUNK_DROP_ALL_RE.test(name)) continue;
-    const entry = groupFor(name);
-    entry.count += count;
-    entry.itemType = entry.itemType ?? item.type;
-    entry.stacks.push(item);
-  }
-  plan.push(...[...groups.values()].filter((entry) => entry.count > 0));
-
-  const excessEntry = (name, keep) => {
-    const stacks = items.filter((item) => normalizeName(item?.name) === name && (Number(item?.count) || 0) > 0);
-    const total = stacks.reduce((sum, item) => sum + (Number(item?.count) || 0), 0);
-    const excess = total - keep;
-    if (excess <= 0 || !stacks.length) return null;
-    return { type: "drop", item: name, count: excess, itemType: stacks[0]?.type, stacks, excessOnly: true };
-  };
-  for (const entry of [excessEntry("cobblestone", COBBLESTONE_KEEP), excessEntry("flint", FLINT_KEEP)]) {
-    if (entry) plan.push(entry);
-  }
-  // m2k8: worn picks keep their single owner, ensureStonePickaxeSupply, which
-  // sacrifices exactly one and crafts the replacement (m2k6 #4). The junk toss
-  // must not disarm the tunnel or race that step.
-  return plan;
-}
-
-function junkDropNow(ctx) {
-  return equipmentNow(ctx);
-}
-
-function junkDropCooldownActive(bot, memory, now) {
-  const last = memory?.junkDrop;
-  if (!last || !Number.isFinite(Number(last.at))) return false;
-  const elapsed = now - Number(last.at);
-  const occupiedAfter = Number(last.occupiedAfter);
-  const regrew = Number.isFinite(occupiedAfter) && occupiedInventorySlots(bot) >= occupiedAfter + JUNK_DROP_REGROWTH_SLOTS;
-  // m2k8: a 4m walk used to clear the cooldown while the bag held exactly the
-  // same stacks, so the #18I tunnel re-tossed the same copper every 30s. A
-  // repeat without real slot growth now waits a full minute.
-  if (!regrew && elapsed < JUNK_DROP_REGROWTH_MS) return true;
-  if (elapsed >= JUNK_DROP_COOLDOWN_MS) return false;
-  const me = flooredEntityPosition(bot?.entity?.position);
-  if (!me) return true;
-  const separation = Math.hypot(me.x - (Number(last.x) || 0), me.y - (Number(last.y) || 0), me.z - (Number(last.z) || 0));
-  return separation < JUNK_DROP_MIN_DISTANCE;
-}
-
-function junkDropDue(bot, ctx) {
-  if (!junkDropPlan(bot).length) return false;
-  const memory = ironTunnelMemory(ctx.state || {});
-  return !junkDropCooldownActive(bot, memory, junkDropNow(ctx));
-}
-
-function junkThrowCellOpen(bot, me, dir) {
-  const foot = blockAt(bot, me.x + dir.dx, me.y, me.z + dir.dz);
-  const head = blockAt(bot, me.x + dir.dx, me.y + 1, me.z + dir.dz);
-  if (!foot || !head) return false;
-  if (PROBE_UNSAFE_RE.test(normalizeName(foot.name)) || PROBE_UNSAFE_RE.test(normalizeName(head.name))) return false;
-  return isAirBlock(foot) && isAirBlock(head);
-}
-
-function junkThrowVector(bot, memory, me) {
-  const forwardIndex = memory?.dirIndex || 0;
-  const backwardIndex = reverseIronDirection(forwardIndex) ?? 2;
-  const perpendicular = [(forwardIndex + 1) % IRON_TUNNEL_DIRECTIONS.length, (forwardIndex + 3) % IRON_TUNNEL_DIRECTIONS.length];
-  const order = [backwardIndex, ...perpendicular, forwardIndex];
-  for (const dirIndex of order) {
-    const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
-    if (junkThrowCellOpen(bot, me, dir)) return { ...dir, index: dirIndex };
-  }
-  const backward = IRON_TUNNEL_DIRECTIONS[backwardIndex];
-  return { ...backward, index: backwardIndex };
-}
-
-async function aimJunkDropBackward(bot, ctx, memory, me) {
-  const vector = junkThrowVector(bot, memory, me);
-  const yaw = Math.atan2(-vector.dx, -vector.dz);
-  const pitch = 0.15;
-  await controlled(ctx.control, ctx.token, async () => {
-    if (typeof bot.look === "function") {
-      await bot.look(yaw, pitch, false);
-      return;
-    }
-    if (typeof bot.lookAt === "function") {
-      const pos = bot.entity?.position;
-      const eyeHeight = Number(bot.entity?.eyeHeight) || 1.62;
-      const distance = 3;
-      const target = new Vec3(
-        (Number(pos?.x) || me.x) + vector.dx * distance,
-        (Number(pos?.y) || me.y) + eyeHeight + Math.tan(pitch) * distance,
-        (Number(pos?.z) || me.z) + vector.dz * distance
-      );
-      await bot.lookAt(target, false);
-    }
-  });
-  return vector;
-}
-
-async function tossJunkEntry(bot, ctx, entry) {
-  const errors = [];
-  if (!entry.excessOnly && typeof bot.tossStack === "function" && entry.stacks.length) {
-    let tossedStacks = 0;
-    for (const stack of entry.stacks) {
-      try {
-        await controlled(ctx.control, ctx.token, async () => {
-          await bot.tossStack(stack);
-        });
-        tossedStacks += Math.max(0, Number(stack?.count) || 0);
-      } catch (err) {
-        errors.push(err?.message || String(err));
-      }
-    }
-    if (tossedStacks >= entry.count) return { ok: true };
-  }
-  if (typeof bot.toss === "function") {
-    try {
-      await controlled(ctx.control, ctx.token, async () => {
-        await bot.toss(entry.itemType, null, entry.count);
-      });
-      return { ok: true };
-    } catch (err) {
-      errors.push(err?.message || String(err));
-    }
-  }
-  const fallback = await runEquipmentAction(bot, ctx, { type: "drop", item: entry.item, count: entry.count });
-  if (fallback?.ok) return { ok: true };
-  errors.push(fallback?.message || "drop failed");
-  return { ok: false, message: errors.filter(Boolean).join("; ") || "drop failed" };
-}
-
-export async function dropJunkIfNeeded(bot, ctx) {
-  const plan = junkDropPlan(bot);
-  if (!plan.length) return null;
-  const memory = ironTunnelMemory(ctx.state || {});
-  const now = junkDropNow(ctx);
-  if (junkDropCooldownActive(bot, memory, now)) return null;
-  const me = flooredEntityPosition(bot?.entity?.position);
-  if (!me) return blocked("junk drop failed: no position", { reason: "drop-junk-failed" });
-  const thrownToward = await aimJunkDropBackward(bot, ctx, memory, me).catch((err) => ({ error: err?.message || String(err) }));
-  if (thrownToward?.error) return blocked(`junk drop aim failed: ${thrownToward.error}`, { reason: "drop-junk-failed" });
-
-  const dropped = [];
-  const failed = [];
-  for (const entry of plan) {
-    const result = await tossJunkEntry(bot, ctx, entry);
-    if (result?.ok) dropped.push(`${entry.item}x${entry.count}`);
-    else failed.push(`${entry.item}:${result?.message || "drop failed"}`);
-  }
-  if (!dropped.length) return blocked(`junk drop failed: ${failed.join("; ") || "no result"}`, { reason: "drop-junk-failed" });
-  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z, occupiedAfter: occupiedInventorySlots(bot) };
-  return acted(`dropped tunnel junk ${dropped.join("+")} toward ${thrownToward.name}${failed.length ? `; failed ${failed.join(";")}` : ""}`, {
-    phase: "nether_prep",
-    reason: "drop-junk",
-  });
-}
-
-// m2c: run #9 spent 16 separate planner bits on drop-junk because the tunnel
-// driver broke out for every due drop (four descend bits lasted 1.1s). The
-// toss itself is ~0.02s: run it inside the mine/tunnel beat and keep digging.
-function junkDropInlinePlan(bot) {
-  const plan = junkDropPlan(bot);
-  const excess = INLINE_COBBLESTONE_KEEP;
-  const cobble = inventoryItems(bot)
-    .filter((it) => normalizeName(it?.name) === "cobblestone")
-    .reduce((sum, it) => sum + (Number(it?.count) || 0), 0);
-  if (cobble <= excess) return plan;
-  if (plan.some((entry) => entry.item === "cobblestone")) return plan;
-  const stacks = inventoryItems(bot).filter((it) => normalizeName(it?.name) === "cobblestone");
-  return [...plan, { type: "drop", item: "cobblestone", count: cobble - excess, itemType: stacks[0]?.type, stacks, excessOnly: true }];
-}
-
-async function dropJunkInline(bot, ctx) {
-  const plan = junkDropInlinePlan(bot);
-  if (!plan.length) return false;
-  const memory = ironTunnelMemory(ctx.state || {});
-  const now = junkDropNow(ctx);
-  if (junkDropCooldownActive(bot, memory, now)) return false;
-  const me = flooredEntityPosition(bot?.entity?.position);
-  if (!me) return false;
-  const thrownToward = await aimJunkDropBackward(bot, ctx, memory, me).catch(() => null);
-  if (!thrownToward || thrownToward.error) return false;
-  let groups = 0;
-  for (const entry of plan) {
-    const result = await tossJunkEntry(bot, ctx, entry);
-    if (result?.ok) groups += 1;
-  }
-  if (!groups) return false;
-  memory.junkDrop = { at: now, x: me.x, y: me.y, z: me.z, occupiedAfter: occupiedInventorySlots(bot) };
-  ctx.log?.(`[junk] inline drop groups=${groups} toward=${thrownToward.name}`);
-  return true;
 }
 
 const PICK_MAX_USES = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031 };

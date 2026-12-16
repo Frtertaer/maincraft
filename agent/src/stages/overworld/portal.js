@@ -35,6 +35,7 @@ import {
   feetInWater,
   flankHop as shorelineFlankHop,
   paceHop as shorelinePaceHop,
+  shoreDescentHop,
   sectorWaterCovered,
   SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
   terrainScore, waterState,
@@ -3566,6 +3567,16 @@ function noteSurfaceAnchor(state, feet) {
   const p = state && typeof state === "object" && feet ? posOf(feet) : null;
   if (p) state._lastSurfaceAnchor = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), at: Date.now() };
 }
+function shoreLakeWithin80(bot, state, at) {
+  const cached = state?._portalShoreLake;
+  if (cached && Number(cached.until) > Date.now() && dist(at, cached) <= 80) return cached;
+  let pools = []; try { pools = findAccessibleLavaPools(bot, { maxDistance: 80, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
+  const pool = pools.filter((p) => p && dist(at, p.pos || p) <= 80).sort((a, b) => dist(at, a.pos || a) - dist(at, b.pos || b))[0];
+  if (!pool) return null;
+  const lake = { key: `shore:${pool.key}`, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.count || 0, shoreOnly: true, until: Date.now() + 60000 };
+  if (state && typeof state === "object") state._portalShoreLake = lake;
+  return lake;
+}
 function portalCourse(state, me) {
   state._portalLavaCourse = state._portalLavaCourse && typeof state._portalLavaCourse === "object"
     ? state._portalLavaCourse
@@ -3590,6 +3601,7 @@ function portalCourse(state, me) {
   course.hopAreas = Array.isArray(course.hopAreas) ? course.hopAreas : [];
   course.sweepTarget = course.sweepTarget && typeof course.sweepTarget === "object" ? course.sweepTarget : null;
   course.sweepLock = course.sweepLock === true;
+  course.scoutNoPath = Number(course.scoutNoPath) || 0;
   // m2j: the surface exit is the survey origin for the sector sweep. An
   // unvisited base azimuth is preferred whenever the ring ladder would stall
   // or re-walk an already covered 24m cell.
@@ -3607,6 +3619,7 @@ function portalCourse(state, me) {
     course.beaconWater = null;
     course.sweepTarget = null;
     course.sweepLock = false;
+    course.scoutNoPath = 0; course.shoreHandoff = null;
   }
   course.heading = ((Number(course.heading) || 0) % 8 + 8) % 8;
   course.stretch = Number(course.stretch) || 0;
@@ -6537,26 +6550,33 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // m2j: a loaded surface mirror beyond the 48m findBlocks window is the real
     // goal. One 14-18m dry hop per beat, bending ±30/±60/±90 and shortening to
     // 8-12m around banks; the near pool scan hands the shore over at 20m.
-    const beacon = farLavaBeacon(bot, state, at, ctx.log);
+    const beacon = farLavaBeacon(bot, state, at, ctx.log)
+      || ((Number(course.scoutNoPath) >= 2 || course.shoreHandoff) ? shoreLakeWithin80(bot, state, at) : null);
     if (beacon) {
       const dryCell = (x, z, hint) => dryScoutCell(bot, course, x, z, hint);
       const ray = directRayBlocked(bot, at, beacon);
+      const shoreHandoff = beacon.shoreOnly === true || course.shoreHandoff === beacon.key || Number(course.scoutNoPath) >= 2;
+      if (beacon.shoreOnly === true) course.shoreHandoff = beacon.key;
       let hop = null;
       let waterMode = false;
       let crossed = false;
-      if (ray.blocked) {
+      if (ray.blocked || shoreHandoff) {
         // m2j8: the confirmed beacon's straight ray is real water. Lock one
         // bank (Bug2), walk it in dry hops, and only a stalled flank hands the
         // crossing to the dry cobble causeway. No silent beaconHop=null.
         waterMode = true;
         const water = waterState(course, beacon.key);
-        hop = shorelineFlankHop(bot, course, at, beacon, {
+        if (beacon.shoreOnly === true || course.shoreHandoff === beacon.key || (shoreHandoff && !ray.blocked)) {
+          hop = shoreDescentHop(bot, at, beacon, { banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z) });
+          if (hop) ctx.log?.(`[scout] no path x2 -> shoreline descent ${hop.x},${hop.y},${hop.z} deg=${hop.deg} step=${hop.step} toward ${beacon.x},${beacon.z}`);
+        }
+        if (!hop) hop = shorelineFlankHop(bot, course, at, beacon, {
           dryCell,
           recentTimeout: Number(course.terrainTimeoutAt || 0) > Date.now() - SCOUT_RECENT_TIMEOUT_MS,
           rayBanned: (deg) => beaconRayBanned(course, at, deg, beacon.key),
         });
         if (hop) {
-          ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked at ${ray.at.x},${ray.at.z} -> flank ${hop.deg}° at ${Math.round(hop.step)}m (shore side ${hop.side > 0 ? "left" : "right"}${water.locked ? ", locked" : ""}${hop.stalled ? ", bridge next" : ""})`);
+          ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked at ${ray.at?.x ?? Math.round(at.x)},${ray.at?.z ?? Math.round(at.z)} -> flank ${hop.deg}° at ${Math.round(hop.step)}m (shore side ${hop.side > 0 ? "left" : "right"}${water.locked ? ", locked" : ""}${hop.stalled ? ", bridge next" : ""})`);
         }
         const bridgeActive = !!(water.bridge && typeof water.bridge === "object" && Number(water.bridge.placed) > 0);
         if (bridgeActive || !hop || hop.stalled) {
@@ -6602,7 +6622,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             };
             const leftBridge = dist(after, beacon);
             if (leftBridge <= FAR_LAVA_ARRIVE_RANGE) {
-              state._portalLavaBeacon = null;
+              state._portalLavaBeacon = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
               clearWaterRoute(course, beacon.key);
               return acted(
                 `lava beacon reached the near-pool window ${beacon.x},${beacon.y},${beacon.z} (${Math.round(leftBridge)}m, ${beacon.count} sources) — findAccessibleLavaPools owns the shore`,
@@ -6677,6 +6697,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const after = posOf(bot?.entity?.position) || at;
         const left = dist(after, beacon);
         const movedFromAt = dist(after, at);
+        if (movedFromAt >= 2) course.scoutNoPath = 0;
+        else if (result?.reason !== "pathfinder_timeout" && /no path|route blocked|no route/i.test(String(result?.message || ""))) course.scoutNoPath = (Number(course.scoutNoPath) || 0) + 1;
         noteCover(course, after.x, after.z);
         state._portalScout = {
           at: Date.now(),
@@ -6688,7 +6710,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           until: Date.now() + NIGHT_WORK_MS,
         };
         if (left <= FAR_LAVA_ARRIVE_RANGE) {
-          state._portalLavaBeacon = null;
+          state._portalLavaBeacon = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
           return acted(
             `lava beacon reached the near-pool window ${beacon.x},${beacon.y},${beacon.z} (${Math.round(left)}m, ${beacon.count} sources) — findAccessibleLavaPools owns the shore`,
             { reason: "seek-lava-pool" }
@@ -6723,7 +6745,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         // a refusal, even when the euclidean distance to the lake did not
         // shrink on that detour. Only a hop that produced no real movement (or
         // four useless lateral hops in a row) counts as a beacon fail.
-        const lateral = Math.abs(Number(hop.deg) || 0) >= 30;
+        const lateral = hop.descent === true || Math.abs(Number(hop.deg) || 0) >= 30;
         const movedEnough = movedFromAt >= 3;
         if (lateral && movedEnough) {
           if (waterMode) {
@@ -6768,6 +6790,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         lastMessage = `lava beacon hop ${hop.x},${hop.y},${hop.z} blocked: ${result?.message || "no route"}`;
         continue;
       }
+      if (shoreHandoff) return waiting(`lava beacon ${beacon.key} shoreline handoff — no dry descent/flank/bridge`, { reason: "seek-lava-pool", expectedWait: true });
     }
     // m2j10: a confirmed, non-banned far beacon owns the beat. It never falls
     // through to the ring sweep/boomerang: run #18P let the boomerang drag the
@@ -6883,6 +6906,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     const terrainSector = goal?.sweep ? goal.sweep : target;
     const terrainSweep = !!goal?.sweep;
     const reached = !!goal && !!afterScout && Math.hypot(afterScout.x - goal.x, afterScout.z - goal.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - goal.y) <= 2;
+    if (reached || movedDist >= SCOUT_PROGRESS_MIN) course.scoutNoPath = 0;
+    else if (!timedOut && /no path|route blocked|no route|no dry short hop/i.test(String(result?.message || ""))) course.scoutNoPath = (Number(course.scoutNoPath) || 0) + 1;
     if (reached) {
       resetTerrainFailure(course, terrainSector, terrainSweep);
       noteScoutReached(course, goal);

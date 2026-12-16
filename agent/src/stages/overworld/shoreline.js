@@ -14,6 +14,83 @@ const COBBLE_RE = /^(cobblestone|cobbled_deepslate|blackstone)$/;
 // a flank that stalls for 48m hands the crossing to the dry causeway. The hop
 // ceiling stays 18m because the frozen scout contract caps every dry leg.
 export const SHORELINE_FLANK_DEG = [30, -30, 45, -45, 60, -60, 75, -75, 90, -90, 105, -105, 120, -120];
+const SHORELINE_DESCENT_DEG = [0, 20, -20, 40, -40, 60, -60, 90, -90, 120, -120];
+const SHORELINE_DESCENT_STEPS = [4, 6, 8, 10, 12];
+
+function descentStand(bot, x, z, hint) {
+  const top = Math.min(92, Math.max(66, hint + 2)), bottom = Math.max(40, hint - 16);
+  for (let y = top; y >= bottom; y -= 1) {
+    const block = blockAt(bot, x, y, z);
+    if (!block) return null;
+    const name = normalizeName(block.name);
+    if (AIR_RE.test(name) || LEAF_RE.test(name)) continue;
+    if (FLUID_RE.test(name) || HOT_RE.test(name)) return null;
+    if (block.boundingBox !== "block") continue;
+    const feet = blockAt(bot, x, y + 1, z), head = blockAt(bot, x, y + 2, z);
+    if (!feet || !head || feet.boundingBox === "block" || head.boundingBox === "block") return null;
+    const fn = normalizeName(feet.name), hn = normalizeName(head.name);
+    if (FLUID_RE.test(fn) || HOT_RE.test(fn) || FLUID_RE.test(hn) || HOT_RE.test(hn)) return null;
+    const standY = y + 1;
+    if (standY < 62 || standY > 63 || standY > hint) return null;
+    return { x: Math.floor(x), y: standY, z: Math.floor(z) };
+  }
+  return null;
+}
+
+function dryDescentLine(bot, from, cell) {
+  const sx = Math.floor(from.x), sz = Math.floor(from.z), gx = cell.x, gz = cell.z;
+  const horiz = Math.hypot(gx - sx, gz - sz);
+  if (!(horiz > 0)) return false;
+  const steps = Math.max(1, Math.ceil(horiz));
+  let prevY = Math.floor(from.y);
+  for (let i = 1; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = Math.round(sx + (gx - sx) * t), z = Math.round(sz + (gz - sz) * t);
+    const col = surfaceColumn(bot, x, z, Math.max(from.y, 64));
+    if (!col || col.water || col.fluid || HOT_RE.test(col.name)) return false;
+    const standY = col.y + 1;
+    if (Math.abs(standY - prevY) > 2) return false;
+    const feet = blockAt(bot, x, standY, z), head = blockAt(bot, x, standY + 1, z);
+    if (!feet || !head || fluidName(feet.name) || fluidName(head.name)) return false;
+    if (HOT_RE.test(normalizeName(feet.name)) || HOT_RE.test(normalizeName(head.name))) return false;
+    prevY = standY;
+  }
+  return Math.abs(prevY - cell.y) <= 2;
+}
+
+/**
+ * m2b1: dry descent/bypass from a coastal brow (feet y 63..72) to the shore
+ * band (y 62..63). Every sampled column is dry; water/lava cells are refused.
+ */
+export function shoreDescentHop(bot, me, beacon, opts = {}) {
+  const from = posOf(me), goal = posOf(beacon);
+  if (!from || !goal) return null;
+  const fy = Math.floor(from.y);
+  if (fy < 63 || fy > 72) return null;
+  const dx = goal.x - from.x, dz = goal.z - from.z, span = Math.hypot(dx, dz);
+  if (!Number.isFinite(span) || span <= 1) return null;
+  const base = Math.atan2(dz, dx);
+  const banned = typeof opts.banned === "function" ? opts.banned : () => false;
+  const hint = Math.max(fy, 64);
+  let best = null;
+  for (const deg of SHORELINE_DESCENT_DEG) {
+    const angle = base + (deg * Math.PI) / 180;
+    for (const step of SHORELINE_DESCENT_STEPS) {
+      if (step > span + 4) continue;
+      const x = Math.round(Number(from.x) + Math.cos(angle) * step);
+      const z = Math.round(Number(from.z) + Math.sin(angle) * step);
+      if (banned(x, z)) continue;
+      const cell = descentStand(bot, x, z, hint);
+      if (!cell) continue;
+      const score = dist(cell, goal) + (deg === 0 ? 0 : 1.5) + Math.abs(step - 8) * 0.05;
+      if (best && score >= best.score) continue;
+      if (!dryDescentLine(bot, from, cell)) continue;
+      best = { x: cell.x, y: cell.y, z: cell.z, step, deg, score, descent: true, hill: true };
+    }
+  }
+  if (!best) return null;
+  return { ...best, side: best.deg >= 0 ? 1 : -1 };
+}
 export const SHORELINE_FLANK_STEPS = [18, 16, 14, 12, 10];
 // m2j10: on a clean, level, dry ray the dry scout takes one confident 20-26m
 // leg instead of a chain of 7-14m micro-steps. The full leg is still verified
