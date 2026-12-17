@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Grid, WATER } from "../src/grid.js";
 import { MOBS, meleeReach, afterArmor, explosionDamage, groundSpeed, mobSpeed, PLAYER_SPEED, COBBLE_BREAK_TICKS, breakTicks, WITCH_POTIONS, WATER_SPEED } from "../src/mobs.js";
-import { World, BOT, segmentCylinder } from "../sim/world.js";
+import { World, BOT, TELEGRAPH, segmentCylinder } from "../sim/world.js";
 
 /** Открытое поле 32×32, бот в (x, z). */
 function world(x = 16.5, z = 16.5, seed = "t") {
@@ -11,6 +11,12 @@ function world(x = 16.5, z = 16.5, seed = "t") {
 }
 
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+
+/** Взвести удар моба, как это делает мир после TELEGRAPH.min тиков предупреждения стоя. */
+function arm(w, m) {
+  m.windup = TELEGRAPH.min;
+  m.armedUntil = w.tick + TELEGRAPH.window;
+}
 
 test("Скорости и формулы 1.21: зомби 2.33 блока/с, игрок 4.317 и 5.612 с бегом, броня, взрыв, ломание", () => {
   assert.ok(near(PLAYER_SPEED.walk * 20, 4.317, 0.001));
@@ -50,11 +56,60 @@ test("Удар зомби: досягаемость 1.428 по осям, нуж�
   w.grid.clearStack(i);
   w.bot.y = 0;
   const x0 = w.bot.x;
+  // без предупреждения удара нет: моб должен постоять и «прорычать» TELEGRAPH.min тиков
+  assert.equal(w.mobMelee(z), false, "без предупреждения");
+  assert.equal(w.mobStats.unarmedRefused, 1);
+  assert.equal(w.bot.hp, 20);
+  arm(w, z);
   assert.equal(w.mobMelee(z), true);
   assert.ok(near(w.bot.hp, 20 - afterArmor(3, BOT.armor)));
   assert.equal(z.attackCd, MOBS.zombie.meleeInterval);
   assert.ok(w.bot.x < x0 - 1, "отбрасывание от зомби около 2 блоков");
   assert.equal(w.mobMelee(z), false, "перезарядка удара");
+  assert.equal(w.mobStats.armedHits, 1);
+});
+
+test("Честность удара: предупреждение ≥ 0.5 с, окно на один удар, сквозь стену — нельзя", () => {
+  const w = world();
+  const z = w.spawn("zombie", 16.5 + 1.2, 16.5);
+  z.facing = Math.PI;
+  const hold = (o) => new Map([[z.id, { dir: null, speedMul: 0, ...o }]]);
+  const events = [];
+  // 9 тиков «рычит» — ещё не готов; десятый — готов (окно TELEGRAPH.window тиков)
+  for (let k = 0; k < TELEGRAPH.min - 1; k++) {
+    w.step(hold({ telegraph: true }), {});
+    events.push(...w.events);
+  }
+  assert.equal(events.filter((e) => e.type === "telegraph").length, 1, "одно предупреждение на замах");
+  assert.ok(w.tick > z.armedUntil, "9 тиков мало");
+  w.step(hold({ telegraph: true }), {});
+  assert.equal(z.armedUntil, w.tick + TELEGRAPH.window);
+  // окно прошло без удара — снова нужно предупреждать
+  for (let k = 0; k <= TELEGRAPH.window; k++) w.step(hold({}), {});
+  assert.equal(z.windup, 0);
+  assert.equal(w.mobMelee(z), false);
+  // замах — стоя: приказ идти вместе с предупреждением мир не исполняет, моб стоит на месте
+  const zx = z.x;
+  for (let k = 0; k < TELEGRAPH.min; k++) w.step(hold({ telegraph: true, dir: { x: 1, z: 0 }, speedMul: 1 }), {});
+  assert.equal(z.x, zx, "на месте");
+  assert.ok(w.tick <= z.armedUntil, "постоял и предупредил — готов");
+  // предупредил и ударил приказом attack — попал; armedHits и telegraphs в учёте
+  z.x = 16.5 + 1.2;
+  z.z = 16.5;
+  w.bot.x = 16.5;
+  w.bot.z = 16.5;
+  arm(w, z);
+  w.step(hold({ attack: true }), {});
+  assert.equal(w.mobStats.armedHits, 1);
+  assert.ok(w.bot.hp < 20);
+  // сквозь стену: досягаемость есть, линии видимости нет — отказ (считается отдельно)
+  const w2 = world(16.9, 16.5);
+  const z2 = w2.spawn("zombie", 18.2, 16.5);
+  w2.grid.setTerrain(17, 16, 3);
+  arm(w2, z2);
+  assert.equal(w2.mobMelee(z2), false);
+  assert.equal(w2.mobStats.throughWallRefused, 1);
+  assert.equal(w2.bot.hp, 20);
 });
 
 test("Щит: спереди после 5 тиков блокирует удар; топор отключает щит с шансом 0.25 на 100 тиков", () => {

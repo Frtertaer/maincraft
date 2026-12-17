@@ -12,3 +12,4 @@ export * from "./lines.js";
 export * from "./prompt.js";
 export * from "./llm.js";
 export * from "./engine.js";
+export * from "./profile-tuner.js";

@@ -143,4 +143,12 @@ test("Детектор: кайт (дистанция, уход, стрельба
     sh.update(10 * (k + 1), null, Infinity);
   }
   assert.equal(sh.active, "shield");
+  // M16: удар — только после предупреждения, удары реже; щит узнаётся и по редким ударам (раз в 4 с)
+  const rare = new CheeseDetector(g);
+  for (let t = 10; t <= 400; t += 10) {
+    if (t % 80 === 0) rare.noteAttack(t - 5, true);
+    rare.update(t, null, Infinity);
+  }
+  assert.equal(rare.active, "shield", `оценка щита ${rare.scores.shield}`);
+  assert.equal(new CheeseDetector(g, { attackWindow: 100 }).attackWindow, 100);
 });

@@ -40,7 +40,7 @@ export class HunterSession {
    * @param {object} o параметры runSession (без onTick, logMobs) и policy
    * @param {(world: World, meta: object) => {act: () => object}} [o.policy]
    */
-  constructor({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, policy = null }) {
+  constructor({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, policy = null, style = "horde", habits = null, profile = null, noLook = [], arena: arenaKind = null }) {
     this.strategy = strategy;
     this.seed = seed;
     this.session = session;
@@ -48,7 +48,8 @@ export class HunterSession {
     this.personaSeed = personaSeed;
     this.ticks = ticks;
     this.stressMobs = stressMobs;
-    const arena = makeArena(arenaFor(strategy), seed);
+    this.style = style;
+    const arena = makeArena(arenaKind ?? arenaFor(strategy), seed);
     this.arena = arena;
     const world = new World({ grid: arena.grid, seed: `${seed}:s${session}`, botStart: arena.botStart, immortal: stressMobs > 0 });
     this.world = world;
@@ -63,6 +64,11 @@ export class HunterSession {
       seed: `${seed}:s${session}`,
       grid: arena.grid,
       spawn: (kind, x, z, opts) => this.spawn(kind, x, z, opts),
+      despawn: (id) => world.remove(id),
+      style: stressMobs > 0 ? "horde" : style,
+      habits,
+      profile,
+      noLook: noLook.length ? noLook : (arena.meta.noLook ?? []),
       matrix: matrix ? AntiCheeseMatrix.fromJSON(matrix, { learn }) : new AntiCheeseMatrix({ learn }),
       nemesis: nemesis ? NemesisMemory.fromJSON(nemesis) : new NemesisMemory(),
       personaOf: modulate
@@ -143,9 +149,10 @@ export class HunterSession {
           engine.observe(key, e.event, e.data);
           this.personaEvents++;
         }
-      } else if (e.type === "promoted") {
+      } else if (e.type === "promoted" || e.type === "vanish") {
+        // немезида и охотник, ушедший в тень, сохраняют характер: вернутся тем же
         const key = engineId.get(e.id);
-        if (key) this.savedPersonas[key] = engine.exportEntity(key);
+        if (key && engine.has(key)) this.savedPersonas[key] = engine.exportEntity(key);
       }
     }
     const act = b.alive ? this.policy.act() : {};
@@ -199,7 +206,15 @@ export class HunterSession {
       kills: s.kills,
       killCost: +s.killCost.toFixed(2),
       bot: { ...s, damageDealt: +s.damageDealt.toFixed(3), damageTaken: +s.damageTaken.toFixed(3), arrowsLeft: world.bot.arrows, blocksLeft: world.bot.blocks, steaksLeft: world.bot.steaks },
-      mobs: { spawned: world.mobStats.spawned, died: world.mobStats.died, byKind: world.mobStats.byKind, abilityUses: world.mobStats.abilityUses, maxAlive: this.maxAlive, meanAlive: +(this.aliveSum / Math.max(1, world.tick)).toFixed(2) },
+      mobs: { spawned: world.mobStats.spawned, died: world.mobStats.died, removed: world.mobStats.removed, byKind: world.mobStats.byKind, abilityUses: world.mobStats.abilityUses, maxAlive: this.maxAlive, meanAlive: +(this.aliveSum / Math.max(1, world.tick)).toFixed(2) },
+      honesty: {
+        telegraphs: world.mobStats.telegraphs,
+        armedHits: world.mobStats.armedHits,
+        unarmedRefused: world.mobStats.unarmedRefused,
+        throughWallRefused: world.mobStats.throughWallRefused,
+      },
+      alien: dir.alien.state(),
+      senses: { checks: dir.stats.senses + dir.brainList.reduce((a, b) => a + b.stats.senses, 0), deferred: dir.stats.senseDeferred, rays: dir.stats.rays, touches: dir.stats.touches, thinks: dir.stats.thinks + dir.brainList.reduce((a, b) => a + b.stats.thinks, 0) },
       director: {
         trials: dir.trials,
         cheese: dir.stats.cheese,
@@ -214,6 +229,8 @@ export class HunterSession {
       personaEvents: this.personaEvents,
       matrix: ended.matrix,
       nemesis: ended.nemesis,
+      habits: ended.habits,
+      profile: ended.profile,
       personas: this.savedPersonas,
     };
     if (logMobs) {
@@ -253,8 +270,8 @@ const STRESS_KINDS = ["zombie", "zombie", "husk", "skeleton", "skeleton", "spide
  *   «характер → поведение» и различия сидов)
  * @param {(tick: number, world: World, director: AIDirector) => void} [o.onTick]
  */
-export function runSession({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, logMobs = false, onTick = null }) {
-  const s = new HunterSession({ strategy, seed, session, matrix, nemesis, personas, learn, personaSeed, modulate, ticks, timing, stressMobs });
+export function runSession({ strategy, seed, session = 1, matrix = null, nemesis = null, personas = {}, learn = true, personaSeed = null, modulate = true, ticks = SESSION_TICKS, timing = false, stressMobs = 0, logMobs = false, onTick = null, style = "horde", habits = null, profile = null, noLook = [], arena = null, policy = null }) {
+  const s = new HunterSession({ strategy, seed, session, matrix, nemesis, personas, learn, personaSeed, modulate, ticks, timing, stressMobs, style, habits, profile, noLook, arena, policy });
   for (let t = 1; t <= ticks; t++) {
     const alive = s.step();
     if (onTick) onTick(t, s.world, s.dir);
@@ -267,20 +284,24 @@ export function runSession({ strategy, seed, session = 1, matrix = null, nemesis
  * Сценарий: серия сессий одного сервера с переносом матрицы и немезид.
  * @returns {object} {strategy, seed, learn, sessions: [...итоги без больших полей], efficiency: [...]}
  */
-export function runScenario({ strategy, seed, sessions = 6, learn = true, ticks = SESSION_TICKS, personaSeed = null }) {
+export function runScenario({ strategy, seed, sessions = 6, learn = true, ticks = SESSION_TICKS, personaSeed = null, style = "horde", arena = null, policy = null }) {
   let matrix = null;
   let nemesis = null;
+  let habits = null;
+  let profile = null;
   let personas = {};
   const out = [];
   for (let k = 1; k <= sessions; k++) {
-    const r = runSession({ strategy, seed, session: k, matrix, nemesis, personas, learn, ticks, personaSeed });
+    const r = runSession({ strategy, seed, session: k, matrix, nemesis, personas, learn, ticks, personaSeed, style, habits, profile, arena, policy });
     matrix = r.matrix;
     nemesis = r.nemesis;
+    habits = r.habits;
+    profile = r.profile;
     personas = r.personas;
     const { personas: _p, matrix: _m, nemesis: _n, ...rest } = r;
     out.push(rest);
   }
-  return { strategy, seed, learn, sessions: out, efficiency: out.map((r) => r.efficiency), matrix, nemesis };
+  return { strategy, seed, learn, sessions: out, efficiency: out.map((r) => r.efficiency), matrix, nemesis, habits, profile };
 }
 
 export { BRAIN_ACTIONS };

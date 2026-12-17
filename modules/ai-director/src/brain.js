@@ -8,11 +8,29 @@
  *
  * Мозг знает об игроке только то, что в его памяти: последнюю точку, высоту, скорость, взгляд. Мир
  * проверяет досягаемость и перезарядки сам, поэтому приказ «бей» без досягаемости ничего не делает.
+ *
+ * Честный удар (M16): ближний бой только по подтверждённой цели (своё зрение или осязание, уверенность ≥ 0.55)
+ * и только после предупреждения — моб останавливается, смотрит на цель и рычит 0.5–1 с (10–20 тиков: агрессивнее —
+ * короче), потом рывок: в окне рывка один удар. Мир проверяет предупреждение сам (без него удар не проходит).
+ * Охотник (режим «Чужой») считает рывки за заход: после предела уходит в тень.
  */
+import { Rng } from "../../core/src/rng.js";
 import { MOBS, meleeReach } from "./mobs.js";
-import { SensoryMemory } from "./memory.js";
+import { SensoryMemory, SENSE } from "./memory.js";
 import { UtilityReasoner, utilityAction, consideration, CURVES } from "./utility.js";
 import { SUCCESS, RUNNING, seq, sel, cond, act, sw } from "./bt.js";
+import { searchStep } from "./search.js";
+
+export const STRIKE = Object.freeze({
+  windupMin: 10,
+  windupMax: 20,
+  /** Окно рывка: столько тиков после предупреждения удар разрешён (мир — telegraphWindow). */
+  lunge: 14,
+  /** «Бей и беги» (ветка против огня): отход после рывка, тиков. */
+  recover: 50,
+  /** Заход кончается, если цели не было подтверждения дольше, тиков. */
+  passGap: 300,
+});
 
 /** Действия мозга (имена общие с character-engine/src/modulate.js). */
 export const BRAIN_ACTIONS = Object.freeze(["investigate", "chase", "attack", "flank", "ambush", "retreat", "call", "hold", "counter", "harass"]);
@@ -26,6 +44,11 @@ export const NEUTRAL_PERSONA = Object.freeze({
   grudge: 0,
   senseBoost: 1,
   intent: 0,
+});
+
+export const BRAIN = Object.freeze({
+  /** Выбор действия: случайно среди почти равных лучшему (оценка ≥ 92% максимума). */
+  choiceMargin: 0.08,
 });
 
 /** Профиль поля расстояний по виду моба. */
@@ -115,14 +138,71 @@ function approach(c, speed = 1) {
   return RUNNING;
 }
 
-/** Ударить: держаться вплотную к цели и бить (досягаемость проверит мир). */
-function strike(c) {
+/** Смотреть на точку памяти (поворот головы; мир поворачивает моба, конус зрения идёт за взглядом). */
+function lookAtMem(c) {
   const mem = c.b.mem;
-  const dx = mem.x - c.m.x;
-  const dz = mem.z - c.m.z;
-  const d = Math.hypot(dx, dz);
-  if (d > 0.9) c.d.steerTo(c.m, c.b.profile, mem.x, mem.z, c.o, 1);
-  c.o.attack = true;
+  c.o.look = Math.atan2(mem.z - c.m.z, mem.x - c.m.x);
+}
+
+/**
+ * Ударить: предупреждение (стоять, смотреть, рычать windup тиков) → рывок (окно STRIKE.lunge тиков, один удар) →
+ * снова предупреждение. Без подтверждения цели — только подойти и присмотреться. Досягаемость и предупреждение
+ * проверит мир.
+ */
+function strike(c) {
+  const b = c.b;
+  const mem = b.mem;
+  const st = b.atk;
+  const now = c.now;
+  const d = Math.hypot(mem.x - c.m.x, mem.z - c.m.z);
+  if (!mem.confirmed(now)) {
+    if (st.phase === "windup") st.phase = "idle";
+    lookAtMem(c);
+    if (d > 0.9) c.d.steerTo(c.m, b.profile, mem.x, mem.z, c.o, 0.6);
+    return RUNNING;
+  }
+  if (st.phase === "recover") {
+    if (now < st.until) {
+      c.d.steerAway(c.m, b.profile, mem.x, mem.z, c.o, 1);
+      return RUNNING;
+    }
+    st.phase = "idle";
+  }
+  if (st.phase === "lunge" && (now > st.until || c.m.attackCd > (MOBS[c.m.kind].meleeInterval ?? 20) - 3)) {
+    // окно вышло или удар уже прошёл: заход продолжается новым предупреждением
+    st.phase = b.branches?.has("hit_and_run") ? "recover" : "idle";
+    st.until = now + STRIKE.recover;
+    if (st.phase === "recover") return strike(c);
+  }
+  if (st.phase === "lunge") {
+    if (d > 0.9) c.d.steerTo(c.m, b.profile, mem.x, mem.z, c.o, 1);
+    lookAtMem(c);
+    c.o.attack = true;
+    c.o.lunge = true;
+    return RUNNING;
+  }
+  if (st.phase === "idle") {
+    if (now - st.lastRunAt > STRIKE.passGap) st.runs = 0;
+    if (b.maxRuns > 0 && st.runs >= b.maxRuns) {
+      b.exhausted = true; // лимит наездов за заход: дальше решает Директор (уход в тень)
+      c.d.steerAway(c.m, b.profile, mem.x, mem.z, c.o, 1);
+      return RUNNING;
+    }
+    st.phase = "windup";
+    st.since = now;
+    st.until = now + b.windupTicks(c.p);
+    st.runs++;
+    st.lastRunAt = now;
+    b.stats.windups++;
+  }
+  // предупреждение: стоять, смотреть на цель, рычать
+  lookAtMem(c);
+  c.o.telegraph = true;
+  if (now >= st.until) {
+    st.phase = "lunge";
+    st.until = now + STRIKE.lunge;
+    b.stats.lunges++;
+  }
   return RUNNING;
 }
 
@@ -174,23 +254,13 @@ function underPillar(c) {
   return RUNNING;
 }
 
-/** Поиск: идти на последнюю точку, жар карты или подсказку, потом осматривать окрестности. */
+/**
+ * Поиск по точкам интереса вокруг последней зацепки (search.js): своя память, иначе подсказка Директора (район,
+ * не точка) или жар карты. Порядок неидеальный, с возвратами; радиус сужается с каждым кругом; на точке моб
+ * стоит и осматривается.
+ */
 function search(c) {
-  const bb = c.b.bb;
-  const mem = c.b.mem;
-  let p = bb.search;
-  if (c.f.k > 0.05 && (!p || p.fromMem)) {
-    if (!p) p = bb.search = { x: 0, z: 0, fromMem: true, until: 0 };
-    p.x = mem.x;
-    p.z = mem.z;
-    p.until = c.now + 200;
-  }
-  if (!p || c.now > p.until || (Math.hypot(p.x - c.m.x, p.z - c.m.z) < 2 && !(c.f.k > 0.05))) {
-    const lead = c.d.leadPoint(c.b);
-    p = bb.search = { x: lead.x, z: lead.z, fromMem: false, until: c.now + 200 };
-  }
-  c.d.steerTo(c.m, c.b.profile, p.x, p.z, c.o, 0.8);
-  return RUNNING;
+  return searchStep(c);
 }
 
 /** Место во фланге: слот отряда или собственная точка сбоку (±75° от линии подхода, радиус 2.5). */
@@ -451,8 +521,44 @@ const COUNTER_TREES = {
   sync_strike: act("синхронный удар", syncStrike),
 };
 
+/** Уход в тень (задача Директора): к скрытой точке подальше от игрока, не оглядываясь; на месте — ждать. */
+const BACKSTAGE = act("в тень", (c) => {
+  const t = c.b.task;
+  const d = Math.hypot(t.x - c.m.x, t.z - c.m.z);
+  if (d > 1.2) c.d.steerTo(c.m, c.b.profile, t.x, t.z, c.o, 1);
+  else if (!t.arrived) {
+    t.arrived = true;
+    t.arrivedAt = c.now;
+  }
+  return RUNNING;
+});
+
+/** Засада (задача Директора): дойти до точки и ждать, глядя туда, откуда ждём игрока. */
+const TASK_AMBUSH = act("засада Директора", (c) => {
+  const t = c.b.task;
+  const d = Math.hypot(t.x - c.m.x, t.z - c.m.z);
+  if (d > 1.2) {
+    c.d.steerTo(c.m, c.b.profile, t.x, t.z, c.o, 0.9);
+    return RUNNING;
+  }
+  t.arrived = true;
+  if (t.lookX != null) c.o.look = Math.atan2(t.lookZ - c.m.z, t.lookX - c.m.x);
+  return RUNNING;
+});
+
 const TREES = {
-  investigate: sel("поиск", seq("цель известна", cond("знает?", (c) => c.f.k > 0.3), act("осторожно сблизиться", (c) => approach(c, 0.8))), act("искать", search)),
+  investigate: sel(
+    "поиск",
+    seq(
+      "есть зацепка",
+      cond("знает и далеко?", (c) => c.f.k > 0.3 && c.f.dist > 2),
+      act("осторожно сблизиться", (c) => {
+        lookAtMem(c);
+        return approach(c, 0.8);
+      }),
+    ),
+    act("искать", search),
+  ),
   chase: engage,
   attack: engage,
   flank: sel("фланг", seq("вплотную", cond("в досягаемости?", (c) => c.f.inReach), act("бить", strike)), act("во фланг", gotoFlank)),
@@ -473,13 +579,26 @@ export class MobBrain {
    * @param {number} o.offset сдвиг такта решения (0..4)
    * @param {number} o.now тик появления
    */
-  constructor(mob, { offset = 0, now = 0 } = {}) {
+  constructor(mob, { offset = 0, now = 0, seed = "" } = {}) {
     this.id = mob.id;
     this.kind = mob.kind;
     this.profile = profileOf(mob.kind);
     this.offset = offset;
     this.born = now;
+    this.rng = new Rng(`brain:${seed}:${mob.id}`);
     this.mem = new SensoryMemory();
+    // такты: чувства и решение — вразбивку по id (нагрузка ровная), частота — от дальности и тревоги
+    this.lastSense = now;
+    this.nextSense = now + (mob.id % 3);
+    this.nextThink = now + offset;
+    /** Охотник режима «Чужой»: задачи Директора, лимит наездов, открытые ветки. */
+    this.hunter = false;
+    this.task = null;
+    this.maxRuns = 0;
+    this.exhausted = false;
+    this.branches = null;
+    this.atk = { phase: "idle", since: -1e9, until: 0, runs: 0, lastRunAt: -1e9 };
+    this.stats = { windups: 0, lunges: 0, senses: 0, thinks: 0 };
     this.action = "investigate";
     this.counter = null;
     this.tactic = null;
@@ -489,7 +608,7 @@ export class MobBrain {
     this.lastHeard = -1e9;
     this.wasBlocked = false;
     this.counts = new Uint32Array(BRAIN_ACTIONS.length);
-    this.order = { dir: null, speedMul: 0, attack: false, shoot: false, explode: false, ability: null };
+    this.order = { dir: null, speedMul: 0, attack: false, shoot: false, explode: false, ability: null, look: null, telegraph: false, lunge: false };
     this.dirBuf = { x: 0, z: 0 };
     this.ability = { type: "", cell: -1 };
     this.f = {
@@ -528,6 +647,12 @@ export class MobBrain {
     return this.ability;
   }
 
+  /** Длина предупреждения перед ударом: 10–20 тиков, агрессивнее (риск личности, агрессия профиля) — короче. */
+  windupTicks(persona) {
+    const aggr = Math.min(1, Math.max(0, 0.5 * (persona?.risk ?? 0.45) + 0.5 * (this.aggression ?? 0.5)));
+    return Math.round(STRIKE.windupMax - (STRIKE.windupMax - STRIKE.windupMin) * aggr);
+  }
+
   /** Признаки для соображений Utility AI (раз в такт решения). */
   features(d, mob, now, persona) {
     const f = this.f;
@@ -546,7 +671,7 @@ export class MobBrain {
     f.enclosed = d.enclosedTarget();
     f.meleeOk = !!spec.melee && !blocked && (!f.pathless || spec.climber || spec.teleporter) || !!spec.explosive;
     const reach = spec.melee ? meleeReach(mob.kind) : 0;
-    f.inReach = !!spec.melee && !blocked && k0 > 0.3 && Math.abs(dx) < reach + 0.2 && Math.abs(dz) < reach + 0.2;
+    f.inReach = !!spec.melee && !blocked && mem.confirmed(now) && Math.abs(dx) < reach + 0.2 && Math.abs(dz) < reach + 0.2;
     const r = spec.ranged ?? spec.potion;
     f.rangedOk = f.ranged && mem.seen && f.dist <= r.range;
     f.blastOk = !!spec.explosive && f.dist < 3;
@@ -588,13 +713,17 @@ export class MobBrain {
     ctx.p = persona;
     const w = persona.weights;
     let weights = w;
-    if (persona.grudge > 0) {
+    const walled = this.branches?.has("flank_walls") && (this.f.enclosed || this.f.pathless || this.f.meleeBlocked);
+    if (persona.grudge > 0 || walled) {
       weights = this.gw ??= {};
       for (const a of BRAIN_ACTIONS) weights[a] = w[a];
       weights.attack *= 1 + 0.3 * persona.grudge;
       weights.chase *= 1 + 0.3 * persona.grudge;
+      // ветка «обходить стены с фланга»: игрок отгородился блоками — заход сбоку
+      if (walled) weights.flank *= 1.6;
     }
-    const next = this.reasoner.choose(ctx, weights, this.action);
+    const next = this.reasoner.choose(ctx, weights, this.action, this.rng, BRAIN.choiceMargin);
+    this.stats.thinks++;
     if (next !== this.action) {
       this.action = next;
       this.bb.search = null;
@@ -612,6 +741,9 @@ export class MobBrain {
     o.shoot = false;
     o.explode = false;
     o.ability = null;
+    o.look = null;
+    o.telegraph = false;
+    o.lunge = false;
     const ctx = this.ctx;
     ctx.d = d;
     ctx.now = now;
@@ -625,12 +757,19 @@ export class MobBrain {
     const blocked = !!spec.melee && !spec.climber && mem.y - mob.y >= spec.height - 0.1;
     this.f.meleeBlocked = blocked;
     const reach = spec.melee ? meleeReach(mob.kind) : 0;
-    this.f.inReach = !!spec.melee && !blocked && mem.confidence(now) > 0.3 && Math.abs(dx) < reach + 0.2 && Math.abs(dz) < reach + 0.2;
+    // в предупреждении или рывке дистанция удара шире: цель могла отступить на шаг
+    const slack = this.atk.phase === "windup" || this.atk.phase === "lunge" ? 1.2 : 0.2;
+    this.f.inReach = !!spec.melee && !blocked && mem.confirmed(now) && Math.abs(dx) < reach + slack && Math.abs(dz) < reach + slack;
     if (this.f.ranged) this.f.rangedOk = mem.seen && this.f.dist <= (spec.ranged ?? spec.potion).range;
-    TREES[this.action].tick(ctx);
+    const task = this.task;
+    if (task && task.type === "backstage") BACKSTAGE.tick(ctx);
+    else if (task && task.type === "ambush" && !mem.confirmed(now)) TASK_AMBUSH.tick(ctx);
+    else TREES[this.action].tick(ctx);
+    if (this.atk.phase !== "idle" && !o.telegraph && !o.lunge && this.atk.phase !== "recover") this.atk.phase = "idle"; // бой прерван
     if (this.f.relief) {
       o.attack = false;
       o.shoot = false;
+      o.lunge = false;
       if (!mob.ignited) o.explode = false;
     }
     return o;

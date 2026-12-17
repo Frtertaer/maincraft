@@ -13,6 +13,11 @@
  * с задержкой 5 тиков и отключением топором, отбрасывание. Стрелы и зелья летят по тикам с гравитацией
  * и сопротивлением воздуха и попадают в первое тело на пути (свои тоже). Эффекты зелий ведьмы: замедление,
  * яд (магия: мимо брони и щита), слабость, урон. Подкрадывание (act.sneak): ввод × 0.3, 1.3 блока/с, шаги без шума.
+ *
+ * Честность ближнего боя (M16) — правило мира, а не только мозга: удар моба проходит, только если перед ним моб
+ * стоял и предупреждал (приказ telegraph) не меньше TELEGRAPH.min тиков (0.5 с); после этого TELEGRAPH.window
+ * тиков он «заряжен» на один удар. Взгляд моба (facing) — по приказу look или по ходу движения; по нему считается
+ * конус зрения. Освещённость клетки бота (grid.light) идёт в зрение мобов.
  */
 import { Rng } from "../../core/src/rng.js";
 import { SOLID, WATER, LAVA } from "../src/grid.js";
@@ -63,6 +68,9 @@ export const FOODS = Object.freeze({
   rotten_flesh: Object.freeze({ food: 4, saturation: 0.8, hunger: Object.freeze({ chance: 0.8, ticks: 600, exhaustion: 0.005 }) }),
 });
 
+/** Предупреждение перед ударом ближнего боя: стоять и предупреждать min тиков, потом window тиков на один удар. */
+export const TELEGRAPH = Object.freeze({ min: 10, window: 14 });
+
 /** Отбрасывание игрока ударом моба (LivingEntity.knockback 0.4): около двух блоков. */
 const MOB_KNOCKBACK = 2;
 /** Отбрасывание атакующего, когда удар принят на щит. */
@@ -98,8 +106,10 @@ export class Mob {
     this.climbing = false;
     this.damageDealt = 0;
     this.spawnTick = 0;
-    this.facing = 0;
+    this.facing = opts.facing ?? 0;
     this.tag = opts.tag ?? null;
+    this.windup = 0;
+    this.armedUntil = -1;
   }
 }
 
@@ -131,6 +141,8 @@ export class Bot {
     this.pillarT = 0;
     this.sprinting = false;
     this.sneaking = false;
+    this.invisible = false;
+    this.light = 15;
     this.lastHurtTick = -1e9;
     this.lastHitBy = null;
     this.lastHitTick = -1e9;
@@ -182,7 +194,7 @@ export class World {
     this.events = [];
     this.noises = [];
     this.nextId = 1;
-    this.mobStats = { spawned: 0, died: 0, damageToBot: 0, abilityUses: {}, byKind: {} };
+    this.mobStats = { spawned: 0, died: 0, removed: 0, damageToBot: 0, abilityUses: {}, byKind: {}, telegraphs: 0, armedHits: 0, unarmedRefused: 0, throughWallRefused: 0 };
   }
 
   // ------------------------------------------------------------------ сущности
@@ -191,7 +203,8 @@ export class World {
   spawn(kind, x, z, opts = {}) {
     const i = this.grid.cellAt(x, z);
     if (i < 0 || !this.passable(i, { kind }) || this.grid.h[i] !== 0 || this.grid.liquid[i]) return null;
-    const m = new Mob(this.nextId++, kind, x, z, 0, opts);
+    // взгляд при появлении — случайный: моб не знает, где игрок
+    const m = new Mob(this.nextId++, kind, x, z, 0, { ...opts, facing: opts.facing ?? this.rng.range(-Math.PI, Math.PI) });
     m.spawnTick = this.tick;
     this.mobs.push(m);
     this.byId.set(m.id, m);
@@ -205,8 +218,21 @@ export class World {
     this.events.push({ tick: this.tick, ...e });
   }
 
-  noise(x, z, radius, kind) {
-    this.noises.push({ x, z, radius, kind, tick: this.tick });
+  noise(x, z, radius, kind, y = 0) {
+    this.noises.push({ x, y, z, radius, kind, tick: this.tick });
+  }
+
+  /** Убрать моба без смерти (охотник ушёл в тень, за пределы прогрузки). */
+  remove(id) {
+    const m = this.byId.get(id);
+    if (!m || !m.alive) return false;
+    m.alive = false;
+    m.removed = true;
+    this.byId.delete(id);
+    this.mobs = this.mobs.filter((x) => x !== m);
+    this.mobStats.removed++;
+    this.emit({ type: "mob_removed", id });
+    return true;
   }
 
   /** Можно ли занять клетку i (моб — по своему виду; null — бот). */
@@ -486,9 +512,23 @@ export class World {
   }
 
   mobMelee(m) {
-    if (m.attackCd > 0 || !this.canMelee(m)) return false;
+    if (m.attackCd > 0) return false;
+    if (!this.canMelee(m)) {
+      // в досягаемости, но сквозь стену — удара нет (мир не даёт бить без линии видимости)
+      const spec = MOBS[m.kind];
+      const b = this.bot;
+      if (spec.melee && b.alive && Math.abs(b.x - m.x) < meleeReach(m.kind) && Math.abs(b.z - m.z) < meleeReach(m.kind)) this.mobStats.throughWallRefused++;
+      return false;
+    }
+    if (this.tick > m.armedUntil) {
+      this.mobStats.unarmedRefused++; // без предупреждения удара нет
+      return false;
+    }
     const spec = MOBS[m.kind];
     m.attackCd = spec.meleeInterval;
+    m.armedUntil = -1;
+    m.windup = 0;
+    this.mobStats.armedHits++;
     const dealt = this.hurtBot(spec.melee, m, "melee", m);
     if (dealt > 0) {
       const b = this.bot;
@@ -933,13 +973,24 @@ export class World {
       if (!m.alive) continue;
       const x0 = m.x;
       const z0 = m.z;
-      if (!busy && o.dir && o.speedMul > 0) {
+      let moved = false;
+      if (!busy && o.dir && o.speedMul > 0 && !o.telegraph) {
         const drawing = m.drawT > 0;
         this.moveEntity(m, o.dir.x, o.dir.z, mobSpeed(m.kind, o.speedMul >= 0.99) * Math.min(1, o.speedMul) * (drawing ? 0.5 : 1), m);
         m.facing = Math.atan2(o.dir.z, o.dir.x);
+        moved = true;
       } else if (spec.climber && m.climbing) this.settle(m, m);
+      if (o.look != null && Number.isFinite(o.look)) m.facing = o.look;
       m.vx = m.x - x0;
       m.vz = m.z - z0;
+      // предупреждение: стоять и рычать TELEGRAPH.min тиков — потом окно на один удар
+      if (o.telegraph && !moved) {
+        if (++m.windup === 1) {
+          this.mobStats.telegraphs++;
+          this.emit({ type: "telegraph", id: m.id });
+        }
+        if (m.windup >= TELEGRAPH.min) m.armedUntil = this.tick + TELEGRAPH.window;
+      } else if (this.tick > m.armedUntil) m.windup = 0;
       if (o.attack) this.mobMelee(m);
       if (o.shoot) {
         if (spec.ranged) this.mobShoot(m);
@@ -1019,7 +1070,7 @@ export class World {
           this.launch(b, b.x, b.y + BOT.eye - 0.1, b.z, a.aim.x, a.aim.y, a.aim.z, BOT.arrowSpeed * power, 1, { kind: "arrow", base: BOT.arrowBase, crit: power >= 1 });
           b.arrows--;
           b.stats.arrowsShot++;
-          this.noise(b.x, b.z, 12, "bow");
+          this.noise(b.x, b.z, 12, "bow", b.y);
         }
         b.drawT = 0;
       }
@@ -1036,7 +1087,7 @@ export class World {
           const d = Math.hypot(m.x - b.x, m.z - b.z) || 1;
           this.push(m, (m.x - b.x) / d, (m.z - b.z) / d, BOT.swordKnockback, m);
         }
-        this.noise(b.x, b.z, 8, "melee");
+        this.noise(b.x, b.z, 8, "melee", b.y);
       }
     }
     // блоки: столб (прыжок и блок под себя) или блок в соседнюю клетку
@@ -1051,7 +1102,8 @@ export class World {
           b.blocks--;
           b.stats.blocksPlaced++;
           b.y = g.h[i];
-          this.noise(b.x, b.z, 10, "place");
+          this.noise(b.x, b.z, 10, "place", b.y);
+          this.emit({ type: "bot_placed", cell: i });
         }
       }
     } else b.pillarT = 0;
@@ -1062,7 +1114,8 @@ export class World {
         b.blocks--;
         b.placeCd = BOT.placeCooldown;
         b.stats.blocksPlaced++;
-        this.noise(b.x, b.z, 10, "place");
+        this.noise(b.x, b.z, 10, "place", b.y);
+        this.emit({ type: "bot_placed", cell: j });
       }
     }
     const x0 = b.x;
@@ -1083,8 +1136,9 @@ export class World {
     const dist = Math.hypot(b.vx, b.vz);
     if (b.sprinting) {
       b.exhaustion += 0.1 * dist;
-      this.noise(b.x, b.z, 8, "sprint");
-    } else if (dist > 0.05 && !b.sneaking) this.noise(b.x, b.z, 4, "step"); // крадущийся шагает беззвучно
+      this.noise(b.x, b.z, 8, "sprint", b.y);
+    } else if (dist > 0.05 && !b.sneaking) this.noise(b.x, b.z, 4, "step", b.y); // крадущийся шагает беззвучно
+    b.light = g.lightAt(b.x, b.z);
   }
 
   /** Шаг бота: ступень 1 блок, вода (×0.45), мобы — препятствия (кроме тех, с кем уже пересёкся). */

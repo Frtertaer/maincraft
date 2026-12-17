@@ -2,7 +2,10 @@
  * Utility AI микро-мозга: действие — набор соображений (вход 0..1 → кривая отклика 0..1), оценка действия —
  * произведение соображений с поправкой на их число (компенсация Дейва Марка: без неё действия с большим
  * числом соображений всегда проигрывали бы). Итог умножается на вес действия из PersonaState (личность,
- * эмоции, намерение) и на бонус инерции текущего действия; выбирается максимум — детерминированно.
+ * эмоции, намерение) и на бонус инерции текущего действия. Выбор — максимум или, если передан генератор
+ * случайных чисел, случайный (с весом оценки) среди почти равных лучшему: оценка не ниже (1 − margin) × максимум.
+ * Так одинаковые мобы в одинаковой обстановке ведут себя не по шаблону, а случайность остаётся воспроизводимой
+ * (генератор с сидом).
  */
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : Number.isFinite(v) ? v : 0);
@@ -76,9 +79,11 @@ export class UtilityReasoner {
    * @param {object} ctx контекст для соображений
    * @param {object} weights множители действий (PersonaState.weights)
    * @param {string|null} current текущее действие
-   * @returns {string} имя лучшего действия
+   * @param {import("../../core/src/rng.js").Rng|null} [rng] генератор для выбора среди лучших (нет — максимум)
+   * @param {number} [margin] доля от максимума: кандидаты с оценкой ≥ (1 − margin) × максимум
+   * @returns {string} имя выбранного действия
    */
-  choose(ctx, weights, current) {
+  choose(ctx, weights, current, rng = null, margin = 0) {
     let best = 0;
     let bv = -1;
     for (let i = 0; i < this.actions.length; i++) {
@@ -89,6 +94,25 @@ export class UtilityReasoner {
       if (s > bv) {
         bv = s;
         best = i;
+      }
+    }
+    if (rng && margin > 0 && bv > 0) {
+      const floor = bv * (1 - margin);
+      let total = 0;
+      let n = 0;
+      for (let i = 0; i < this.actions.length; i++) {
+        if (this.scores[i] >= floor) {
+          total += this.scores[i];
+          n++;
+        }
+      }
+      if (n > 1) {
+        let r = rng.float() * total;
+        for (let i = 0; i < this.actions.length; i++) {
+          if (this.scores[i] < floor) continue;
+          r -= this.scores[i];
+          if (r <= 0) return this.actions[i].name;
+        }
       }
     }
     return this.actions[best].name;

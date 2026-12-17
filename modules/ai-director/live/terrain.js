@@ -146,4 +146,9 @@ export class LiveTerrain {
   relY(x, y, z) {
     return Math.max(0, y - this.groundAt(x, z));
   }
+
+  /** Обратно: точка карты (x, z) и высота над местной землёй → абсолютный y мира. */
+  absY(mx, mz, ry = 0) {
+    return this.groundAt(this.x0 + mx, this.z0 + mz) + (ry || 0);
+  }
 }

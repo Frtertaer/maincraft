@@ -21,6 +21,9 @@
  * | SHOW_DIRECTOR_LABELS | 0 | подписи над мобами Директора: вид и действие (дебаг; для эфира выключены, демо включает) |
  * | SHOW_DIRECTOR_STRESS | 0 | стресс: держать на сцене столько мобов вне бюджета (0–64) |
  * | SHOW_DIRECTOR_MAX_ALIVE | 30 | предел живых мобов Директора (1–64) |
+ * | SHOW_DIRECTOR_STYLE | alien | охота: alien — 1–3 охотника с уходом в тень; horde — отряды (стресс — всегда horde) |
+ * | SHOW_DIRECTOR_NO_LOOK | [] | зоны без взгляда (JSON [{"x","z","r"}], мир; до 32, r 1–64): туда охотники не ходят |
+ * | SHOW_DIRECTOR_PROFILE_SEC | 120 | как часто LLM настраивает профиль охотников (60–300 с; без LLM — правила) |
  * | CE_LLM_PROVIDER … | none | LLM для реплик мобов (character-engine/src/llm.js): anthropic, openai, ollama |
  * | SHOW_LLM_TIMEOUT_MS | 4000 | таймаут запроса LLM |
  * | SHOW_LLM_DEADLINE_MS | 1500 | сколько реплика ждёт LLM; потом звучит детерминированный фолбэк |
@@ -301,7 +304,33 @@ function directorFromEnv(env) {
     labels: flag(env, "SHOW_DIRECTOR_LABELS", false),
     stressMobs: int(env, "SHOW_DIRECTOR_STRESS", 0, 0, 64),
     maxAlive: int(env, "SHOW_DIRECTOR_MAX_ALIVE", 30, 1, 64),
+    style: directorStyle(env.SHOW_DIRECTOR_STYLE),
+    noLook: noLookFromEnv(env.SHOW_DIRECTOR_NO_LOOK),
+    profileSec: int(env, "SHOW_DIRECTOR_PROFILE_SEC", 120, 60, 300),
     llmDeadlineMs: int(env, "SHOW_LLM_DEADLINE_MS", 1500, 100, 60_000),
     llm,
   };
+}
+
+function directorStyle(raw) {
+  const style = raw === undefined || raw === "" ? "alien" : String(raw).trim();
+  if (style !== "alien" && style !== "horde") throw new ConfigError("SHOW_DIRECTOR_STYLE: alien или horde");
+  return style;
+}
+
+/** Зоны без взгляда: JSON-массив {x, z, r} в координатах мира; ошибка — конфиг не принимается (не молча пусто). */
+function noLookFromEnv(raw) {
+  if (raw === undefined || raw === "") return [];
+  let zones;
+  try {
+    zones = JSON.parse(raw);
+  } catch {
+    throw new ConfigError("SHOW_DIRECTOR_NO_LOOK: не JSON");
+  }
+  if (!Array.isArray(zones) || zones.length > 32) throw new ConfigError("SHOW_DIRECTOR_NO_LOOK: массив до 32 зон");
+  return zones.map((z, i) => {
+    const ok = z && typeof z === "object" && [z.x, z.z, z.r].every(Number.isFinite) && Math.abs(z.x) <= 30_000_000 && Math.abs(z.z) <= 30_000_000 && z.r >= 1 && z.r <= 64;
+    if (!ok) throw new ConfigError(`SHOW_DIRECTOR_NO_LOOK[${i}]: нужно {x, z, r}, r от 1 до 64`);
+    return { x: z.x, z: z.z, r: z.r };
+  });
 }

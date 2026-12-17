@@ -40,6 +40,8 @@ export class Grid {
     this.fixed = new Uint8Array(this.n);
     this.liquid = new Uint8Array(this.n);
     this.window = new Uint8Array(this.n);
+    /** Освещённость клетки на уровне глаз, 0–15 (как уровень света Minecraft); по умолчанию день. */
+    this.light = new Uint8Array(this.n).fill(15);
     this.version = 0;
   }
 
@@ -169,6 +171,62 @@ export class Grid {
       }
     }
     return false;
+  }
+
+  /**
+   * Сколько преград между точками (для слуха): клетки отрезка, где столб выше отрезка, без начальной и конечной
+   * (звук идёт и сквозь стены, но каждая глушит). Окно в стене глушит вполовину. Не больше cap.
+   */
+  occlusion(ax, ay, az, bx, by, bz, cap = 4) {
+    let cx = Math.floor(ax);
+    let cz = Math.floor(az);
+    const ex = Math.floor(bx);
+    const ez = Math.floor(bz);
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const stepX = dx > 0 ? 1 : -1;
+    const stepZ = dz > 0 ? 1 : -1;
+    const tDx = dx !== 0 ? Math.abs(1 / dx) : Infinity;
+    const tDz = dz !== 0 ? Math.abs(1 / dz) : Infinity;
+    let tMaxX = dx !== 0 ? (dx > 0 ? cx + 1 - ax : ax - cx) * tDx : Infinity;
+    let tMaxZ = dz !== 0 ? (dz > 0 ? cz + 1 - az : az - cz) * tDz : Infinity;
+    let t0 = 0;
+    let n = 0;
+    let last = -1;
+    for (let guard = 0; guard < 1024; guard++) {
+      if (!this.inside(cx, cz)) return cap;
+      const t1 = Math.min(tMaxX, tMaxZ, 1);
+      const i = cz * this.w + cx;
+      if (!(cx === ex && cz === ez) && guard > 0 && i !== last) {
+        const h = this.h[i];
+        if (h > 0) {
+          const y0 = ay + dy * t0;
+          const y1 = ay + dy * t1;
+          if ((y0 < y1 ? y0 : y1) < h) {
+            n += this.window[i] ? 0.5 : 1;
+            if (n >= cap) return cap;
+          }
+        }
+      }
+      last = i;
+      if (t1 >= 1) return n;
+      t0 = t1;
+      if (tMaxX < tMaxZ) {
+        cx += stepX;
+        tMaxX += tDx;
+      } else {
+        cz += stepZ;
+        tMaxZ += tDz;
+      }
+    }
+    return n;
+  }
+
+  /** Освещённость под точкой (x, z): 0–15; вне карты — 15. */
+  lightAt(x, z) {
+    const i = this.cellAt(x, z);
+    return i < 0 ? 15 : this.light[i];
   }
 
   /** Стена для сужения прохода: столб от 2 блоков, окно, край карты. */

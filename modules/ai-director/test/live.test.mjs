@@ -1,6 +1,7 @@
 // Живой Директор (live/): срез рельефа → карта, кадры плагину, подтверждения, события, переезд карты, Система A.
 // «Плагин» здесь — кинематический мир с той же семантикой кадра, что DirectorHost.java: engage — идти к стримеру
-// и бить, move — идти к точке, hold — стоять; события mob_hurt/mob_died/bot_hurt уходят в ack следующего кадра.
+// и бить (дальний бой), move — идти к точке, hold — стоять, windup — стоять и предупреждать, lunge — рывок с одним
+// ударом (только после 10 тиков предупреждения, как StrikeGuard); события mob_hurt/mob_died/bot_hurt уходят в ack.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LiveDirector, LIVE, KIND_TITLES } from "../live/live-director.js";
@@ -35,8 +36,12 @@ function slice({ x0, z0, w = 112, d = 112, refY = 64, cls = () => CELL.floor, fl
 
 /** Мир «плагина»: стример, мобы Директора, кадры и события. */
 class FakePaper {
-  constructor({ wall = null, immortal = true } = {}) {
+  constructor({ wall = null, immortal = true, senses = null } = {}) {
     this.tick = 0;
+    this.senses = senses; // состояние стримера в ack (плагин M16) или null (старый плагин)
+    this.noiseQueue = [];
+    this.refused = 0;
+    this.allowed = 0;
     this.nextId = 1000;
     this.streamer = { id: 1, type: "player", x: 0.5, y: 64, z: 0.5, yaw: 0, hp: 20, maxHp: 20, flags: 0 };
     this.mobs = new Map();
@@ -78,14 +83,24 @@ class FakePaper {
         missing.push(o.id);
         continue;
       }
+      if (o.mode === "windup" && m.mode !== "windup") m.windupAt = this.tick;
+      if (o.mode === "lunge" && m.mode !== "lunge") {
+        m.armedAt = m.windupAt != null ? Math.max(this.tick, m.windupAt + 10) : Infinity;
+        m.struck = false;
+      }
+      if (o.mode !== "windup" && o.mode !== "lunge") m.windupAt = null;
       m.mode = o.mode;
+      if (o.look) m.look = o.look;
+      if (o.ability) (this.abilities ??= []).push({ id: o.id, ...o.ability });
       if (o.mode === "move") m.goal = { x: o.x, y: o.y, z: o.z };
       if (o.label) this.labels.set(o.id, o.label);
       this.modes[o.mode] = (this.modes[o.mode] ?? 0) + 1;
     }
     const events = this.events;
     this.events = [];
-    return { spawned, failed, missing, alive: this.mobs.size, events, dirty: false };
+    const ack = { spawned, failed, missing, alive: this.mobs.size, events, dirty: false };
+    if (this.senses) ack.streamer = { ...this.senses };
+    return ack;
   }
 
   step() {
@@ -94,7 +109,8 @@ class FakePaper {
     for (const m of this.mobs.values()) {
       let tx = null;
       let tz = null;
-      if (m.mode === "engage") {
+      const lunging = m.mode === "lunge" && this.tick >= m.armedAt && !m.struck;
+      if (m.mode === "engage" || lunging) {
         tx = s.x;
         tz = s.z;
       } else if (m.mode === "move" && m.goal) {
@@ -116,7 +132,15 @@ class FakePaper {
         }
       }
       if (m.cd > 0) m.cd--;
-      if (m.mode === "engage" && Math.hypot(s.x - m.x, s.z - m.z) < 1.6 && m.cd === 0) {
+      if ((m.mode === "engage" || m.mode === "lunge") && Math.hypot(s.x - m.x, s.z - m.z) < 1.6 && m.cd === 0) {
+        // StrikeGuard: ближний удар — только в окне рывка после 10 тиков предупреждения, один за рывок
+        const melee = !["skeleton", "pillager", "witch", "creeper"].includes(m.kind);
+        if (melee && !(m.mode === "lunge" && this.tick >= m.armedAt && this.tick <= m.armedAt + 20 && !m.struck)) {
+          this.refused++;
+          continue;
+        }
+        if (m.mode === "lunge") m.struck = true;
+        this.allowed++;
         m.cd = 20;
         this.events.push({ type: "bot_hurt", by: m.id, amount: 1.5, via: "melee" });
         if (!this.immortal) s.hp = Math.max(0, s.hp - 1.5);
@@ -140,10 +164,10 @@ class FakePaper {
 }
 
 /** Связка: адаптер + мир, синхронно, со своими часами (50 мс на тик). */
-function rig({ stressMobs = 24, seed = "live-test", wall = null, engine = null, labels = true } = {}) {
+function rig({ stressMobs = 24, seed = "live-test", wall = null, engine = null, labels = true, style = "alien", senses = null, profile = null } = {}) {
   let ms = 0;
-  const live = new LiveDirector({ seed, stressMobs, engine, labels, now: () => ms });
-  const paper = new FakePaper({ wall });
+  const live = new LiveDirector({ seed, stressMobs, engine, labels, now: () => ms, style, profile });
+  const paper = new FakePaper({ wall, senses });
   const terrainFor = (req) =>
     slice({ x0: req.x0, z0: req.z0, w: req.w, d: req.d, cls: (x, z) => (wall && wall(x, z) ? CELL.wall : CELL.floor) });
   const out = { live, paper, terrains: 0, frames: 0, ms: () => ms };
@@ -282,19 +306,42 @@ test("точки в стене: плагин отказывает (no_spot), Д�
   for (const p of live.proxies.values()) assert.ok(p.wx >= 4 || p.entityId == null);
 });
 
-test("стример ушёл: новая карта, Директор переезжает с мобами и отрядами", () => {
+test("стример ушёл: новая карта, Директор переезжает с мобами, отрядами и памятью (rebase)", () => {
   const r = rig({ stressMobs: 12 });
   r.run(200);
   const { live, paper } = r;
   const before = new Set(live.proxies.keys());
   const firstDir = live.dir;
+  // что мобы знали: точка памяти в координатах мира и отряд
+  const x0 = live.terrain.x0;
+  const z0 = live.terrain.z0;
+  const known = new Map();
+  for (const [did, b] of firstDir.brains) known.set(did, { wx: b.mem.x + x0, wz: b.mem.z + z0, tick: b.mem.tick, squad: firstDir.squads.of(did)?.id ?? null });
+  const heat = firstDir.map.hottest();
   // стример уходит на 30 блоков — мобы идут следом
+  let moved = null;
   for (let k = 0; k < 60; k++) {
     paper.streamer.x += 0.5;
     r.run(1);
+    if (!moved && live.stats.reanchors === 1) {
+      moved = { dx: x0 - live.terrain.x0, dz: z0 - live.terrain.z0 };
+      // в тот же тик: память мозгов — та же точка мира, отряды те же, жар карты сдвинут
+      for (const [did, k0] of known) {
+        const b = live.dir.brains.get(did);
+        if (!b || b.mem.tick !== k0.tick) continue;
+        assert.ok(Math.abs(b.mem.x + live.terrain.x0 - k0.wx) < 1e-6 && Math.abs(b.mem.z + live.terrain.z0 - k0.wz) < 1e-6, "точка памяти — та же точка мира");
+      }
+      if (heat) {
+        const h2 = live.dir.map.hottest();
+        assert.ok(h2 && Math.abs(h2.x - (heat.x + moved.dx)) <= 4 && Math.abs(h2.z - (heat.z + moved.dz)) <= 4, "жар карты переехал");
+      }
+    }
   }
-  assert.notEqual(live.dir, firstDir);
+  assert.equal(live.dir, firstDir, "тот же Директор: ничего не забыто");
   assert.equal(live.stats.reanchors, 1);
+  assert.ok(moved && moved.dx !== 0, "срез сдвинулся");
+  const squadsKept = [...known].filter(([did, k0]) => k0.squad != null && live.dir.squads.of(did)?.id === k0.squad).length;
+  assert.ok(squadsKept >= 1, "отряды сохранились");
   const c = live.terrain.center();
   assert.ok(Math.abs(c.x - paper.streamer.x) < 25);
   const kept = [...before].filter((d) => live.proxies.has(d));
@@ -388,4 +435,122 @@ test("кадр не дошёл: появления сняты, приказы у
   assert.equal(live.proxies.size, 0);
   assert.equal(live.dir, null);
   assert.equal(live.state().alive, 0);
+});
+
+test("Ближний бой живьём — только предупреждение и рывок: windup ≥ 10 тиков до lunge, взгляд на точку памяти", () => {
+  const r = rig({ stressMobs: 0, seed: "live-strike" });
+  const { live, paper } = r;
+  const windupAt = new Map();
+  const gaps = [];
+  let meleeEngage = 0;
+  let windupLook = 0;
+  let windups = 0;
+  r.run(3000, () => {
+    const f = paper.frames.at(-1);
+    if (!f || f.seen) return;
+    f.seen = true;
+    for (const o of f.orders) {
+      const m = paper.mobs.get(o.id);
+      if (!m) continue;
+      const ranged = ["skeleton", "pillager", "witch", "creeper"].includes(m.kind);
+      if (o.mode === "engage" && !ranged) meleeEngage++;
+      if (o.mode === "windup") {
+        windups++;
+        if (o.look && Number.isFinite(o.look.x) && Number.isFinite(o.look.y)) windupLook++;
+        if (!windupAt.has(o.id)) windupAt.set(o.id, live.tickNo);
+      } else if (o.mode === "lunge") {
+        if (windupAt.has(o.id)) gaps.push(live.tickNo - windupAt.get(o.id));
+        windupAt.delete(o.id);
+      } else windupAt.delete(o.id);
+    }
+  });
+  assert.equal(meleeEngage, 0, "ближний бой не отдаётся ванильному ИИ");
+  assert.ok(windups > 0 && gaps.length > 0, `предупреждений ${windups}, рывков ${gaps.length}`);
+  assert.equal(windupLook, windups, "предупреждая, моб смотрит на точку");
+  for (const g of gaps) assert.ok(g >= 10, `рывок через ${g} тиков после начала предупреждения`);
+  assert.ok(paper.allowed > 0, "удары по стримеру были");
+  assert.ok(live.state().stats.windups > 0 && live.state().stats.lunges > 0);
+});
+
+test("Чувства живьём: шумы и состояние стримера от плагина, своих шагов Директор тогда не выдумывает", () => {
+  const r = rig({ stressMobs: 6, seed: "live-senses", senses: { sneaking: true, sprinting: false, invisible: false, light: 3, inWater: false } });
+  const { live, paper } = r;
+  r.run(60);
+  assert.equal(live.pluginSenses, true);
+  assert.equal(live.bot.sneaking, true);
+  assert.equal(live.bot.light, 3);
+  // шум от плагина: в координатах мира → карта Директора
+  paper.events.push({ type: "noise", kind: "block_place", x: 4.5, y: 64, z: 6.5, radius: 8 });
+  paper.events.push({ type: "noise", kind: "step", x: 1e9, y: 64, z: 0, radius: 8 }); // вне среза — мимо
+  paper.events.push({ type: "bot_placed", x: 4, y: 64, z: 6 });
+  let heard = null;
+  r.run(4, () => {
+    for (const n of live.dir.noiseLog) if (n.kind === "block_place") heard = n;
+  });
+  const t = live.terrain;
+  assert.ok(heard, "шум дошёл до Директора");
+  assert.ok(Math.abs(heard.x - (4.5 - t.x0)) < 1e-9 && Math.abs(heard.z - (6.5 - t.z0)) < 1e-9);
+  assert.ok(!live.dir.noiseLog.some((n) => n.x > 1e6), "шум вне среза отброшен");
+  // своих шагов нет: стример бежит, а шумы — только от плагина
+  for (let k = 0; k < 20; k++) {
+    paper.streamer.x += 0.3;
+    r.run(1);
+  }
+  assert.ok(!live.dir.noiseLog.some((n) => n.kind === "step" && n.radius === 8 && n.x < 1e6 && n.y === undefined));
+  // старый плагин (без состояния стримера): шаги — по скорости
+  const old = rig({ stressMobs: 4, seed: "live-senses-old" });
+  old.run(40);
+  for (let k = 0; k < 20; k++) {
+    old.paper.streamer.x += 0.3;
+    old.run(1);
+  }
+  assert.equal(old.live.pluginSenses, false);
+  assert.ok(old.live.dir.noiseLog.some((n) => n.kind === "step"), "оценка шагов по скорости");
+});
+
+test("Режим «Чужой» живьём: не больше 3 охотников, уход в тень — despawn, личность возвращается с охотником", () => {
+  let ms = 0;
+  const engine = new CharacterEngine({ seed: "live-alien", now: () => ms, idleSec: 2 });
+  const r = rig({ stressMobs: 0, seed: "live-alien", engine, labels: false, profile: { aggression: 0.6, curiosity: 0.5, caution: 0.4, menaceThreshold: 0.5, cooldownSec: 8, branches: [] } });
+  const { live, paper } = r;
+  let maxAlive = 0;
+  let returnedKeys = 0;
+  const vanishedKeys = new Set();
+  r.run(9000, (k) => {
+    ms = r.ms();
+    maxAlive = Math.max(maxAlive, live.proxies.size);
+    if (k % 5 === 0) live.updatePersonas(0.25);
+    for (const key of live.savedPersonas.keys()) vanishedKeys.add(key);
+    for (const p of live.proxies.values()) if (vanishedKeys.has(p.personaKey) && engine.has(p.personaKey)) returnedKeys++;
+  });
+  const st = live.state();
+  assert.equal(st.style, "alien");
+  assert.ok(maxAlive <= 3, `на сцене ${maxAlive}`);
+  assert.ok(st.alien.stats.hints >= 3, "подсказки района были");
+  const t = live.terrain;
+  const a = st.alien.area;
+  assert.ok(t.x0 < 0 && t.z0 < 0, "срез не в нуле мира: координаты карты и мира различаются");
+  assert.ok(a && a.x >= t.x0 && a.x <= t.x0 + t.w && a.z >= t.z0 && a.z <= t.z0 + t.d && a.r >= 16 && a.r <= 24, `район в координатах мира: ${JSON.stringify(a)}`);
+  assert.ok((st.stats.dropped.vanished ?? 0) >= 1, `ушли в тень: ${JSON.stringify(st.stats.dropped)} ${JSON.stringify(st.alien.stats)}`);
+  assert.ok(st.stats.despawned >= 1, "плагину ушла уборка исчезнувших");
+  assert.ok(st.alien.stats.returned >= 1, "охотник вернулся");
+  assert.ok(returnedKeys > 0, "вернулся с той же личностью Системы A");
+  assert.ok(paper.mobs.size <= 3);
+});
+
+test("Способности → команды плагину в координатах мира; режим стресса — орда", () => {
+  const r = rig({ stressMobs: 4, seed: "live-ab" });
+  r.run(30);
+  const { live } = r;
+  assert.equal(live.state().style, "horde", "стресс — всегда орда");
+  const t = live.terrain;
+  const g = t.grid;
+  const p = [...live.proxies.values()][0];
+  const j = g.idx(10, 12);
+  assert.deepEqual(live.abilityCommand(p, { type: "tower", cell: -1 }), { type: "tower" });
+  assert.deepEqual(live.abilityCommand(p, { type: "break", cell: j }), { type: "break", x: t.x0 + 10.5, y: Math.floor(p.wy), z: t.z0 + 12.5 });
+  assert.deepEqual(live.abilityCommand(p, { type: "place", cell: j }), { type: "place", x: t.x0 + 10.5, y: Math.floor(p.wy) - 1, z: t.z0 + 12.5 });
+  assert.deepEqual(live.abilityCommand(p, { type: "teleport", cell: j }), { type: "teleport", x: t.x0 + 10.5, y: t.floorOf(j), z: t.z0 + 12.5 });
+  assert.equal(live.abilityCommand(p, { type: "break", cell: -5 }), null);
+  assert.throws(() => new LiveDirector({ seed: "x", style: "swarm" }));
 });

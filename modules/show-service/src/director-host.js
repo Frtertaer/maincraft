@@ -12,9 +12,15 @@
  * обрыв) — сцена сбрасывается (мобов плагин убирает сам), матрица контрмер и немезиды остаются до следующего show.
  * Наружу: director.state (4 Гц) и persona.update (все реплики; карточки без слов — не чаще personaPerSec) — вниз
  * оверлеям и сайту.
+ *
+ * M16: режим охоты alien (1–3 охотника, уход в тень, поиск) по умолчанию; привычки стримера и профиль охотников
+ * переживают сессии вместе с матрицей. Раз в profileSec (60–300 с) Система A (ProfileTuner) спрашивает LLM о профиле —
+ * асинхронно, на таймере состояния (4 Гц), не в цикле Директора; принятый ответ (строгий JSON, числа в границах,
+ * ветки — только доказанные привычкой) уходит в Директор через setProfile. Без LLM профиль ведут правила Директора.
  */
 import { LiveDirector } from "../../ai-director/live/live-director.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
+import { ProfileTuner } from "../../character-engine/src/profile-tuner.js";
 import { percentile } from "../../core/src/stats.js";
 
 export const DIRECTOR_HOST = Object.freeze({
@@ -44,7 +50,7 @@ export class DirectorHost {
    * @param {{open: boolean, world: object, control: Function}} o.upstream связь с плагином (Upstream)
    * @param {() => string} o.mode режим сервера сейчас (зеркало хаба)
    * @param {(t: string, d: object, o?: object) => void} o.publish вниз оверлеям (service.publish)
-   * @param {object} [o.cfg] {seed, stressMobs, labels, maxAlive, llm: LlmClient|null, llmDeadlineMs}
+   * @param {object} [o.cfg] {seed, stressMobs, labels, maxAlive, style, noLook, profileSec, llm: LlmClient|null, llmDeadlineMs}
    * @param {(line: string) => void} [o.log]
    * @param {() => number} [o.now]
    * @param {object} [o.timers]
@@ -56,8 +62,9 @@ export class DirectorHost {
     this.log = log;
     this.now = now;
     this.timers = timers;
-    this.cfg = { seed: "show", stressMobs: 0, labels: false, maxAlive: 30, llm: null, llmDeadlineMs: 1500, ...cfg };
+    this.cfg = { seed: "show", stressMobs: 0, labels: false, maxAlive: 30, style: "alien", noLook: [], profileSec: 120, llm: null, llmDeadlineMs: 1500, ...cfg };
     this.engine = new CharacterEngine({ seed: `${this.cfg.seed}:personas`, llm: this.cfg.llm, now, llmDeadlineMs: this.cfg.llmDeadlineMs });
+    this.tuner = new ProfileTuner({ llm: this.cfg.llm, everySec: this.cfg.profileSec, now, timers });
     this.live = this.newLive();
     this.active = false;
     this.streamerId = null;
@@ -78,8 +85,23 @@ export class DirectorHost {
     this.lastError = null;
   }
 
+  /** Новый живой Директор; память между сессиями (матрица, немезиды, привычки, профиль) переходит из прошлого. */
   newLive() {
-    return new LiveDirector({ seed: this.cfg.seed, maxAlive: this.cfg.maxAlive, stressMobs: this.cfg.stressMobs, engine: this.engine, labels: this.cfg.labels, now: this.now, matrix: this.live?.matrix.toJSON() ?? null, nemesis: this.live?.nemesis.toJSON() ?? null });
+    const prev = this.live;
+    return new LiveDirector({
+      seed: this.cfg.seed,
+      maxAlive: this.cfg.maxAlive,
+      stressMobs: this.cfg.stressMobs,
+      engine: this.engine,
+      labels: this.cfg.labels,
+      now: this.now,
+      matrix: prev?.matrix.toJSON() ?? null,
+      nemesis: prev?.nemesis.toJSON() ?? null,
+      style: this.cfg.style,
+      noLook: this.cfg.noLook,
+      habits: prev?.habits ?? null,
+      profile: prev?.profile ?? null,
+    });
   }
 
   /**
@@ -262,7 +284,28 @@ export class DirectorHost {
 
   state() {
     if (!this.active) return;
-    this.publish("director.state", this.live.state(), { log: false });
+    this.tune();
+    this.publish("director.state", { ...this.live.state(), tuner: this.tuner.state() }, { log: false });
+  }
+
+  /**
+   * Профиль охотников от Системы A: запрос уходит асинхронно (maybeRun не ждёт), принятый ответ забирается на
+   * следующем опросе. Только в режиме alien: у отрядов (horde, стресс) охотников нет.
+   */
+  tune() {
+    const d = this.live.dir;
+    if (!d || d.style !== "alien" || !this.tuner.enabled) return;
+    const got = this.tuner.take();
+    if (got) {
+      try {
+        const p = d.setProfile(got.profile, "llm");
+        this.log(`Директор: профиль охотников от LLM — агрессия ${p.aggression}, любопытство ${p.curiosity}, осторожность ${p.caution}, ветки [${p.branches.join(", ")}]`);
+      } catch (e) {
+        this.counts.errors++;
+        this.lastError = e?.message ?? String(e);
+      }
+    }
+    this.tuner.maybeRun(d.alien.profileInput());
   }
 
   /** Для /api/v1/state. */
@@ -275,7 +318,10 @@ export class DirectorHost {
       seed: this.cfg.seed,
       stress: this.cfg.stressMobs,
       labels: this.cfg.labels,
+      style: this.cfg.style,
+      noLook: this.cfg.noLook.length,
       director: this.active ? this.live.state() : null,
+      tuner: this.tuner.state(),
       loopMs: summary(this.loopMs),
       lateMs: summary(this.lateMs, 1),
       rttMs: summary(this.rttMs, 1),

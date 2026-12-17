@@ -58,6 +58,9 @@ sudo scripts/deploy-staging-linux.sh --accept-eula --start
 | `SHOW_DIRECTOR_LABELS` | `0` | подписи над мобами (дебаг-метки): вид · действие · контрмера · ★ немезида; видны в эфире, поэтому по умолчанию выключены, `scripts/demo-director.sh` включает |
 | `SHOW_DIRECTOR_STRESS` | `0` | стресс: держать столько мобов (0–64); `0` — сколько и кого звать, решает Директор |
 | `SHOW_DIRECTOR_MAX_ALIVE` | `30` | предел мобов Директора (1–64); у плагина свой — `director.max-alive` |
+| `SHOW_DIRECTOR_STYLE` | `alien` | охота (M16): `alien` — 1–3 охотника, предупреждение перед ударом, уход в тень на пике угрозы; `horde` — отряды и волны. Стресс (`SHOW_DIRECTOR_STRESS` > 0) — всегда `horde` |
+| `SHOW_DIRECTOR_NO_LOOK` | пусто | зоны без взгляда в координатах мира, JSON `[{"x":120,"z":-40,"r":12}]` (до 32 зон, `r` 1–64): там охотники не ищут, не ждут в засаде и не появляются. Ошибка формата — сервис не стартует |
+| `SHOW_DIRECTOR_PROFILE_SEC` | `120` | раз во сколько секунд LLM (Система A) настраивает профиль охотников (60–300); без LLM профиль раз в минуту ведут правила Директора |
 | `CE_LLM_PROVIDER` | `none` | LLM для реплик мобов (Система A): `none`, `anthropic`, `openai`, `ollama` |
 | `CE_LLM_BASE_URL`, `CE_LLM_MODEL` | по провайдеру | адрес API и модель |
 | `CE_LLM_KEY_ENV` | `OPUS_API_KEY` или `OPENAI_API_KEY` | имя переменной, в которой ключ; сам ключ в `.env` не пишите |
@@ -240,8 +243,9 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 
 ```json
 {
-  "enabled": true, "active": true, "seed": "show", "stress": 0, "labels": true,
-  "director": { "menace": 0.62, "phase": "pressure", "alive": 14, "pending": 0, "squads": 3, "cheese": null, "adaptations": [], "tickMs": { "p50": 0.24, "p99": 2.9, "max": 7.5 } },
+  "enabled": true, "active": true, "seed": "show", "stress": 0, "labels": true, "style": "alien", "noLook": 1,
+  "director": { "menace": 0.62, "phase": "pressure", "alive": 2, "pending": 0, "squads": 1, "cheese": null, "adaptations": [], "tickMs": { "p50": 0.24, "p99": 2.9, "max": 7.5 }, "style": "alien", "alien": { "area": { "x": 131.4, "z": -52.0, "r": 19 }, "backstage": 0 } },
+  "tuner": { "enabled": true, "everySec": 120, "inFlight": false, "lastReject": null, "stats": { "asked": 3, "accepted": 2, "rejected": 1, "failed": 0, "late": 0, "skipped": 0, "clamped": 1, "dropped": 0 } },
   "loopMs": { "p50": 1, "p99": 3, "max": 10, "n": 1200 },
   "lateMs": { "p50": 0, "p99": 1, "max": 4, "n": 1200 },
   "rttMs": { "p50": 23, "p99": 48.4, "max": 50, "n": 600 },
@@ -253,7 +257,10 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 ```
 
 `director` — то же, что `director.state` (раздел 4.1); `loopMs` — время шага Директора, `lateMs` — насколько тик
-20 Гц позже срока, `rttMs` — кадр плагину и ответ; все за последние 60 с.
+20 Гц позже срока, `rttMs` — кадр плагину и ответ; все за последние 60 с. `tuner` — настройщик профиля охотников
+(M16): сколько раз спросил LLM, сколько ответов принято, отклонено (не JSON, лишний ключ, не те типы), не дошло,
+опоздало к дедлайну, пропущено (клиент LLM занят); `clamped` — чисел, обрезанных по границам; `dropped` — веток без
+доказанной привычки.
 
 В ответе всегда есть `donations`: с `SHOW_DONATIONS=1` — состояние очереди донатов (раздел 9.6), иначе
 `{"enabled": false}`.
@@ -444,12 +451,19 @@ setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ v: 1, t: "ping
 - Цикл 20 Гц: мир моста → шаг Директора → кадр плагину (10 Гц) и запрос среза. Ответы плагина цикл не ждёт.
 - Система A — отдельным таймером 4 Гц. LLM асинхронная: к дедлайну без ответа звучит детерминированный фолбэк.
   Зависший или медленный провайдер не задерживает ни цикл Директора, ни тик сервера (замер — стресс M10).
+- Охотники (M16, `SHOW_DIRECTOR_STYLE=alien`): Директор знает, где стример, но мобам подсказывает только район
+  радиусом 16–24 блока; мобы находят стримера сами — зрением (конус, темнота, подкрадывание), слухом (шумы
+  плагина) и осязанием. Перед каждым ударом ближнего боя — предупреждение 0.5–1 с, плагин сам не пропускает удар без
+  него и сквозь стену. Раз в `SHOW_DIRECTOR_PROFILE_SEC` Система A спрашивает LLM о профиле охотников (несколько
+  чисел в границах и ветки поведения); ответ строго проверяется, при ошибке остаётся прежний профиль, мобами LLM не
+  управляет. Привычки стримера и профиль переходят в следующий show, как матрица контрмер. Подробно —
+  `docs/AI_DIRECTOR.md` §13.
 
 Вниз:
 
 | Сообщение | Частота | Поля |
 |---|---|---|
-| `director.state` | 4 Гц | `menace` 0–1, `phase` (`scout`, `pressure`, `peak`, `relief`), `alive`, `pending` (ждут подтверждения плагина), `squads`, `cheese` (замеченный приём стримера или `null`), `adaptations` — последние 5 проб контрмер `{tactic, counter, outcome, reward}`, `tickMs`, `terrain`, `labels`, `stress`, `stats` |
+| `director.state` | 4 Гц | `menace` 0–1, `phase` (`scout`, `pressure`, `peak`, `relief`), `alive`, `pending` (ждут подтверждения плагина), `squads`, `cheese` (замеченный приём стримера или `null`), `adaptations` — последние 5 проб контрмер `{tactic, counter, outcome, reward}`, `tickMs`, `terrain`, `labels`, `stress`, `stats` (с M16 — ещё `windups`, `lunges`, `dropped.vanished`); M16: `style` (`alien`, `horde`), `alien` — `{area: {x, z, r}` (район, который Директор подсказал охотникам, координаты мира), `profile`, `habits`, `branches`, `backstage` (сколько охотников в тени), `stats}`, `senses` — что плагин сообщает о стримере (`plugin`, `sneaking`, `invisible`, `light`), `tuner` — как в `directorHost.tuner` |
 | `persona.update` | все реплики; карточки без реплики не чаще 4/с | `entityId` (id сущности мира), `name`, `type`, `badge` (архетип), `emotion`, `emotionTitle`, `intent`, `intentTitle`, `traits`, `likes`, `hates`, `fears`, `thought`, `line`, `source` (`fallback`, `llm`, `card`) |
 
 Подписи над мобами (`SHOW_DIRECTOR_LABELS=1`) — «вид · действие · контрмера ★»: красным — в бою, золотым — идёт

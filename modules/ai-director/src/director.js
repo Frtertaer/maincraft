@@ -7,9 +7,17 @@
  * Микро-уровень (каждый тик): органы чувств каждого моба → сенсорная память → Utility AI (раз в 5 тиков
  * со сдвигом) → дерево поведения → приказ миру. Отряды делятся донесениями с задержкой.
  *
- * Что Директор знает об игроке: только то, что увидели и услышали его мобы (view.bot читается
- * исключительно в органах чувств), плюс подсказки сервера: чанк игрока и его здоровье (view.hint) —
- * их знает любой плагин. Карту блоков Директор знает (это сервер).
+ * Два мозга (M16, как у Чужого в Alien: Isolation). Макро-уровень знает всё: где игрок (view.bot) и куда он идёт;
+ * по этому он считает угрозу, выбирает места появления вне взгляда, частоту мышления мобов (дальние думают реже)
+ * и раздаёт задачи (alien.js): «прочесать район» (район радиусом 16–24 блока со смещённым центром — никогда не
+ * точка), «засада», «уйти в тень». Мозги мобов знают только то, что увидели (конус, накопление уверенности),
+ * услышали (стены и высота глушат) и почувствовали (удар) — memory.js; бьют только подтверждённую цель и только
+ * после предупреждения 0.5–1 с (brain.js STRIKE). Карту блоков Директор знает (это сервер).
+ *
+ * Такты (M16): чувства моба — раз в 2 тика в тревоге, 3 рядом (≤ 24 блоков), 5 дальше, 10 вдали (> 48); решение —
+ * раз в 5/7/10 тиков вразбивку по id; лучи (видимость, слух) — не больше rayBudget за тик (остальные проверки
+ * переносятся на следующий тик по кругу). Время тика мерится; живой Директор с timeBudgetMs растягивает такты
+ * (×1…×3), если тик дольше бюджета.
  *
  * Личность (Система A) приходит только числами: personaOf(id) → PersonaState (множители действий,
  * пороги). Наружу Директор отдаёт события для Системы A и оверлея (persona-события по EVENT_TYPES).
@@ -23,6 +31,7 @@ import { CheeseDetector, AntiCheeseMatrix, COUNTERS, counterCost, TACTIC_COUNTER
 import { NemesisMemory } from "./nemesis.js";
 import { MenaceGauge, PHASE_BUDGET } from "./menace.js";
 import { MobBrain, NEUTRAL_PERSONA, BRAIN_ACTIONS } from "./brain.js";
+import { AlienLayer } from "./alien.js";
 
 export const DIRECTOR = Object.freeze({
   maxAlive: 30,
@@ -43,6 +52,16 @@ export const DIRECTOR = Object.freeze({
   callCooldown: 200,
   exactGoalRange: 10,
   nemesisReturnChance: 0.08,
+  /** Такты чувств: в тревоге (цель известна, бой), рядом, дальше, вдали. */
+  senseEvery: Object.freeze({ alert: 2, near: 3, mid: 5, far: 10 }),
+  /** Такты решения (Utility AI): рядом, дальше, вдали. */
+  thinkEvery: Object.freeze({ near: 5, mid: 7, far: 10 }),
+  /** Границы «рядом» и «дальше» (блоков от игрока). */
+  lod: Object.freeze({ near: 24, mid: 48 }),
+  /** Лучей (видимость, слух) на тик. */
+  rayBudget: 64,
+  /** Шумы помнятся столько тиков (моб, проверяющий чувства реже, услышит и прошедший шум). */
+  noiseKeep: 10,
 });
 
 /** Базовый состав волн по фазе (веса видов). */
@@ -70,10 +89,31 @@ export class AIDirector {
    * @param {(id: number) => object|null} [o.personaOf] PersonaState моба от Системы A
    * @param {number} [o.maxAlive]
    */
-  constructor({ seed, grid, spawn, matrix = new AntiCheeseMatrix(), nemesis = new NemesisMemory(), personaOf = null, maxAlive = DIRECTOR.maxAlive }) {
+  constructor({
+    seed,
+    grid,
+    spawn,
+    despawn = null,
+    matrix = new AntiCheeseMatrix(),
+    nemesis = new NemesisMemory(),
+    personaOf = null,
+    maxAlive = DIRECTOR.maxAlive,
+    style = "horde",
+    huntersMax = 3,
+    habits = null,
+    profile = null,
+    noLook = [],
+    timeBudgetMs = 0,
+  }) {
+    if (style !== "horde" && style !== "alien") throw new Error(`AIDirector: неизвестный режим ${style}`);
     this.seed = String(seed);
     this.grid = grid;
     this.spawnFn = spawn;
+    this.despawnFn = despawn;
+    this.style = style;
+    this.huntersMax = Math.max(1, Math.min(3, huntersMax | 0));
+    this.timeBudgetMs = timeBudgetMs;
+    this.externalProfile = false;
     this.matrix = matrix;
     this.nemesis = nemesis;
     this.personaOf = personaOf;
@@ -105,7 +145,14 @@ export class AIDirector {
     this.out = { orders: new Map(), events: [] };
     this.carry = []; // события вызовов между тиками (forceSpawn) — уйдут с ближайшим тиком
     this.inTick = false;
-    this.stats = { spawned: {}, spawnedTotal: 0, nemesisReturned: 0, promotions: 0, calls: 0, actions: new Uint32Array(BRAIN_ACTIONS.length), cheese: {}, phases: {} };
+    this.stats = { spawned: {}, spawnedTotal: 0, nemesisReturned: 0, promotions: 0, calls: 0, actions: new Uint32Array(BRAIN_ACTIONS.length), cheese: {}, phases: {}, senses: 0, senseDeferred: 0, thinks: 0, rays: 0, touches: 0, vanished: 0 };
+    this.brainList = []; // мозги по порядку регистрации (проверки чувств — по кругу)
+    this.senseCursor = 0;
+    this.cost = { rays: 0 };
+    this.noiseLog = [];
+    this.truth = null;
+    this.load = { lastMs: 0, emaMs: 0, scale: 1 };
+    this.alien = new AlienLayer(this, { habits, profile, noLook });
   }
 
   // ------------------------------------------------------------------ доступ для мозгов
@@ -123,17 +170,41 @@ export class AIDirector {
   }
 
   hasLead() {
-    return this.map.hottest() !== null || this.hint !== null;
+    return this.map.hottest() !== null || this.alien.area !== null;
   }
 
-  /** Куда идти искать: самая горячая клетка карты памяти или чанк игрока со случайным смещением. */
+  /** Куда идти искать: самая горячая клетка карты памяти или точка района Директора (не точка игрока). */
   leadPoint(brain) {
     const hot = this.map.hottest();
     const r = this.rng;
     if (hot && r.chance(0.7)) return { x: hot.x + r.range(-3, 3), z: hot.z + r.range(-3, 3) };
-    if (this.hint) return { x: this.hint.x + r.range(-8, 8), z: this.hint.z + r.range(-8, 8) };
+    const a = this.alien.area;
+    if (a) {
+      const ang = r.range(0, 2 * Math.PI);
+      const rr = a.r * Math.sqrt(r.float());
+      return { x: a.x + Math.cos(ang) * rr, z: a.z + Math.sin(ang) * rr };
+    }
     const m = this.mobs.get(brain.id);
     return { x: m.x + r.range(-10, 10), z: m.z + r.range(-10, 10) };
+  }
+
+  /** Район поиска для мозга без своей зацепки: задача «прочесать», иначе район Директора, иначе жар карты. */
+  searchArea(brain) {
+    if (brain.task?.type === "sweep") return brain.task;
+    if (this.alien.area) return this.alien.area;
+    const hot = this.map.hottest();
+    return hot ? { x: hot.x, z: hot.z, r: 8, source: "heat" } : null;
+  }
+
+  /** Зона без взгляда: туда не ведут поиск, засады и возвращения. */
+  noLook(x, z) {
+    return this.alien.inNoLook(x, z);
+  }
+
+  /** Профиль охотников от Системы A (LLM): проверен по границам; правила без LLM больше его не трогают. */
+  setProfile(p, by = "llm") {
+    this.externalProfile = true;
+    return this.alien.setProfile(p, by);
   }
 
   /** Поле расстояний профиля до клетки (кеш по версии карты; не больше 4 построений за тик). */
@@ -413,11 +484,15 @@ export class AIDirector {
   // ------------------------------------------------------------------ регистрация мобов
 
   /** Моб появился (по приказу Директора): мозг, отряд, учёт немезид. */
-  register(mob, { squad = null, counter = null, tactic = null, nemesisId = null, now = this.tickNo } = {}) {
-    const brain = new MobBrain(mob, { offset: this.nextOffset++ % DIRECTOR.decideEvery, now });
+  register(mob, { squad = null, counter = null, tactic = null, nemesisId = null, now = this.tickNo, hunter = false } = {}) {
+    // решения вразбивку по id сущности: нагрузка тиков ровная
+    const brain = new MobBrain(mob, { offset: mob.id % DIRECTOR.decideEvery, now, seed: this.seed });
     brain.counter = counter;
     brain.tactic = tactic;
+    brain.hunter = !!hunter;
+    this.alien.tune(brain);
     this.brains.set(mob.id, brain);
+    this.brainList.push(brain);
     this.mobs.set(mob.id, mob);
     if (squad) this.squads.join(mob.id, squad);
     const personaKey = (nemesisId && this.nemesis.record(nemesisId)?.personaKey) || mob.personaKey || mob.id;
@@ -432,7 +507,11 @@ export class AIDirector {
     if (!b) return;
     for (let i = 0; i < BRAIN_ACTIONS.length; i++) this.stats.actions[i] += b.counts[i];
     this.mobLog.push(this.mobRecord(b));
+    this.stats.senses += b.stats.senses;
+    this.stats.thinks += b.stats.thinks;
     this.brains.delete(id);
+    const k = this.brainList.indexOf(b);
+    if (k >= 0) this.brainList.splice(k, 1);
     this.mobs.delete(id);
     this.squads.leave(id);
     if (this.trial) this.trial.units.delete(id);
@@ -471,6 +550,7 @@ export class AIDirector {
    * @returns {{orders: Map<number, object>, events: object[]}}
    */
   tick(view) {
+    const t0 = performance.now();
     const now = view.tick;
     this.tickNo = now;
     this.fieldBuilds = 0;
@@ -480,20 +560,57 @@ export class AIDirector {
     this.carry = [];
     this.inTick = true;
     if (view.hint) this.hint = view.hint;
-    this.handleEvents(view.events, now);
+    this.truth = view.bot && view.bot.alive !== false ? view.bot : null;
+    this.handleEvents(view.events, now, view.bot);
     this.syncMobs(view.mobs);
     this.perceive(view, now);
     if (now % DIRECTOR.detectEvery === 0) this.detect(now);
     if (now % DIRECTOR.macroEvery === 0) this.macro(now);
     this.squads.update(now, this.mobs);
-    this.updateTrial(now);
-    for (const b of this.brains.values()) {
+    if (this.style === "horde") this.updateTrial(now);
+    for (const b of this.brainList) {
       const m = this.mobs.get(b.id);
-      if ((now + b.offset) % DIRECTOR.decideEvery === 0) b.think(this, m, now, this.persona(b.id));
+      if (now >= b.nextThink) {
+        b.think(this, m, now, this.persona(b.id));
+        b.nextThink = now + this.thinkEvery(m);
+      }
       out.orders.set(b.id, b.act(this, m, now));
     }
     this.inTick = false;
+    this.measure(performance.now() - t0);
     return out;
+  }
+
+  /** Дальность моба от игрока (Директор знает) для тактов; без игрока — «рядом». */
+  lodDist(m) {
+    const t = this.truth;
+    return t ? Math.hypot(m.x - t.x, m.z - t.z) : 0;
+  }
+
+  thinkEvery(m) {
+    const d = this.lodDist(m);
+    const T = DIRECTOR.thinkEvery;
+    const base = d <= DIRECTOR.lod.near ? T.near : d <= DIRECTOR.lod.mid ? T.mid : T.far;
+    return Math.round(base * this.load.scale);
+  }
+
+  senseEvery(b, m, now) {
+    const S = DIRECTOR.senseEvery;
+    if (b.atk.phase !== "idle" || b.mem.confidence(now) >= 0.3) return S.alert;
+    const d = this.lodDist(m);
+    const base = d <= DIRECTOR.lod.near ? S.near : d <= DIRECTOR.lod.mid ? S.mid : S.far;
+    return Math.max(S.alert, Math.round(base * this.load.scale));
+  }
+
+  /** Время тика: среднее (EMA); с бюджетом времени такты растягиваются до ×3, пока тик дольше бюджета. */
+  measure(ms) {
+    const L = this.load;
+    L.lastMs = ms;
+    L.emaMs = L.emaMs === 0 ? ms : L.emaMs * 0.95 + ms * 0.05;
+    if (this.timeBudgetMs > 0) {
+      if (L.emaMs > this.timeBudgetMs) L.scale = Math.min(3, L.scale * 1.02);
+      else if (L.emaMs < this.timeBudgetMs * 0.5) L.scale = Math.max(1, L.scale / 1.01);
+    }
   }
 
   syncMobs(list) {
@@ -508,7 +625,7 @@ export class AIDirector {
     }
   }
 
-  handleEvents(events, now) {
+  handleEvents(events, now, bot = null) {
     for (const e of events) {
       switch (e.type) {
         case "mob_hurt": {
@@ -519,11 +636,18 @@ export class AIDirector {
           if (e.byBot) {
             this.toPersona(e.id, "hurt", { by: "player", hpFrac: +Math.max(0, m.hp / m.maxHp).toFixed(3), amount: e.amount });
             if (e.via === "arrow") this.detector.noteShot(now);
+            if (e.via === "fire") this.alien.fireHits++;
             this.map.noteDanger(m.x, m.z, e.amount / 20);
+            this.alien.session.damageDealt += e.amount;
+            this.touched(b, m, bot, e.via, now);
           }
           break;
         }
+        case "bot_placed":
+          this.alien.placed++;
+          break;
         case "mob_died": {
+          if (e.byBot && this.brains.get(e.id)?.hunter) this.alien.session.huntersLost++;
           const sq = this.squads.of(e.id);
           if (sq) for (const id of sq.members) if (id !== e.id) this.toPersona(id, "ally_died", { by: e.byBot ? "player" : null });
           this.map.noteDanger(e.x, e.z, MOBS[e.kind].cost);
@@ -537,6 +661,7 @@ export class AIDirector {
           if (e.by == null) break;
           const b = this.brains.get(e.by);
           if (!b) break;
+          if (e.via === "melee") this.touched(b, this.mobs.get(e.by), bot, "contact", now);
           this.toPersona(e.by, "hit_target", { by: "player", amount: e.amount });
           if (e.via === "melee" || e.via === "arrow") this.detector.noteAttack(now, false);
           const inTrial = !!this.trial && this.trial.units.has(e.by);
@@ -564,28 +689,91 @@ export class AIDirector {
     }
   }
 
-  /** Органы чувств всех мобов, донесения в отряд, общая память и карта жара. */
+  /**
+   * Осязание: удар игрока (меч — точно, стрела — направление и примерное расстояние) или свой удар по игроку —
+   * уверенность и точка. Чувство, а не знание Директора: игрок был там, откуда пришёл удар.
+   */
+  touched(b, m, bot, via, now) {
+    if (!bot || !m || bot.alive === false) return;
+    let x = bot.x;
+    let z = bot.z;
+    let level = 1;
+    if (via === "arrow") {
+      const d = Math.hypot(bot.x - m.x, bot.z - m.z);
+      const u = (this.rng.float() - 0.5) * 2 * d * SENSE.arrowError;
+      const L = d || 1;
+      x = bot.x + ((bot.x - m.x) / L) * u;
+      z = bot.z + ((bot.z - m.z) / L) * u;
+      level = SENSE.arrowTouch;
+    }
+    if (b.mem.touch(now, x, bot.y ?? 0, z, level)) {
+      this.stats.touches++;
+      this.alien.lastConfirmedTick = now;
+      const sq = this.squads.of(b.id);
+      if (sq) sq.report(b.mem, now);
+      if (b.mem.tick > this.intel.tick) this.intel.copyFrom(b.mem);
+    }
+  }
+
+  /** Шумы тика в журнал: моб, проверяющий чувства раз в несколько тиков, услышит и шум между проверками. */
+  noteNoises(noises, now) {
+    const log = this.noiseLog;
+    // звуки самих мобов (их выстрелы) о месте игрока не говорят
+    for (const n of noises) if (!(typeof n.kind === "string" && n.kind.startsWith("mob_"))) log.push({ x: n.x, y: n.y, z: n.z, radius: n.radius, kind: n.kind, tick: now });
+    let k = 0;
+    while (k < log.length && log[k].tick < now - DIRECTOR.noiseKeep) k++;
+    if (k) log.splice(0, k);
+  }
+
+  /** Органы чувств мобов по своим тактам (бюджет лучей на тик), донесения в отряд, общая память и карта жара. */
   perceive(view, now) {
     const bot = view.bot;
     const g = this.grid;
     let sawThisTick = false;
-    for (const b of this.brains.values()) {
+    this.noteNoises(view.noises, now);
+    const cost = this.cost;
+    cost.rays = 0;
+    const list = this.brainList;
+    const n = list.length;
+    const start = n ? this.senseCursor % n : 0;
+    this.senseCursor = start + 1;
+    for (let k = 0; k < n; k++) {
+      const b = list[(start + k) % n];
       const m = this.mobs.get(b.id);
-      const persona = this.persona(b.id);
-      const res = sense(b.mem, m, bot, g, now, persona.senseBoost, view.noises);
       const sq = this.squads.of(b.id);
-      if (res === "sight") {
-        sawThisTick = true;
-        if (sq) sq.report(b.mem, now);
-        if (b.mem.tick > this.intel.tick) this.intel.copyFrom(b.mem);
-      } else if (res === "hearing") {
-        if (sq) sq.report(b.mem, now);
-        if (now - b.lastHeard > 100) this.toPersona(b.id, "noise", { by: "player" });
-        b.lastHeard = now;
-        this.map.noteSighting(b.mem.x, b.mem.z, 0.02);
-        if (b.mem.tick > this.intel.tick && this.intel.source !== "sight") this.intel.copyFrom(b.mem);
+      if (now >= b.nextSense) {
+        if (cost.rays >= DIRECTOR.rayBudget) {
+          this.stats.senseDeferred++; // бюджет лучей тика исчерпан: проверка — в следующем тике
+        } else {
+          const persona = this.persona(b.id);
+          const dt = Math.max(1, Math.min(10, now - b.lastSense));
+          const since = b.lastSense;
+          b.lastSense = now;
+          b.nextSense = now + this.senseEvery(b, m, now);
+          b.stats.senses++;
+          const heard = this.noisesSince(since, now);
+          const res = sense(b.mem, m, bot, g, now, persona.senseBoost, heard, dt, cost);
+          if (res === "sight") {
+            sawThisTick = true;
+            this.alien.lastConfirmedTick = now;
+            if (sq) sq.report(b.mem, now);
+            if (b.mem.tick > this.intel.tick) this.intel.copyFrom(b.mem);
+            if (b.mem.seenTicks === 1) this.alien.session.contacts++;
+          } else if (res === "glimpse") {
+            // что-то мелькнуло: мозг пойдёт проверить, отряду — как слух (неуверенно)
+            if (now - b.lastHeard > 100) this.toPersona(b.id, "noise", { by: "player" });
+            b.lastHeard = now;
+            if (sq) sq.report(b.mem, now);
+          } else if (res === "hearing") {
+            if (sq) sq.report(b.mem, now);
+            if (now - b.lastHeard > 100) this.toPersona(b.id, "noise", { by: "player" });
+            b.lastHeard = now;
+            this.map.noteSighting(b.mem.x, b.mem.z, 0.02);
+            if (b.mem.tick > this.intel.tick && this.intel.source !== "sight") this.intel.copyFrom(b.mem);
+          }
+          if (b.mem.lostAt === now) this.toPersona(b.id, "player_hidden", { by: "player" });
+        }
       }
-      if (b.mem.lostAt === now) this.toPersona(b.id, "player_hidden", { by: "player" });
       if (sq) b.mem.adopt(sq.intel, now, SENSE.sharedTau);
       // цель недосягаема для ближнего боя — повод для раздражения (не чаще раза в 10 с)
       const spec = MOBS[m.kind];
@@ -594,6 +782,18 @@ export class AIDirector {
       b.wasBlocked = blocked;
     }
     if (sawThisTick) this.map.noteSighting(this.intel.x, this.intel.z, 0.05);
+    this.stats.rays += cost.rays;
+  }
+
+  /** Шумы после тика since (включая этот тик). */
+  noisesSince(since, now) {
+    const log = this.noiseLog;
+    if (!log.length) return log;
+    if (log[0].tick > since) return log;
+    const out = this.heardBuf ?? (this.heardBuf = []);
+    out.length = 0;
+    for (const x of log) if (x.tick > since && x.tick <= now) out.push(x);
+    return out;
   }
 
   /** Распознавание приёмов (раз в 10 тиков). */
@@ -620,13 +820,37 @@ export class AIDirector {
 
   // ------------------------------------------------------------------ макро-уровень
 
+  /**
+   * Сколько мобов «давят» на игрока (Директор знает, где он): ближе 8 блоков — 1, если между ними стена (другая
+   * комната) — 0.5; в поле зрения игрока (±60°, линия видимости) ближе 20 блоков — ещё 0.5. Без игрока — по памяти мобов.
+   */
+  pressure(now) {
+    const t = this.truth;
+    let near = 0;
+    if (t) {
+      const g = this.grid;
+      const ey = (t.y ?? 0) + 1.62;
+      for (const m of this.mobs.values()) {
+        const d = Math.hypot(m.x - t.x, m.z - t.z);
+        if (d >= 20) continue;
+        const los = g.los(t.x, ey, t.z, m.x, m.y + 1, m.z);
+        if (d < 8) near += los ? 1 : 0.5;
+        if (los && t.facing != null) {
+          let a = Math.abs(Math.atan2(m.z - t.z, m.x - t.x) - t.facing) % (2 * Math.PI);
+          if (a > Math.PI) a = 2 * Math.PI - a;
+          if (a <= 1.05) near += 0.5;
+        }
+      }
+      return near;
+    }
+    if (now - this.intel.tick <= 100) for (const m of this.mobs.values()) if (Math.hypot(m.x - this.intel.x, m.z - this.intel.z) < 8) near++;
+    return near;
+  }
+
   macro(now) {
     const hint = this.hint ?? { hpFrac: 1 };
-    let near = 0;
     const fresh = now - this.intel.tick <= 100;
-    if (fresh) {
-      for (const m of this.mobs.values()) if (Math.hypot(m.x - this.intel.x, m.z - this.intel.z) < 8) near++;
-    }
+    const near = this.pressure(now);
     const change = this.menace.update(1, { damage: this.damageSince, hpFrac: hint.hpFrac ?? 1, near, found: fresh });
     this.damageSince = 0;
     const phase = this.menace.phase;
@@ -638,9 +862,10 @@ export class AIDirector {
     const b = this.menace.budget();
     this.budget = Math.min(b.maxCost, this.budget + b.rate);
     // пока против распознанного приёма нет испытания, бюджет копится на отряд контрмеры
-    if (b.rate > 0 && !(this.detector.active && !this.trial)) this.spawnWave(now, b);
+    if (this.style === "horde" && b.rate > 0 && !(this.detector.active && !this.trial)) this.spawnWave(now, b);
     for (const p of this.nemesis.maybePromote(now)) this.promoted(p.mobId, p.record);
-    if ((phase === "pressure" || phase === "peak") && this.rng.chance(DIRECTOR.nemesisReturnChance)) this.returnNemesis(now, b);
+    if (this.style === "horde" && (phase === "pressure" || phase === "peak") && this.rng.chance(DIRECTOR.nemesisReturnChance)) this.returnNemesis(now, b);
+    this.alien.macro(now, this.truth);
     if ((hint.hpFrac ?? 1) < 0.3 && now - this.lowHpNotified >= 200) {
       this.lowHpNotified = now;
       for (const br of this.brains.values()) if (br.mem.known(now)) this.toPersona(br.id, "player_low_hp", { by: "player" });
@@ -659,9 +884,10 @@ export class AIDirector {
     const g = this.grid;
     const r = this.rng;
     const now = this.tickNo;
-    const anchor = now - this.intel.tick <= 200 ? this.intel : this.hint;
+    // Директор знает, где игрок: появление вне его взгляда в кольце 14–24 блока (без игрока — по памяти мобов)
+    const anchor = this.truth ?? (now - this.intel.tick <= 200 ? this.intel : this.hint);
     if (!anchor) return null;
-    const ay = anchor === this.intel ? this.intel.y : 0;
+    const ay = anchor.y ?? 0;
     let best = null;
     let bv = -Infinity;
     const [r0, r1] = DIRECTOR.spawnRing;
@@ -675,6 +901,7 @@ export class AIDirector {
       if (MOBS[kind].climber && g.narrow(j)) continue;
       const cx = (j % g.w) + 0.5;
       const cz = Math.floor(j / g.w) + 0.5;
+      if (this.noLook(cx, cz)) continue;
       const hidden = !g.los(anchor.x, ay + 1.62, anchor.z, cx, 1.6, cz);
       const v = (hidden ? 2 : 0) - this.map.dangerAt(cx, cz) * 0.5 - Math.abs(rad - 18) * 0.05;
       if (v > bv) {
@@ -728,8 +955,22 @@ export class AIDirector {
     const mob = this.spawnFn(kind, p.x, p.z, opts);
     if (!mob) return null;
     const brain = this.register(mob, meta);
-    this.emit({ type: "spawn", id: mob.id, kind, counter: meta.counter ?? null, nemesisId: meta.nemesisId ?? null });
+    this.emit({ type: "spawn", id: mob.id, kind, counter: meta.counter ?? null, nemesisId: meta.nemesisId ?? null, hunter: brain.hunter });
     return brain;
+  }
+
+  /**
+   * Охотник уходит со сцены (в тень, за пределы прогрузки): хост убирает моба из мира без смерти, Директор
+   * забывает мозг. Немезида при этом не считается погибшей. Без хоста (despawn не передан) — нельзя.
+   */
+  vanish(b) {
+    if (!this.despawnFn) return false;
+    const m = this.mobs.get(b.id);
+    if (!m || !this.despawnFn(b.id)) return false;
+    this.stats.vanished++;
+    this.nemesis.onMobLeft(b.id);
+    this.unregister(b.id);
+    return true;
   }
 
   /**
@@ -950,9 +1191,52 @@ export class AIDirector {
     };
   }
 
-  /** Конец сессии: живые немезиды растут, состояние матрицы и немезид — для сохранения. */
+  /**
+   * Переезд на новую карту (живой Директор: стример ушёл, новый срез рельефа). Точка мира (x, z) на старой карте
+   * становится (x + dx, z + dz) на новой: память мобов, общая память, отряды, карта жара, задачи, район и зоны без
+   * взгляда сдвигаются, а не стираются. Поля расстояний и планы поиска строятся заново (карта другая).
+   * @param {import("./grid.js").Grid} grid новая карта
+   * @param {number} dx сдвиг по x (старый x0 − новый x0)
+   * @param {number} dz сдвиг по z
+   */
+  rebase(grid, dx, dz) {
+    this.grid = grid;
+    this.fields.clear();
+    this.map = this.map.shifted(grid.w, grid.d, dx, dz);
+    this.intel.shift(dx, dz);
+    for (const b of this.brainList) {
+      b.mem.shift(dx, dz);
+      b.bb = {};
+      const t = b.task;
+      if (t) {
+        t.x += dx;
+        t.z += dz;
+        if (t.lookX != null) {
+          t.lookX += dx;
+          t.lookZ += dz;
+        }
+      }
+    }
+    for (const sq of this.squads.squads.values()) {
+      sq.intel.shift(dx, dz);
+      for (const r of sq.pending) {
+        r.x += dx;
+        r.z += dz;
+      }
+      sq.slots.clear();
+    }
+    for (const n of this.noiseLog) {
+      n.x += dx;
+      n.z += dz;
+    }
+    this.detector.rebase(grid, dx, dz);
+    this.alien.shift(dx, dz);
+    if (this.hint) this.hint = { ...this.hint, x: this.hint.x + dx, z: this.hint.z + dz };
+  }
+
+  /** Конец сессии: живые немезиды растут, состояние матрицы, немезид, привычек и профиля — для сохранения. */
   endSession() {
     this.nemesis.endSession();
-    return { matrix: this.matrix.toJSON(), nemesis: this.nemesis.toJSON() };
+    return { matrix: this.matrix.toJSON(), nemesis: this.nemesis.toJSON(), habits: this.alien.habits.toJSON(), profile: { ...this.alien.profile, branches: [...this.alien.profile.branches] } };
   }
 }

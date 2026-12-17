@@ -12,13 +12,23 @@
  *                                             которого плагин ещё не подтвердил, ждёт id сущности до pendingMs).
  *
  * Мобы Директора живут под своими id (did): плагин метит ими сущности и подтверждает id сущности. Приказ мира
- * (направление и скорость) превращается в команду плагину: engage — бить стримера ванильным ИИ (атака, выстрел,
- * взрыв, погоня с видимой целью), move — идти к точке в LIVE.lookahead клетках по направлению (путь строит сервер),
- * hold — стоять. Способности симулятора (поставить или сломать блок) живьём не исполняются.
+ * превращается в команду плагину: windup — стоять, смотреть на точку памяти и рычать (предупреждение перед ударом),
+ * lunge — рывок с одним ударом (плагин пропускает удар только после 10 тиков предупреждения, в окне рывка и при
+ * линии видимости), engage — ванильный бой дальнего вида и крипера (тетива и шипение — их предупреждение), move —
+ * идти к точке в LIVE.lookahead клетках по направлению (путь строит сервер), hold — стоять (look — куда смотреть).
+ * Ближний бой никогда не отдаётся ванильному ИИ целиком: погоня — это move к точке, которую моб помнит.
+ * Способности (ability) исполняет плагин: сломать блок стримера, временный булыжник (мост, башня), телепорт эндермена.
+ *
+ * Чувства мобов живьём: зрение — по положению и повороту головы (yaw) моба, свет у глаз, подкрадывание и невидимость
+ * стримера (ack кадра, streamer); слух — шумы стримера от плагина (событие noise: шаги, плеск, выстрел, блоки).
+ *
+ * Режим охоты: alien (по умолчанию: 1–3 охотника, уход в тень и возвращение, подсказка Директора — район, не точка)
+ * или horde (волны и контрмеры); стресс — всегда horde. Охотник, ушедший в тень, убирается из мира (despawn), его
+ * личность Системы A хранится до возвращения.
  *
  * Карта: срез LIVE.side × LIVE.side блоков вокруг стримера. Стример отошёл от центра дальше LIVE.recenterAt —
- * новый срез; другой прямоугольник — новый AIDirector с той же матрицей контрмер и памятью немезид, живые мобы
- * переходят в него (с отрядами), их сенсорная память начинается заново.
+ * новый срез; другой прямоугольник — тот же AIDirector переезжает (rebase): сенсорная память мобов, карта жара,
+ * отряды, район и задачи сдвигаются вместе с миром, ничего не забывается.
  */
 import { AIDirector, DIRECTOR } from "../src/director.js";
 import { AntiCheeseMatrix } from "../src/cheese.js";
@@ -73,6 +83,12 @@ export const ACTION_TITLES = Object.freeze({
   harass: "донимает",
 });
 
+/** Взгляд моба по yaw Minecraft (градусы): направление (−sin yaw, cos yaw) → угол atan2(z, x). */
+export function facingOfYaw(yawDeg) {
+  const yaw = ((yawDeg ?? 0) * Math.PI) / 180;
+  return Math.atan2(Math.cos(yaw), -Math.sin(yaw));
+}
+
 const STRESS_KINDS = ["zombie", "zombie", "husk", "skeleton", "skeleton", "spider", "creeper", "pillager", "vindicator", "witch", "enderman", "drowned"];
 const FLAG_DIRECTOR = 16;
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -89,9 +105,22 @@ export class LiveDirector {
    * @param {() => number} [o.now] часы, мс
    * @param {object|null} [o.matrix] JSON матрицы контрмер (между сессиями)
    * @param {object|null} [o.nemesis] JSON памяти немезид
+   * @param {"alien"|"horde"} [o.style] режим охоты (стресс — всегда horde)
+   * @param {{x: number, z: number, r: number}[]} [o.noLook] зоны без взгляда в координатах мира
+   * @param {object|null} [o.habits] привычки стримера (между сессиями)
+   * @param {object|null} [o.profile] профиль охотников (между сессиями)
+   * @param {number} [o.timeBudgetMs] бюджет тика Директора: дольше — такты мозгов растягиваются
    */
-  constructor({ seed, maxAlive = DIRECTOR.maxAlive, stressMobs = 0, engine = null, labels = false, now = () => Date.now(), matrix = null, nemesis = null }) {
+  constructor({ seed, maxAlive = DIRECTOR.maxAlive, stressMobs = 0, engine = null, labels = false, now = () => Date.now(), matrix = null, nemesis = null, style = "alien", noLook = [], habits = null, profile = null, timeBudgetMs = 2 }) {
+    if (style !== "alien" && style !== "horde") throw new Error(`LiveDirector: неизвестный режим ${style}`);
     this.seed = String(seed);
+    this.style = style;
+    this.noLook = (Array.isArray(noLook) ? noLook : []).filter((z) => [z?.x, z?.z, z?.r].every(Number.isFinite) && z.r > 0).map((z) => ({ x: z.x, z: z.z, r: z.r }));
+    this.habits = habits;
+    this.profile = profile;
+    this.timeBudgetMs = timeBudgetMs;
+    this.savedPersonas = new Map(); // личности охотников, ушедших в тень (до возвращения)
+    this.pluginSenses = false; // плагин шлёт состояние стримера и шумы (M16)
     this.maxAlive = maxAlive;
     this.stressMobs = stressMobs;
     this.engine = engine;
@@ -117,7 +146,7 @@ export class LiveDirector {
     this.recent = []; // события Директора для оверлея и /state
     this.streamer = null;
     this.streamerId = null;
-    this.bot = { x: 0, y: 0, z: 0, vx: 0, vz: 0, facing: 0, alive: false, hp: 20 };
+    this.bot = { x: 0, y: 0, z: 0, vx: 0, vz: 0, facing: 0, alive: false, hp: 20, sneaking: false, sprinting: false, invisible: false, light: 15, inWater: false };
     this.botWorld = null;
     this.lastBotTick = null;
     this.terrainAt = -Infinity;
@@ -126,7 +155,7 @@ export class LiveDirector {
     this.squadMap = new Map();
     this.stressSquad = null;
     this.tickMs = [];
-    this.stats = { ticks: 0, frames: 0, spawnRequested: 0, spawned: 0, spawnFailed: {}, dropped: {}, despawned: 0, events: 0, reanchors: 0, terrain: 0, ordersSent: 0, engaged: 0 };
+    this.stats = { ticks: 0, frames: 0, spawnRequested: 0, spawned: 0, spawnFailed: {}, dropped: {}, despawned: 0, events: 0, reanchors: 0, terrain: 0, ordersSent: 0, engaged: 0, windups: 0, lunges: 0 };
   }
 
   // ------------------------------------------------------------------ рельеф
@@ -142,43 +171,44 @@ export class LiveDirector {
       this.terrain.update(slice);
       return { reanchored: false };
     }
-    const old = this.dir;
+    const old = this.dir ? this.terrain : null;
     this.terrain = new LiveTerrain(slice);
-    this.dir = new AIDirector({
+    if (!old) {
+      this.dir = this.makeDirector();
+      return { reanchored: false };
+    }
+    // переезд: тот же Директор, всё, что мобы знают, сдвигается вместе с миром (точка мира — та же точка)
+    const dx = old.x0 - this.terrain.x0;
+    const dz = old.z0 - this.terrain.z0;
+    this.dir.rebase(this.terrain.grid, dx, dz);
+    this.stats.reanchors++;
+    for (const p of [...this.proxies.values()]) {
+      if (!this.terrain.inside(p.wx, p.wz, -8)) {
+        this.drop(p.did, "outside", { despawn: true });
+        continue;
+      }
+      this.toGrid(p);
+    }
+    return { reanchored: true };
+  }
+
+  makeDirector() {
+    const t = this.terrain;
+    return new AIDirector({
       seed: this.seed,
-      grid: this.terrain.grid,
+      grid: t.grid,
       spawn: (kind, x, z, opts) => this.spawnProxy(kind, x, z, opts),
+      despawn: (did) => this.vanishProxy(did),
       matrix: this.matrix,
       nemesis: this.nemesis,
       personaOf: this.engine ? (id) => this.personaState(id) : null,
       maxAlive: Math.max(this.maxAlive, this.stressMobs),
+      style: this.stressMobs > 0 ? "horde" : this.style,
+      habits: this.habits,
+      profile: this.profile,
+      noLook: this.noLook.map((z) => ({ x: z.x - t.x0, z: z.z - t.z0, r: z.r })),
+      timeBudgetMs: this.timeBudgetMs,
     });
-    this.sent.clear();
-    this.stressSquad = null;
-    if (old) {
-      this.stats.reanchors++;
-      const squads = new Map();
-      for (const p of this.proxies.values()) {
-        if (!this.terrain.inside(p.wx, p.wz, -8)) {
-          this.drop(p.did, "outside", { despawn: true, director: old });
-          continue;
-        }
-        this.toGrid(p);
-        const osq = old.squads.of(p.did);
-        let sq = null;
-        if (osq) {
-          sq = squads.get(osq.id);
-          if (!sq) {
-            sq = this.dir.squads.create(this.tickNo, osq.plan);
-            squads.set(osq.id, sq);
-          }
-        }
-        const ob = old.brains.get(p.did);
-        const nemesisId = old.nemesis.tracked.get(p.did)?.nemesisId ?? null;
-        this.dir.register(p, { squad: sq, counter: ob?.counter ?? null, tactic: ob?.tactic ?? null, nemesisId, now: this.tickNo });
-      }
-    }
-    return { reanchored: !!old };
   }
 
   /** Нужен ли срез сейчас: {x0, z0, w, d} или null. */
@@ -207,6 +237,7 @@ export class LiveDirector {
     p.x = clamp(p.wx - t.x0, 0, t.w - 0.001);
     p.z = clamp(p.wz - t.z0, 0, t.d - 0.001);
     p.y = t.relY(p.wx, p.wy, p.wz);
+    p.facing = facingOfYaw(p.yaw);
   }
 
   /**
@@ -242,6 +273,7 @@ export class LiveDirector {
         p.wx = e.x;
         p.wy = e.y;
         p.wz = e.z;
+        if (typeof e.yaw === "number") p.yaw = e.yaw;
         if (typeof e.hp === "number") p.hp = e.hp;
         if (typeof e.maxHp === "number" && e.maxHp > 0) p.maxHp = e.maxHp;
         p.seenAt = now;
@@ -272,12 +304,26 @@ export class LiveDirector {
       this.stats.spawnFailed[reason] = (this.stats.spawnFailed[reason] ?? 0) + 1;
       this.drop(f.did, `spawn_${reason}`);
     }
+    // события раньше missing: моб, убитый между кадрами, приходит и смертью, и «нет такого» на приказ — смерть
+    // точнее (убийца, место), а missing по уже забытому мобу ничего не делает
+    if (data.streamer && typeof data.streamer === "object") this.streamerState(data.streamer);
+    for (const e of Array.isArray(data.events) ? data.events : []) this.worldEvent(e);
     for (const id of Array.isArray(data.missing) ? data.missing : []) {
       const did = this.byEntity.get(id);
       if (did != null) this.drop(did, "missing");
     }
-    for (const e of Array.isArray(data.events) ? data.events : []) this.worldEvent(e);
     if (data.dirty === true) this.terrainDirty = true;
+  }
+
+  /** Состояние стримера из ack (плагин M16): зрение мобов учитывает подкрадывание, невидимость и свет. */
+  streamerState(s) {
+    const b = this.bot;
+    b.sneaking = s.sneaking === true;
+    b.sprinting = s.sprinting === true;
+    b.invisible = s.invisible === true;
+    b.light = Number.isFinite(s.light) ? clamp(Math.round(s.light), 0, 15) : 15;
+    b.inWater = s.inWater === true;
+    this.pluginSenses = true;
   }
 
   worldEvent(e) {
@@ -314,6 +360,15 @@ export class LiveDirector {
         this.events.push({ type: "bot_died", by });
         break;
       }
+      case "noise": {
+        // шум стримера от плагина (уже отфильтрован: рядом есть моб Директора)
+        if (!t || ![e.x, e.y, e.z, e.radius].every(Number.isFinite) || !t.inside(e.x, e.z, 0)) break;
+        this.noises.push({ x: e.x - t.x0, y: t.relY(e.x, e.y, e.z), z: e.z - t.z0, radius: clamp(e.radius, 1, 32), kind: typeof e.kind === "string" ? e.kind.slice(0, 24) : "noise" });
+        break;
+      }
+      case "bot_placed":
+        this.events.push({ type: "bot_placed" });
+        break;
       default:
         break;
     }
@@ -344,6 +399,25 @@ export class LiveDirector {
       this.stats.despawned++;
     }
     this.forget(did, reason);
+  }
+
+  /**
+   * Охотник уходит в тень (despawn Директора, режим alien): сущность убрать, личность Системы A сохранить до
+   * возвращения (spawnProxy с тем же personaKey). Директор сам снимает мозг после true.
+   */
+  vanishProxy(did) {
+    const p = this.proxies.get(did);
+    if (!p) return false;
+    if (this.engine && this.engine.has(p.personaKey)) {
+      this.savedPersonas.set(p.personaKey, this.engine.exportEntity(p.personaKey));
+      if (this.savedPersonas.size > 16) this.savedPersonas.delete(this.savedPersonas.keys().next().value);
+    }
+    if (p.entityId != null) {
+      this.despawnQueue.push(p.entityId);
+      this.stats.despawned++;
+    }
+    this.forget(did, "vanished");
+    return true;
   }
 
   // ------------------------------------------------------------------ появление
@@ -379,7 +453,14 @@ export class LiveDirector {
     this.proxies.set(did, p);
     this.spawnQueue.push({ did, kind, x: round2(p.wx), y: fy, z: round2(p.wz) });
     this.stats.spawnRequested++;
-    if (this.engine) this.engine.register({ id: p.personaKey, kind, ...(opts.persona ?? {}) });
+    if (this.engine) {
+      const saved = opts.personaKey ? this.savedPersonas.get(opts.personaKey) : null;
+      if (saved) {
+        // охотник вернулся из тени — та же личность (черты, память о стримере)
+        this.engine.importEntity({ ...saved, id: p.personaKey });
+        this.savedPersonas.delete(opts.personaKey);
+      } else this.engine.register({ id: p.personaKey, kind, ...(opts.persona ?? {}) });
+    }
     return p;
   }
 
@@ -416,9 +497,12 @@ export class LiveDirector {
     bot.facing = Math.atan2(Math.cos(yaw), -Math.sin(yaw)); // Minecraft: взгляд (−sin yaw, cos yaw)
     bot.hp = bw.hp ?? 20;
     bot.alive = (bw.hp ?? 20) > 0;
-    const speed = Math.hypot(bot.vx, bot.vz);
-    if (speed > 0.2) this.noises.push({ x: bot.x, z: bot.z, radius: 8 });
-    else if (speed > 0.05) this.noises.push({ x: bot.x, z: bot.z, radius: 4 });
+    // шаги: плагин M16 шлёт их сам (событиями noise), старый плагин — оценка по скорости стримера
+    if (!this.pluginSenses) {
+      const speed = Math.hypot(bot.vx, bot.vz);
+      if (speed > 0.2) this.noises.push({ x: bot.x, y: bot.y, z: bot.z, radius: 8, kind: "step" });
+      else if (speed > 0.05) this.noises.push({ x: bot.x, y: bot.y, z: bot.z, radius: 4, kind: "step" });
+    }
     const tick = ++this.tickNo;
     if (this.stressMobs > 0 && tick > 1) this.stressFill();
     const view = {
@@ -468,17 +552,18 @@ export class LiveDirector {
     if (this.recent.length > LIVE.eventsKeep) this.recent.splice(0, this.recent.length - LIVE.eventsKeep);
   }
 
-  /** Приказ мира → команда плагину. */
+  /**
+   * Приказ мира → команда плагину. Ближний бой — только предупреждение (windup) и рывок (lunge): ванильному ИИ
+   * отдаются лишь дальний бой и крипер (engage), у них своё ванильное предупреждение.
+   */
   command(p, o) {
     const b = this.dir.brains.get(p.did);
     const action = b?.action ?? "investigate";
-    const now = this.tickNo;
-    const bw = this.botWorld;
-    const dist = Math.hypot(p.wx - bw.x, p.wz - bw.z);
-    const was = this.sent.get(p.did)?.mode === "engage";
+    const spec = MOBS[p.kind];
     let mode;
-    if (o.attack || o.shoot || o.explode) mode = "engage";
-    else if ((action === "attack" || action === "chase") && b?.mem.known(now) && dist <= LIVE.engageRange + (was ? 4 : 0) && !b.f.relief) mode = "engage";
+    if (o.shoot || o.explode) mode = "engage";
+    else if (o.lunge || (o.attack && spec.melee)) mode = "lunge";
+    else if (o.telegraph) mode = "windup";
     else if (action === "harass" && b?.f.ranged && b.f.rangedOk && !b.f.relief) mode = "engage";
     else if (o.dir && o.speedMul > 0) mode = "move";
     else mode = "hold";
@@ -490,8 +575,38 @@ export class LiveDirector {
       cmd.z = g.z;
       cmd.speed = round2(clamp(o.speedMul, 0.3, 1.6));
     }
+    const t = this.terrain;
+    if ((mode === "windup" || mode === "lunge") && b) {
+      // смотрит туда, где помнит стримера (не туда, где он есть)
+      cmd.look = { x: round2(t.x0 + b.mem.x), y: round2(t.absY(b.mem.x, b.mem.z, b.mem.y) + 1.6), z: round2(t.z0 + b.mem.z) };
+    } else if (mode === "hold" && o.look != null && Number.isFinite(o.look)) {
+      cmd.look = { x: round2(p.wx + Math.cos(o.look) * 4), y: round2(p.wy + 1.6), z: round2(p.wz + Math.sin(o.look) * 4) };
+    }
+    if (o.ability) {
+      const a = this.abilityCommand(p, o.ability);
+      if (a) cmd.ability = a;
+    }
     if (this.labels) cmd.label = this.label(p, b, action);
     return cmd;
+  }
+
+  /** Способность симулятора → команда плагину в координатах мира (проверки — в плагине). */
+  abilityCommand(p, a) {
+    const t = this.terrain;
+    const g = t.grid;
+    if (a.type === "tower") return { type: "tower" };
+    const j = a.cell;
+    if (!Number.isInteger(j) || j < 0 || j >= g.n) return null;
+    const x = t.x0 + (j % g.w) + 0.5;
+    const z = t.z0 + Math.floor(j / g.w) + 0.5;
+    if (a.type === "teleport") {
+      const fy = t.floorOf(j);
+      return fy == null ? null : { type: "teleport", x, y: fy, z };
+    }
+    // ломать — блок стримера на уровне ног моба и выше (плагин ищет в столбе), мост — под уровнем ног
+    if (a.type === "break") return { type: "break", x, y: Math.floor(p.wy), z };
+    if (a.type === "place") return { type: "place", x, y: Math.floor(p.wy) - 1, z };
+    return null;
   }
 
   /** Точка в LIVE.lookahead клетках по направлению, пока клетка проходима для вида моба. */
@@ -525,19 +640,27 @@ export class LiveDirector {
       const p = this.proxies.get(did);
       if (!p || p.entityId == null) continue;
       const s = this.sent.get(did);
+      const lookMoved = (a, b) => (!a && !b ? false : !a || !b || Math.abs(a.x - b.x) + Math.abs(a.z - b.z) >= 1.5);
+      const abilityKey = (a) => (a ? `${a.type}:${a.x ?? ""}:${a.y ?? ""}:${a.z ?? ""}` : "");
       const changed =
         !s ||
         s.mode !== c.mode ||
         (c.mode === "move" && (Math.abs(s.x - c.x) + Math.abs(s.z - c.z) >= 1 || s.y !== c.y || Math.abs(s.speed - c.speed) >= 0.15)) ||
+        lookMoved(s.look, c.look) ||
+        abilityKey(s.ability) !== abilityKey(c.ability) ||
         now - s.at >= LIVE.resendMs;
       const labelChanged = this.labels && c.label !== s?.label;
       if (!changed && !labelChanged) continue;
       const o = { id: p.entityId, mode: c.mode };
       if (c.mode === "move") Object.assign(o, { x: c.x, y: c.y, z: c.z, speed: c.speed });
+      if (c.look) o.look = c.look;
+      if (c.ability) o.ability = c.ability;
       if (labelChanged) o.label = c.label;
       orders.push(o);
       this.sent.set(did, { ...c, at: now });
       if (c.mode === "engage" && s?.mode !== "engage") this.stats.engaged++;
+      if (c.mode === "windup" && s?.mode !== "windup") this.stats.windups++;
+      if (c.mode === "lunge" && s?.mode !== "lunge") this.stats.lunges++;
     }
     const frame = { op: "frame", labels: this.labels, spawn: this.spawnQueue.splice(0, LIVE.maxSpawnPerFrame), orders, despawn: this.despawnQueue.splice(0, LIVE.maxOrdersPerFrame) };
     this.stats.frames++;
@@ -624,13 +747,29 @@ export class LiveDirector {
       terrain: t ? { x0: t.x0, z0: t.z0, w: t.w, d: t.d, reached: t.reached, ageMs: Math.round(this.now() - this.terrainAt) } : null,
       labels: this.labels,
       stress: this.stressMobs,
+      style: d ? d.style : this.stressMobs > 0 ? "horde" : this.style,
+      alien: d ? this.alienState(d) : null,
+      senses: { plugin: this.pluginSenses, sneaking: this.bot.sneaking, invisible: this.bot.invisible, light: this.bot.light },
       stats: { ...this.stats, spawnFailed: { ...this.stats.spawnFailed }, dropped: { ...this.stats.dropped } },
     };
   }
 
+  /** Слой охотников для оверлея: район — в координатах мира (у Директора — в координатах среза). */
+  alienState(d) {
+    const a = d.alien.state();
+    const t = this.terrain;
+    if (a.area && t) a.area = { x: +(a.area.x + t.x0).toFixed(1), z: +(a.area.z + t.z0).toFixed(1), r: a.area.r };
+    return a;
+  }
+
   /** Всё убрать (переход в clean, остановка): матрица и немезиды остаются для следующей сессии. */
   reset() {
-    if (this.dir) this.dir.endSession();
+    if (this.dir) {
+      const end = this.dir.endSession();
+      this.habits = end.habits;
+      this.profile = end.profile;
+    }
+    this.savedPersonas.clear();
     if (this.engine) for (const p of this.proxies.values()) if (this.engine.has(p.personaKey)) this.engine.unregister(p.personaKey);
     this.proxies.clear();
     this.byEntity.clear();

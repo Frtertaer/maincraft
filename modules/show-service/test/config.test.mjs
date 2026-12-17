@@ -144,3 +144,21 @@ test("журнал событий: кольцо, курсор after, фильт�
   assert.equal(log.since(0, { limit: 2 }).events.length, 2);
   assert.equal(log.since(8).events.length, 0);
 });
+
+test("Директор M16: режим охоты, зоны без взгляда и период профиля проверяются строго; ошибка не называет значение", () => {
+  const base = { SHOW_API_SECRET: S1, MAINCRAFT_BRIDGE_SECRET: S2, SHOW_BRIDGE_URL: "ws://127.0.0.1:8765/bridge" };
+  const d = configFromEnv(base).director;
+  assert.equal(d.style, "alien", "по умолчанию — охотники в духе Чужого");
+  assert.deepEqual(d.noLook, []);
+  assert.equal(d.profileSec, 120);
+  assert.equal(configFromEnv({ ...base, SHOW_DIRECTOR_STYLE: "horde" }).director.style, "horde");
+  assert.throws(() => configFromEnv({ ...base, SHOW_DIRECTOR_STYLE: "zerg" }), /SHOW_DIRECTOR_STYLE: alien или horde/);
+  const zones = configFromEnv({ ...base, SHOW_DIRECTOR_NO_LOOK: '[{"x":120,"z":-40,"r":12},{"x":-3.5,"z":7,"r":64,"note":"база"}]' }).director.noLook;
+  assert.deepEqual(zones, [{ x: 120, z: -40, r: 12 }, { x: -3.5, z: 7, r: 64 }], "лишние поля отброшены");
+  for (const bad of ["{", '{"x":1}', '[{"x":1,"z":2}]', '[{"x":1,"z":2,"r":0.5}]', '[{"x":1,"z":2,"r":65}]', '[{"x":"1","z":2,"r":3}]', "[null]", JSON.stringify(Array.from({ length: 33 }, () => ({ x: 0, z: 0, r: 4 })))]) {
+    assert.throws(() => configFromEnv({ ...base, SHOW_DIRECTOR_NO_LOOK: bad }), (e) => e instanceof ConfigError && /SHOW_DIRECTOR_NO_LOOK/.test(e.message) && !e.message.includes(bad), bad.slice(0, 40));
+  }
+  assert.equal(configFromEnv({ ...base, SHOW_DIRECTOR_PROFILE_SEC: "60" }).director.profileSec, 60);
+  assert.throws(() => configFromEnv({ ...base, SHOW_DIRECTOR_PROFILE_SEC: "30" }), /SHOW_DIRECTOR_PROFILE_SEC: целое от 60 до 300/);
+  assert.throws(() => configFromEnv({ ...base, SHOW_DIRECTOR_PROFILE_SEC: "301" }), /SHOW_DIRECTOR_PROFILE_SEC/);
+});

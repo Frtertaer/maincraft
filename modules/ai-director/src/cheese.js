@@ -263,16 +263,31 @@ export class CheeseDetector {
    * @param {import("./grid.js").Grid} grid
    * @param {object} [o]
    * @param {number} [o.window] окно наблюдения (тиков)
+   * @param {number} [o.attackWindow] окно ударов мобов для щита (тиков): с M16 удар идёт только после
+   *   предупреждения и бывает реже, поэтому три удара копятся дольше, чем окно наблюдения
    */
-  constructor(grid, { window = 100 } = {}) {
+  constructor(grid, { window = 100, attackWindow = 300 } = {}) {
     this.grid = grid;
     this.window = window;
+    this.attackWindow = attackWindow;
     this.scores = Object.fromEntries(TACTICS.map((t) => [t, 0]));
     this.active = null;
     this.activeSince = -1;
     this.samples = []; // {t, x, z, vx, vz, near}
     this.attacks = []; // {t, blocked}
     this.shots = []; // t
+    this.encl = null;
+    this.enclCell = -1;
+    this.enclVersion = -1;
+  }
+
+  /** Новая карта со сдвигом координат (живой Директор переехал): история точек сдвигается, обход — заново. */
+  rebase(grid, dx, dz) {
+    this.grid = grid;
+    for (const s of this.samples) {
+      s.x += dx;
+      s.z += dz;
+    }
     this.encl = null;
     this.enclCell = -1;
     this.enclVersion = -1;
@@ -298,7 +313,7 @@ export class CheeseDetector {
   update(now, intel, nearestMelee) {
     const W = this.window;
     while (this.samples.length && this.samples[0].t < now - W) this.samples.shift();
-    while (this.attacks.length && this.attacks[0].t < now - W) this.attacks.shift();
+    while (this.attacks.length && this.attacks[0].t < now - this.attackWindow) this.attacks.shift();
     while (this.shots.length && this.shots[0] < now - W) this.shots.shift();
     const raw = Object.fromEntries(TACTICS.map((t) => [t, 0]));
     const ev = Object.fromEntries(TACTICS.map((t) => [t, false]));

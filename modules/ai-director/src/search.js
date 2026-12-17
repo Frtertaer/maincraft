@@ -1,0 +1,204 @@
+/**
+ * Поиск игрока по точкам интереса (Система B, M16): так ищет Чужой — вокруг последней зацепки, в неидеальном
+ * порядке, иногда возвращаясь назад, и с каждым кругом всё ближе.
+ *
+ * Зацепка — своя память (видел, слышал, почувствовал) или район от Директора: подсказка «прочесать район» с разбросом
+ * 16–24 блока, никогда не точка; без них — жар карты памяти. Круг поиска: из 28 случайных клеток в радиусе выбираются
+ * 5 точек интереса — укрытия (стены вокруг, тьма), «горячие» клетки, середина круга; опасные клетки (где гибли мобы)
+ * и места «куда не заглядывают» (зоны без взгляда) исключены. Порядок — ближайшая следующая, но соседние точки
+ * с вероятностью 0.3 меняются местами, а с вероятностью 0.2 моб возвращается к уже осмотренной точке (сомнение).
+ * На точке моб стоит 0.6–1.5 с и осматривается (поворот головы ±80°): конус зрения идёт за взглядом. Круг пройден —
+ * радиус × 0.7 (не меньше 4 блоков), новый круг; после 4 кругов поиск начинается заново от новой зацепки или района.
+ * Точка, до которой моб не дошёл за 6 с (застрял, нет пути), пропускается — ветка на случай ошибок навигации.
+ *
+ * Ветка «проверять укрытия» (открывается привычкой игрока прятаться) удваивает вес укрытий и время осмотра.
+ */
+import { RUNNING } from "./bt.js";
+import { SENSE } from "./memory.js";
+
+export const SEARCH = Object.freeze({
+  pois: 5,
+  candidates: 28,
+  shrink: 0.7,
+  minRadius: 4,
+  maxRounds: 4,
+  swapChance: 0.3,
+  backtrackChance: 0.2,
+  dwell: [12, 30],
+  reach: 1.6,
+  stuckTicks: 120,
+  /** Перезапуск плана той же зацепкой: зацепка сдвинулась дальше, блоков, или постарела, тиков. */
+  moved: 3,
+  stale: 40,
+});
+
+/** Радиус первого круга по уверенности зацепки: уверен — рядом (4), слышал краем уха — шире (до 14). */
+export function radiusFor(k) {
+  return 4 + 10 * (1 - Math.max(0, Math.min(1, k)));
+}
+
+/** Насколько клетка — укрытие: стены и столбы вокруг (8 соседей) и темнота. 0..1. */
+export function hideScore(g, j) {
+  const cx = j % g.w;
+  const cz = (j - cx) / g.w;
+  let walls = 0;
+  for (let oz = -1; oz <= 1; oz++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      if (!ox && !oz) continue;
+      if (!g.inside(cx + ox, cz + oz) || g.h[g.idx(cx + ox, cz + oz)] >= 2) walls++;
+    }
+  }
+  return 0.65 * (walls / 8) + 0.35 * ((15 - g.light[j]) / 15);
+}
+
+/** Новый план вокруг (x, z) радиуса r. */
+export function newPlan(c, x, z, r, source, clueTick) {
+  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, done: false, visits: 0, backtracks: 0 };
+  // по свежей своей зацепке сначала — сама точка: вдруг он ещё там
+  if (source === "memory") p.pois.push({ x, z, kind: "clue" });
+  planRound(c, p, p.pois.length > 0);
+  return p;
+}
+
+/** Круг поиска: выбрать точки интереса и порядок обхода. */
+export function planRound(c, p, append = false) {
+  const d = c.d;
+  const g = d.grid;
+  const rng = c.b.rng;
+  const hideW = c.b.branches?.has("check_hideouts") ? 2.4 : 1;
+  const cand = [];
+  for (let k = 0; k < SEARCH.candidates; k++) {
+    const a = rng.range(0, 2 * Math.PI);
+    const rr = p.r * Math.sqrt(rng.float());
+    const x = p.cx + Math.cos(a) * rr;
+    const z = p.cz + Math.sin(a) * rr;
+    const j = g.cellAt(x, z);
+    if (!d.standable(j)) continue;
+    const px = (j % g.w) + 0.5;
+    const pz = Math.floor(j / g.w) + 0.5;
+    if (d.noLook(px, pz)) continue;
+    if (cand.some((q) => q.j === j)) continue;
+    const hide = hideScore(g, j);
+    const heat = Math.min(1, d.map.heatAt(px, pz));
+    const danger = Math.min(1, d.map.dangerAt(px, pz));
+    const mid = 1 - Math.abs(rr / Math.max(1, p.r) - 0.5);
+    const score = hideW * hide + 0.6 * heat + 0.3 * mid - 0.8 * danger + rng.range(0, 0.35);
+    cand.push({ j, x: px, z: pz, score, kind: hide > 0.45 ? "hideout" : "spot" });
+  }
+  cand.sort((a, b) => b.score - a.score);
+  const picked = cand.slice(0, SEARCH.pois);
+  // порядок: ближайшая следующая от моба...
+  const order = [];
+  let fx = c.m.x;
+  let fz = c.m.z;
+  while (picked.length) {
+    let bi = 0;
+    let bd = Infinity;
+    for (let i = 0; i < picked.length; i++) {
+      const dd = Math.hypot(picked[i].x - fx, picked[i].z - fz);
+      if (dd < bd) {
+        bd = dd;
+        bi = i;
+      }
+    }
+    const q = picked.splice(bi, 1)[0];
+    order.push({ x: q.x, z: q.z, kind: q.kind });
+    fx = q.x;
+    fz = q.z;
+  }
+  // ...но неидеально: соседние меняются местами, иногда возврат к осмотренной
+  for (let i = 0; i + 1 < order.length; i++) {
+    if (rng.chance(SEARCH.swapChance)) {
+      const t = order[i];
+      order[i] = order[i + 1];
+      order[i + 1] = t;
+      i++;
+    }
+  }
+  if (order.length >= 3 && rng.chance(SEARCH.backtrackChance)) {
+    const back = rng.int(0, order.length - 2);
+    order.splice(back + 2, 0, { ...order[back], kind: "backtrack" });
+    p.backtracks++;
+  }
+  if (append) p.pois.push(...order);
+  else {
+    p.pois = order;
+    p.i = 0;
+  }
+  p.poiSince = c.now;
+}
+
+/** Шаг поиска мозга (лист дерева поведения). */
+export function searchStep(c) {
+  const b = c.b;
+  const mem = b.mem;
+  const now = c.now;
+  let p = b.bb.plan;
+  const k = mem.confidence(now);
+  if (k >= SENSE.knownMin && mem.tick > (p?.clueTick ?? -1e9)) {
+    const stale = !p || p.source !== "memory" || p.done || Math.hypot(mem.x - p.cx, mem.z - p.cz) > SEARCH.moved || mem.tick - p.clueTick > SEARCH.stale;
+    if (stale) {
+      p = b.bb.plan = newPlan(c, mem.x, mem.z, radiusFor(k), "memory", mem.tick);
+      b.stats.searchPlans = (b.stats.searchPlans ?? 0) + 1;
+    }
+  } else if (!p || p.done) {
+    const area = c.d.searchArea(b);
+    if (area) p = b.bb.plan = newPlan(c, area.x, area.z, area.r, area.source ?? "hint", now);
+    else {
+      const lead = c.d.leadPoint(b);
+      p = b.bb.plan = newPlan(c, lead.x, lead.z, 8, "lead", now);
+    }
+    b.stats.searchPlans = (b.stats.searchPlans ?? 0) + 1;
+  }
+  return followPlan(c, p);
+}
+
+function followPlan(c, p) {
+  const b = c.b;
+  const now = c.now;
+  if (p.dwellUntil > now) {
+    // осмотр на точке: голова по дуге ±80° вокруг направления на центр поиска
+    const t = (now - p.dwellFrom) / Math.max(1, p.dwellUntil - p.dwellFrom);
+    c.o.look = p.scanBase + Math.sin(t * Math.PI * 2) * 1.4;
+    return RUNNING;
+  }
+  if (p.dwellUntil) {
+    p.dwellUntil = 0;
+    p.i++;
+    p.visits++;
+    p.poiSince = now;
+  }
+  if (p.i >= p.pois.length) {
+    if (p.round + 1 >= SEARCH.maxRounds) {
+      p.done = true;
+      c.o.look = (c.m.facing ?? 0) + 0.08; // постоять, медленно поворачивая голову
+      return RUNNING;
+    }
+    p.round++;
+    p.r = Math.max(SEARCH.minRadius, p.r * SEARCH.shrink);
+    planRound(c, p);
+    if (!p.pois.length) {
+      p.done = true;
+      return RUNNING;
+    }
+  }
+  const poi = p.pois[p.i];
+  const d = Math.hypot(poi.x - c.m.x, poi.z - c.m.z);
+  if (d <= SEARCH.reach) {
+    const [lo, hi] = SEARCH.dwell;
+    const long = b.branches?.has("check_hideouts") && poi.kind === "hideout" ? 2 : 1;
+    p.dwellFrom = now;
+    p.dwellUntil = now + b.rng.int(lo, hi) * long;
+    p.scanBase = Math.atan2(p.cz - c.m.z, p.cx - c.m.x);
+    if (Math.hypot(p.cz - c.m.z, p.cx - c.m.x) < 1) p.scanBase = b.rng.range(-Math.PI, Math.PI);
+    return RUNNING;
+  }
+  if (now - p.poiSince > SEARCH.stuckTicks) {
+    p.i++;
+    p.poiSince = now;
+    b.stats.searchSkips = (b.stats.searchSkips ?? 0) + 1;
+    return RUNNING;
+  }
+  c.d.steerTo(c.m, b.profile, poi.x, poi.z, c.o, p.source === "memory" ? 0.85 : 0.7);
+  return RUNNING;
+}

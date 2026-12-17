@@ -39,12 +39,12 @@ export class Squad {
   /** Донесение участника: дойдёт до отряда через shareDelay тиков. */
   report(mem, now) {
     if (this.pending.length && this.pending[this.pending.length - 1].tick >= mem.tick) return;
-    this.pending.push({ at: now + SENSE.shareDelay, tick: mem.tick, x: mem.x, y: mem.y, z: mem.z, vx: mem.vx, vz: mem.vz, facing: mem.facing, tau: mem.tau, lastSeenTick: mem.lastSeenTick });
+    this.pending.push({ at: now + SENSE.shareDelay, tick: mem.tick, level: mem.level, x: mem.x, y: mem.y, z: mem.z, vx: mem.vx, vz: mem.vz, facing: mem.facing, tau: mem.tau, lastSeenTick: mem.lastSeenTick });
   }
 
   /** Мгновенное донесение (зов стаи). */
   broadcast(mem) {
-    this.intel.adopt(mem, mem.tick, SENSE.sharedTau);
+    this.intel.adopt(mem, mem.tick, SENSE.sharedTau, 1);
   }
 
   /**
@@ -54,7 +54,7 @@ export class Squad {
   update(now, mobs) {
     while (this.pending.length && this.pending[0].at <= now) {
       const r = this.pending.shift();
-      this.intel.adopt(r, now, SENSE.sharedTau);
+      this.intel.adopt(r, now, SENSE.sharedTau, 1); // общая память отряда — канал: доля «чужих глаз» — у участника
     }
     if (!this.members.size || !this.intel.known(now)) {
       this.slots.clear();

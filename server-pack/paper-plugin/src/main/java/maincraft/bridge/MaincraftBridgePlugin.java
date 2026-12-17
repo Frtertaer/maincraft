@@ -126,7 +126,8 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
                 Math.max(8, Math.min(96, c.getDouble("director.max-spawn-distance", dd.maxSpawnDistance()))),
                 Math.max(3, c.getInt("director.orphan-seconds", dd.orphanSeconds())),
                 Math.max(1, Math.min(64, c.getInt("director.chunks-per-tick", dd.chunksPerTick()))),
-                dd.maxTerrainDistance());
+                dd.maxTerrainDistance(),
+                Math.max(5, Math.min(600, c.getInt("director.temp-block-seconds", dd.tempBlockSeconds()))));
         director = new DirectorHost(dc, directorKey, sampler::streamer, () -> hub != null && hub.isShow(), Bukkit::getCurrentTick, System::currentTimeMillis,
                 r -> Bukkit.getScheduler().runTaskAsynchronously(this, r));
         Bukkit.getPluginManager().registerEvents(director, this);
