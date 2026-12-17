@@ -653,6 +653,7 @@ function safeOreWithBlacklist(bot, re, maxDistance, state, accept, score = null)
     if (!hit?.position) return null;
     if (memory && ironOreBlacklisted(memory, hit.position)) return null;
     if (oreFailBanned(bot, state, hit.position)) return null;
+    if (oreRouteBanned(state, hit.position)) return null;
     return accept(hit) ? hit : null;
   };
   const candidates = [];
@@ -662,8 +663,9 @@ function safeOreWithBlacklist(bot, re, maxDistance, state, accept, score = null)
   // hide whole sections. Filtering before the count is what stops 32 banned
   // cells from hiding the 33rd available block.
   const failBan = state && typeof state === "object" ? state._oreFailBan : bot?._oreFailBan;
-  const extraInfo = memory || failBan
-    ? (hit) => !!hit?.position && !(memory && ironOreBlacklisted(memory, hit.position)) && !oreFailBanned(bot, state, hit.position)
+  const routeBan = state && typeof state === "object" ? oreRouteBan(state) : null;
+  const extraInfo = memory || failBan || routeBan
+    ? (hit) => !!hit?.position && !(memory && ironOreBlacklisted(memory, hit.position)) && !oreFailBanned(bot, state, hit.position) && !oreRouteBanned(state, hit.position)
     : undefined;
   try {
     if (typeof bot?.findBlocks === "function") {
@@ -918,6 +920,9 @@ const IRON_ORE_BLACKLIST_RADIUS = 4;
 const IRON_ORE_BLACKLIST_TTL_MS = 300000;
 const IRON_ORE_BLACKLIST_MAX = 512;
 const IRON_ORE_MAX_ATTEMPTS_PER_STEP = 3;
+const ORE_ROUTE_FAIL_LIMIT = 3;
+const ORE_ROUTE_FAIL_RADIUS = 8;
+const ORE_ROUTE_FAIL_TTL_MS = 90000;
 const IRON_ORE_SCAN_CELLS = 4;
 const IRON_TUNNEL_STEP_RANGE = 0.75;
 const IRON_TUNNEL_STEP_TIMEOUT_MS = 3500;
@@ -2004,6 +2009,15 @@ function banOreFailCell(bot, state, position) {
   return true;
 }
 
+function oreRouteBan(state) { const b = state && typeof state === "object" ? state._oreRouteBan : null; if (!b) return null; if (Number(b.until) > Date.now()) return b; delete state._oreRouteBan; return null; }
+function oreRouteBanned(state, pos) { const b = oreRouteBan(state); return !!(b && pos && Math.hypot(Number(pos.x) - b.x, Number(pos.z) - b.z) <= b.radius && Math.abs(Number(pos.y) - b.y) <= b.radius); }
+function noteOreRouteFailure(state, pos) { if (!state || typeof state !== "object" || !pos) return null; const now = Date.now(), x = Math.floor(Number(pos.x)), y = Math.floor(Number(pos.y)), z = Math.floor(Number(pos.z)); let f = state._oreRouteFail;
+if (!f || now - (Number(f.at) || 0) > ORE_ROUTE_FAIL_TTL_MS || Math.hypot(x - f.x, z - f.z) > ORE_ROUTE_FAIL_RADIUS) f = state._oreRouteFail = { x, y, z, n: 0, at: now };
+f.n = (Number(f.n) || 0) + 1; f.at = now; f.x = x; f.y = y; f.z = z;
+if (f.n < ORE_ROUTE_FAIL_LIMIT) return null; state._oreRouteFail = null;
+return (state._oreRouteBan = { x, y, z, radius: ORE_ROUTE_FAIL_RADIUS, until: now + ORE_ROUTE_FAIL_TTL_MS }); }
+function clearOreRouteFailure(state) { if (state && typeof state === "object") state._oreRouteFail = null; }
+
 function collectOreVeinCells(bot, ore, re = IRON_ORE_RE, radius = IRON_ORE_BLACKLIST_RADIUS) {
   const origin = {
     x: Math.floor(Number(ore?.position?.x)),
@@ -2133,6 +2147,7 @@ export function findSafeIronOre(bot, maxDistance = 32, state = null) {
     if (!hit?.position) return false;
     if (memory && ironOreBlacklisted(memory, hit.position)) return false;
     if (oreFailBanned(bot, state, hit.position)) return false;
+    if (oreRouteBanned(state, hit.position)) return false;
     if (!oreHeightSelectable(bot, hit)) return false;
     if (!validSafeOre(bot, IRON_ORE_RE, hit)) return false;
     return ironOreDepthOk(bot, hit);
@@ -2852,7 +2867,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     : null;
   if (finalVacuum) banked = Math.max(banked, Number(finalVacuum.gained) || 0);
   if (finalVacuum?.gained > 0) resetIronTunnelLeg(ironTunnelMemory(ctx.state || {}));
-  if (banked > 0 && !botWet(bot)) { const tunnel = ctx?.state?.memory?.ironTunnel; if (tunnel) delete tunnel._aquiferEscalate; }
+  if (banked > 0 && !botWet(bot)) { const tunnel = ctx?.state?.memory?.ironTunnel; if (tunnel) delete tunnel._aquiferEscalate; clearOreRouteFailure(ctx?.state); }
   // A wet stand is the same 5x dig the tunnel already refuses to enter: drop
   // the vein for the blacklist TTL and let the dry tunnel find another one.
   if (wetRefusal) {
@@ -2866,7 +2881,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   if (positioningRefusal) {
     return waiting(`iron-ore dig deferred — ${positioningRefusal}`, { phase: "nether_prep", reason: "iron-ore-not-grounded" });
   }
-  if (failure) blacklistIronOreVein(bot, ctx?.state, ore);
+  if (failure) { blacklistIronOreVein(bot, ctx?.state, ore); if (!mined) noteOreRouteFailure(ctx?.state, ore.position); }
   // A superseded/aborted dig is combat preemption, not a bad vein: record
   // the vein and hand the tick back to the reflex instead of mining blind.
   if (failure && /superseded|aborted/i.test(String(failure))) {
@@ -2965,6 +2980,7 @@ export async function mineOreStep(bot, ctx, ore, label) {
         delete misses[clusterKey];
       }
     }
+    if (pickups?.gained > 0) clearOreRouteFailure(ctx?.state);
     return acted(`mining ${label} at ${ore.position.x},${ore.position.y},${ore.position.z}${pickupText}`, { phase: "nether_prep", reason });
   }
   if (dug.reason === "not-grounded" || dug.reason === "neighbor-unloaded") {
@@ -2975,6 +2991,7 @@ export async function mineOreStep(bot, ctx, ore, label) {
   }
   if (oreRe) blacklistOreVein(bot, ctx?.state, ore, oreRe);
   banOreFailCell(bot, ctx?.state, ore.position);
+  noteOreRouteFailure(ctx?.state, ore.position);
   return blocked(`${label} dig failed: ${dug?.message || "no route"}`, { reason: `${label}-unreachable` });
 }
 
@@ -4833,14 +4850,15 @@ function chooseLoadedOreHeading(bot, ctx, me, plan) {
   if (!re) return null;
   const memory = ctx?.state ? pruneUnreachableIronOres(unreachableIronOreMemory(ctx.state)) : null;
   const failBan = ctx?.state && typeof ctx.state === "object" ? ctx.state._oreFailBan || null : bot?._oreFailBan || null;
+  const routeBan = ctx?.state && typeof ctx.state === "object" ? oreRouteBan(ctx.state) : null;
   let hits = [];
   try {
     hits = bot.findBlocks({
       matching: (block) => re.test(normalizeName(block?.name)),
       maxDistance: IRON_HEADING_SCAN_RADIUS,
       count: 96,
-      ...(memory || failBan
-        ? { useExtraInfo: (hit) => !!hit?.position && !(memory && ironOreBlacklisted(memory, hit.position)) && !oreFailBanned(bot, ctx?.state, hit.position) }
+      ...(memory || failBan || routeBan
+        ? { useExtraInfo: (hit) => !!hit?.position && !(memory && ironOreBlacklisted(memory, hit.position)) && !oreFailBanned(bot, ctx?.state, hit.position) && !oreRouteBanned(ctx?.state, hit.position) }
         : {}),
     }) || [];
   } catch {
@@ -4856,6 +4874,7 @@ function chooseLoadedOreHeading(bot, ctx, me, plan) {
     if (y < IRON_HEADING_MIN_Y || y > IRON_HEADING_MAX_Y) continue;
     if (!safeOreCell(bot, block)) continue;
     if (memory && ironOreBlacklisted(memory, p)) continue;
+    if (oreRouteBanned(ctx?.state, p)) continue;
     if (oreFailBanned(bot, ctx?.state, p)) continue;
     const dx = Math.floor(Number(p.x)) - me.x;
     const dz = Math.floor(Number(p.z)) - me.z;
@@ -5499,7 +5518,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   if (gotoBudgetLeft(ctx) <= 0) {
     return waiting(`iron band ascent goto budget spent at ${cur.x},${cur.y},${cur.z}`, { phase: "nether_prep", reason: options.reason || "ascend-iron-band" });
   }
-  if (escapeReason && now >= (Number(memory.ascentEscapeUntil) || 0)) {
+  if (escapeReason && !options.noRelocate && now >= (Number(memory.ascentEscapeUntil) || 0)) {
     memory.ascentEscapeUntil = now + ASCENT_ESCAPE_COOLDOWN_MS;
     // m2k2 #2: when all four stairs at this cell are water (run #18A repeated
     // `water in ascent cell 154,16,78` for 265s), the dry trail back is the
@@ -5512,7 +5531,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   }
   return waiting(`iron band ascent unavailable: ${lastFailure?.message || lastFailure?.reason || "no safe upward direction"}`, {
     phase: "nether_prep",
-    reason: "ascend-iron-band",
+    reason: options.reason || "ascend-iron-band",
   });
 }
 
@@ -5631,15 +5650,15 @@ return acted(`aquifer dry niche ${niche.foot.x},${niche.foot.y},${niche.foot.z} 
 } } const stand = findWaterRetreatStand(bot, ctx, cur, memory, now); if (stand) {
 const moved = await directWaterRetreatWalk(bot, ctx, stand, WATER_RETREAT_STEP_MS);
 if (moved?.ok) return acted(`aquifer retreat to ${stand.x},${stand.y},${stand.z}`, { phase: "nether_prep", reason: "aquifer-escape" }); }
-} const aim = Number(e.escapeY) || 24; if (cur.y < aim) {
-const climbed = await ascendIronBandStep(bot, ctx, cur, memory, { targetY: aim, reason: "aquifer-escape", label: "escaped flooded aquifer", skipOre: true });
-if (climbed) return climbed; }
+} const aim = Number(e.escapeY) || 24; let climbFail = null; if (cur.y < aim) {
+const climbed = await ascendIronBandStep(bot, ctx, cur, memory, { targetY: aim, reason: "aquifer-escape", label: "escaped flooded aquifer", skipOre: true, noRelocate: true });
+if (climbed?.status === "acted") return climbed; climbFail = climbed || null; if (climbFail && /aquifer-banned/i.test(String(climbFail.message || ""))) return climbFail; }
 let best = Number.isInteger(memory.dirIndex) ? memory.dirIndex : 0; let bestScore = -Infinity;
 for (let i = 0; i < IRON_TUNNEL_DIRECTIONS.length; i += 1) { const d = IRON_TUNNEL_DIRECTIONS[i];
 const score = (cur.x - e.x) * d.dx + (cur.z - e.z) * d.dz; if (score > bestScore) { bestScore = score; best = i; } } memory.dirIndex = best;
 memory.lastDirIndex = null; memory.moveFailures = {}; memory.branchGrace = IRON_BRANCH_GRACE_CELLS;
-if (e.center && aquiferDist(e.center, cur) <= e.radius) {
-if (cur.y < aim) return waiting(`aquifer exit below safe horizon y=${cur.y}`,{ phase: "nether_prep", reason: "aquifer-escape" });
+if (e.center && aquiferDist(e.center, cur) < AQUIFER_RESITE_DISTANCE) {
+if (cur.y < aim && !climbFail) return waiting(`aquifer exit below safe horizon y=${cur.y}`,{ phase: "nether_prep", reason: "aquifer-escape" });
 memory.trail = (Array.isArray(memory.trail) ? memory.trail : []).filter((p) => aquiferDist(e.center, p) > e.radius || Number(p.y) >= aim);
 for (let offset = 0; offset < IRON_TUNNEL_DIRECTIONS.length && gotoBudgetLeft(ctx) > 0; offset += 1) {
 const dirIndex = (best + offset) % IRON_TUNNEL_DIRECTIONS.length; const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
@@ -5651,7 +5670,8 @@ return acted(`aquifer dry outward ${dir.name} to ${cell.x},${cell.y},${cell.z}`,
 }
 if (gotoBudgetLeft(ctx) <= 0) return waiting(`aquifer outward at ${cur.x},${cur.y},${cur.z}; goto budget spent`, { phase: "nether_prep", reason: "aquifer-escape" });
 }
-return flooded ? waiting(`aquifer flooded at ${cur.x},${cur.y},${cur.z}; dry niche unavailable`, { phase: "nether_prep", reason: "aquifer-escape" }) : null; }
+if (climbFail) return climbFail;
+return flooded ? waiting(`aquifer flooded at ${cur.x},${cur.y},${cur.z}; dry niche unavailable`, { phase: "nether_prep", reason: "aquifer-escape" }) : waiting(`aquifer exit pending at ${cur.x},${cur.y},${cur.z}`, { phase: "nether_prep", reason: "aquifer-escape" }); }
 async function consumeForcedTunnelRelocate(bot, ctx, cur, memory) { if (!forcedTunnelRelocateRequested(ctx)) return null;
 const now = equipmentNow(ctx); const aquiferNow = aquiferSync(bot, ctx, memory, cur, now); clearForcedTunnelRelocate(ctx);
 const state = ctx?.state; if (state?.memory && typeof state.memory === "object") { delete state.memory.routeStrategyHint;
@@ -5659,7 +5679,14 @@ state.memory.forcedTunnelRelocations = (Number(state.memory.forcedTunnelRelocati
 state.memory.lastForcedTunnelRelocate = { x: cur.x, y: cur.y, z: cur.z, at: now }; }
 if (aquiferNow?.center && aquiferDist(aquiferNow.center, cur) <= aquiferNow.radius) aquiferNote(ctx, memory, "relocation", cur, now);
 const escalated = aquiferRead(memory); if (escalated?.escalatedAt && now < Number(escalated.until || 0)) {
-const escaped = await aquiferEscapeStep(bot, ctx, cur, memory, escalated); if (escaped) return escaped; } rotateIronTunnel(memory);
+const escaped = await aquiferEscapeStep(bot, ctx, cur, memory, escalated); if (escaped) return escaped; }
+const routeBan = oreRouteBan(ctx?.state);
+if (routeBan && !(escalated?.escalatedAt && now < Number(escalated.until || 0))) {
+let best = Number.isInteger(memory.dirIndex) ? memory.dirIndex : 0, bestScore = -Infinity;
+for (let i = 0; i < IRON_TUNNEL_DIRECTIONS.length; i += 1) { const d = IRON_TUNNEL_DIRECTIONS[i]; const score = (cur.x - routeBan.x) * d.dx + (cur.z - routeBan.z) * d.dz; if (score > bestScore) { bestScore = score; best = i; } }
+memory.dirIndex = best; memory.lastDirIndex = null; memory.moveFailures = {}; clearIronTunnelVisitedNear(memory, cur, 8); return null;
+}
+rotateIronTunnel(memory);
 memory.moveFailures = {}; clearIronTunnelVisitedNear(memory, cur, 10);
 const corridor = await relocateIronTunnelCorridor(bot, ctx, cur, memory); if (corridor) return corridor;
 return await relocateIronTunnelDeadEnd(bot, ctx, cur, memory, { maxY: Math.floor(Number(cur.y)) + IRON_SURFACE_ESCAPE_CELLS }); }
@@ -7097,8 +7124,7 @@ async function overworldIronArmorStep(bot, ctx) {
   const fullTripGather =
     plan.ironNeed > 0 &&
     plan.coalsInBag >= IRON_FULL_TRIP_MIN_COAL &&
-    plan.rawNeeded <= IRON_FULL_TRIP_MAX_RAW &&
-    Math.floor(Number(bot?.entity?.position?.y)) <= IRON_TUNNEL_MAX_Y;
+    plan.rawNeeded <= IRON_FULL_TRIP_MAX_RAW;
   let ore = fullTripGather ? findSafeIronOre(bot, 32, ctx.state) : null;
   if (!ore?.position) {
     const smelt = await smeltIronIfPossible(bot, ctx, deficit, plan.nextPieceCost || 1, plan);

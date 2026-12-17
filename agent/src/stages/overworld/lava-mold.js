@@ -1292,14 +1292,17 @@ function moldWallFrontStances(bot, mold) {
   return out;
 }
 
-async function moldFindBuildStance(bot, mold, cell) {
+async function moldFindBuildStance(bot, mold, cell, state = null, excludeProtected = false) {
   const targetCenter = new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
+  const geom = excludeProtected ? moldGeometry(mold) : null;
   const stances = moldWallFrontStances(bot, mold).sort((a, b) => {
     const da = a.eye.distanceTo(targetCenter);
     const db = b.eye.distanceTo(targetCenter);
     return da - db;
   });
   for (const stance of stances.slice(0, 64)) {
+    if (state && moldWorkStandBanned(state, stance)) continue;
+    if (geom && moldProtectedAuxCell(geom, { x: Math.floor(Number(stance.x)), y: Math.floor(Number(stance.y)), z: Math.floor(Number(stance.z)) })) continue;
     const face = await moldVisiblePlacementFace(bot, cell, stance.eye);
     if (face) return { stance, face };
   }
@@ -1767,6 +1770,28 @@ async function moldManualLocalStep(bot, ctx, stance) {
   return { ok: false, why: moved > 0.2 ? "manual local step short" : "manual local step blocked" };
 }
 
+const MOLD_STAND_BAN_MS = 25000;
+function moldStandKey(stance) { return `${Math.floor(Number(stance?.cell?.x ?? stance?.x))},${Math.floor(Number(stance?.cell?.y ?? stance?.y))},${Math.floor(Number(stance?.cell?.z ?? stance?.z))}`; }
+function moldWorkStandBanned(state, stance) { const bans = state && typeof state === "object" ? moldScoopBans(state) : null; return !!(bans && Number(bans[`workstand:${moldStandKey(stance)}`]) > Date.now()); }
+function moldBanWorkStand(state, stance, ms = MOLD_STAND_BAN_MS) { if (!state || typeof state !== "object") return; moldScoopBans(state)[`workstand:${moldStandKey(stance)}`] = Date.now() + Math.max(1000, Number(ms) || MOLD_STAND_BAN_MS); }
+function moldShoreishStance(state, stance) {
+  const sources = (state && (state._lavaMold || state))?.pool?.sources || [];
+  const x = Number(stance?.x), y = Number(stance?.y), z = Number(stance?.z);
+  return sources.some((s) => Math.hypot(Number(s.x) - x, Number(s.z) - z) <= 5.5 && y >= Number(s.y) && y <= Number(s.y) + 3);
+}
+
+async function moldMoveToStand(bot, ctx, stance, move) {
+  if (moldStanceCurrent(bot, stance)) return { ok: true, moved: false };
+  const p = bot?.entity?.position;
+  const flat = p ? Math.hypot(Number(stance.x) - Number(p.x), Number(stance.z) - Number(p.z)) : 99;
+  const dy = p ? Math.abs(Number(stance.y) - Number(p.y)) : 99;
+  if (flat <= 4 && dy <= 1 && moldLocalDestSafe(bot, { x: Math.floor(Number(stance.x)), y: Math.floor(Number(stance.y)), z: Math.floor(Number(stance.z)) })) {
+    const direct = await moldManualLocalStep(bot, ctx, stance);
+    if (direct.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
+  }
+  return await moldGoto(bot, ctx, stance, move);
+}
+
 async function moldGoto(bot, ctx, stance, move) {
   if (moldStanceCurrent(bot, stance)) return { ok: true, moved: false };
   if (move.moved) return { ok: false, deferred: true, why: "already moved this beat" };
@@ -1793,7 +1818,7 @@ async function moldGoto(bot, ctx, stance, move) {
   const dy = p ? Math.abs(Number(target.y) - Number(p.y)) : 99;
   const local = flat <= 2.5 && dy <= 1.0;
   const range = Number(target?.range) || (local ? 0.75 : flat <= 12 ? 0.9 : 1.0);
-  const timeoutMs = local ? 3000 : flat <= 12 ? 5000 : 6000;
+  const timeoutMs = local ? 2500 : flat <= 12 ? 4000 : 4500;
   // m2b3: a wet stance is not a footing. Refuse the walk before the body can
   // enter deep water; the site survives and the next selection stays dry.
   if (!moldLocalDestSafe(bot, { x: Math.floor(Number(target.x)), y: Math.floor(Number(target.y)), z: Math.floor(Number(target.z)) })) {
@@ -1804,10 +1829,12 @@ async function moldGoto(bot, ctx, stance, move) {
     const why = result.message || "goto refused";
     const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
     if (/deep water|wet|shallow/i.test(why)) return { ok: false, deferred: true, reason: "wet-route", why };
-    if (local) {
+    const workStand = !target.shoreKey && target.kind !== "shore" && !moldShoreishStance(ctx?.state, target);
+    if (local || (workStand && flat <= 4 && dy <= 1)) {
       const manual = await moldManualLocalStep(bot, ctx, target);
       if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
     }
+    if (workStand && (timedOut || /no path|no route/i.test(why))) moldBanWorkStand(ctx?.state, target);
     return { ok: false, blocked: true, timeout: timedOut, why };
   }
   if (!moldStanceNear(bot, target, Number(target?.tol) || 0.8)) {
@@ -1961,7 +1988,7 @@ async function moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used,
       for (const sh of stands) {
         if (moldCenter(spot.cell).distanceTo(sh.eye) > MOLD_REACH + 0.001) continue;
         if (!(await moldVisiblePlacementFace(bot, spot.cell, sh.eye))) continue;
-        stance = { x: sh.x + 0.5, y: sh.y, z: sh.z + 0.5, range: 0.5, tol: 0.6 };
+        stance = { x: sh.x + 0.5, y: sh.y, z: sh.z + 0.5, kind: "shore", shoreKey: sh.key, range: 0.5, tol: 0.6 };
         break;
       }
     }
@@ -2290,10 +2317,12 @@ function moldPrepStances(bot, mold) {
   return out;
 }
 
-function moldPrepStanceFor(bot, stances, target) {
+function moldPrepStanceFor(bot, stances, target, state = null, geom = null, excludeProtected = false) {
   const center = moldCenter(target);
   let best = null;
   for (const stance of stances) {
+    if (state && moldWorkStandBanned(state, stance)) continue;
+    if (excludeProtected && geom && moldProtectedAuxCell(geom, { x: Math.floor(Number(stance.x)), y: Math.floor(Number(stance.y)), z: Math.floor(Number(stance.z)) })) continue;
     const current = moldStanceCurrent(bot, stance);
     // A live stance may be up to 0.8m off its nominal centre; reach must be
     // measured from the real eye or the dig/place contract lies.
@@ -2460,10 +2489,14 @@ async function moldPrepare(bot, ctx, mold, options, move) {
   for (const target of digs) {
     const live = blockAt(bot, target.x, target.y, target.z);
     if (moldAir(live)) continue;
-    const stance = moldPrepStanceFor(bot, stances, target);
+    let stance = moldPrepStanceFor(bot, stances, target, ctx?.state);
     if (!stance) return { ok: false, fail: `no prep stance reaches grading cell ${target.x},${target.y},${target.z}` };
     if (!moldStanceCurrent(bot, stance)) {
-      const moved = await moldGoto(bot, ctx, stance, move);
+      let moved = await moldGoto(bot, ctx, stance, move);
+      if (!moved.ok && moved.reason !== "goto-budget" && !move.moved && !moldShoreishStance(ctx?.state, stance)) {
+        const alt = moldPrepStanceFor(bot, stances, target, ctx?.state, moldGeometry(mold), true);
+        if (alt && moldStandKey(alt) !== moldStandKey(stance)) moved = await moldMoveToStand(bot, ctx, alt, move);
+      }
       return moved.ok
         ? { ok: true, deferred: true, message: moved.moved ? "moved to a terrain grading stance" : null }
         : { ok: false, deferred: true, why: moved.why };
@@ -2646,13 +2679,17 @@ async function moldBuildWall(bot, ctx, mold, options, move, phase = null) {
           };
         }
       }
-      if (!found) found = await moldFindBuildStance(bot, mold, cell);
+      if (!found) found = await moldFindBuildStance(bot, mold, cell, ctx?.state);
       if (!found) {
         if (basePhase && v >= 2) continue;
         return { ok: false, fail: `back wall at ${cell.x},${cell.y},${cell.z}: no reachable reference face from the front terrace` };
       }
       if (!found.stance.current && !moldStanceCurrent(bot, found.stance)) {
-        const moved = await moldGoto(bot, ctx, found.stance, move);
+        let moved = await moldGoto(bot, ctx, found.stance, move);
+        if (!moved.ok && moved.reason !== "goto-budget" && !move.moved && !moldShoreishStance(ctx?.state, found.stance)) {
+          const alt = await moldFindBuildStance(bot, mold, cell, ctx?.state, true);
+          if (alt && moldStandKey(alt.stance) !== moldStandKey(found.stance)) { found = alt; moved = await moldMoveToStand(bot, ctx, alt.stance, move); }
+        }
         if (!moved.ok) {
           if (moved.reason === "goto-budget" || move.moved) {
             return { ok: true, deferred: true, message: `moved for the back wall at ${cell.x},${cell.y},${cell.z}` };
