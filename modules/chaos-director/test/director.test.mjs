@@ -195,6 +195,79 @@ test("Копилка: мелкие донаты складываются, арг
   assert.equal(c3.audit().lost, 0);
 });
 
+test("Текст на проверке (textWait): заказ со свободным текстом ждёт resolveText; вышел — с именем, снят — без; копилка и maxWaitSec", async () => {
+  const { hasFreeText, parseCommand } = await import("../src/commands.js");
+  assert.equal(hasFreeText(parseCommand("!немезида Гриша")), true);
+  assert.equal(hasFreeText(parseCommand("!насмешка эй")), true);
+  assert.equal(hasFreeText(parseCommand("!немезида хитрость")), false, "черта — слово из словаря, не свободный текст");
+  assert.equal(hasFreeText(parseCommand("!угроза")), false);
+  assert.equal(hasFreeText(null), false);
+
+  // хост отдал команду без свободного текста и пометил донат: заказ ждёт, команды без текста идут
+  const cd = new ChaosDirector({ seed: "text-wait" });
+  const n = paid("!немезида хитрость", 1000, "a");
+  cd.ingest({ ...n, textWait: true }, 1);
+  cd.ingest(paid("!угроза", 1000, "b"), 1);
+  const first = run(cd, { from: 1, to: 60 });
+  assert.deepEqual(
+    first.map((a) => a.effect),
+    ["menace_surge"],
+    "немезида ждёт текста, угроза — нет",
+  );
+  const deferred = cd.drainEvents().filter((e) => e.t === "chaos" && e.status === "deferred" && e.reason === "text_review");
+  assert.equal(deferred.length, 1, "ожидание видно на доске один раз");
+  assert.equal(cd.stats.downgraded, 0);
+  assert.equal(cd.resolveText(`${n.source}:${n.id}`, { name: "Гриша", trait: "sadism" }, 60), true);
+  assert.equal(cd.resolveText(`${n.source}:${n.id}`, { name: "ещё раз" }, 60), false, "второй раз — не ждал");
+  const second = run(cd, { from: 60, to: 90 });
+  assert.equal(second.length, 1);
+  assert.equal(second[0].args.name, "Гриша", "имя — из вышедшего текста");
+  assert.equal(second[0].args.trait, "cunning", "из текста берутся только свободные поля");
+
+  // текст не вышел — без свободного текста
+  const c2 = new ChaosDirector({ seed: "text-wait-2" });
+  const t2 = paid("!насмешка", 1000, "a");
+  c2.ingest({ ...t2, textWait: true }, 1);
+  assert.equal(run(c2, { from: 1, to: 30 }).length, 0);
+  c2.resolveText(`${t2.source}:${t2.id}`, null, 30);
+  const [taunt] = run(c2, { from: 30, to: 40 });
+  assert.equal(taunt.effect, "taunt");
+  assert.equal(taunt.args.text, null);
+
+  // ожидание текста не считается в maxWaitSec: после 15 минут на проверке заказ не заменён
+  const c3 = new ChaosDirector({ seed: "text-wait-3" });
+  const t3 = paid("!немезида", 1000, "a");
+  c3.ingest({ ...t3, textWait: true }, 1);
+  run(c3, { from: 1, to: CHAOS.maxWaitSec + 300 });
+  assert.equal(c3.stats.downgraded, 0);
+  c3.resolveText(`${t3.source}:${t3.id}`, { name: "Кусь" }, CHAOS.maxWaitSec + 300);
+  const [late] = run(c3, { from: CHAOS.maxWaitSec + 300, to: CHAOS.maxWaitSec + 330 });
+  assert.equal(late.effect, "nemesis", "после проверки — то, что заказано, а не замена");
+  assert.equal(late.args.name, "Кусь");
+
+  // копилка: имя от крупнейшего взноса, его текст ещё на проверке — заказ из копилки ждёт
+  const c4 = new ChaosDirector({ seed: "text-wait-4" });
+  const big = paid("!немезида", 200, "a");
+  c4.ingest({ ...big, textWait: true }, 1);
+  c4.ingest(paid("!немезида Кусь", 150, "b"), 2);
+  c4.ingest(paid("!немезида", 160, "c"), 3);
+  assert.equal(run(c4, { from: 3, to: 40 }).length, 0, "копилка собрана, но текст крупнейшего на проверке");
+  c4.resolveText(`${big.source}:${big.id}`, { name: "Шнырь" }, 40);
+  const [pooled] = run(c4, { from: 40, to: 70 });
+  assert.equal(pooled.args.name, "Шнырь");
+  assert.deepEqual(pooled.donors, ["a", "b", "c"]);
+  assert.equal(c4.audit().lost, 0);
+
+  // взнос ещё в копилке, когда текст решён: аргументы взноса обновлены до срабатывания
+  const c5 = new ChaosDirector({ seed: "text-wait-5" });
+  const solo = paid("!немезида", 300, "a");
+  c5.ingest({ ...solo, textWait: true }, 1);
+  c5.resolveText(`${solo.source}:${solo.id}`, { name: "Хрум" }, 2);
+  c5.ingest(paid("!немезида", 250, "b"), 3);
+  const [fromPool] = run(c5, { from: 3, to: 40 });
+  assert.equal(fromPool.args.name, "Хрум");
+});
+
 test("Донат без команды: выбор режиссёра по сумме и риску; мелочь — дань", () => {
   const cd = new ChaosDirector({ seed: "free" });
   cd.update(0.25, { risk: 0 });

@@ -21,7 +21,7 @@ let pending = [];
 const spare = [];
 const ents = [];
 // отправлено главному потоку с начала работы (сквозная сверка бенчмарка: воркер → главный поток → виджеты)
-const counts = { messages: 0, donations: 0, chaos: 0 };
+const counts = { messages: 0, donations: 0, chaos: 0, texts: 0 };
 
 self.onmessage = ({ data }) => {
   if (data.start) start(data.start);
@@ -42,6 +42,7 @@ function start({ url, token }) {
       for (const ev of feed.apply(msg)) {
         if (ev.t === "donation") counts.donations++;
         else if (ev.t === "chaos") counts.chaos++;
+        else if (ev.t === "donation_text") counts.texts++;
         pending.push(ev);
       }
     },

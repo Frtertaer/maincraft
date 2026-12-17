@@ -17,6 +17,11 @@
  * доната ограничена: poolMaxSec + maxWaitSec + substituteWaitSec и секунды на исполнение — и для голосований
  * (заказ победителя считает ожидание от заказа голосования).
  *
+ * Текст на проверке (M15): хост помечает донат textWait, если свободный текст команды (имя немезиды, текст
+ * насмешки) ещё в окне модератора, и отдаёт команду без него. Заказ из такого доната не стартует (deferred,
+ * причина text_review), пока хост не скажет resolveText: вышел текст — заказ получает его имя или насмешку, не
+ * вышел — идёт без них. Ожидание текста не считается в maxWaitSec: оно ограничено самой модерацией.
+ *
  * Хост (песочница, Paper-плагин через мост) исполняет действия:
  *   nemesis {kind, trait, name, donor, hpMul, grudge, hates} — моб вне взгляда бота, личность с чертой и обидой;
  *   menace_surge {amount} — всплеск шкалы угрозы Директора;
@@ -29,7 +34,7 @@ import { Rng } from "../../core/src/rng.js";
 import { sanitizeName, sanitizeText, isSafeText } from "../../character-engine/src/lines.js";
 import { CATALOG, NEMESIS_KINDS, TRAIT_TITLES, ARCHETYPE_TITLES, CURSE_TITLES, PROTECTED_ITEMS, fillBeat } from "./catalog.js";
 import { ChaosLimiter } from "./limiter.js";
-import { parseCommand } from "./commands.js";
+import { parseCommand, FREE_TEXT_ARGS } from "./commands.js";
 import { Vote } from "./votes.js";
 import { isPaid } from "./events.js";
 
@@ -109,7 +114,7 @@ export class ChaosDirector {
   ingestPaid(ev, t) {
     const key = `${ev.source}:${ev.id}`;
     if (this.ledger.has(key)) return; // повтор мимо шины
-    const entry = { key, user: ev.user, value: ev.value, amount: ev.amount, currency: ev.currency, at: t, state: "new", effect: null, order: null };
+    const entry = { key, user: ev.user, value: ev.value, amount: ev.amount, currency: ev.currency, at: t, state: "new", effect: null, order: null, textWait: ev.textWait === true };
     this.ledger.set(key, entry);
     this.stats.paid++;
     this.stats.value += ev.value;
@@ -150,7 +155,7 @@ export class ChaosDirector {
     entry.effect = pick;
     this.limiter.request(pick, ev.value, t);
     this.emit({ ...donation, effect: pick, price: this.limiter.price(pick, t), status: "queued", chosenBy: "director" });
-    this.newOrder(pick, {}, [entry], t, "freeform");
+    this.newOrder(pick, {}, [entry], t, "freeform", null);
   }
 
   /** Выбор режиссёра для доната без команды: самое дорогое доступное по цене, чьи ворота риска открыты. */
@@ -193,7 +198,7 @@ export class ChaosDirector {
       this.emit({ t: "pool", effect, value: +pool.value.toFixed(2), status: "tribute" });
       return;
     }
-    const o = this.newOrder(as, as === effect ? top.args : {}, entries, t, "pool");
+    const o = this.newOrder(as, as === effect ? top.args : {}, entries, t, "pool", as === effect ? top.entry : null);
     if (as !== effect) {
       o.downgradedFrom = effect;
       this.stats.downgraded++;
@@ -202,7 +207,8 @@ export class ChaosDirector {
 
   // ------------------------------------------------------------------ заказы
 
-  newOrder(effect, args, entries, t, origin) {
+  /** @param {object|null} [textFrom] запись, чьи аргументы у заказа: ждёт ли он её текста (resolveText) */
+  newOrder(effect, args, entries, t, origin, textFrom = entries.length === 1 ? entries[0] : null) {
     const id = `o${this.nextOrder++}`;
     const donors = entries.map((e) => e.user);
     const o = {
@@ -215,6 +221,8 @@ export class ChaosDirector {
       donor: entries.length ? entries.reduce((a, b) => (b.value > a.value ? b : a)).user : "чат",
       value: +entries.reduce((s, e) => s + e.value, 0).toFixed(2),
       createdAt: t,
+      queuedAt: t, // начало отсчёта maxWaitSec: после ожидания текста — момент resolveText
+      textWait: textFrom?.textWait && FREE_TEXT_ARGS[effect] ? textFrom.key : null,
       origin,
       status: "queued",
       reason: null,
@@ -297,14 +305,19 @@ export class ChaosDirector {
     // ожидание и замена: заказ — maxWaitSec от создания, замена — substituteWaitSec от замены, насмешка — без предела
     for (const id of this.queue) {
       const o = this.orders.get(id);
-      if (o.effect === "taunt" || (o.status !== "queued" && o.status !== "deferred" && o.status !== "hold")) continue;
+      if (o.effect === "taunt" || o.textWait || (o.status !== "queued" && o.status !== "deferred" && o.status !== "hold")) continue;
       const limit = o.waitFrom == null ? this.p.maxWaitSec : this.p.substituteWaitSec;
-      if (t - (o.waitFrom ?? o.createdAt) >= limit) this.downgrade(o, t, "wait");
+      if (t - (o.waitFrom ?? o.queuedAt) >= limit) this.downgrade(o, t, "wait");
+    }
+    // текст доната ещё у модератора: заказ ждёт resolveText
+    for (const id of this.queue) {
+      const o = this.orders.get(id);
+      if (o.textWait && (o.status === "queued" || o.status === "deferred")) this.defer(o, "text_review");
     }
     // старт: по приоритету, пока лимитер пускает
     const ready = this.queue
       .map((id) => this.orders.get(id))
-      .filter((o) => (o.status === "queued" || o.status === "deferred") && t >= o.notBefore)
+      .filter((o) => (o.status === "queued" || o.status === "deferred") && t >= o.notBefore && !o.textWait)
       .sort((a, b) => this.priority(a, t) - this.priority(b, t) || (a.id < b.id ? -1 : 1));
     for (const o of ready) {
       if (o.effect === "vote_torture" && this.vote) {
@@ -348,6 +361,39 @@ export class ChaosDirector {
     }
     this.actions.push(...out);
     return out;
+  }
+
+  /**
+   * Текст доната вышел из окна модератора: args — аргументы команды из вышедшего текста (с масками), null — текст
+   * в эфир не пошёл (снят, истёк, убран). Заказ (или взнос в копилке) этого доната получает свободные поля
+   * (FREE_TEXT_ARGS) из args или остаётся без них — и может стартовать.
+   * @param {string} key ключ доната (source:id)
+   * @param {object|null} args
+   * @param {number} [t]
+   * @returns {boolean} ждал ли донат текста
+   */
+  resolveText(key, args, t = this.t) {
+    const entry = this.ledger.get(key);
+    if (!entry?.textWait) return false;
+    entry.textWait = false;
+    const merge = (effect, base) => {
+      const out = { ...(base ?? {}) };
+      for (const k of FREE_TEXT_ARGS[effect] ?? []) {
+        if (typeof args?.[k] === "string" && args[k]) out[k] = args[k];
+        else delete out[k];
+      }
+      return out;
+    };
+    for (const [effect, pool] of Object.entries(this.pools)) {
+      for (const c of pool.contributors) if (c.entry === entry) c.args = merge(effect, c.args);
+    }
+    const o = entry.order ? this.orders.get(entry.order) : null;
+    if (o && o.textWait === key) {
+      o.textWait = null;
+      o.rawArgs = merge(o.effect, o.rawArgs);
+      o.queuedAt = t;
+    }
+    return true;
   }
 
   defer(o, reason) {
@@ -459,6 +505,7 @@ export class ChaosDirector {
     if (o.status === "telegraph" || o.status === "hold") this.limiter.refund(from, t);
     o.effect = this.catalog[from].danger >= 2 && from !== "menace_surge" ? "menace_surge" : "taunt";
     o.rawArgs = {};
+    o.textWait = null; // у замены свободного текста нет
     o.args = null;
     o.downgradedFrom = from;
     o.tries = 0;

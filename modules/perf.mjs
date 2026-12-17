@@ -16,6 +16,7 @@ export const PERF_TESTS = Object.freeze([
   "ai-director/test/live.test.mjs",
   "hardcore-governor/test/governor.test.mjs",
   "show-service/test/director-host.test.mjs",
+  "moderation/test/perf.test.mjs",
 ]);
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {

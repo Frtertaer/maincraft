@@ -11,13 +11,15 @@
  * offline-mode, плоский мир, случайные секреты моста, API и вебхука — они нигде не печатаются и не пишутся в отчёт.
  *
  * Путь доната: вебхук (свой формат с подписью HMAC и пресет Boosty) / DonationAlerts (двойник по протоколу API v1 —
- * настоящий сервис из контейнера недоступен) / эмулятор → шина (дедупликация) → фильтр и антиспам → ворота
- * (режим, флаги сервиса и плагина) → Chaos Director → control.chaos в плагин → мир → chaos.event / donation.event
- * оверлею. Проверки — по независимому наблюдению: бот сам видит сущности и чат, консоль сервера отдаёт /bridge.
+ * настоящий сервис из контейнера недоступен) / эмулятор → шина (дедупликация) → антиспам и модерация (M15: правила,
+ * окно модератора 2 с вместо 20 по умолчанию) → ворота (режим, флаги сервиса и плагина) → Chaos Director →
+ * control.chaos в плагин → мир → chaos.event / donation.event / donation.text оверлею. Свободный текст команды
+ * (насмешка, имя немезиды) попадает в мир только после выхода текста из окна. Проверки — по независимому
+ * наблюдению: бот сам видит сущности и чат, консоль сервера отдаёт /bridge.
  *   A. CLEAN RUN (сервер стартует в clean): донат — overlay_only (clean_mode), в мире ничего, плагин команд не получил;
- *   B. SHOW MODE: насмешка из вебхука в чате бота; немезида из Boosty с именем из доната; всплеск угрозы из
- *      DonationAlerts; благодарность из эмулятора; фильтр ссылок; антиспам (лимит зрителя, повтор текста);
- *      повтор id, чужая подпись, просроченная подпись;
+ *   B. SHOW MODE: насмешка из вебхука в чате бота после окна модератора; немезида из Boosty с именем из доната;
+ *      всплеск угрозы из DonationAlerts; благодарность из эмулятора; ссылка под маской; модератор снял текст в
+ *      окне — насмешка без текста; антиспам (лимит зрителя, повтор текста); повтор id, чужая и просроченная подпись;
  *   C. флаги плагина (/bridge donations): текст выключен — в мире нейтральная фраза без текста и ника;
  *      донаты выключены — overlay_only (donations_off), прямой control.chaos от зрителей плагин отклоняет сам;
  *   D. переход в CLEAN RUN посреди очереди: проклятие в предупреждении, немезида в ожидании и копилка отменены
@@ -39,13 +41,16 @@ import { startShowService, configFromEnv } from "../../modules/show-service/src/
 import { FakeDonationAlerts, sendWebhook } from "../../modules/donations/src/index.js";
 
 const FLAG = { CHAOS: 2, NEMESIS: 4 };
+/** Окно модератора (SHOW_MODERATION_TTS_DELAY_SEC) в прогоне: текст доната и его свободный текст в мире — после него. */
+const TEXT_WINDOW_SEC = 2;
 const SPEAKER = "e2e_speaker";
 
 function stat(xs) {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   const q = (p) => s[Math.min(s.length - 1, Math.max(0, Math.ceil(p * s.length) - 1))];
-  return { p50: q(0.5), p95: q(0.95), max: s.at(-1), n: s.length };
+  // samples — замеры в порядке прогона: по ним видно, какой шаг дал выброс
+  return { p50: q(0.5), p95: q(0.95), max: s.at(-1), n: s.length, samples: xs };
 }
 
 async function main() {
@@ -67,7 +72,7 @@ async function main() {
     checks.push({ name, ok: Boolean(ok), ...(detail !== undefined ? { detail } : {}) });
     console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
   };
-  const metrics = { latencyMs: {} };
+  const metrics = { latencyMs: {}, textWindowSec: TEXT_WINDOW_SEC };
   const lat = (k, ms) => (metrics.latencyMs[k] ??= []).push(ms);
 
   const paper = await paperBuild();
@@ -147,6 +152,8 @@ async function main() {
         SHOW_DONATIONS_WEBHOOK_SECRET: hookSecret,
         SHOW_DONATIONS_EMULATOR: "1",
         SHOW_DONATIONS_BOT_NAME: BOT,
+        // окно модератора перед эфиром текста (M15): 2 с вместо 20 — тест тот же, ждать меньше
+        SHOW_MODERATION_TTS_DELAY_SEC: String(TEXT_WINDOW_SEC),
         DONATIONALERTS_TOKEN: da.token,
         DONATIONALERTS_API: da.api,
         DONATIONALERTS_SOCKET: da.socketUrl,
@@ -157,6 +164,7 @@ async function main() {
     const appTok = issueToken(apiSecret, { role: "app", exp, sub: "donations-e2e" });
     // консоль владельца: режим clean ↔ show меняет только роль operator
     const opTok = issueToken(apiSecret, { role: "operator", exp, sub: "donations-e2e-console" });
+    const modTok = issueToken(apiSecret, { role: "moderator", exp, sub: "donations-e2e-mod" });
     const overlayTok = issueToken(apiSecret, { role: "overlay", exp });
     overlay = new BridgeClient({ url: service.url, token: overlayTok, role: "overlay", onMessage: (m) => feed.push({ at: Date.now(), m }) });
     overlay.start();
@@ -176,6 +184,8 @@ async function main() {
     const state = async () => (await api("/state", { token: overlayTok })).body;
     const waitFeed = (pred, ms = 5000, from = 0) => until(() => feed.slice(from).find((x) => pred(x.m)), ms);
     const donationEv = (id, ms = 5000) => waitFeed((m) => m.t === "donation.event" && m.d.id === id, ms);
+    /** Текст доната вышел в эфир после окна модератора (donation.text). */
+    const textEv = (id, ms = TEXT_WINDOW_SEC * 1000 + 5000) => waitFeed((m) => m.t === "donation.text" && m.d.id === id, ms);
     /** Донат у оверлея и задержка «отправка → donation.event у оверлея» в замер key. */
     const timedEv = async (key, id, t, ms = 5000) => {
       const x = await donationEv(id, ms);
@@ -269,13 +279,25 @@ async function main() {
     const textB1 = "Привет из вебхука";
     const rB1 = await sendWebhook(hook, hookSecret, { id: "e2e-taunt-1", user: "Вася", amount: 100, message: `!насмешка ${textB1}` });
     const dB1 = await donationEv("webhook:e2e-taunt-1");
-    const chatB1 = await until(() => obs.chat.find((c) => c.at >= tB && c.text.includes(textB1)), 5000);
+    const txB1 = await textEv("webhook:e2e-taunt-1");
+    const chatB1 = await until(() => obs.chat.find((c) => c.at >= tB && c.text.includes(textB1)), TEXT_WINDOW_SEC * 1000 + 5000);
     const exB1 = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed", 5000, fromB);
     const dispB1 = await until(() => obs.spawns.find((s) => s.at >= tB && s.name === "text_display"), 3000);
     if (dB1) lat("webhookToOverlay", dB1.at - tB);
+    if (txB1) lat("webhookToText", txB1.at - tB);
     if (chatB1) lat("webhookToWorldTaunt", chatB1.at - tB);
+    if (chatB1 && txB1) lat("textToWorldTaunt", chatB1.at - txB1.at);
     if (exB1) lat("webhookToOverlayExecuted", exB1.at - tB);
-    check("вебхук → донат queued (насмешка) у оверлея", rB1.status === 200 && dB1?.m.d.status === "queued" && dB1.m.d.effect === "taunt" && dB1.m.d.message.includes(textB1), dB1?.m.d);
+    check(
+      "вебхук → донат queued (насмешка) у оверлея сразу, текст — «на проверке» (окно модератора)",
+      rB1.status === 200 && dB1?.m.d.status === "queued" && dB1.m.d.effect === "taunt" && dB1.m.d.message === "" && dB1.m.d.textState === "pending",
+      dB1?.m.d,
+    );
+    check(
+      "окно модератора: текст вышел donation.text не раньше окна, насмешка в мире — после текста",
+      txB1 && txB1.m.d.message === `!насмешка ${textB1}` && txB1.m.d.by === "auto" && txB1.at - tB >= TEXT_WINDOW_SEC * 1000 - 300 && chatB1 && chatB1.at >= txB1.at,
+      { text: txB1?.m.d, afterMs: txB1 && txB1.at - tB, chatAfterText: chatB1 && txB1 && chatB1.at - txB1.at },
+    );
     check("вебхук → насмешка в чате бота и надпись над мобом", chatB1 && dispB1, { chat: chatB1?.text, display: !!dispB1 });
     check(
       "вебхук → chaos.event executed у оверлея: id заказа очереди, текст из ack, зритель",
@@ -297,7 +319,7 @@ async function main() {
     const nemWorld = nemSeen && (await until(() => service.upstream.world.entities.get(nemSeen.id), 3000));
     check("Boosty → донат queued (немезида), источник boosty", rB2.status === 200 && dB2?.m.d.status === "queued" && dB2.m.d.effect === "nemesis" && dB2.m.d.source === "boosty", dB2?.m.d);
     check("Boosty → предупреждение (telegraph) раньше появления", telB2 && exB2 && telB2.at < exB2.at && telB2.m.d.inSec === 6, { telegraph: telB2?.m.d, executed: exB2?.m.d });
-    check("Boosty → бот видит немезиду с именем из доната «Гриша»", nemSeen && nemName.includes("Гриша"), { kind: exB2?.m.d.kind, name: nemName });
+    check("Boosty → бот видит немезиду с именем из доната «Гриша» (после окна модератора)", nemSeen && nemName.includes("Гриша"), { kind: exB2?.m.d.kind, name: nemName });
     check("Boosty → в world.* сервиса флаги CHAOS|NEMESIS", nemWorld && (nemWorld.flags & (FLAG.CHAOS | FLAG.NEMESIS)) === (FLAG.CHAOS | FLAG.NEMESIS), nemWorld);
 
     // B3. всплеск угрозы из DonationAlerts (двойник)
@@ -320,26 +342,58 @@ async function main() {
     fromB = feed.length;
     const emB = await api("/donations/emulate", { method: "POST", body: { user: "Тест", amount: 30, message: "спасибо за стрим" } });
     const dB4 = emB.body?.ids?.[0] && (await donationEv(emB.body.ids[0]));
-    check("эмулятор → благодарность (tribute), воздействия нет", emB.status === 200 && dB4?.m.d.status === "tribute" && dB4.m.d.effect === null && dB4.m.d.message === "спасибо за стрим", dB4?.m.d);
+    const txB4 = emB.body?.ids?.[0] && (await textEv(emB.body.ids[0]));
+    check(
+      "эмулятор → благодарность (tribute), воздействия нет; текст — после окна",
+      emB.status === 200 && dB4?.m.d.status === "tribute" && dB4.m.d.effect === null && dB4.m.d.textState === "pending" && txB4?.m.d.message === "спасибо за стрим",
+      { card: dB4?.m.d, text: txB4?.m.d },
+    );
     const forbidden = await api("/donations/emulate", { method: "POST", body: { user: "Тест", amount: 30 }, token: overlayTok });
     check("эмулятор недоступен роли overlay (403)", forbidden.status === 403, forbidden);
 
-    // B5. фильтр: ссылка в тексте не попадает ни на оверлей, ни в мир
+    // B5. фильтр: ссылка в тексте — под маской «***» и на оверлее, и в мире; самой ссылки нет нигде
     await sleep(2100); // кулдаун насмешки 2 с
     tB = Date.now();
     fromB = feed.length;
     const rB5 = await sendWebhook(hook, hookSecret, { id: "e2e-url-1", user: "Ссыльщик", amount: 100, message: "!насмешка заходи на spam.example.com" });
     const dB5 = await timedEv("webhookToOverlay", "webhook:e2e-url-1", tB);
-    const exB5 = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed", 8000, fromB);
-    const chatB5 = await until(() => obs.chat.find((c) => c.at >= tB && c.text.includes("Ссыльщик передаёт привет")), 3000);
+    const txB5 = await textEv("webhook:e2e-url-1");
+    const exB5 = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed", TEXT_WINDOW_SEC * 1000 + 8000, fromB);
+    const chatB5 = await until(() => obs.chat.find((c) => c.at >= tB && c.text.includes("заходи на …")), 3000);
     if (chatB5) lat("webhookToWorldTaunt", chatB5.at - tB);
+    if (chatB5 && txB5) lat("textToWorldTaunt", chatB5.at - txB5.at);
     if (exB5) lat("webhookToOverlayExecuted", exB5.at - tB);
-    check("фильтр: текст со ссылкой скрыт на оверлее (message пуст)", rB5.status === 200 && dB5 && dB5.m.d.message === "", dB5?.m.d);
+    check("фильтр: ссылка — карточка без текста до окна, текст вышел под маской", rB5.status === 200 && dB5?.m.d.message === "" && txB5?.m.d.message === "!насмешка заходи на ***", { card: dB5?.m.d, text: txB5?.m.d });
     check(
-      "фильтр: в мире нейтральная фраза с ником, ссылки нет ни в чате бота, ни в событиях",
-      chatB5 && exB5?.m.d.text === "Ссыльщик передаёт привет" && !obs.chat.some((c) => c.text.includes("spam.example")) && !feed.some((x) => JSON.stringify(x.m.d ?? "").includes("spam.example")),
+      "фильтр: в мире насмешка с обрывом «…» на месте ссылки, ссылки нет ни в чате бота, ни в событиях",
+      chatB5 && exB5?.m.d.text === "заходи на …" && !obs.chat.some((c) => c.text.includes("spam.example")) && !feed.some((x) => JSON.stringify(x.m.d ?? "").includes("spam.example")),
       { chat: chatB5?.text, ev: exB5?.m.d },
     );
+
+    // B5b. модератор снял текст в окне: насмешка всё равно идёт, но без текста (ник и нейтральная фраза)
+    await sleep(2100);
+    tB = Date.now();
+    fromB = feed.length;
+    const textRm = "это снимет модератор";
+    await sendWebhook(hook, hookSecret, { id: "e2e-mod-1", user: "Снятый", amount: 600, message: `!насмешка ${textRm}` });
+    const qMod = await api("/moderation", { token: modTok });
+    const inQueue = qMod.body?.queue?.find((x) => x.id === "webhook:e2e-mod-1");
+    const rmMod = await api("/moderation/remove", { method: "POST", body: { id: "webhook:e2e-mod-1" }, token: modTok });
+    const exMod = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed" && m.d.viewer === "Снятый", 8000, fromB);
+    const chatMod = await until(() => obs.chat.find((c) => c.at >= tB && c.text.includes("Снятый передаёт привет")), 3000);
+    await sleep(TEXT_WINDOW_SEC * 1000 + 500);
+    check(
+      "модератор (REST, роль moderator) снял текст в окне: в очереди был сырой текст, снят 200",
+      qMod.status === 200 && inQueue?.state === "delayed" && inQueue.text === `!насмешка ${textRm}` && rmMod.status === 200 && rmMod.body?.state === "removed",
+      { queue: inQueue, remove: rmMod },
+    );
+    check(
+      "снятый текст не прозвучал нигде: ни donation.text, ни чат бота; насмешка — нейтральная фраза с ником",
+      exMod && chatMod && !feed.some((x) => x.m.t === "donation.text" && x.m.d.id === "webhook:e2e-mod-1") && !obs.chat.some((c) => c.text.includes(textRm)) && !feed.some((x) => JSON.stringify(x.m.d ?? "").includes(textRm)),
+      { chat: chatMod?.text, ev: exMod?.m.d },
+    );
+    const forbiddenMod = await api("/moderation", { token: appTok });
+    check("очередь модерации недоступна роли app (403)", forbiddenMod.status === 403, forbiddenMod.body);
 
     // B6. антиспам: 4-й донат зрителя за минуту — только оверлей; B7 — повтор текста скрыт
     const tFlood = Date.now();
@@ -354,7 +408,13 @@ async function main() {
     );
     await sendWebhook(hook, hookSecret, { events: [1, 2].map((i) => ({ id: `e2e-dup-${i}`, user: "Повторщик", amount: 20, message: "одинаковый текст" })) });
     const dDup = await Promise.all([1, 2].map((i) => donationEv(`webhook:e2e-dup-${i}`)));
-    check("антиспам: тот же текст от того же зрителя — второй раз скрыт", dDup[0]?.m.d.message === "одинаковый текст" && dDup[1]?.m.d.message === "", dDup.map((x) => x?.m.d.message));
+    const txDup = await textEv("webhook:e2e-dup-1");
+    await sleep(500);
+    check(
+      "антиспам: тот же текст от того же зрителя — второй раз скрыт (hidden), в эфир выходит один",
+      dDup[0]?.m.d.textState === "pending" && dDup[1]?.m.d.textState === "hidden" && txDup?.m.d.message === "одинаковый текст" && !feed.some((x) => x.m.t === "donation.text" && x.m.d.id === "webhook:e2e-dup-2"),
+      dDup.map((x) => x?.m.d.textState),
+    );
 
     // B8–B9. повтор id, чужая и просроченная подпись, без подписи
     const nB1 = feed.filter((x) => x.m.t === "donation.event" && x.m.d.id === "webhook:e2e-taunt-1").length;
@@ -384,8 +444,9 @@ async function main() {
     check("/bridge donations text off: флаг в консоли и в telemetry.server", textOff && /"showTextInWorld":false/.test(textOff.m[1]) && telOff, textOff?.line);
     await sleep(2100);
     let tC = Date.now();
-    await sendWebhook(hook, hookSecret, { id: "e2e-secret-1", user: "Секретник", amount: 100, message: "!насмешка тайное послание 42" });
-    const exC1 = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed", 8000, fromC);
+    // 600 ₽: после насмешек выше её цена выросла — донат меньше ушёл бы в копилку, а не в очередь
+    await sendWebhook(hook, hookSecret, { id: "e2e-secret-1", user: "Секретник", amount: 600, message: "!насмешка тайное послание 42" });
+    const exC1 = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "taunt" && m.d.status === "executed", TEXT_WINDOW_SEC * 1000 + 8000, fromC);
     const chatC1 = await until(() => obs.chat.find((c) => c.at >= tC && c.text.includes("Зритель передаёт привет")), 3000);
     if (chatC1) lat("webhookToWorldTaunt", chatC1.at - tC);
     if (exC1) lat("webhookToOverlayExecuted", exC1.at - tC);
@@ -505,7 +566,7 @@ async function main() {
       overlayOnly: d.overlayOnly,
       adapters: Object.fromEntries(Object.entries(d.adapters).map(([k, v]) => [k, { accepted: v.accepted, duplicates: v.duplicates, invalid: v.invalid, rejected: v.rejected, ...(v.state ? { state: v.state, reconnects: v.reconnects } : {}) }])),
       antispam: d.antispam,
-      filter: d.filter,
+      moderation: d.moderation && { ttsDelaySec: d.moderation.ttsDelaySec, pending: d.moderation.pending, blocked: d.moderation.blocked, stats: d.moderation.stats },
       stats: { received: d.stats.received, gameplay: d.stats.gameplay, sent: d.stats.sent, executed: d.stats.executed, failed: d.stats.failed, cancelled: d.stats.cancelled, swallowed: d.stats.swallowed, published: d.stats.published },
     };
     check("итог очереди: всё учтено (final = received), в работе 0, потерь 0", d && d.audit.final === d.audit.received && d.audit.inFlight === 0 && d.audit.lost === 0, d?.audit);

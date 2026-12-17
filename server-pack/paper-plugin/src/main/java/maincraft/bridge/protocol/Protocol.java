@@ -56,6 +56,7 @@ public final class Protocol {
             Map.entry("mode.state", "mode"),
             // донаты публикует show-сервис (очередь донатов); плагин канал знает, но сам в него не пишет
             Map.entry("donation.event", "donation"),
+            Map.entry("donation.text", "donation"),
             Map.entry("control.ack", "control"));
 
     public record Role(List<String> read, Set<String> write) {}

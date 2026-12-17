@@ -12,8 +12,12 @@
  *   исполнения (CLEAN RUN, донаты выключены на сервере), ended — для длительных, без повторной строки;
  *   taunt с текстом — ещё и taunt {name, text, donor};
  * - persona.update → card {entityId, name, type, badge, emotion, loves, hates, thought};
- * - donation.event → donation {id, viewer, amount, currency, title, message} — каждый донат ровно раз;
- * - mode.state и welcome.mode → mode {mode}.
+ * - donation.event → donation {id, viewer, amount, currency, title, message, pending} — каждый донат ровно раз;
+ *   pending — текст доната ещё на проверке (задержка для озвучки, модератор): он придёт отдельно, если выйдет;
+ * - donation.text → donation_text {id: "text:<id доната>", of, viewer, amount, currency, message, by} — текст
+ *   доната вышел в эфир после модерации (M15), каждый ровно раз; пустой текст не показывается;
+ * - mode.state и welcome.mode → mode {mode};
+ * - welcome.labels → labels {ai} — пометки площадки (Kick: реплики мобов пишет нейросеть — значок «ИИ»).
  *
  * Радар: стример (entityId из bot.status) получает id 0 — центр радара в overlay-renderer; остальные сущности —
  * свой id. Тип — индекс в LIVE_KINDS, неизвестные виды — «other».
@@ -55,6 +59,8 @@ const OTHER = KIND_INDEX.other;
 export const LIVE_FLAGS = Object.freeze({ near: 1, chaos: 2, nemesis: 4, hunting: 8, director: 16 });
 
 const MAX_TEXT = 140;
+/** Текст доната после модерации: до 200 знаков (SHOW_MODERATION_MAX_LEN), карточка переносит его в 3 строки. */
+const MAX_DONATION_TEXT = 200;
 
 /** Причины отмены заказа очередью донатов (show-сервис) — подписи на доске. */
 const CANCEL_TITLES = Object.freeze({ clean_mode: "CLEAN RUN", donations_off: "донаты выключены на сервере", gameplay_off: "только оверлей", unknown_effect: "нет такого воздействия", unsupported: "не поддерживается" });
@@ -106,8 +112,10 @@ export class BridgeFeed {
     this.mode = null;
     this.tick = 0;
     this.donations = new Set(); // id донатов, уже показанных (донат ровно раз даже при повторной доставке)
+    this.texts = new Set(); // id донатов, чей текст уже показан (свой набор: текст приходит позже карточки)
     this.orders = new Set(); // id заказов, которые уже закрыты (повторы и ended не дают второй строки)
-    this.counts = { messages: 0, donation: 0, chaos: 0, taunt: 0, card: 0, hud: 0, threat: 0, mode: 0, unknown: 0 };
+    this.labels = null;
+    this.counts = { messages: 0, donation: 0, text: 0, chaos: 0, taunt: 0, card: 0, hud: 0, threat: 0, mode: 0, labels: 0, unknown: 0 };
   }
 
   /**
@@ -124,6 +132,10 @@ export class BridgeFeed {
     switch (msg.t) {
       case "welcome":
         if (d.mode === "clean" || d.mode === "show") out.push(this.modeEvent(d.mode));
+        // пометки площадки приходят в каждом welcome (и после переподключения): нет поля — пометок нет
+        this.labels = { ai: isObj(d.labels) && d.labels.ai === true };
+        this.counts.labels++;
+        out.push({ t: "labels", labels: { ...this.labels } });
         break;
       case "mode.state":
         if (d.mode === "clean" || d.mode === "show") out.push(this.modeEvent(d.mode));
@@ -200,6 +212,28 @@ export class BridgeFeed {
             currency: str(d.currency, 8) ?? "RUB",
             title: str(d.title, 60) ?? (d.effect && CATALOG[d.effect] ? CATALOG[d.effect].title : "Донат"),
             message: str(d.message, MAX_TEXT) ?? "",
+            pending: d.textState === "pending",
+          },
+        });
+        break;
+      }
+      case "donation.text": {
+        const of = str(d.id, 80);
+        const message = str(d.message, MAX_DONATION_TEXT);
+        if (!of || !message || this.texts.has(of)) break;
+        this.texts.add(of);
+        if (this.texts.size > 4096) this.texts.delete(this.texts.values().next().value);
+        this.counts.text++;
+        out.push({
+          t: "donation_text",
+          text: {
+            id: `text:${of}`,
+            of,
+            viewer: str(d.viewer, 40) ?? "зритель",
+            amount: num(d.amount),
+            currency: str(d.currency, 8) ?? "RUB",
+            message,
+            by: d.by === "moderator" ? "moderator" : "auto",
           },
         });
         break;

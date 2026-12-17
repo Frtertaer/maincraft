@@ -9,7 +9,10 @@
  *  - время показа сокращается пропорционально длине очереди (но не ниже minTtlMs);
  *  - если ожидающих больше aggregateAbove, всё, кроме maxVisible самых крупных, сворачивается
  *    в одну сводную карточку («+N донатов • сумма • крупнейший»).
- * Инвариант: accounted + pendingCount() === pushed.
+ * Тексты донатов после модерации (M15, {text: true}) — свои карточки в той же очереди, но не деньги: в pushed,
+ * accounted и сводку не входят. Если текстов ждёт больше aggregateAbove, остаются maxVisible самых свежих,
+ * остальные не показываются (textsDropped) — текст на экране уже не к месту, когда донатов сотня в минуту.
+ * Инварианты: accounted + pendingCount() === pushed; textsShown + pendingTexts() + textsDropped === texts.
  */
 export class DonationQueue {
   constructor({ maxVisible = 5, ttlMs = 6000, minTtlMs = 1800, enterMs = 300, leaveMs = 350, aggregateAbove = 15 } = {}) {
@@ -25,17 +28,28 @@ export class DonationQueue {
     this.shown = 0; // карточек показано (сводная — одна карточка)
     this.accounted = 0; // донатов отражено на экране (поштучно или в сводке)
     this.summaries = 0;
+    this.texts = 0; // текстов донатов пришло
+    this.textsShown = 0;
+    this.textsDropped = 0;
   }
 
   push(donation) {
     this.waiting.push(donation);
-    this.pushed++;
+    if (donation.text) this.texts++;
+    else this.pushed++;
   }
 
-  /** Сколько донатов ещё ждут показа (сводная карточка считается по числу донатов в ней). */
+  /** Сколько донатов ещё ждут показа (сводная карточка считается по числу донатов в ней; тексты — не донаты). */
   pendingCount() {
     let n = 0;
-    for (const d of this.waiting) n += d.summary ? d.count : 1;
+    for (const d of this.waiting) if (!d.text) n += d.summary ? d.count : 1;
+    return n;
+  }
+
+  /** Сколько текстов донатов ждут показа. */
+  pendingTexts() {
+    let n = 0;
+    for (const d of this.waiting) if (d.text) n++;
     return n;
   }
 
@@ -49,9 +63,12 @@ export class DonationQueue {
       const donation = this.waiting.shift();
       this.visible.push({ donation, shownAt: now, ttl: this.dwell() });
       this.shown++;
-      this.accounted += donation.summary ? donation.count : 1;
+      if (donation.text) this.textsShown++;
+      else this.accounted += donation.summary ? donation.count : 1;
     }
-    if (this.waiting.length > this.aggregateAbove) this.aggregate();
+    const texts = this.pendingTexts();
+    if (this.waiting.length - texts > this.aggregateAbove) this.aggregate();
+    if (texts > this.aggregateAbove) this.trimTexts();
   }
 
   /** Время показа карточки: чем длиннее очередь, тем короче, но не меньше minTtlMs. */
@@ -63,18 +80,29 @@ export class DonationQueue {
   aggregate() {
     const ranked = this.waiting
       .map((d, i) => ({ d, i }))
-      .filter(({ d }) => !d.summary)
+      .filter(({ d }) => !d.summary && !d.text)
       .sort((a, b) => b.d.amount - a.d.amount || a.i - b.i)
       .slice(0, this.maxVisible);
     const keep = new Set(ranked.map((r) => r.i));
     const summary = { id: `sum:${this.summaries + 1}`, summary: true, count: 0, totals: {}, topViewer: "", topAmount: 0, topCurrency: "" };
     const kept = [];
     this.waiting.forEach((d, i) => {
-      if (keep.has(i)) kept.push(d);
+      if (d.text || keep.has(i)) kept.push(d); // текст — не деньги: в сводку не сворачивается
       else mergeIntoSummary(summary, d);
     });
     this.summaries++;
     this.waiting = [summary, ...kept];
+  }
+
+  /** Перегрузка текстами: остаются maxVisible самых свежих, более старые не показываются (textsDropped). */
+  trimTexts() {
+    let excess = this.pendingTexts() - this.maxVisible;
+    this.waiting = this.waiting.filter((d) => {
+      if (!d.text || excess <= 0) return true;
+      excess--;
+      this.textsDropped++;
+      return false;
+    });
   }
 
   /** Состояние анимации карточки: появление (0→1), видимость, исчезновение (1→0). */

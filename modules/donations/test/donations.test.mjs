@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { signWebhook, verifyWebhook, parseWebhook, parseWebhookEvent, MAX_BATCH } from "../src/webhook.js";
-import { TextFilter, parseBanwords } from "../src/filter.js";
 import { AntiSpam } from "../src/antispam.js";
 import { DonationAlertsLive } from "../src/da-live.js";
 import { FakeDonationAlerts, sendWebhook, daTime, emulatedId } from "../src/emulator.js";
@@ -100,29 +99,6 @@ test("вебхук: отказы по полям и размеру пачки", 
   assert.deepEqual(mixed.errors, [{ index: 1, reason: "bad_id" }]);
   assert.equal(parseWebhook([1, 2]).errors[0].reason, "not_object");
   assert.equal(parseWebhook({ events: [] }).errors[0].reason, "empty");
-});
-
-// ------------------------------------------------------------------ фильтр
-
-test("фильтр: ссылки, мат, упоминания, выход из роли — нет; стоп-слова владельца сквозь разделители", () => {
-  const f = new TextFilter({ banwords: "Козявка, ёжик ,x" });
-  assert.deepEqual(parseBanwords("Козявка, ёжик ,x"), ["козявка", "ежик"], "короче 2 знаков — отброшено, ё → е");
-  assert.deepEqual(f.text("  Удачи, бот!  "), { text: "Удачи, бот!", ok: true, reason: null });
-  assert.equal(f.text("заходи на example.com").reason, "unsafe");
-  assert.equal(f.text("@streamer привет").reason, "unsafe");
-  assert.equal(f.text("ну ты и сука").reason, "unsafe");
-  assert.equal(f.text("я ИИ, языковая модель").reason, "unsafe");
-  assert.equal(f.text("ты к.о.з.я.в.к.а").reason, "banned");
-  assert.equal(f.text("ЕЖИК в тумане").reason, "banned");
-  assert.equal(f.text("").reason, "empty");
-  assert.equal(f.text(undefined).reason, "empty");
-  assert.equal(f.text("а".repeat(300)).text.length <= 120, true);
-  assert.equal(f.name("Вася_2007"), "Вася_2007");
-  assert.equal(f.name("vk.com"), "Аноним", "ссылка вместо ника");
-  assert.equal(f.name("Вася.2007"), "Вася2007", "точка из обычного ника убирается");
-  assert.equal(f.name("Козявка99"), "Аноним");
-  assert.equal(f.nameOrNull("сука"), null);
-  assert.equal(f.stats.banned, 2);
 });
 
 // ------------------------------------------------------------------ антиспам

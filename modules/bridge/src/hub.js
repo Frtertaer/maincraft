@@ -45,10 +45,13 @@ export class BridgeHub {
    * @param {number} [o.tickRate]
    * @param {Partial<typeof LIMITS>} [o.limits]
    */
-  constructor({ verify, controls = {}, now = () => Date.now(), epoch = null, tickRate = 20, limits = {} }) {
+  constructor({ verify, controls = {}, now = () => Date.now(), epoch = null, tickRate = 20, limits = {}, welcomeExtra = null }) {
     if (typeof verify !== "function") throw new TypeError("BridgeHub: нужен verify(token)");
     this.verify = verify;
     this.controls = controls;
+    // дополнительные поля welcome (show-сервис: labels — пометки оверлея по профилю площадки); поля протокола
+    // они не перекрывают
+    this.welcomeExtra = typeof welcomeExtra === "function" ? welcomeExtra : () => ({});
     this.now = now;
     this.epoch = epoch ?? now().toString(36);
     this.tickRate = tickRate;
@@ -278,6 +281,7 @@ export class BridgeHub {
     // tick у welcome — не позже первого досылаемого сообщения: в соединении и seq, и tick не убывают
     const welcomeTick = replay.length ? replay[0].tick : this.tick;
     this.direct(client, "welcome", {
+      ...this.welcomeExtra(),
       sessionId: session.id,
       serverTime: this.now(),
       tickRate: this.tickRate,

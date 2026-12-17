@@ -96,6 +96,19 @@ function panel(ctx, x, y, w, h) {
 /** Обрезать строку многоточием по ширине текущего шрифта контекста. */
 const fit = (ctx, text, maxWidth) => fitText(text, maxWidth, (t) => ctx.measureText(t).width);
 
+/** Значок «ИИ» (пометка площадки), правый край — right, верх — y. Возвращает левый край значка. */
+function aiPill(ctx, right, y) {
+  ctx.font = `700 14px ${FONT}`;
+  const pw = Math.ceil(ctx.measureText("ИИ").width) + 20;
+  const px = right - pw;
+  roundRect(ctx, px, y, pw, 24, 12);
+  ctx.fillStyle = "rgba(124, 77, 255, 0.3)";
+  ctx.fill();
+  ctx.fillStyle = "#b39ddb";
+  ctx.fillText("ИИ", px + 10, y + 17);
+  return px;
+}
+
 export class OverlayRenderer {
   /**
    * @param {HTMLCanvasElement|OffscreenCanvas} canvas
@@ -123,8 +136,9 @@ export class OverlayRenderer {
     this.tauntSeq = 0;
     this.scene = null;
     this.serverMode = null; // "clean" | "show" | null (нет живого моста): плашка CLEAN RUN / SHOW MODE
+    this.labels = { ai: false }; // пометки площадки из welcome (Kick: «ИИ» — реплики мобов пишет нейросеть)
     this.lastNow = 0;
-    this.counts = { taunts: 0, cards: 0, threats: 0, scenes: 0 };
+    this.counts = { taunts: 0, cards: 0, threats: 0, scenes: 0, texts: 0 };
     this.layers = {
       hud: new CachedLayer(520, 150),
       menaceLabel: new CachedLayer(520, 40),
@@ -185,6 +199,14 @@ export class OverlayRenderer {
     switch (ev.t) {
       case "donation":
         this.queue.push(ev.donation);
+        break;
+      case "donation_text":
+        // текст доната вышел после модерации: своя карточка в той же очереди (не деньги — в сверку не входит)
+        this.queue.push({ ...ev.text, text: true });
+        this.counts.texts++;
+        break;
+      case "labels":
+        this.labels = { ai: ev.labels?.ai === true };
         break;
       case "hud":
         this.hud = ev.hud;
@@ -586,7 +608,17 @@ export class OverlayRenderer {
     } else c = makeCanvas(460, 96);
     const g = c.getContext("2d");
     panel(g, 2, 2, 456, 92);
-    if (d.summary) {
+    if (d.text) {
+      // текст доната после модерации: кто и сколько, сам текст — до трёх строк, лишнее — многоточием
+      g.font = `700 17px ${FONT}`;
+      g.fillStyle = "#ffd54f";
+      const money = d.amount != null ? ` • ${formatMoney(d.amount, d.currency)}` : "";
+      g.fillText(fit(g, `${d.viewer}${money} пишет:`, 420), 20, 26);
+      g.font = `italic 15px ${FONT}`;
+      g.fillStyle = "#fff";
+      const lines = wrapText(d.message, 420, (t) => g.measureText(t).width, 3);
+      lines.forEach((line, i) => g.fillText(fit(g, line, 420), 20, 48 + i * 19));
+    } else if (d.summary) {
       const totals = Object.entries(d.totals)
         .map(([cur, amount]) => formatMoney(amount, cur))
         .join(" + ");
@@ -607,6 +639,11 @@ export class OverlayRenderer {
         g.font = `italic 15px ${FONT}`;
         g.fillStyle = "rgba(255,255,255,0.7)";
         g.fillText(fit(g, `«${d.message}»`, 420), 20, 84);
+      } else if (d.pending) {
+        // текст ещё на проверке (задержка для озвучки, модератор): придёт отдельной карточкой, если выйдет
+        g.font = `italic 14px ${FONT}`;
+        g.fillStyle = "rgba(255,255,255,0.45)";
+        g.fillText("сообщение — после проверки", 20, 84);
       }
     }
     this.donationCards.set(d.id, c);
@@ -638,12 +675,16 @@ export class OverlayRenderer {
   drawCard(ctx) {
     const card = this.card;
     if (!card) return;
-    const key = `${card.entityId}|${card.name}|${card.emotion}|${card.thought}|${card.badge}`;
+    const ai = this.labels.ai;
+    const key = `${card.entityId}|${card.name}|${card.emotion}|${card.thought}|${card.badge}|${ai}`;
     const layer = this.layers.card.ensure(key, (c, w, h) => {
       panel(c, 2, 2, w - 4, h - 4);
+      let room = w - 44;
+      // мысль моба пишет нейросеть: на площадках, где это надо помечать (Kick), — значок «ИИ» на карточке
+      if (ai) room = aiPill(c, w - 14, 16) - 30;
       c.font = `700 24px ${FONT}`;
       c.fillStyle = "#fff";
-      c.fillText(fit(c, card.name, w - 44), 22, 40);
+      c.fillText(fit(c, card.name, room), 22, 40);
       c.font = `600 17px ${FONT}`;
       c.fillStyle = "#ff8a65";
       const kind = KIND_STYLE[card.type]?.label ?? card.type;
@@ -682,15 +723,21 @@ export class OverlayRenderer {
     const h = this.hud;
     const sc = this.scene;
     const mode = this.serverMode;
-    const layer = this.layers.counter.ensure(`${h.deaths}|${h.attempts}|${sc?.scene}|${sc?.deep}|${mode}`, (c, w, ht) => {
+    const ai = this.labels.ai;
+    const layer = this.layers.counter.ensure(`${h.deaths}|${h.attempts}|${sc?.scene}|${sc?.deep}|${mode}|${ai}`, (c, w, ht) => {
       panel(c, 2, 2, w - 4, ht - 4);
       let room = w - 44;
+      let right = w - 14;
+      if (ai) {
+        right = aiPill(c, right, 14) - 8;
+        room = right - 30;
+      }
       if (mode) {
         // режим сервера: честный забег или шоу — зритель видит, вмешиваются ли в игру
         const label = mode === "show" ? "SHOW MODE" : "CLEAN RUN";
         c.font = `700 14px ${FONT}`;
         const pw = Math.ceil(c.measureText(label).width) + 20;
-        const px = w - pw - 14;
+        const px = right - pw;
         roundRect(c, px, 14, pw, 24, 12);
         c.fillStyle = mode === "show" ? "rgba(242, 165, 58, 0.25)" : "rgba(62, 207, 142, 0.22)";
         c.fill();

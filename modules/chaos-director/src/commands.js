@@ -39,6 +39,18 @@ export const TRAIT_WORDS = Object.freeze({
 });
 
 /** Мутация — ключ MUTATION_PRESETS Системы A. */
+/**
+ * Свободный текст зрителя в аргументах команды: его нельзя проверить словарём, и он попадает в мир (имя
+ * немезиды над мобом, насмешка) и на оверлей. Остальные аргументы — слова из словарей ниже.
+ */
+export const FREE_TEXT_ARGS = Object.freeze({ nemesis: Object.freeze(["name"]), taunt: Object.freeze(["text"]) });
+
+/** Есть ли у разобранной команды свободный текст (имя немезиды, текст насмешки). */
+export function hasFreeText(cmd) {
+  const keys = cmd?.effect ? FREE_TEXT_ARGS[cmd.effect] : null;
+  return !!keys && keys.some((k) => typeof cmd.args?.[k] === "string" && cmd.args[k].length > 0);
+}
+
 export const MUTATION_WORDS = Object.freeze({
   berserker: ["берсерк", "berserk", "berserker"],
   stalker: ["сталкер", "stalker"],

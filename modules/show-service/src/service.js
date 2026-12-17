@@ -25,6 +25,8 @@ import { staticHandler } from "./static.js";
 import { apiHandler } from "./api.js";
 import { DirectorHost } from "./director-host.js";
 import { DonationHost } from "./donation-host.js";
+import { ModerationStore } from "./moderation-store.js";
+import { LlmClassifier } from "../../moderation/src/classifier.js";
 import { BRIDGE_PATH, SERVICE_NAME } from "./config.js";
 import { chaosForUpstream } from "./chaos-source.js";
 import { RevocationList } from "./revocation.js";
@@ -59,10 +61,13 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
       revoked: (jti) => revocation.has(jti),
     });
 
+  // пометки оверлея по профилю площадки (Kick: «ИИ» — реплики мобов пишет нейросеть); в welcome каждому клиенту
+  const labels = cfg.labels && Object.keys(cfg.labels).length ? { ...cfg.labels } : null;
   const hub = new BridgeHub({
     verify,
     now,
     tickRate: 20,
+    welcomeExtra: () => (labels ? { labels } : {}),
     controls: {
       "control.mode": (d) => (MODES.includes(d.mode) ? upstream.control("control.mode", { mode: d.mode }) : { ok: false, reason: "bad_mode" }),
       // источник обязателен и только из списка (chaos-source.js): незнакомый — bad_source, не «site»
@@ -159,7 +164,10 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
   };
   let extraState = () => ({});
   if (cfg.donations?.enabled) {
-    donations = new DonationHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.donations, last, log, now, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
+    const m = cfg.donations.moderation ?? {};
+    const store = new ModerationStore({ blocklistFile: m.blocklistFile ?? null, journalFile: m.journalFile ?? null, log });
+    const classifier = m.llm ? new LlmClassifier({ llm: m.llm }) : null;
+    donations = new DonationHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.donations, last, log, now, classifier, store, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
   }
   const api = apiHandler({
     cfg,
@@ -221,6 +229,8 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     donations.start();
     const c = cfg.donations;
     log(`донаты: очередь включена; в игру — ${c.triggerGameplay ? "да (только SHOW MODE)" : "нет"}, текст в мире — ${c.showTextInWorld ? "да" : "нет"}; вебхук ${c.webhookSecret ? "есть" : "нет"}, DonationAlerts ${c.da ? "есть" : "нет"}, эмулятор ${c.emulator ? "есть" : "нет"}`);
+    const ms = donations.moderator.status();
+    log(`модерация: площадки ${ms.platforms.join("+") || "без профиля (ядро)"}${ms.adult ? ", 18+" : ""}; задержка текста ${ms.ttsDelaySec} с; классификатор ${ms.classifier.enabled ? `есть (ошибка → ${ms.classifier.onError})` : "нет (только правила)"}; стоп-лист ${ms.blocked}${labels?.ai ? "; на оверлее пометка «ИИ»" : ""}`);
   }
   upstream.start();
   const httpUrl = `http://${addr.host.includes(":") ? `[${addr.host}]` : addr.host}:${addr.port}`;

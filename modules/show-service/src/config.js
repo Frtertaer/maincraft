@@ -37,7 +37,21 @@
  * | SHOW_DONATIONS_MIN_RUB | 0 | донат дешевле — только оверлей |
  * | SHOW_DONATIONS_TEXT_MIN_RUB | 0 | текст доната на оверлее — от этой суммы |
  * | SHOW_DONATIONS_DUP_WINDOW_S | 120 | тот же текст от того же зрителя за это время скрыт |
- * | SHOW_DONATIONS_BANWORDS | — | стоп-слова через запятую |
+ * | SHOW_DONATIONS_BANWORDS | — | стоп-слова владельца через запятую (от 3 букв): текст с ними не идёт в эфир |
+ * | SHOW_MODERATION_PLATFORMS | — | площадки эфира: twitch, youtube, kick, vk через запятую (мультистрим — самое строгое) |
+ * | SHOW_MODERATION_ADULT | 0 | 1 — канал с меткой 18+: мат без оскорблений разрешён (VK — только так) |
+ * | SHOW_MODERATION_TTS_DELAY_SEC | 20 | задержка текста доната перед эфиром и озвучкой: окно кнопки «снять» (0–120) |
+ * | SHOW_MODERATION_HOLD_TTL_SEC | 300 | сколько текст ждёт модератора; потом не идёт в эфир (10–3600) |
+ * | SHOW_MODERATION_MIN_CONFIDENCE | 0.7 | порог уверенности правил и классификатора (0.5–0.99) |
+ * | SHOW_MODERATION_ACTIONS | — | ужесточить категории: links=drop_text,profanity=drop_text+notify |
+ * | SHOW_MODERATION_CLASSIFIER | auto | on, off или auto (on, если задан CE_LLM_PROVIDER): LLM-классификатор текстов |
+ * | SHOW_MODERATION_CLASSIFIER_ON_ERROR | hold | классификатор недоступен: hold (ждёт модератора) или drop_text |
+ * | SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS | 8000 | сколько ждать классификатор (500–30000) |
+ * | SHOW_MODERATION_PROTECTED_NAMES | — | имена стримера и модераторов: донатеру их не взять, текст «я <имя>» ждёт модератора |
+ * | SHOW_MODERATION_MAX_LEN | 200 | длина текста в эфире (40–500) |
+ * | SHOW_MODERATION_DONOR_TEXTS_PER_MIN | 3 | текстов от одного донатера в минуту |
+ * | SHOW_MODERATION_BLOCKLIST_FILE | — | стоп-лист донатеров (JSON); без файла — только до перезапуска |
+ * | SHOW_MODERATION_JOURNAL_FILE | — | журнал решений (JSON Lines, без сырых текстов) |
  * | SHOW_DONATIONS_RATES | — | курсы к рублю поверх стандартных: USD=92,EUR=99 |
  * | SHOW_DONATIONS_SEED | donations | сид режиссёра донатов |
  * | SHOW_DONATIONS_BOT_NAME | MAINCRAFT_STREAMER или «бот» | имя бота в текстах воздействий |
@@ -48,7 +62,8 @@ import { MIN_SECRET_BYTES, isTokenId } from "../../bridge/src/token.js";
 import { clientFromEnv } from "../../character-engine/src/llm.js";
 import { RATES } from "../../chaos-director/src/events.js";
 import { DA_API, DA_SOCKET } from "../../chaos-director/src/adapters/donationalerts.js";
-import { parseBanwords } from "../../donations/src/filter.js";
+import { PLATFORMS, parseOverrides, effectivePolicy } from "../../moderation/src/policy.js";
+import { compileBanwords } from "../../moderation/src/check.js";
 
 export const SERVICE_NAME = "maincraft-show";
 export const SERVICE_VERSION = "0.1.0";
@@ -114,6 +129,76 @@ export function configFromEnv(env) {
     staticRoot: MODULES_ROOT,
     director: directorFromEnv(env),
     donations: donationsFromEnv(env, apiSecret, bridgeSecret),
+    // пометки на оверлее по профилю площадки (Kick: «ИИ»); не зависят от того, включены ли донаты
+    labels: effectivePolicy({ platforms: platformsFromEnv(env) }).labels,
+  };
+}
+
+function num(env, name, def, min, max) {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return def;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min || n > max) throw new ConfigError(`${name}: число от ${min} до ${max}`);
+  return n;
+}
+
+function filePath(env, name) {
+  const file = env[name] || null;
+  if (file && (file.length > 4096 || /[\0\n]/.test(file))) throw new ConfigError(`${name}: путь к файлу`);
+  return file;
+}
+
+function platformsFromEnv(env) {
+  const list = (env.SHOW_MODERATION_PLATFORMS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  for (const p of list) if (!PLATFORMS.includes(p)) throw new ConfigError(`SHOW_MODERATION_PLATFORMS: неизвестная площадка «${p.slice(0, 20)}», можно ${PLATFORMS.join(", ")}`);
+  return [...new Set(list)];
+}
+
+/**
+ * Фильтр текстов зрителей (M15, moderation/): площадки, 18+, задержка, классификатор, стоп-лист и журнал.
+ * Классификатор — тот же LLM-клиент, что у реплик мобов (CE_LLM_*), своим экземпляром (свой кеш и предохранитель).
+ */
+function moderationFromEnv(env) {
+  let overrides;
+  try {
+    overrides = parseOverrides(env.SHOW_MODERATION_ACTIONS);
+  } catch (e) {
+    throw new ConfigError(`SHOW_MODERATION_ACTIONS: ${e.message}`);
+  }
+  const mode = (env.SHOW_MODERATION_CLASSIFIER || "auto").toLowerCase();
+  if (!["auto", "on", "off"].includes(mode)) throw new ConfigError("SHOW_MODERATION_CLASSIFIER: auto, on или off");
+  const provider = env.CE_LLM_PROVIDER || "none";
+  if (mode === "on" && provider === "none") throw new ConfigError("SHOW_MODERATION_CLASSIFIER=on: нужен CE_LLM_PROVIDER (или off — только правила)");
+  const onError = (env.SHOW_MODERATION_CLASSIFIER_ON_ERROR || "hold").toLowerCase();
+  if (!["hold", "drop_text"].includes(onError)) throw new ConfigError("SHOW_MODERATION_CLASSIFIER_ON_ERROR: hold или drop_text");
+  let llm = null;
+  if (mode !== "off" && provider !== "none") {
+    try {
+      llm = clientFromEnv(env, { timeoutMs: int(env, "SHOW_LLM_TIMEOUT_MS", 4000, 200, 60_000) });
+    } catch (e) {
+      throw new ConfigError(`CE_LLM_*: ${e.message}`);
+    }
+  }
+  const protectedNames = (list(env.SHOW_MODERATION_PROTECTED_NAMES) ?? []).map((n) => n.slice(0, 40)).slice(0, 50);
+  return {
+    platforms: platformsFromEnv(env),
+    adult: flag(env, "SHOW_MODERATION_ADULT", false),
+    ttsDelaySec: int(env, "SHOW_MODERATION_TTS_DELAY_SEC", 20, 0, 120),
+    holdTtlSec: int(env, "SHOW_MODERATION_HOLD_TTL_SEC", 300, 10, 3600),
+    minConfidence: num(env, "SHOW_MODERATION_MIN_CONFIDENCE", 0.7, 0.5, 0.99),
+    overrides,
+    classifier: mode,
+    classifierOnError: onError,
+    classifierTimeoutMs: int(env, "SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS", 8000, 500, 30_000),
+    protectedNames,
+    maxLen: int(env, "SHOW_MODERATION_MAX_LEN", 200, 40, 500),
+    donorTextsPerMin: int(env, "SHOW_MODERATION_DONOR_TEXTS_PER_MIN", 3, 1, 60),
+    blocklistFile: filePath(env, "SHOW_MODERATION_BLOCKLIST_FILE"),
+    journalFile: filePath(env, "SHOW_MODERATION_JOURNAL_FILE"),
+    llm,
   };
 }
 
@@ -175,9 +260,24 @@ function donationsFromEnv(env, apiSecret, bridgeSecret) {
       textMinRub: int(env, "SHOW_DONATIONS_TEXT_MIN_RUB", 0, 0, 1_000_000),
       dupWindowSec: int(env, "SHOW_DONATIONS_DUP_WINDOW_S", 120, 0, 3600),
     },
-    banwords: parseBanwords(env.SHOW_DONATIONS_BANWORDS),
+    banwords: banwordsFromEnv(env.SHOW_DONATIONS_BANWORDS),
     rates: ratesFromEnv(env.SHOW_DONATIONS_RATES),
+    moderation: moderationFromEnv(env),
   };
+}
+
+/** Стоп-слова: список через запятую; каждое — от трёх букв (короче задело бы половину текстов). */
+function banwordsFromEnv(raw) {
+  const words = (raw === undefined || raw === "" ? [] : String(raw).split(","))
+    .map((w) => w.trim())
+    .filter(Boolean)
+    .slice(0, 500);
+  try {
+    compileBanwords(words);
+  } catch (e) {
+    throw new ConfigError(`SHOW_DONATIONS_BANWORDS: ${e.message}`);
+  }
+  return words;
 }
 
 function directorFromEnv(env) {

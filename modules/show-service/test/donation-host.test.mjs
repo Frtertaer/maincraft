@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DonationHost, botRisk, SERVICE_CATALOG } from "../src/donation-host.js";
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DonationHost, botRisk, SERVICE_CATALOG, commandOnly, textStateOf, worldText, ANONYMOUS } from "../src/donation-host.js";
+import { ModerationStore } from "../src/moderation-store.js";
+import { ConfigError } from "../src/config.js";
 import { normalize } from "../../chaos-director/src/events.js";
 import { startBridgeServer, issueToken } from "../../bridge/src/server.js";
 import { BridgeClient } from "../../bridge/src/client.js";
@@ -29,7 +34,8 @@ function fakeUpstream() {
   };
 }
 
-function makeHost(cfg = {}, { mode = "show" } = {}) {
+// задержка текста перед эфиром в старых тестах — 0 (текст сразу в карточке); задержку проверяют отдельные тесты
+function makeHost(cfg = {}, { mode = "show", classifier = null, store = null } = {}) {
   let clock = 1_000_000;
   const out = [];
   const up = fakeUpstream();
@@ -39,9 +45,11 @@ function makeHost(cfg = {}, { mode = "show" } = {}) {
     upstream: up,
     mode: () => state.mode,
     publish: (t, d) => out.push({ t, d }),
-    cfg: { triggerGameplay: true, showTextInWorld: true, ...cfg },
+    cfg: { triggerGameplay: true, showTextInWorld: true, moderation: { ttsDelaySec: 0 }, ...cfg },
     last,
     now: () => clock,
+    classifier,
+    store,
   });
   const step = async (sec = 0.25) => {
     clock += sec * 1000;
@@ -52,7 +60,21 @@ function makeHost(cfg = {}, { mode = "show" } = {}) {
   const run = async (sec) => {
     for (let t = 0; t < sec; t += 0.25) await step(0.25);
   };
-  return { host, up, out, state, last, step, run, donations: () => out.filter((m) => m.t === "donation.event").map((m) => m.d), chaos: () => out.filter((m) => m.t === "chaos.event").map((m) => m.d) };
+  return { host, up, out, state, last, step, run, donations: () => out.filter((m) => m.t === "donation.event").map((m) => m.d), chaos: () => out.filter((m) => m.t === "chaos.event").map((m) => m.d), texts: () => out.filter((m) => m.t === "donation.text").map((m) => m.d) };
+}
+
+/** Классификатор, ответы которого задаёт тест. */
+function fakeClassifier() {
+  const waiting = [];
+  return {
+    enabled: true,
+    waiting,
+    classify: (text) => new Promise((resolve) => waiting.push({ text, resolve })),
+    async answer(r) {
+      waiting.shift().resolve(r);
+      await new Promise((x) => setImmediate(x));
+    },
+  };
 }
 
 test("приём доната сразу делает шаг очереди: насмешка уходит в плагин без ожидания цикла, предупреждение не пропускается", async () => {
@@ -143,20 +165,275 @@ test("showTextInWorld выключен: в плагин не уходят ни �
   assert.equal(h.donations()[0].message, "!насмешка ты не пройдёшь", "на оверлее текст остаётся");
 });
 
-test("фильтр на выходе: мат и ссылки не идут ни на оверлей, ни в мир; стоп-слова владельца", async () => {
+test("фильтр на выходе: ссылка под маской, травля и стоп-слово не идут ни на оверлей, ни в мир", async () => {
   const h = makeHost({ banwords: ["козявка"] });
   h.host.accept([don("!немезида vk.com/spam", 600, "Петя"), don("ты сука", 60, "Коля"), don("!насмешка привет, козявка", 100, "Оля")], "webhook");
   const [d1, d2, d3] = h.donations();
-  assert.equal(d1.message, "", "ссылка");
-  assert.equal(d2.message, "", "мат");
+  assert.equal(d1.message, "!немезида ***", "ссылка — под маской");
+  assert.equal(d1.textState, "shown");
+  assert.equal(d2.message, "", "травля");
+  assert.equal(d2.textState, "hidden");
   assert.equal(d3.message, "", "стоп-слово");
-  assert.deepEqual(h.host.status().stats.hiddenText, { unsafe: 2, banned: 1 });
+  assert.deepEqual(h.host.status().stats.hiddenText, { profanity: 1, banned: 1 });
   await h.run(12);
   const nem = h.up.sent.find((s) => s.d.effect === "nemesis");
   assert.ok(nem, "немезида ушла");
-  assert.equal(nem.d.params.name, "Петя", "имя со ссылкой отброшено режиссёром — немезида по нику");
+  assert.equal(nem.d.params.name, "Петя", "имя из маски пустое — немезида по нику");
   const taunt = h.up.sent.find((s) => s.d.effect === "taunt");
-  assert.equal(taunt.d.params.text, null, "стоп-слово не уходит в мир");
+  assert.equal(taunt.d.params.text, null, "из убранного текста режиссёр получил только команду");
+  const j = h.host.moderationView().journal;
+  assert.ok(j.some((e) => e.categories.includes("banned") && e.text === "!насмешка привет, [banned]"), "журнал: причина и текст без найденного");
+
+  // ссылка под маской в насмешке: в мире на её месте «…» (звёздочки съела бы очистка разметки)
+  const g = makeHost();
+  g.host.accept([don("!насмешка заходи на spam.example.com", 100, "Ссыльщик")], "webhook");
+  assert.equal(g.donations()[0].message, "!насмешка заходи на ***");
+  await g.run(2);
+  assert.equal(g.up.sent.find((x) => x.d.effect === "taunt").d.params.text, "заходи на …");
+  assert.ok(!JSON.stringify([g.up.sent, g.chaos(), g.donations()]).includes("spam.example"));
+  assert.equal(worldText("!насмешка *** и ***"), "!насмешка … и …");
+  assert.equal(worldText(null), "");
+});
+
+test("текст в эфир — через 20 с: карточка без текста (pending), donation.text по таймеру; снятый модератором не выходит, одобренный — сразу", async () => {
+  const h = makeHost({ moderation: { ttsDelaySec: 20 } });
+  h.host.accept([don("спасибо за стрим, удачи!", 40, "Вася"), don("второй текст про стрим", 40, "Оля"), don("третий текст про игру", 40, "Петя")], "webhook");
+  const [a, b, c] = h.donations();
+  for (const d of [a, b, c]) {
+    assert.equal(d.status, "tribute");
+    assert.equal(d.textState, "pending");
+    assert.equal(d.message, "", "до конца задержки текста на оверлее нет");
+  }
+  const view = h.host.moderationView();
+  assert.deepEqual(
+    view.queue.map((x) => x.state),
+    ["delayed", "delayed", "delayed"],
+  );
+  assert.equal(view.queue[0].text, "спасибо за стрим, удачи!", "модератор видит сырой текст");
+  assert.equal(view.queue[0].releaseInMs, 20_000);
+  assert.deepEqual(h.host.moderate("remove", { id: b.id }, "moderator:mod"), { ok: true, state: "removed" });
+  assert.deepEqual(h.host.moderate("approve", { id: c.id }, "moderator:mod"), { ok: true, state: "released" });
+  assert.deepEqual(
+    h.texts().map((x) => [x.id, x.by]),
+    [[c.id, "moderator"]],
+    "одобренный — сразу",
+  );
+  await h.run(19);
+  assert.equal(h.texts().length, 1, "раньше 20 с сам ничего не вышел");
+  await h.run(1.5);
+  assert.equal(h.texts().length, 2);
+  assert.deepEqual(h.texts()[1], { id: a.id, viewer: "Вася", amount: 40, currency: "RUB", message: "спасибо за стрим, удачи!", tts: "спасибо за стрим, удачи!", by: "auto" });
+  await h.run(30);
+  assert.ok(!h.texts().some((x) => x.id === b.id), "снятый текст не выходит никогда");
+  assert.deepEqual(h.host.moderate("remove", { id: a.id }, "moderator:mod"), { ok: false, reason: "not_found" }, "вышедший уже не снять");
+  assert.deepEqual(h.host.moderate("remove", {}, "moderator:mod"), { ok: false, reason: "bad_request" });
+  assert.deepEqual(h.host.moderate("approve", { id: "x".repeat(201) }, "moderator:mod"), { ok: false, reason: "bad_request" });
+  assert.deepEqual(h.host.moderate("nope", { id: a.id }, "moderator:mod"), { ok: false, reason: "not_found" });
+  const j = h.host.moderationView().journal;
+  assert.deepEqual(
+    j.map((e) => [e.id, e.state, e.by]),
+    [
+      [b.id, "removed", "moderator:mod"],
+      [c.id, "released", "moderator:mod"],
+      [a.id, "released", "auto"],
+    ],
+  );
+  assert.equal(j[0].text, null, "снятый модератором — без текста в журнале");
+  assert.equal(h.host.status().stats.published.text, 2);
+});
+
+test("классификатор: воздействие доната ждёт ответа; real_world_dare — только оверлей (moderation), ничего в игру", async () => {
+  const cls = fakeClassifier();
+  const h = makeHost({}, { classifier: cls });
+  h.host.accept([don("!немезида Гриша", 600, "Вася")], "webhook");
+  assert.equal(h.donations().length, 0, "карточки нет, пока классификатор думает");
+  assert.equal(h.host.status().moderation.waitingForClassifier, 1);
+  assert.equal(h.host.status().stats.waitedForClassifier, 1);
+  await h.run(2);
+  assert.equal(h.up.sent.length, 0, "воздействие ждёт решения");
+  assert.equal(cls.waiting[0].text, "!немезида Гриша", "классификатору — весь текст доната");
+  await cls.answer({ ok: true, category: "real_world_dare", confidence: 0.92 });
+  const [d] = h.donations();
+  assert.equal(d.status, "overlay_only");
+  assert.equal(d.reason, "moderation");
+  assert.equal(d.textState, "hidden");
+  assert.equal(d.message, "");
+  assert.equal(h.host.status().moderation.waitingForClassifier, 0);
+  await h.run(12);
+  assert.equal(h.up.sent.length, 0, "опасное задание из текста не запускает воздействие");
+  assert.equal(h.chaos().length, 0);
+  assert.deepEqual(h.host.status().stats.hiddenText, { real_world_dare: 1 });
+  const [e] = h.host.moderationView().journal;
+  assert.equal(e.reason, "classifier");
+  assert.equal(e.text, null, "убранное классификатором — без текста");
+  assert.deepEqual(e.classifier, { category: "real_world_dare", confidence: 0.92, ms: 0, cached: false });
+});
+
+test("классификатор: ошибка — текст ждёт модератора, насмешка ждёт текста; одобрил — насмешка с текстом; «чисто» — текст сразу в карточке", async () => {
+  const cls = fakeClassifier();
+  const h = makeHost({}, { classifier: cls });
+  h.host.accept([don("!насмешка привет, бот", 100, "Оля")], "webhook");
+  await cls.answer({ ok: false, reason: "timeout" });
+  const [d] = h.donations();
+  assert.equal(d.status, "queued");
+  assert.equal(d.textState, "pending");
+  assert.equal(d.message, "");
+  await h.run(5);
+  assert.equal(h.up.sent.length, 0, "непроверенный текст насмешки в мир не идёт: заказ ждёт модератора");
+  assert.ok(h.chaos().some((c) => c.status === "deferred" && c.reason === "text_review"), "на доске: ждёт проверки текста");
+  const [q] = h.host.moderationView().queue;
+  assert.equal(q.state, "held");
+  assert.equal(q.reason, "classifier_error");
+  assert.deepEqual(h.host.moderate("approve", { id: d.id }, "operator:owner"), { ok: true, state: "released" });
+  assert.deepEqual(h.texts(), [{ id: d.id, viewer: "Оля", amount: 100, currency: "RUB", message: "!насмешка привет, бот", tts: "насмешка привет, бот", by: "moderator" }]);
+  await h.run(2);
+  const taunt = h.up.sent.find((s) => s.d.effect === "taunt");
+  assert.ok(taunt, "после решения модератора насмешка ушла");
+  assert.equal(taunt.d.params.text, "привет, бот", "с одобренным текстом");
+  assert.equal(h.host.status().stats.waitedForText, 1);
+
+  // классификатор сказал «чисто», задержка 0: текст в карточке, отдельного donation.text нет
+  const g = makeHost({}, { classifier: fakeClassifier() });
+  const gc = g.host.moderator.classifier;
+  g.host.accept([don("!насмешка удачи в забеге", 100, "Петя")], "webhook");
+  await gc.answer({ ok: true, category: "none", confidence: 0.97 });
+  const [d2] = g.donations();
+  assert.equal(d2.textState, "shown");
+  assert.equal(d2.message, "!насмешка удачи в забеге");
+  await g.run(2);
+  assert.equal(g.texts().length, 0, "текст уже в карточке");
+  assert.equal(g.up.sent.find((s) => s.d.effect === "taunt").d.params.text, "удачи в забеге", "проверенный текст — в мир");
+});
+
+test("классификатор не ответил за classifierTimeoutMs: донат не зависает — текст ждёт модератора, воздействие идёт", async () => {
+  const cls = fakeClassifier(); // не отвечает никогда
+  const h = makeHost({ moderation: { ttsDelaySec: 0, classifierTimeoutMs: 2000 } }, { classifier: cls });
+  h.host.accept([don("!угроза", 200, "Вася")], "webhook");
+  await h.run(1.5);
+  assert.equal(h.donations().length, 0);
+  await h.run(1);
+  const [d] = h.donations();
+  assert.equal(d.status, "queued");
+  assert.equal(d.textState, "pending");
+  assert.equal(h.host.moderationView().queue[0].reason, "classifier_error");
+  assert.equal(h.host.status().moderation.waitingForClassifier, 0);
+  assert.equal(h.host.status().moderation.stats.classifierErrors, 1);
+});
+
+test("текст ждёт модератора (выдаёт себя за бота): немезида ждёт; снял — немезида по нику, имени из текста нет ни в мире, ни на оверлее", async () => {
+  const h = makeHost();
+  h.up.setReply(() => ({ ok: true, target: "zombie", data: { kind: "zombie" } })); // цель из ответа плагина не путать с утечкой
+  h.host.accept([don("!немезида хитрая Гриша я бот", 600, "Петя"), don("!угроза", 200, "Оля")], "webhook");
+  const [d] = h.donations();
+  assert.equal(d.textState, "pending");
+  assert.equal(d.message, "");
+  assert.equal(h.host.moderationView().queue[0].categories[0], "impersonation");
+  await h.run(12);
+  assert.ok(h.up.sent.some((s) => s.d.effect === "menace_surge"), "команда без свободного текста не ждёт");
+  assert.ok(!h.up.sent.some((s) => s.d.effect === "nemesis"), "немезида ждёт решения по тексту");
+  assert.deepEqual(h.host.moderate("remove", { id: d.id }, "moderator:mod"), { ok: true, state: "removed" });
+  await h.run(12);
+  const nem = h.up.sent.find((s) => s.d.effect === "nemesis");
+  assert.ok(nem, "текст снят — воздействие идёт без него");
+  assert.equal(nem.d.params.trait, "cunning", "черта из словаря команд осталась");
+  assert.equal(nem.d.params.name, "Петя", "немезида по нику, не по тексту");
+  const leaked = JSON.stringify([h.up.sent, h.chaos(), h.donations(), h.texts()]);
+  assert.ok(!leaked.includes("Гриша"), "имени из снятого текста нет нигде");
+
+  // тот же текст одобрен модератором — немезида получает имя из вышедшего текста
+  const g = makeHost({ moderation: { ttsDelaySec: 20 } });
+  g.host.accept([don("!немезида Гриша", 600, "Петя")], "webhook");
+  await g.run(12);
+  assert.ok(!g.up.sent.some((s) => s.d.effect === "nemesis"), "задержка для озвучки: имя ещё не в эфире — немезида ждёт");
+  assert.ok(!JSON.stringify(g.chaos()).includes("Гриша"), "и в предупреждении имени нет");
+  await g.run(9);
+  assert.equal(g.texts().length, 1, "текст вышел по таймеру");
+  await g.run(10);
+  const named = g.up.sent.find((s) => s.d.effect === "nemesis");
+  assert.ok(named);
+  assert.equal(named.d.params.name, "Гриша", "имя — после выхода текста");
+
+  assert.equal(commandOnly("!немезида хитрость Гриша"), "!немезида хитрость");
+  assert.equal(commandOnly("!немезида Гриша"), "!немезида");
+  assert.equal(commandOnly("!насмешка ты кто такой"), "!насмешка");
+  assert.equal(commandOnly("!мутация сталкер и ещё что-то"), "!мутация сталкер");
+  assert.equal(commandOnly("!проклятие гниль"), "!проклятие еда");
+  assert.equal(commandOnly("!2"), "!2");
+  assert.equal(commandOnly("просто спасибо"), "");
+  assert.equal(commandOnly(""), "");
+  assert.deepEqual(
+    ["released", "delayed", "held", "classifying", "none", "dropped", "removed", "expired"].map(textStateOf),
+    ["shown", "pending", "pending", "pending", "none", "hidden", "hidden", "hidden"],
+  );
+});
+
+test("стоп-лист: заблокированный донатер — «Аноним», текст не в эфир, донат учтён; разблокировка возвращает имя", async () => {
+  const h = makeHost();
+  assert.equal(h.host.moderate("block", { donor: "Злодей" }, "operator:owner").ok, true);
+  assert.deepEqual(h.host.moderate("block", {}, "operator:owner"), { ok: false, reason: "bad_request" });
+  h.host.accept([don("!немезида Гриша", 600, "Злодей")], "webhook");
+  const [d] = h.donations();
+  assert.equal(d.viewer, ANONYMOUS);
+  assert.equal(d.textState, "hidden");
+  assert.equal(d.message, "");
+  assert.equal(d.status, "queued", "донат учтён и воздействие идёт");
+  await h.run(12);
+  const nem = h.up.sent.find((s) => s.d.effect === "nemesis");
+  assert.equal(nem.d.params.donor, null, "ник не уходит в мир");
+  assert.ok(!JSON.stringify([h.up.sent, h.chaos(), h.donations()]).includes("Злодей"));
+  assert.ok(!JSON.stringify(h.up.sent).includes("Гриша"));
+  assert.deepEqual(h.host.moderate("unblock", { donor: "злодей" }, "operator:owner"), { ok: true, key: h.host.moderationView().journal.at(-1).id.slice("unblock:".length) });
+  assert.deepEqual(h.host.moderationView().blocklist, []);
+  h.host.accept([don("привет всем", 100, "Злодей")], "webhook");
+  assert.equal(h.donations().at(-1).viewer, "Злодей");
+  assert.equal(h.donations().at(-1).message, "привет всем");
+});
+
+test("стоп-лист и журнал на диске: блокировка переживает перезапуск, журнал — JSON Lines без найденного и поворачивается, битый файл — ConfigError", () => {
+  const dir = mkdtempSync(join(tmpdir(), "maincraft-moderation-"));
+  const blocklistFile = join(dir, "blocklist.json");
+  const journalFile = join(dir, "log", "journal.jsonl");
+  try {
+    const store = new ModerationStore({ blocklistFile, journalFile, journalMaxBytes: 4000 });
+    const h = makeHost({}, { store });
+    assert.equal(h.host.moderate("block", { donor: "Злодей" }, "operator:owner").ok, true);
+    h.host.accept([don("ты сука", 60, "Коля"), don("привет всем", 60, "Оля")], "webhook");
+    const saved = JSON.parse(readFileSync(blocklistFile, "utf8"));
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].name, "Злодей");
+    assert.equal(saved[0].by, "operator:owner");
+    assert.equal(statSync(blocklistFile).mode & 0o777, 0o600, "стоп-лист — только владельцу");
+    const journal = readFileSync(journalFile, "utf8");
+    const lines = journal.trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(
+      lines.map((e) => e.state),
+      ["blocked", "dropped", "released"],
+    );
+    assert.ok(!journal.includes("сука"), "найденного правилами в журнале нет");
+    assert.equal(lines[2].text, "привет всем", "вышедшее — как вышло");
+    assert.deepEqual(h.host.status().moderation.store, { blocklistFile: true, journalFile: true, journalWritten: 3, journalRotated: 0, journalErrors: 0, blocklistSaved: 1, blocklistErrors: 0, blocklistLoaded: 0 });
+
+    // перезапуск: стоп-лист с диска
+    const store2 = new ModerationStore({ blocklistFile, journalFile, journalMaxBytes: 4000 });
+    const h2 = makeHost({}, { store: store2 });
+    h2.host.accept([don("привет", 100, "Злодей")], "webhook");
+    assert.equal(h2.donations()[0].viewer, ANONYMOUS);
+    assert.equal(store2.status().blocklistLoaded, 1);
+    const words = ["альфа", "бета", "гамма", "дельта", "эпсилон", "зета", "эта", "тета", "йота", "каппа", "лямбда", "мю", "ню", "кси", "омикрон", "пи", "ро", "сигма", "тау", "ипсилон"];
+    for (const w of words) h2.host.accept([don(`слово дня ${w} и хорошего стрима`, 60, `Зритель ${w}`)], "webhook");
+    assert.ok(existsSync(`${journalFile}.1`), "журнал повернулся");
+    assert.ok(store2.status().journalRotated >= 1);
+    assert.ok(statSync(journalFile).size <= 4000);
+
+    // битый стоп-лист — сервис не стартует с понятной причиной
+    writeFileSync(blocklistFile, "{не json");
+    assert.throws(() => makeHost({}, { store: new ModerationStore({ blocklistFile }) }), (e) => e instanceof ConfigError && /не JSON/.test(e.message));
+    writeFileSync(blocklistFile, '{"key": "x"}');
+    assert.throws(() => new ModerationStore({ blocklistFile }).loadBlocked(), /JSON-массив/);
+    assert.deepEqual(new ModerationStore({ blocklistFile: join(dir, "нет-файла.json") }).loadBlocked(), [], "нет файла — пустой стоп-лист");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("антиспам: четвёртый донат зрителя за минуту — только оверлей; повтор текста скрыт", () => {
@@ -306,18 +583,26 @@ test("сквозь сервис: подписанный вебхук → оче�
     SHOW_DONATIONS_SHOW_TEXT_IN_WORLD: "1",
     SHOW_DONATIONS_WEBHOOK_SECRET: HOOK_SECRET,
     SHOW_DONATIONS_EMULATOR: "1",
+    SHOW_MODERATION_PLATFORMS: "kick",
+    SHOW_MODERATION_TTS_DELAY_SEC: "2", // окно модератора: 2 с вместо 20, чтобы тест шёл быстро
   });
   const service = await startShowService(cfg);
   const exp = Math.floor(Date.now() / 1000) + 600;
   const app = issueToken(API_SECRET, { role: "app", exp, sub: "site" });
   const operator = issueToken(API_SECRET, { role: "operator", exp, sub: "owner-console" });
+  const moderatorTok = issueToken(API_SECRET, { role: "moderator", exp, sub: "mod-1" });
   const overlayTok = issueToken(API_SECRET, { role: "overlay", exp });
   const seen = [];
+  const modSeen = [];
   const overlay = new BridgeClient({ url: service.url, token: overlayTok, role: "overlay", want: ["chaos", "donation", "mode"], onMessage: (m) => seen.push(m) });
+  const modWs = new BridgeClient({ url: service.url, token: moderatorTok, role: "moderator", want: ["donation", "mode"], onMessage: (m) => modSeen.push(m) });
   const post = (path, body, token = app) => fetch(`${service.httpUrl}/api/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const get = (path, token) => fetch(`${service.httpUrl}/api/v1${path}`, { headers: { authorization: `Bearer ${token}` } });
   try {
     overlay.start();
-    assert.ok(await until(() => service.upstream.open && overlay.state === "open"));
+    modWs.start();
+    assert.ok(await until(() => service.upstream.open && overlay.state === "open" && modWs.state === "open"));
+    assert.deepEqual(overlay.welcome.labels, { ai: true }, "Kick: оверлей получил пометку «ИИ» в welcome");
     assert.equal((await post("/mode", { mode: "show" })).status, 403, "токен сайта (app) режим не меняет");
     assert.equal((await post("/mode", { mode: "show" }, operator)).status, 200);
     assert.ok(await until(() => service.hub.mode === "show"));
@@ -334,22 +619,67 @@ test("сквозь сервис: подписанный вебхук → оче�
     const boosty = await sendWebhook(`${hook}/boosty`, HOOK_SECRET, { id: "b-1", type: "subscription", user: "Оля", amount: 300 });
     assert.equal(boosty.status, 200);
 
-    // плагин исполнил насмешку с текстом зрителя; оверлей получил донат и заказ с id очереди, а не сырой ответ плагина
-    assert.ok(await until(() => plugin.executed.some((d) => d.effect === "taunt")));
-    const cmd = plugin.executed.find((d) => d.effect === "taunt");
+    // текст насмешки вышел в эфир после окна модератора (2 с), и только тогда плагин исполнил насмешку с ним;
+    // оверлей получил донат, текст и заказ с id очереди, а не сырой ответ плагина
+    const byVasya = (d) => d.effect === "taunt" && d.params?.donor === "Вася";
+    assert.ok(await until(() => plugin.executed.some(byVasya)));
+    const cmd = plugin.executed.find(byVasya);
     assert.equal(cmd.source, "donation");
     assert.equal(cmd.params.text, "привет, бот");
-    assert.ok(await until(() => seen.some((m) => m.t === "chaos.event" && m.d.status === "executed")));
+    assert.ok(await until(() => seen.some((m) => m.t === "donation.text" && m.d.id === "webhook:h-1")), "текст на оверлее");
+    assert.ok(await until(() => seen.some((m) => m.t === "chaos.event" && m.d.status === "executed" && m.d.viewer === "Вася")));
     const tag = service.donations.tag;
-    // насмешка исполняется сразу при приёме (шаг очереди без ожидания цикла): донат Boosty может дойти позже
     assert.ok(await until(() => seen.some((m) => m.t === "donation.event" && m.d.id === "boosty:b-1")));
     const donationIds = seen.filter((m) => m.t === "donation.event").map((m) => m.d.id);
     assert.deepEqual(donationIds.slice(0, 2), ["webhook:h-1", "boosty:b-1"]);
     const chaos = seen.filter((m) => m.t === "chaos.event").map((m) => m.d);
     assert.ok(chaos.every((c) => c.id.startsWith(`${tag}-o`)), "сырые chaos.event плагина на команды очереди вниз не идут");
-    const exec = chaos.find((c) => c.status === "executed");
+    const exec = chaos.find((c) => c.status === "executed" && c.viewer === "Вася");
     assert.equal(exec.text, "привет, бот");
-    assert.equal(exec.viewer, "Вася");
+    assert.ok(chaos.some((c) => c.viewer === "Вася" && c.status === "deferred" && c.reason === "text_review"), "пока текст в окне — заказ ждёт");
+
+    // модерация: очередь с сырым текстом — только operator и moderator; модератор снимает текст в окне 2 с
+    assert.equal((await get("/moderation", app)).status, 403);
+    assert.equal((await get("/moderation", overlayTok)).status, 403);
+    // 600 ₽: цена насмешки после двух исполненных выросла — донат меньше ушёл бы в копилку, а не в очередь
+    await sendWebhook(hook, HOOK_SECRET, { id: "h-5", user: "Гена", amount: 600, message: "!насмешка этот текст снимет модератор" });
+    const mv = await (await get("/moderation", moderatorTok)).json();
+    assert.deepEqual(mv.status.platforms, ["kick"]);
+    assert.equal(mv.status.ttsDelaySec, 2);
+    const q5 = mv.queue.find((x) => x.id === "webhook:h-5");
+    assert.equal(q5.state, "delayed");
+    assert.equal(q5.text, "!насмешка этот текст снимет модератор");
+    assert.equal((await post("/moderation/remove", { id: "webhook:h-5" }, app)).status, 403, "сайт текст не снимает");
+    const rm = await post("/moderation/remove", { id: "webhook:h-5" }, moderatorTok);
+    assert.equal(rm.status, 200);
+    assert.deepEqual(await rm.json(), { ok: true, state: "removed" });
+    assert.equal((await post("/moderation/remove", { id: "webhook:h-5" }, moderatorTok)).status, 404);
+    const byGena = (d) => d.effect === "taunt" && d.params?.donor === "Гена";
+    assert.ok(await until(() => plugin.executed.some(byGena)), "снятый текст: насмешка идёт без него");
+    assert.equal(plugin.executed.find(byGena).params.text, null);
+    assert.equal((await post("/moderation/block", {}, operator)).status, 400);
+    assert.equal((await post("/moderation/nope", { id: "x" }, operator)).status, 404);
+    await sendWebhook(hook, HOOK_SECRET, { id: "h-4", user: "Оля", amount: 40, message: "всем удачи на стриме" });
+    assert.ok(await until(async () => (await (await get("/moderation", operator)).json()).queue.some((x) => x.id === "webhook:h-4")));
+    const ap = await post("/moderation/approve", { id: "webhook:h-4" }, operator);
+    assert.equal(ap.status, 200);
+    assert.ok(await until(() => seen.some((m) => m.t === "donation.text" && m.d.id === "webhook:h-4")));
+    const txt = seen.find((m) => m.t === "donation.text" && m.d.id === "webhook:h-4").d;
+    assert.deepEqual(txt, { id: "webhook:h-4", viewer: "Оля", amount: 40, currency: "RUB", message: "всем удачи на стриме", tts: "всем удачи на стриме", by: "moderator" });
+    assert.ok(await until(() => modSeen.some((m) => m.t === "donation.text" && m.d.id === "webhook:h-4")), "модератор видит донаты по мосту");
+    assert.ok(!seen.some((m) => m.t === "donation.text" && m.d.id === "webhook:h-5"), "снятый текст на оверлей не пришёл");
+    const h1 = seen.find((m) => m.t === "donation.event" && m.d.id === "webhook:h-1").d;
+    assert.equal(h1.textState, "pending");
+    assert.equal(h1.message, "", "до конца окна текста в карточке нет");
+    const journal = (await (await get("/moderation?journal=20", operator)).json()).journal;
+    assert.deepEqual(
+      journal.filter((e) => ["webhook:h-1", "webhook:h-5", "webhook:h-4"].includes(e.id)).map((e) => [e.id, e.state, e.by]),
+      [
+        ["webhook:h-1", "released", "auto"],
+        ["webhook:h-5", "removed", "moderator:mod-1"],
+        ["webhook:h-4", "released", "operator:owner-console"],
+      ],
+    );
 
     // эмулятор (роль app); оверлею эмулятор недоступен
     assert.equal((await post("/donations/emulate", { user: "Тест", amount: 50 }, overlayTok)).status, 403);
@@ -381,10 +711,14 @@ test("сквозь сервис: подписанный вебхук → оче�
     assert.equal(st.donations.adapters.webhook.rejected.stale, 1);
     assert.equal(st.donations.adapters.boosty.accepted, 1);
     assert.equal(st.donations.adapters.emulator.accepted, 1);
+    assert.deepEqual(st.donations.moderation.platforms, ["kick"]);
+    assert.equal(st.donations.moderation.queue, undefined, "в /state очереди с сырыми текстами нет");
+    assert.ok(!JSON.stringify(st).includes("всем удачи"), "и текстов донатов тоже");
     const evs = await (await fetch(`${service.httpUrl}/api/v1/events?types=donation.event`, { headers: { authorization: `Bearer ${overlayTok}` } })).json();
     assert.ok(evs.events.length >= 4, "донаты в журнале событий");
   } finally {
     overlay.stop();
+    modWs.stop();
     await service.close();
     await plugin.close();
   }
@@ -400,6 +734,10 @@ test("сервис без SHOW_DONATIONS: вебхук — 404, в /state donati
     const tok = issueToken(API_SECRET, { role: "tool", exp: Math.floor(Date.now() / 1000) + 60 });
     const st = await (await fetch(`${service.httpUrl}/api/v1/state`, { headers: { authorization: `Bearer ${tok}` } })).json();
     assert.deepEqual(st.donations, { enabled: false });
+    const op = issueToken(API_SECRET, { role: "operator", exp: Math.floor(Date.now() / 1000) + 60 });
+    const m = await fetch(`${service.httpUrl}/api/v1/moderation`, { headers: { authorization: `Bearer ${op}` } });
+    assert.equal(m.status, 404);
+    assert.deepEqual(await m.json(), { ok: false, reason: "moderation_off" });
   } finally {
     await service.close();
     await plugin.close();

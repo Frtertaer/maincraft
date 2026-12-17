@@ -86,6 +86,9 @@ test("роли: overlay только читает и без telemetry; app пи�
   assert.equal(canWrite("tool", "control.mode"), false);
   assert.equal(channelOf("world.delta"), "world");
   assert.equal(channelOf("donation.event"), "donation");
+  assert.equal(channelOf("donation.text"), "donation");
+  assert.deepEqual(grantedChannels("moderator"), ["mode", "donation"], "модератор видит только донаты и режим");
+  for (const t of ["control.chaos", "control.director", "control.bot", "control.mode"]) assert.equal(canWrite("moderator", t), false, t);
   assert.equal(channelOf("welcome"), null);
   assert.equal(channelOf("batch"), null);
   for (const r of Object.values(ROLES)) for (const ch of r.read) assert.ok(typeof ch === "string");

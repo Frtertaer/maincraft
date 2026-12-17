@@ -139,8 +139,9 @@ cross-origin isolation), UI берёт два последних тика и и�
 Аутентификация: `token` — HMAC-SHA256 от `{role, exp}` общим секретом сервера (выдаётся владельцем),
 срок ≤ 24 ч. Роль `overlay` только читает. Роль `app` может отправлять команды из белого списка `control.*`
 (`control.chaos`, `control.director`, `control.bot`), но не `control.mode`. Роль `operator` — то же и `control.mode`:
-режим clean ↔ show меняет только консоль владельца (приложение, show-сервис). Сырые консольные команды через мост
-запрещены.
+режим clean ↔ show меняет только консоль владельца (приложение, show-сервис). Роль `moderator` есть только у
+show-сервиса (M15): читает каналы `mode` и `donation`, команд не шлёт, решает по текстам зрителей через REST
+(`docs/MODERATION.md`); плагин её не знает и отвечает `bad_role`. Сырые консольные команды через мост запрещены.
 
 ### 5.3 Каналы и сообщения
 
@@ -155,7 +156,8 @@ cross-origin isolation), UI берёт два последних тика и и�
 | `chaos.event` | S→C | событийно | `{id, source: "donation"/"chat"/"vote", effect, amount, viewer, status}` |
 | `telemetry.server` | S→C | 1 Гц | `{tps, mspt: {p50,p95,p99}, msptLast: [20 последних тиков, мс], bridgeMs: {p50,p95,p99}, players, entities, clients, streamer, mode, director: живых мобов Директора}` |
 | `mode.state` | S→C | при смене | `{mode: "clean"/"show", label: "CLEAN RUN"/"SHOW MODE", since, source}` |
-| `donation.event` | S→C | событийно | `{id, viewer, amount, currency, message, title?, effect?}`; публикует show-сервис, не плагин (M9) |
+| `donation.event` | S→C | событийно | `{id, viewer, amount, currency, message, textState, title?, effect?, status, …}`; публикует show-сервис, не плагин (M9); `textState: "pending"` — текст придёт позже (M15) |
+| `donation.text` | S→C | событийно | `{id, viewer, amount, currency, message, tts, by}` — текст доната вышел в эфир после модерации и окна модератора (M15, `docs/MODERATION.md`); публикует show-сервис |
 | `control.chaos` | C→S | ≤ 2/с | `{effect, params, requestId}` → ответ `control.ack {requestId, ok, reason}`; только в `show` |
 | `control.director` | C→S | 10 Гц | `{op: "frame"/"terrain"/"clear", …}` — приказы Директора show-сервиса плагину (§5.7); только в `show` |
 | `control.mode` | C→S | редко | `{mode, requestId}` → `control.ack` с `data: {mode, label, since, source, changed}` |
@@ -239,7 +241,7 @@ cross-origin isolation), UI берёт два последних тика и и�
   и донаты.
 - Хаб отклоняет `control.chaos` и `control.director` в `clean` с причиной `clean_mode`. Проверка идёт после проверки
   роли и повтора `requestId`, но раньше лимитера и обработчиков: отказ в `clean` не тратит жетоны.
-- `control.mode` проходит в любом режиме, но только от роли `app`; неизвестный режим — `bad_mode`.
+- `control.mode` проходит в любом режиме, но только от роли `operator`; неизвестный режим — `bad_mode`.
 - При смене режима публикуется `mode.state` (канал `mode` читают и оверлей, и приложение). Повтор того же режима
   возвращает `changed: false` и ничего не публикует.
 - Режим при запуске — из конфигурации сервера (`MAINCRAFT_MODE` сильнее `mode` в `config.yml`). Смена через мост
@@ -272,12 +274,12 @@ cross-origin isolation), UI берёт два последних тика и и�
 
 **Show-сервис (M9).** Третья реализация сервера моста, для зрителей и сайта (`modules/show-service`,
 `docs/WEB_API.md`):
-- наверх сервис — один клиент роли `app` плагина: токен выпускает сам из `MAINCRAFT_BRIDGE_SECRET` и продлевает
-  на половине срока;
+- наверх сервис — один клиент роли `operator` плагина: токен выпускает сам из `MAINCRAFT_BRIDGE_SECRET` и
+  продлевает на половине срока;
 - вниз — свой хаб с токенами, подписанными `SHOW_API_SECRET`;
 - мир пересобирается у себя и раздаётся своими `keyframe` и `delta`;
 - `bot`, `warden`, `director`, `persona`, `chaos` и `telemetry` идут вниз как есть;
-- `donation.event` публикует сам сервис;
+- `donation.event` и `donation.text` публикует сам сервис;
 - режим — зеркало `mode.state` плагина;
 - `control.mode` уходит плагину (у хаба для этого режим прокси: обработчик `control.mode` вместо своего
   переключения);

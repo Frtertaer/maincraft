@@ -81,6 +81,36 @@ test("DonationQueue: под потоком 4/с с всплесками ниче
   assert.ok(bigShown, "крупный донат так и не показан отдельной карточкой");
 });
 
+test("DonationQueue: тексты донатов — свои карточки, не деньги: в сводку не сворачиваются, сверку донатов не трогают, под перегрузкой — самые свежие", () => {
+  const q = new DonationQueue({ maxVisible: 2, ttlMs: 1000, minTtlMs: 500, enterMs: 10, leaveMs: 10, aggregateAbove: 4 });
+  for (let i = 0; i < 8; i++) q.push({ id: `d${i}`, viewer: `v${i}`, amount: 100 + i, currency: "RUB" });
+  for (let i = 0; i < 8; i++) q.push({ id: `text:d${i}`, text: true, viewer: `v${i}`, amount: 100 + i, currency: "RUB", message: `текст ${i}` });
+  assert.equal(q.pushed, 8);
+  assert.equal(q.texts, 8);
+  assert.equal(q.pendingCount(), 8, "тексты — не донаты");
+  q.update(0);
+  assert.deepEqual(
+    q.visible.map((v) => v.donation.id),
+    ["d0", "d1"],
+  );
+  assert.equal(q.summaries, 1);
+  const [summary, ...rest] = q.waiting;
+  assert.equal(summary.summary, true);
+  assert.equal(summary.count, 4, "в сводке — только деньги");
+  assert.deepEqual(
+    rest.map((d) => d.id),
+    ["d6", "d7", "text:d6", "text:d7"],
+    "крупные донаты поштучно, из текстов — самые свежие",
+  );
+  assert.equal(q.textsDropped, 6);
+  assert.equal(q.accounted + q.pendingCount(), q.pushed);
+  assert.equal(q.textsShown + q.pendingTexts() + q.textsDropped, q.texts);
+  for (let t = 0; t < 20_000 && q.waiting.length + q.visible.length; t += 50) q.update(t);
+  assert.equal(q.accounted, 8);
+  assert.equal(q.textsShown, 2);
+  assert.equal(q.textsShown + q.pendingTexts() + q.textsDropped, q.texts);
+});
+
 test("formatMoney: разряды и знак валюты", () => {
   assert.equal(formatMoney(1500, "RUB"), "1\u00a0500 ₽");
   assert.equal(formatMoney(5, "USD"), "5 $");

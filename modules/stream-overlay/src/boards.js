@@ -14,6 +14,7 @@ export const REASON_TITLES = Object.freeze({
   projected: "прогноз риска",
   capacity: "предел мобов",
   vote_running: "идёт голосование",
+  text_review: "проверка текста",
   wait: "долгое ожидание",
   no_spot: "нет места вне взгляда",
   no_warden: "Вардена нет",

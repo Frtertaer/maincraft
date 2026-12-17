@@ -119,7 +119,8 @@ ssh -L 8790:127.0.0.1:8790 user@server
 | `overlay` | чтение: `/state`, `/events` | каналы оверлея, без команд | OBS, публичные виджеты сайта |
 | `tool` | чтение | все каналы, без команд | мониторинг, отладка |
 | `app` | чтение и `POST /chaos`, `POST /donations/emulate` | все каналы, `control.chaos`, `control.director`, `control.bot` | бэкенд сайта |
-| `operator` | всё, что `app`, и `POST /mode` | всё, что `app`, и `control.mode` | консоль владельца: приложение стримера, скрипты владельца |
+| `operator` | всё, что `app`, и `POST /mode`, `/moderation` | всё, что `app`, и `control.mode` | консоль владельца: приложение стримера, скрипты владельца |
+| `moderator` | `/moderation`: очередь текстов, снять, выпустить, стоп-лист (раздел 9.8) | каналы `mode` и `donation`, без команд | модератор текстов зрителей (M15) |
 
 Режим clean ↔ show меняет только `operator`. Токен сайта (`app`) управляет шоу, но SHOW MODE не включает: утечка
 токена сайта не превращает честный забег в шоу. Так же разделены роли у моста плагина (`docs/CLOUD_ARCHITECTURE.md`
@@ -143,7 +144,12 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role operator --ttl 12h --sub owner
 ```
 
-Токены `app` и `operator` держите на своём сервере и в приложении. В браузер зрителей он попадать не должен: страница зрителя обращается к своему
+```bash
+# модератор текстов: очередь и кнопка «снять», без управления игрой
+SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role moderator --ttl 12h --sub mod-1
+```
+
+Токены `app`, `operator` и `moderator` держите на своём сервере и в приложении. В браузер зрителей он попадать не должен: страница зрителя обращается к своему
 бэкенду, а бэкенд — к сервису. `sub` различает выданные токены: лимит частоты считается на пару роль+`sub`.
 
 ### 2.1 Долгий токен оверлея и отзыв
@@ -338,12 +344,12 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 | 400 | `bad_json`, `bad_request`, `bad_mode`, `bad_source` | тело не JSON-объект, нет `effect`, неизвестный режим, нет или незнакомый `source` |
 | 401 | `no_token`, `malformed`, `too_long`, `bad_signature`, `expired`, `bad_role`, `revoked` | нет токена, токен испорчен, подписан чужим секретом, просрочен или отозван (раздел 2.1) |
 | 401 | `no_signature`, `bad_signature`, `stale` | вебхук донатов: нет подписи, подпись не сошлась или старше 300 с |
-| 403 | `forbidden` | роль токена не та: `POST /mode` — только `operator`; `POST /chaos` и эмулятор — `app` или `operator` |
-| 404 | `not_found`, `webhook_off`, `emulator_off` | нет такого пути; вебхук или эмулятор донатов выключен |
+| 403 | `forbidden` | роль токена не та: `POST /mode` — только `operator`; `POST /chaos` и эмулятор — `app` или `operator`; `/moderation` — `operator` или `moderator` |
+| 404 | `not_found`, `webhook_off`, `emulator_off`, `moderation_off` | нет такого пути или текста в очереди модерации; вебхук, эмулятор или очередь донатов выключены |
 | 409 | `clean_mode` | воздействие в CLEAN RUN |
 | 413 | `too_big` | тело больше 16 КБ |
 | 422 | `offline`, `unknown_effect`, `capacity`, `no_spot`, `no_warden`… | плагин разобрал команду и отказал (`offline` — стримера нет на сервере) |
-| 429 | `rate_limited` | больше 2 команд в секунду с одного токена (роль+`sub`) или у плагина |
+| 429 | `rate_limited` | больше 2 команд в секунду с одного токена (роль+`sub`) или у плагина; у модерации своё ведро — 10 в секунду |
 | 500 | `service_error` | ошибка сервиса |
 | 503 | `upstream_down` | мост плагина не открыт: команда не отправлялась |
 | 504 | `timeout` | плагин не ответил за 5 с |
@@ -384,17 +390,20 @@ setInterval(async () => {
 Токены — роли сервиса, подписанные `SHOW_API_SECRET`. Сервис проходит ту же проверку совместимости, что плагин и
 JS-хаб (`modules/bridge/conformance/conformance.mjs`, тест `modules/show-service/test/service.test.mjs`).
 
-| Канал | Сообщения | Откуда | `overlay` | `app`, `operator`, `tool` |
-|---|---|---|---|---|
-| `world` | `world.keyframe`, `world.delta` | мир плагина; сервис пересобирает его у себя | да | да |
-| `bot` | `bot.status` | плагин | да | да |
-| `warden` | `warden.state` | плагин | да | да |
-| `director` | `director.state` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да |
-| `persona` | `persona.update` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да |
-| `chaos` | `chaos.event` | плагин; очередь донатов сервиса (путь заказа) | да | да |
-| `mode` | `mode.state` | плагин; сервис зеркалит его режим | да | да |
-| `donation` | `donation.event` | сам сервис | да | да |
-| `telemetry` | `telemetry.server` | плагин | — | да |
+| Канал | Сообщения | Откуда | `overlay` | `app`, `operator`, `tool` | `moderator` |
+|---|---|---|---|---|---|
+| `world` | `world.keyframe`, `world.delta` | мир плагина; сервис пересобирает его у себя | да | да | — |
+| `bot` | `bot.status` | плагин | да | да | — |
+| `warden` | `warden.state` | плагин | да | да | — |
+| `director` | `director.state` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да | — |
+| `persona` | `persona.update` | Директор сервиса (`SHOW_DIRECTOR=1`) или плагин | да | да | — |
+| `chaos` | `chaos.event` | плагин; очередь донатов сервиса (путь заказа) | да | да | — |
+| `mode` | `mode.state` | плагин; сервис зеркалит его режим | да | да | да |
+| `donation` | `donation.event`, `donation.text` | сам сервис | да | да | да |
+| `telemetry` | `telemetry.server` | плагин | — | да | — |
+
+`welcome` сервиса несёт `labels`: `{ai: true}` — площадка требует помечать ИИ-контент (Kick, `docs/MODERATION.md`
+§3); оверлей рисует пометку «ИИ».
 
 Команды ролей `app` и `operator`:
 - `control.mode` — только `operator` (у `app` — `forbidden`); уходит плагину, ack приходит от него;
@@ -656,13 +665,15 @@ x264 88 % и 60 к/с, MSPT p99 не выше 7.39 мс. Нынешний пор
 `modules/show-service/src/donation-host.js`):
 
 ```
-вебхук (подпись HMAC) ─┐
-пресет Boosty ─────────┤                                                    ┌─► control.chaos ─► плагин ─► мир
-DonationAlerts ────────┼─► шина (дубли) ─► фильтр и антиспам ─► ворота ─────┤   (source "donation")
-эмулятор (роль app) ───┘                                                    └─► donation.event, chaos.event ─► оверлей, сайт, /events
+вебхук (подпись HMAC) ─┐                                                              ┌─► control.chaos ─► плагин ─► мир
+пресет Boosty ─────────┤                                                              │   (source "donation")
+DonationAlerts ────────┼─► шина (дубли) ─► антиспам и модерация ─► ворота ─────────────┼─► donation.event, chaos.event ─► оверлей, сайт, /events
+эмулятор (роль app) ───┘                   (текст — окно 20 с) ──────────────────────┴─► donation.text (текст после окна)
 ```
 
-Каждый донат ровно один раз попадает на оверлей (`donation.event`) и учитывается в `/api/v1/state`. В игру он
+Каждый донат ровно один раз попадает на оверлей (`donation.event`) и учитывается в `/api/v1/state`. Текст доната и
+ник зрителя проходят фильтр для стрим-площадок (`docs/MODERATION.md`): ник — сразу, текст — после окна модератора
+отдельным событием `donation.text`. В игру он
 идёт только через ворота, ниже. Дальше им распоряжается Chaos Director (Система B): цены, копилки, кулдауны,
 предупреждения, паузы при риске для стримера (`docs/CHAOS_DIRECTOR.md`). Голосования у очереди сервиса нет.
 
@@ -767,7 +778,7 @@ curl -s -X POST http://127.0.0.1:8790/api/v1/donations/webhook -H "content-type:
 `/api/v1/donations/webhook/boosty`. Посредником может быть свой скрипт, сервис автоматизации или уведомления
 Boosty. Подписка — `type: "subscription"`.
 
-Ник и сумма проходят тот же фильтр и антиспам. Неофициальные клиенты Boosty в сервис не встроены: их протокол может
+Ник и текст проходят ту же модерацию и антиспам. Неофициальные клиенты Boosty в сервис не встроены: их протокол может
 поменяться без предупреждения.
 
 ### 9.4 DonationAlerts
@@ -801,7 +812,7 @@ node scripts/donation-emulator.mjs sign --env show.env --body '{"id":"x","amount
 
 ```json
 { "id": "webhook:d-1001", "viewer": "Вася", "amount": 100, "currency": "RUB", "value": 100, "title": "Насмешка",
-  "effect": "taunt", "message": "!насмешка привет", "status": "queued", "price": 50, "chosenBy": null,
+  "effect": "taunt", "message": "", "textState": "pending", "status": "queued", "price": 50, "chosenBy": null,
   "source": "webhook", "type": "donation" }
 ```
 
@@ -812,8 +823,26 @@ node scripts/donation-emulator.mjs sign --env show.env --body '{"id":"x","amount
 | `tribute` | благодарность: без команды и дешевле 50 ₽ |
 | `overlay_only` | только оверлей, `reason` — из таблицы 9.1 |
 
-`message` — текст после фильтра мата, ссылок и стоп-слов. Скрытый текст приходит пустой строкой (а также повтор
-того же текста от того же зрителя и донат дешевле `SHOW_DONATIONS_TEXT_MIN_RUB`).
+`viewer` — ник после модерации или «Аноним». `message` — текст, если он уже прошёл модерацию (окно модератора 0),
+иначе пустая строка. `textState` говорит, что будет с текстом:
+
+| `textState` | Смысл |
+|---|---|
+| `none` | текста нет |
+| `shown` | текст в `message` |
+| `pending` | текст в окне модератора или ждёт проверки: придёт `donation.text`, если его выпустят |
+| `hidden` | текст не покажется: убран модерацией, донатер в стоп-листе, повтор того же текста от того же зрителя, донат дешевле `SHOW_DONATIONS_TEXT_MIN_RUB` |
+
+`donation.text` — текст доната вышел в эфир (после окна или кнопки «выпустить»), ровно один раз на донат:
+
+```json
+{ "id": "webhook:d-1001", "viewer": "Вася", "amount": 100, "currency": "RUB",
+  "message": "!насмешка заходи на ***", "tts": "насмешка заходи на", "by": "auto" }
+```
+
+`message` — для экрана (маски «***»), `tts` — для озвучки (замаскированное и служебные знаки выпадают), `by` —
+`auto` (окно истекло) или `moderator` (выпустили кнопкой; кто именно — роль и `sub` токена — в журнале, раздел
+9.8). Снятый, истёкший и убранный текст `donation.text` не получает.
 
 `chaos.event` заказа: `{id: "<tag>-o<n>", source: "donation", effect, status, viewer, donors, amount, title, danger,
 reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на всём пути заказа; `tag` свой у каждого запуска
@@ -822,7 +851,7 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
 | `status` | Смысл |
 |---|---|
 | `queued` | в очереди |
-| `deferred` | ждёт: кулдаун, пауза между опасными, риск для стримера |
+| `deferred` | ждёт: кулдаун, пауза между опасными, риск для стримера; `text_review` — свободный текст команды (насмешка, имя немезиды) ещё в окне модератора |
 | `telegraph` | предупреждение, `inSec` до срабатывания, `text` — анонс |
 | `hold` | срок вышел, но риск высок |
 | `executing` | команда ушла плагину |
@@ -846,18 +875,69 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
   "pools": { "boss_mutation": { "value": 100, "price": 300, "contributors": 1 } },
   "audit": { "received": 21, "final": 20, "inFlight": 1, "lost": 0, "byState": { "executed": 9, "tribute": 6, "overlay_only": 5 }, "value": 5120 },
   "overlayOnly": { "count": 5, "value": 900, "byReason": { "clean_mode": 4, "rate_viewer": 1 } },
-  "antispam": {}, "filter": {}, "stats": {}, "recent": [] }
+  "antispam": {}, "stats": {}, "recent": [],
+  "moderation": { "platforms": ["twitch"], "adult": false, "minConfidence": 0.7, "labels": {}, "ttsDelaySec": 20,
+                  "holdTtlSec": 300, "maxLen": 200, "donorTextsPerMin": 3, "banwords": 2,
+                  "classifier": { "enabled": false }, "table": { "hate": "drop_text+block@2", "links": "mask" },
+                  "pending": 1, "blocked": 0, "waitingForClassifier": 0, "store": null,
+                  "stats": { "texts": 20, "released": 17, "dropped": 2, "removed": 1, "byCategory": { "links": 1 } } } }
 ```
+
+`moderation` — настройки фильтра, действующая таблица и счётчики; сами тексты очереди здесь не показываются
+(раздел 9.8).
 
 `audit.lost` — донаты, которые не дошли до конечного состояния и не в работе; должно быть 0.
 
 ### 9.7 Проверка
 
-- Модульные тесты: `modules/donations/test`, `modules/show-service/test/donation-host.test.mjs`,
+- Модульные тесты: `modules/donations/test`, `modules/moderation/test`, `modules/show-service/test/donation-host.test.mjs`,
   `scripts/test/donation-emulator.test.mjs`, JUnit `DonationPolicyTest`.
 - Сквозной тест на настоящем Paper 1.21.1: `node server-pack/scripts/donations-e2e.mjs --accept-eula`.
   - Цепочка: вебхук, Boosty, DonationAlerts (двойник) и эмулятор → очередь → плагин в SHOW MODE → бот видит
     насмешку, немезиду с именем из доната и всплеск угрозы → оверлей в Chromium.
+  - Окно модератора 2 с: текст доната и свободный текст команды в мире — после него; ссылка под маской («заходи
+    на …» в мире); текст, снятый модератором через REST, не прозвучал нигде.
   - CLEAN RUN: no-op.
-  - Флаги плагина, отмена очереди при переходе в CLEAN RUN, антиспам, фильтр, подписи, 429, обрыв DonationAlerts.
+  - Флаги плагина, отмена очереди при переходе в CLEAN RUN, антиспам, подписи, 429, обрыв DonationAlerts.
   - Итоги — `docs/CLOUD_DELIVERY_REPORT.md` §10.5.
+
+### 9.8 Модерация текстов
+
+Фильтр целиком — `docs/MODERATION.md`. Здесь — REST модератора. Роль — `operator` или `moderator` (403 для
+остальных), без очереди донатов (`SHOW_DONATIONS=0`) — 404 `moderation_off`. Действия — своё ведро частоты:
+10 в секунду на токен (во время рейда тексты снимают пачкой), сверх — 429.
+
+`GET /api/v1/moderation?journal=50` — очередь, журнал (последние N записей, до 500), стоп-лист:
+
+```json
+{ "ok": true,
+  "status": { "platforms": ["twitch"], "ttsDelaySec": 20, "pending": 1, "blocked": 0, "stats": {} },
+  "queue": [{ "id": "webhook:d-1002", "kind": "donation", "source": "webhook", "donor": "Петя", "state": "delayed",
+              "reason": null, "categories": ["links"], "titles": ["ссылка"], "text": "заходи на spam.example.com",
+              "preview": "заходи на ***", "waitedMs": 4200, "releaseInMs": 15800, "expiresInMs": null }],
+  "journal": [{ "seq": 41, "at": 1797050100000, "id": "webhook:d-1001", "kind": "donation", "source": "webhook",
+                "donor": "Вася", "state": "released", "action": "allow", "categories": [], "rules": [],
+                "reason": null, "classifier": null, "by": "auto", "text": "!насмешка привет" }],
+  "blocklist": [{ "key": "вася", "name": "Вася", "at": 1797050000000, "by": "moderator:mod-1", "reason": "спам" }] }
+```
+
+- `queue[].text` — сырой текст: его видит только модератор, нигде больше он не показывается и не хранится.
+  `preview` — как он выйдет в эфир (с масками); `releaseInMs` — сколько осталось до выхода (`delayed`),
+  `expiresInMs` — до истечения (`held`).
+- `journal[].text` — что ушло в эфир; для убранного правилами — с категориями вместо найденных мест; для
+  остального — `null` (`docs/MODERATION.md` §9). `by` — `auto`, `host` (антиспам сервиса) или роль и `sub` токена.
+
+| Запрос | Тело | Ответ |
+|---|---|---|
+| `POST /api/v1/moderation/approve` | `{id}` | 200 `{ok: true, state: "released"}` — текст выходит сейчас (`donation.text` с `by: "moderator"`); 400 `nothing_left` — после масок нечего показать |
+| `POST /api/v1/moderation/remove` | `{id}` | 200 `{ok: true, state: "removed"}` — текст не выйдет нигде; насмешка и немезида доната идут без него |
+| `POST /api/v1/moderation/block` | `{donor}` или `{id}`, `reason?` | 200 `{ok: true, key}` — донатер в стоп-листе, его ждущие тексты сняты; 400 `no_donor` |
+| `POST /api/v1/moderation/unblock` | `{donor}` или `{key}` | 200 `{ok: true, key}` — убран из стоп-листа, счётчик нарушений обнулён |
+
+`id` — id доната (`webhook:d-1002`). Нет такого текста в очереди (уже вышел, снят, истёк) — 404 `not_found`; нет
+нужного поля — 400 `bad_request`.
+
+```bash
+curl -s -X POST https://show.example.com/api/v1/moderation/remove -H "authorization: Bearer $SHOW_MOD_TOKEN" \
+  -H "content-type: application/json" --data '{"id":"webhook:d-1002"}'
+```

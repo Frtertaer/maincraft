@@ -13,6 +13,13 @@
  *   POST /api/v1/chaos  {effect, params, source, amount?}  роль app или operator → ack сервера (только в SHOW MODE)
  *   POST /api/v1/donations/webhook[/boosty]          подпись X-Maincraft-Signature вместо токена: донат(ы) в очередь
  *   POST /api/v1/donations/emulate {user, amount, …} роль app или operator, только с SHOW_DONATIONS_EMULATOR=1: донат без денег
+ *   GET  /api/v1/moderation[?journal=N]              роль operator или moderator: очередь текстов (сырой текст — только
+ *                                                     здесь), журнал решений, стоп-лист
+ *   POST /api/v1/moderation/approve|remove {id}       выпустить текст сейчас / снять одной кнопкой
+ *   POST /api/v1/moderation/block {donor | id}        донатер в стоп-лист (по имени или по тексту в очереди)
+ *   POST /api/v1/moderation/unblock {donor | key}     убрать из стоп-листа
+ * Действия ограничены по токену: управление игрой (mode, chaos, emulate) — 2 в секунду, модерация — своё ведро,
+ * 10 в секунду (снять пачку текстов во время рейда). Сверх — 429.
  */
 import { verifyToken } from "../../bridge/src/token.js";
 import { MODES } from "../../bridge/src/protocol.js";
@@ -29,6 +36,11 @@ const WEBHOOK_BURST = 40;
 const MODE_ROLES = Object.freeze(["operator"]);
 /** Кто управляет шоу (воздействия, эмулятор донатов): сайт и консоль владельца. */
 const CONTROL_ROLES = Object.freeze(["app", "operator"]);
+/** Кто видит очередь текстов зрителей и решает по ней: консоль владельца и модератор (не сайт и не оверлей). */
+const MODERATION_ROLES = Object.freeze(["operator", "moderator"]);
+const MODERATION_ACTIONS = Object.freeze(["approve", "remove", "block", "unblock"]);
+/** Действий модератора в секунду на токен (отдельно от управления игрой). */
+const MODERATION_PER_SEC = 10;
 
 /** Отказ команды → HTTP-статус: тело всегда ack как есть. */
 export function statusForAck(ack) {
@@ -110,7 +122,7 @@ async function readBody(req) {
  */
 export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null, verify = (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)) }) {
   const buckets = new Map(); // токен (sub или роль) → {tokens, at}
-  const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0 };
+  const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0, moderation: 0 };
   const hook = { tokens: WEBHOOK_BURST, at: now() };
 
   const corsFor = (req) => {
@@ -138,11 +150,11 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     return { ok: true, role: v.role, key: `${v.role}:${v.sub ?? ""}` };
   };
 
-  const allow = (key) => {
+  const allow = (key, perSec = cfg.restControlPerSec) => {
     const t = now();
     let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { tokens: cfg.restControlPerSec, at: t }));
-    b.tokens = Math.min(cfg.restControlPerSec, b.tokens + ((t - b.at) / 1000) * cfg.restControlPerSec);
+    if (!b) buckets.set(key, (b = { tokens: perSec, at: t }));
+    b.tokens = Math.min(perSec, b.tokens + ((t - b.at) / 1000) * perSec);
     b.at = t;
     if (b.tokens < 1) return false;
     b.tokens -= 1;
@@ -273,6 +285,31 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     send(res, 200, { ok: true, ...r, ids: list.map((e) => `${e.source}:${e.id}`), errors }, cors);
   }
 
+  /** Модерация текстов зрителей: очередь и действия (только с очередью донатов). */
+  async function moderation(req, res, cors, action) {
+    if (!donations) return send(res, 404, { ok: false, reason: "moderation_off" }, cors);
+    const a = auth(req, MODERATION_ROLES);
+    if (!a.ok) {
+      stats.unauthorized++;
+      return send(res, a.status, { ok: false, reason: a.reason }, cors);
+    }
+    if (!action) {
+      const url = new URL(req.url, "http://x");
+      const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("journal") ?? 50) || 50));
+      return send(res, 200, donations.moderationView(limit), cors);
+    }
+    const body = await readBody(req);
+    if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
+    // своё ведро: модератор во время рейда снимает тексты пачкой, а управление игрой остаётся 2/с
+    if (!allow(`moderation:${a.key}`, MODERATION_PER_SEC)) {
+      stats.rateLimited++;
+      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
+    }
+    stats.moderation++;
+    const r = donations.moderate(action, body.value, a.key);
+    send(res, r.ok ? 200 : r.reason === "not_found" ? 404 : 400, r, cors);
+  }
+
   const handler = (req, res, url) => {
     if (!url.pathname.startsWith(API_PREFIX + "/")) return false;
     const path = url.pathname.slice(API_PREFIX.length);
@@ -308,6 +345,12 @@ export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, e
     if (req.method === "POST" && (path === "/donations/webhook" || path === "/donations/webhook/boosty" || path === "/donations/emulate")) {
       const run = path === "/donations/emulate" ? emulate(req, res, cors) : webhook(req, res, cors, path.endsWith("/boosty") ? "boosty" : "generic");
       run.catch(() => {
+        if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
+      });
+      return true;
+    }
+    if ((req.method === "GET" && path === "/moderation") || (req.method === "POST" && path.startsWith("/moderation/") && MODERATION_ACTIONS.includes(path.slice("/moderation/".length)))) {
+      moderation(req, res, cors, req.method === "GET" ? null : path.slice("/moderation/".length)).catch(() => {
         if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
       });
       return true;

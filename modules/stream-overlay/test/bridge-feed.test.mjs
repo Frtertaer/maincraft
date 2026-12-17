@@ -8,7 +8,10 @@ const msg = (t, d, tick = 100) => ({ v: 1, t, seq: 1, tick, ts: 0, d });
 
 test("режим: welcome.mode и mode.state → событие mode; чужие значения не проходят", () => {
   const f = new BridgeFeed();
-  assert.deepEqual(f.apply(msg("welcome", { sessionId: "s", mode: "clean" })), [{ t: "mode", mode: "clean" }]);
+  assert.deepEqual(f.apply(msg("welcome", { sessionId: "s", mode: "clean" })), [
+    { t: "mode", mode: "clean" },
+    { t: "labels", labels: { ai: false } },
+  ]);
   assert.deepEqual(f.apply(msg("mode.state", { mode: "show", label: "SHOW MODE", since: 1, source: "control" })), [{ t: "mode", mode: "show" }]);
   assert.deepEqual(f.apply(msg("mode.state", { mode: "party" })), []);
   assert.equal(f.mode, "show");
@@ -70,7 +73,7 @@ test("донаты: каждый ровно раз, даже при повтор
   const f = new BridgeFeed();
   const d = { id: "da:1", viewer: "Ann", amount: 150, currency: "RUB", message: "удачи", effect: "taunt", status: "queued" };
   const [ev] = f.apply(msg("donation.event", d));
-  assert.deepEqual(ev, { t: "donation", donation: { id: "da:1", viewer: "Ann", amount: 150, currency: "RUB", title: "Насмешка", message: "удачи" } });
+  assert.deepEqual(ev, { t: "donation", donation: { id: "da:1", viewer: "Ann", amount: 150, currency: "RUB", title: "Насмешка", message: "удачи", pending: false } });
   assert.deepEqual(f.apply(msg("donation.event", { ...d, status: "executed" })), []);
   assert.equal(f.counts.donation, 1);
 });
@@ -130,5 +133,28 @@ test("очередь донатов: путь заказа queued → telegraph 
 test("донаты: только оверлей (CLEAN RUN) — карточка с подписью сервиса", () => {
   const f = new BridgeFeed();
   const [ev] = f.apply(msg("donation.event", { id: "webhook:w1", viewer: "Оля", amount: 100, currency: "RUB", value: 100, title: "поддержка стрима · CLEAN RUN", effect: null, message: "", status: "overlay_only", reason: "clean_mode" }));
-  assert.deepEqual(ev.donation, { id: "webhook:w1", viewer: "Оля", amount: 100, currency: "RUB", title: "поддержка стрима · CLEAN RUN", message: "" });
+  assert.deepEqual(ev.donation, { id: "webhook:w1", viewer: "Оля", amount: 100, currency: "RUB", title: "поддержка стрима · CLEAN RUN", message: "", pending: false });
+});
+
+test("текст доната после модерации: donation.text → donation_text ровно раз; карточка доната знает, что текст на проверке", () => {
+  const f = new BridgeFeed();
+  const [card] = f.apply(msg("donation.event", { id: "webhook:w2", viewer: "Оля", amount: 300, currency: "RUB", title: "Насмешка", effect: "taunt", message: "", textState: "pending", status: "queued" }));
+  assert.equal(card.donation.pending, true);
+  assert.equal(card.donation.message, "");
+  const text = { id: "webhook:w2", viewer: "Оля", amount: 300, currency: "RUB", message: "удачи в забеге, не умирай", tts: "удачи в забеге не умирай", by: "auto" };
+  assert.deepEqual(f.apply(msg("donation.text", text)), [{ t: "donation_text", text: { id: "text:webhook:w2", of: "webhook:w2", viewer: "Оля", amount: 300, currency: "RUB", message: "удачи в забеге, не умирай", by: "auto" } }]);
+  assert.deepEqual(f.apply(msg("donation.text", text)), [], "повторная доставка после resume — без второй карточки");
+  assert.deepEqual(f.apply(msg("donation.text", { ...text, id: "webhook:w3", message: "   " })), [], "пустой текст не показывается");
+  assert.deepEqual(f.apply(msg("donation.text", { ...text, id: "webhook:w4", message: "x".repeat(500), by: "moderator:mod-1" }))[0].text.message.length, 200, "длина ограничена");
+  assert.equal(f.apply(msg("donation.text", { ...text, id: "webhook:w5", by: "moderator" }))[0].text.by, "moderator");
+  assert.equal(f.counts.text, 3);
+  assert.equal(f.counts.donation, 1, "текст — не донат: сверка донатов оверлея его не считает");
+});
+
+test("пометки площадки: welcome.labels → labels; Kick — значок «ИИ», без поля — без пометок", () => {
+  const f = new BridgeFeed();
+  assert.deepEqual(f.apply(msg("welcome", { sessionId: "s", mode: "show", labels: { ai: true } })).at(-1), { t: "labels", labels: { ai: true } });
+  assert.deepEqual(f.labels, { ai: true });
+  assert.deepEqual(f.apply(msg("welcome", { sessionId: "s2", mode: "show" })).at(-1), { t: "labels", labels: { ai: false } }, "новый welcome без пометок их снимает");
+  assert.deepEqual(f.apply(msg("welcome", { sessionId: "s3", labels: { ai: "yes" } })), [{ t: "labels", labels: { ai: false } }], "только true");
 });

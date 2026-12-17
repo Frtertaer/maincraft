@@ -90,6 +90,9 @@ class JsonTest {
         assertFalse(Protocol.canWrite("tool", "control.mode"));
         assertEquals("mode", Protocol.channelOf("mode.state"));
         assertEquals("donation", Protocol.channelOf("donation.event"));
+        assertEquals("donation", Protocol.channelOf("donation.text"));
+        // роль модератора текстов есть только у show-сервиса: мост плагина такой токен не пускает
+        assertFalse(Protocol.ROLES.containsKey("moderator"));
         assertEquals(List.of("clean", "show"), Protocol.MODES);
         assertEquals("clean", Protocol.MODE_DEFAULT);
         assertEquals("CLEAN RUN", Protocol.modeLabel("clean"));

@@ -204,6 +204,10 @@ function startBench() {
           cards: renderer.queue.shown,
           summaries: renderer.queue.summaries,
           lost: renderer.queue.pushed - renderer.queue.accounted - renderer.queue.pendingCount(),
+          // тексты донатов после модерации — свои карточки, в сверку денег не входят
+          texts: renderer.queue.texts,
+          textsShown: renderer.queue.textsShown,
+          textsDropped: renderer.queue.textsDropped,
         },
         chaos: {
           seen: b.seen,

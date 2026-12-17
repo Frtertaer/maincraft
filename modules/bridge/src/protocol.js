@@ -64,6 +64,7 @@ export const SERVER_TYPES = Object.freeze({
   "telemetry.server": "telemetry",
   "mode.state": "mode",
   "donation.event": "donation", // донаты публикует show-сервис (очередь донатов), не плагин
+  "donation.text": "donation", // текст доната после модерации (M15): позже карточки, после задержки озвучки
   "control.ack": "control",
 });
 export const SESSION_TYPES = Object.freeze(["welcome", "pong", "error"]);
@@ -74,6 +75,9 @@ export const CLIENT_TYPES = Object.freeze(["hello", "ping", "control.chaos", "co
  * Директор, бот) — такой токен получает сайт; operator — то же и смена режима clean ↔ show: только консоль владельца
  * (приложение, show-сервис наверх к плагину). tool читает всё (диагностика, бенчмарки), ничего не отправляет.
  * Токен сайта (app) не включает SHOW MODE: режим меняет только владелец.
+ * moderator — модератор текстов зрителей (M15): только show-сервис, REST /api/v1/moderation (очередь, выпустить,
+ * снять, стоп-лист); по мосту видит лишь донаты, ничего не отправляет. Плагин этой роли не знает: такой токен мост
+ * плагина отклонит (bad_role), даже подписанный его секретом.
  */
 const APP_WRITE = Object.freeze(["control.chaos", "control.director", "control.bot"]);
 export const ROLES = Object.freeze({
@@ -81,6 +85,7 @@ export const ROLES = Object.freeze({
   app: Object.freeze({ read: CHANNELS, write: APP_WRITE }),
   operator: Object.freeze({ read: CHANNELS, write: Object.freeze([...APP_WRITE, "control.mode"]) }),
   tool: Object.freeze({ read: CHANNELS, write: Object.freeze([]) }),
+  moderator: Object.freeze({ read: Object.freeze(["mode", "donation"]), write: Object.freeze([]) }),
 });
 
 export class ProtocolError extends Error {

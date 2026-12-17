@@ -36,7 +36,17 @@ try {
 }
 
 const stamp = () => new Date().toISOString();
-const service = await startShowService(cfg, { log: (line) => console.log(`${stamp()} ${line}`) });
+let service;
+try {
+  service = await startShowService(cfg, { log: (line) => console.log(`${stamp()} ${line}`) });
+} catch (e) {
+  // битый стоп-лист модерации, занятый порт: причина одной строкой, без стека
+  if (e instanceof ConfigError || e?.code === "EADDRINUSE" || e?.code === "EACCES") {
+    console.error(`show-сервис не запущен: ${e.message}`);
+    process.exit(2);
+  }
+  throw e;
+}
 let stopping = false;
 const stop = async (sig) => {
   if (stopping) return;
