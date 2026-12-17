@@ -2971,8 +2971,17 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       mem.trailLastIndex = idx;
       if (trail.moved > 0) {
         const at = posOf(bot?.entity?.position) || start;
-        mem.noProgress = 0;
-        return { ok: true, rise: 0, escaped: 0, cleared: 0, trailProgress, columnProgress: 0, returnPathIndex: trail.index, moved: true, plan: mem.plan, exhausted: false, message: `returned ${trail.moved} trail steps to index ${trail.index} at y=${Math.floor(at.y)}` };
+        // m2b7: a multi-step trail that gains no height is a flat mine loop.
+        // Abandon it for a dry 1x2 stair instead of crawling the old tunnel.
+        if (trail.moved >= 2 && Math.floor(at.y) <= Math.floor(start.y)) {
+          mem.trailAbandoned = true;
+          if (mem.planIndex < 2) { mem.planIndex = 2; mem.plan = "stair"; }
+          mem.noProgress = 0; mem.blockedStreak = 0; mem.blockedAt = null;
+          trailProgress = 0;
+        } else {
+          mem.noProgress = 0;
+          return { ok: true, rise: 0, escaped: 0, cleared: 0, trailProgress, columnProgress: 0, returnPathIndex: trail.index, moved: true, plan: mem.plan, exhausted: false, message: `returned ${trail.moved} trail steps to index ${trail.index} at y=${Math.floor(at.y)}` };
+        }
       }
     }
   }

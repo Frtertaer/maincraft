@@ -932,7 +932,7 @@ const IRON_SMELT_BATCH_MAX = 8;
 // remainder is one trip; the furnace only starts early when no open vein is
 // selectable.
 const IRON_FULL_TRIP_MIN_COAL = 2;
-const IRON_FULL_TRIP_MAX_RAW = 15;
+const IRON_FULL_TRIP_MAX_RAW = 16;
 const SMELT_PLANKS_CAPACITY = 1.5;
 const SMELT_WOOD_RESERVE_PLANKS = 4;
 const STONE_PICK_CRAFT_BATCH = 2;
@@ -1152,6 +1152,42 @@ function oreApproachReady(bot, block) {
   if (distance <= CAN_DIG_REACH) return true;
   if (distance > CAN_DIG_REACH + ORE_SHORT_PASS_BLOCKS) return false;
   return digStandCandidates(bot, cell).length > 0;
+}
+
+// m2b7: a dry stand in a sealed pocket is not a route; flood only open dry cells reachable from the bot.
+function dryReachCells(bot, maxNodes = 512) {
+  const start = flooredEntityPosition(bot?.entity?.position);
+  const set = new Set();
+  if (!start || !digStandCellOpen(bot, start) || !isFinite(start.x) || !isFinite(start.y) || !isFinite(start.z)) return set;
+  set.add(caveTargetKey(start)); const queue = [start];
+  const dirs = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]];
+  while (queue.length && set.size < maxNodes) {
+    const cur = queue.shift();
+    for (const [dx, dy, dz] of dirs) {
+      const next = { x: cur.x + dx, y: cur.y + dy, z: cur.z + dz }, key = caveTargetKey(next);
+      if (!key || set.has(key) || !digStandCellOpen(bot, next)) continue;
+      if (dy === 1) { const lid = blockAt(bot, cur.x, cur.y + 2, cur.z); if (!lid || lid.boundingBox === "block" || PROBE_UNSAFE_RE.test(normalizeName(lid.name))) continue; }
+      set.add(key); queue.push(next);
+    }
+  }
+  return set;
+}
+// m2b7: direct reach, a reachable dry stand, or one carveable 1x2 step inside reach.
+function oreAccessible(bot, block, drySet) {
+  const p = block?.position;
+  const cell = p ? { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) } : null;
+  if (!cell || !oreApproachReady(bot, block) || !oreHeightSelectable(bot, block)) return false;
+  const distance = cellCenterDistance(bot, cell);
+  if (distance <= MINE_REACH) return true;
+  if (!drySet || !drySet.size) return true;
+  if (digStandCandidates(bot, cell).some((s) => drySet.has(caveTargetKey(s)))) return true;
+  if (distance > MINE_REACH + APPROACH_TUNNEL_REACH_SLACK) return false;
+  const step = approachStepCell(bot, cell);
+  if (!step || cellCenterDistance(bot, step) > MINE_REACH) return false;
+  return [step, { x: step.x, y: step.y + 1, z: step.z }].every((c) => {
+    const b = blockAtPosition(bot, c);
+    return b && (isAirBlock(b) || /^(stone|deepslate|cobblestone|cobbled_deepslate|granite|andesite|diorite|tuff|dirt)$/.test(normalizeName(b.name)));
+  });
 }
 
 // m2k3: an ore more than two blocks above/below the bot's feet is not a
@@ -2183,14 +2219,13 @@ export function findSafeIronOre(bot, maxDistance = 32, state = null) {
     }
   }
   if (!candidates.length) return null;
-  candidates.sort((a, b) => ironOreChoiceScore(bot, a) - ironOreChoiceScore(bot, b));
-  // m2k #5: do not leave the tunnel for a vein that has no dry approach inside
-  // reach (or a <= 6-block pass to one). This is the @123,18,75 -> 71 -> 67
-  // carousel: the scan kept picking ores the step tunnel could never reach.
-  for (const candidate of candidates) {
-    if (oreApproachReady(bot, candidate)) return candidate;
-  }
-  return null;
+  // m2b7: direct/reachable-stand ore first, then carveable short-approach ore.
+  const drySet = dryReachCells(bot);
+  const usable = candidates.filter((candidate) => oreAccessible(bot, candidate, drySet));
+  if (!usable.length) return null;
+  const rank = (candidate) => (cellCenterDistance(bot, candidate.position) <= MINE_REACH ? 0 : 1);
+  usable.sort((a, b) => rank(a) - rank(b) || ironOreChoiceScore(bot, a) - ironOreChoiceScore(bot, b));
+  return usable[0];
 }
 
 function findIronOreVein(bot, ore, radius = IRON_VEIN_RADIUS, limit = IRON_VEIN_MAX_BLOCKS, state = null) {
@@ -2746,6 +2781,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   let failure = null;
   let covered = false;
   let bannedAny = false;
+  let failureBooked = false;
   const peelBudget = { remaining: ORE_CORNER_PEEL_PER_VEIN_MAX, byCell: {} };
   const hpAtStart = Number(bot?.health ?? 20);
   const remaining = targets.slice();
@@ -2838,12 +2874,14 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
         lavaRefusal = dug.message;
         break;
       }
-      // m2k11: one failed/timeout/blocked ore cell is banned immediately and
-      // the vein moves to the next unbanned cell instead of retrying it.
+      // m2b7: first cannot-reach/no-route refusal books the whole 26-connected vein.
       banOreFailCell(bot, ctx?.state, targetCell);
       bannedAny = true;
       failure = dug?.message || "no route";
-      continue;
+      blacklistIronOreVein(bot, ctx?.state, ore);
+      noteOreRouteFailure(ctx?.state, ore.position);
+      failureBooked = true;
+      break;
     }
     mined += 1;
     dugCells.push(targetCell);
@@ -2881,7 +2919,16 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   if (positioningRefusal) {
     return waiting(`iron-ore dig deferred — ${positioningRefusal}`, { phase: "nether_prep", reason: "iron-ore-not-grounded" });
   }
-  if (failure) { blacklistIronOreVein(bot, ctx?.state, ore); if (!mined) noteOreRouteFailure(ctx?.state, ore.position); }
+  if (failure) {
+    if (!failureBooked) {
+      blacklistIronOreVein(bot, ctx?.state, ore);
+      if (!mined) noteOreRouteFailure(ctx?.state, ore.position);
+    }
+  } else if (!mined) {
+    banOreFailCell(bot, ctx?.state, ore.position);
+    blacklistIronOreVein(bot, ctx?.state, ore);
+    noteOreRouteFailure(ctx?.state, ore.position);
+  }
   // A superseded/aborted dig is combat preemption, not a bad vein: record
   // the vein and hand the tick back to the reflex instead of mining blind.
   if (failure && /superseded|aborted/i.test(String(failure))) {
@@ -5729,7 +5776,11 @@ export async function ironTunnelBandStep(bot, ctx) {
   }
   if (memory.descending === true && plan.ironNeed > 0 && me.y > IRON_TUNNEL_MAX_Y) {
     const openIron = findOpenSurfaceIron(bot, ctx);
-    if (openIron) return await mineOreStep(bot, ctx, openIron, "iron-ore");
+    const pos = openIron?.position || openIron;
+    const oreMemory = pruneUnreachableIronOres(unreachableIronOreMemory(ctx.state));
+    if (pos && !ironOreBlacklisted(oreMemory, pos) && !oreFailBanned(bot, ctx.state, pos) && !oreRouteBanned(ctx.state, pos) && oreAccessible(bot, openIron, dryReachCells(bot))) {
+      return await mineOreStep(bot, ctx, openIron, "iron-ore");
+    }
   }
   return await driveIronTunnel(bot, ctx, me, memory.descending === true);
 }
@@ -7117,14 +7168,9 @@ async function overworldIronArmorStep(bot, ctx) {
     }
   }
 
-  // m2k3: in the iron band with two coal banked, the whole raw remainder is
-  // gathered before the first batch. Run #18B smelted a 7-8 ore partial load,
-  // crafted a piece mid-trip and had to re-open the tunnel for the rest; only
-  // a real shortage of a nearby/open vein may start the furnace early.
-  const fullTripGather =
-    plan.ironNeed > 0 &&
-    plan.coalsInBag >= IRON_FULL_TRIP_MIN_COAL &&
-    plan.rawNeeded <= IRON_FULL_TRIP_MAX_RAW;
+  // m2b7: the whole kit gap (armor + shield, <= 16 raw) is one gathering pass
+  // when the stone pick in hand can cut it; only a missing vein starts a partial batch.
+  const fullTripGather = plan.ironNeed > 0 && plan.rawNeeded <= IRON_FULL_TRIP_MAX_RAW && !!bestStonePick(bot);
   let ore = fullTripGather ? findSafeIronOre(bot, 32, ctx.state) : null;
   if (!ore?.position) {
     const smelt = await smeltIronIfPossible(bot, ctx, deficit, plan.nextPieceCost || 1, plan);
