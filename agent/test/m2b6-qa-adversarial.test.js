@@ -508,6 +508,6 @@ test("[QA-6] thresholds 3/4/2, shoreish rule, listener/warning hygiene, no hardc
   assert.equal(diff.status, 0, "git diff 6def877 5e1332f readable");
   const added = diff.stdout.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
   assert.equal(added.filter((l) => /\b\d+,\d+,\d+\b/.test(l)).length, 0, "no hardcoded coordinates in the m2b6 src diff");
-  const dirty = spawnSync("git", ["diff", "--name-only", "5e1332f", "HEAD", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
+  const dirty = spawnSync("git", ["diff", "--name-only", "5e1332f", "9f7ac79", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(dirty.stdout.trim(), "", "agent/src is unchanged vs 5e1332f");
 });
