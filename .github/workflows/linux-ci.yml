@@ -363,6 +363,61 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  overlay-colocated:
+    name: Live Paper 1.21.1 — overlay and x264 next to the server (CPU, memory, 60 FPS)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Playwright with Chromium (overlay page) and ffmpeg with libx264 (stream encoder)
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+          command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          ffmpeg -hide_banner -encoders | grep -q libx264
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: overlay-colocated (TPS ≥ 19.5, P99 MSPT < 35 ms, overlay ≥ 58 FPS with x264 running)
+        run: node server-pack/scripts/overlay-colocated.mjs --accept-eula --seconds 20 --json "$RUNNER_TEMP/overlay-colocated.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: overlay-colocated-report
+          path: ${{ runner.temp }}/overlay-colocated.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   staging:
     name: Staging install (no systemd) next to a stand-in for the production server
     needs: plugin

@@ -11,12 +11,18 @@ Paper. Плагин MaincraftBridge отдаёт приложению и OBS-о�
 - интеграционный тест на настоящем Paper с ботом Mineflayer.
 
 ```
-приложение (app) ─────┐
-OBS-оверлей (overlay) ─┼─ wss://домен/bridge ─▶ Caddy :443 ──ws, сеть compose──▶ paper:8765  MaincraftBridge
-диагностика (tool) ────┘                                                            │ очередь → главный поток
-                                                                                     ▼
-бот-стример (Mineflayer) ── 127.0.0.1:25565 (offline-mode, только loopback) ──▶ Paper 1.21.1-133, 20 TPS
+приложение (operator) ─┐                                        хост: всё на 127.0.0.1
+OBS-оверлей (overlay) ─┼─▶ show-сервис :8790 ──ws──▶ 127.0.0.1:8766 ──▶ paper:8765  MaincraftBridge
+диагностика (tool) ────┘    (docs/WEB_API.md)                                        │ очередь → главный поток
+                                                                                      ▼
+бот-стример (Mineflayer) ── 127.0.0.1:25566 (offline-mode, только loopback) ──▶ Paper 1.21.1-133, 20 TPS
+
+по желанию, профиль tls: wss://домен/bridge ──▶ Caddy :443 ──ws, сеть compose──▶ paper:8765
 ```
+
+Порты — умолчания compose (раздел 5): 25566 и 8766 только на loopback хоста, а 25565 остаётся боевому серверу.
+Caddy на 80/443 запускается только с `--profile tls`. Show-сервис держит к мосту одно соединение с ролью
+`operator`. Приложение и оверлей ходят к нему со своими токенами (`SHOW_API_SECRET`). Секрет моста им не нужен.
 
 ## 1. Состав
 
@@ -34,6 +40,8 @@ OBS-оверлей (overlay) ─┼─ wss://домен/bridge ─▶ Caddy :443
 | `scripts/director-stress.mjs` | стресс ИИ-Директора на настоящем Paper: лес, пещера, вода, 2 сида (раздел 8) |
 | `scripts/demo-director.mjs` | демо Директора одной командой (`scripts/demo-director.sh` в корне) |
 | `scripts/donations-e2e.mjs` | донаты сквозь стек на настоящем Paper: вебхук, Boosty, DonationAlerts, эмулятор → очередь → плагин → оверлей (раздел 8) |
+| `scripts/overlay-colocated.mjs` | оверлей в Chromium и кодировщик x264 рядом с живым Paper: CPU и память процессов, TPS, 60 FPS (раздел 8) |
+| `scripts/proc-sampler.mjs` | CPU и память групп процессов из `/proc` для этого замера |
 | `docker/` | `Dockerfile`, `docker-compose.yml`, `Caddyfile`, `entrypoint.sh`, `.env.example` |
 
 ## 2. Плагин
@@ -616,6 +624,19 @@ node server-pack/scripts/director-stress.mjs --accept-eula [--seeds 20261212,867
 Демо одной командой — `scripts/demo-director.sh --accept-eula`: тот же сервер и бот, Директор сам выбирает темп.
 Скрипт печатает адрес сервера, ссылку оверлея для OBS и строку состояния раз в 5 с; с `--lines` — каждую реплику
 моба.
+
+### Оверлей и x264 рядом с сервером (M14)
+
+`server-pack/scripts/overlay-colocated.mjs` показывает, сколько CPU и памяти занимают оверлей в Chromium и
+кодировщик x264 рядом с живым Paper и держит ли каждый свой темп. Нужно то же, что для `paper-it.mjs`, плюс
+Playwright с Chromium и ffmpeg с libx264:
+
+```bash
+node server-pack/scripts/overlay-colocated.mjs --accept-eula [--seconds 30] [--json <отчёт.json>]
+```
+
+Фазы, пороги и итоги — `docs/WEB_API.md`, §6.1. На 4 vCPU с x264 (1080p60, veryfast) TPS 20 и MSPT p99 4.01 мс.
+Chromium занимает 44 % ядра и 264 МБ PSS, x264 — 90 % ядра и держит 60 к/с.
 
 ### Донаты на настоящем Paper (M11)
 

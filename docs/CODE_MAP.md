@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 299 · функций: 2969 · рёбер вызова: 3257
+Файлов: 302 · функций: 3001 · рёбер вызова: 3325
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -51,9 +51,9 @@
 | `withTimeout` | 895–903 | 5 |  |
 | `equipBestTool` | 905–927 | 1 |  |
 | `setupMovements` | 929–934 | 5 |  |
-| `goto` | 936–969 | 2 | `finish`, `finiteNumber` |
+| `goto` | 936–969 | 2 | `finish`, `finiteNumber`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `finish` | 941–949 | 3 |  |
-| `onReached` | 954–954 |  | `finish` |
+| `onReached` | 954–954 |  | `finish`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `onPath` | 955–960 |  | `finish` |
 | `sleep` | 971–973 | 4 |  |
 
@@ -278,7 +278,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startLocalViewer` | 18–101 | 1 |  |
+| `startLocalViewer` | 18–101 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `botPosition` | 63–68 |  |  |
 | `onError` | 86–86 |  |  |
 
@@ -307,7 +307,7 @@ _нет функций_
 | `MantellaConversation.buildPromptExtras` | 127–139 |  | `context.js:buildMantellaContext`, `context.js:formatMantellaPromptBlock` |
 | `MantellaConversation.listenOnce` | 142–150 |  |  |
 | `createWindowsSapiTts` | 157–194 | 1 | `windowsSapiTts` |
-| `windowsSapiTts` | 158–193 | 1 |  |
+| `windowsSapiTts` | 158–193 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 
 ## agent/src/mantella/memory.js · 155 строк
 
@@ -459,7 +459,7 @@ _нет функций_
 | `settings` | 92–92 | 3 |  |
 | `settingsView` | 119–123 | 1 | `settings` |
 | `ensureServerRunning` | 162–186 | 1 | `cleanup`, `onStatus` |
-| `onStatus` | 170–178 | 1 | `cleanup` |
+| `onStatus` | 170–178 | 1 | `cleanup`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `cleanup` | 179–182 | 2 |  |
 
 ## app/src/main/paths.ts · 59 строк
@@ -502,7 +502,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `friendlyError` | 34–48 | 2 |  |
-| `freePort` | 50–56 | 1 |  |
+| `freePort` | 50–56 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `BotManager.constructor` | 67–73 |  |  |
 | `BotManager.offline` | 75–77 | 2 |  |
 | `BotManager.status` | 79–81 | 2 | `BotManager.offline` |
@@ -517,7 +517,7 @@ _нет функций_
 | `BotManager.start` | 131–215 |  | `BotManager.allocateViewerPort`, `BotManager.log`, `BotManager.offline`, `BotManager.onMessage`, `agentConfig.ts:buildAgentConfig`, `friendlyError`, `lines`, `paths.ts:agentDir` |
 | `lines` | 181–195 | 1 | `BotManager.log` |
 | `BotManager.onMessage` | 217–280 | 1 | `BotManager.update`, `friendlyError` |
-| `BotManager.stop` | 282–298 | 1 | `BotManager.send`, `BotManager.status`, `BotManager.update` |
+| `BotManager.stop` | 282–298 | 1 | `BotManager.send`, `BotManager.status`, `BotManager.update`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `BotManager.stopAll` | 300–302 |  | `BotManager.runningIds`, `BotManager.stop` |
 | `BotManager.send` | 304–308 | 4 |  |
 | `BotManager.reconfigure` | 311–329 | 1 | `BotManager.send`, `agentConfig.ts:buildAgentConfig` |
@@ -582,7 +582,7 @@ _нет функций_
 | `osName` | 38–42 | 1 |  |
 | `archName` | 44–46 | 1 |  |
 | `isInside` | 48–51 | 1 |  |
-| `extractZip` | 54–82 | 1 | `isInside` |
+| `extractZip` | 54–82 | 1 | `isInside`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `findJavaBinary` | 84–98 | 1 |  |
 | `RuntimeManager.constructor` | 103–108 |  |  |
 | `RuntimeManager.javaMarker` | 110–112 |  |  |
@@ -613,7 +613,7 @@ _нет функций_
 | `managedProperties` | 13–34 | 1 |  |
 | `mergeProperties` | 36–48 | 1 |  |
 | `portInUse` | 50–61 | 1 | `done` |
-| `done` | 53–56 | 1 |  |
+| `done` | 53–56 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `ServerManager.constructor` | 84–92 |  | `index.ts:settings` |
 | `ServerManager.status` | 94–96 | 3 |  |
 | `ServerManager.recentLogs` | 98–100 |  |  |
@@ -637,7 +637,7 @@ _нет функций_
 | `escapeXml` | 5–7 | 1 |  |
 | `speakable` | 10–18 | 1 |  |
 | `TtsService.synth` | 28–33 |  | `TtsService.run` |
-| `TtsService.run` | 35–70 | 1 | `escapeXml`, `speakable` |
+| `TtsService.run` | 35–70 | 1 | `escapeXml`, `proc-sampler.mjs:ProcSampler.resolve`, `speakable` |
 
 ## app/src/preload/index.ts · 92 строк
 
@@ -766,7 +766,7 @@ _нет функций_
 | `reloadCommands` | 165–167 |  |  |
 | `attempt` | 171–180 | 23 | `toast` |
 | `SpeechQueue.enqueue` | 188–196 | 1 | `SpeechQueue.next` |
-| `SpeechQueue.next` | 198–216 | 1 |  |
+| `SpeechQueue.next` | 198–216 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `isBotActive` | 221–223 | 6 |  |
 
 ## app/src/renderer/src/live/arena.ts · 84 строк
@@ -884,7 +884,7 @@ _нет функций_
 |---|---|---|---|
 | `post` | 19–19 | 3 |  |
 | `Pool.constructor` | 24–27 |  |  |
-| `Pool.map` | 30–68 | 1 | `feed` |
+| `Pool.map` | 30–68 | 1 | `feed`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `feed` | 37–48 | 1 | `cancelled` |
 | `getPool` | 74–87 | 1 | `post` |
 | `yieldThread` | 89–89 | 1 |  |
@@ -1545,7 +1545,7 @@ _нет функций_
 |---|---|---|---|
 | `sleep` | 15–15 | 3 |  |
 | `Probe.constructor` | 19–29 |  |  |
-| `Probe.open` | 31–51 | 1 | `Probe.receive` |
+| `Probe.open` | 31–51 | 1 | `Probe.receive`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `Probe.receive` | 53–77 | 1 | `protocol.js:decode`, `protocol.js:unpack`, `protocol.js:utf8Length` |
 | `Probe.send` | 79–81 | 2 |  |
 | `Probe.hello` | 83–85 | 1 | `Probe.send` |
@@ -1573,7 +1573,7 @@ _нет функций_
 | `BridgeClient.receive` | 195–206 | 1 | `BridgeClient.handle`, `protocol.js:decode`, `protocol.js:unpack` |
 | `BridgeClient.handle` | 208–259 | 1 | `BridgeClient.raw`, `BridgeClient.setState` |
 | `BridgeClient.closed` | 261–282 | 3 | `BridgeClient.clearTimers`, `BridgeClient.connect`, `BridgeClient.setState` |
-| `BridgeClient.control` | 288–297 |  | `BridgeClient.raw` |
+| `BridgeClient.control` | 288–297 |  | `BridgeClient.raw`, `proc-sampler.mjs:ProcSampler.resolve` |
 
 ## modules/bridge/src/hub.js · 555 строк
 
@@ -1655,7 +1655,7 @@ _нет функций_
 | `isTokenId` | 25–25 | 4 |  |
 | `checkSecret` | 27–31 | 2 |  |
 | `sign` | 33–35 | 2 |  |
-| `issueToken` | 43–59 | 9 | `checkSecret`, `isTokenId`, `sign` |
+| `issueToken` | 43–59 | 10 | `checkSecret`, `isTokenId`, `sign` |
 | `verifyToken` | 71–99 | 2 | `checkSecret`, `isTokenId`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 367 строк
@@ -1757,7 +1757,7 @@ _нет функций_
 | `mask` | 25–25 |  |  |
 | `err` | 67–67 |  | `parseAll` |
 | `rawClient` | 94–125 |  | `ws-server.js:encodeFrame` |
-| `onData` | 102–110 |  |  |
+| `onData` | 102–110 |  | `proc-sampler.mjs:ProcSampler.resolve` |
 | `until` | 127–133 |  |  |
 
 ## modules/chaos-director/net/donationalerts.js · 95 строк
@@ -1766,7 +1766,7 @@ _нет функций_
 |---|---|---|---|
 | `DonationAlertsClient.constructor` | 21–28 |  |  |
 | `DonationAlertsClient.request` | 30–37 | 1 |  |
-| `DonationAlertsClient.connect` | 40–89 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts` |
+| `DonationAlertsClient.connect` | 40–89 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `DonationAlertsClient.close` | 91–93 |  |  |
 
 ## modules/chaos-director/net/twitch.js · 103 строк
@@ -1775,7 +1775,7 @@ _нет функций_
 |---|---|---|---|
 | `TwitchEventSubClient.constructor` | 20–27 |  |  |
 | `TwitchEventSubClient.subscribe` | 29–43 | 2 |  |
-| `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `twitch.js:parseTwitch` |
+| `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `proc-sampler.mjs:ProcSampler.resolve`, `twitch.js:parseTwitch` |
 | `TwitchEventSubClient.close` | 99–101 | 1 |  |
 
 ## modules/chaos-director/net/youtube.js · 76 строк
@@ -2329,7 +2329,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `percentile` | 7–16 | 10 | `isSorted` |
+| `percentile` | 7–16 | 14 | `isSorted` |
 | `isSorted` | 18–21 | 1 |  |
 | `summarize` | 23–42 | 4 | `percentile` |
 | `RunningStats.constructor` | 46–52 |  |  |
@@ -2399,7 +2399,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `json` | 17–21 | 1 |  |
-| `readJson` | 23–40 | 1 |  |
+| `readJson` | 23–40 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `pad` | 42–42 | 1 |  |
 | `daTime` | 44–47 | 1 | `pad` |
 | `FakeDonationAlerts.constructor` | 57–76 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
@@ -2799,7 +2799,7 @@ _нет функций_
 |---|---|---|---|
 | `statusForAck` | 34–54 | 1 |  |
 | `send` | 56–66 | 4 |  |
-| `readRaw` | 69–82 | 2 |  |
+| `readRaw` | 69–82 | 2 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `readBody` | 85–96 | 2 | `readRaw` |
 | `apiHandler` | 111–327 | 1 | `control`, `emulate`, `webhook` |
 | `corsFor` | 116–128 | 1 |  |
@@ -3782,7 +3782,7 @@ _нет функций_
 | `WardenTactic.engage` | 198–217 |  | `WardenTactic.begin`, `WardenTactic.canEngage`, `WardenTactic.prepare`, `isPrepared` |
 | `WardenTactic.abort` | 220–224 |  | `WardenTactic.finish` |
 | `WardenTactic.status` | 227–237 |  |  |
-| `WardenTactic.begin` | 240–305 | 1 | `WardenTactic.finish`, `WardenTactic.onTick`, `WardenTactic.pause`, `WardenTactic.resume`, `mineflayer.js:countInventory`, `mineflayer.js:poseOf`, `on` |
+| `WardenTactic.begin` | 240–305 | 1 | `WardenTactic.finish`, `WardenTactic.onTick`, `WardenTactic.pause`, `WardenTactic.resume`, `mineflayer.js:countInventory`, `mineflayer.js:poseOf`, `on`, `proc-sampler.mjs:ProcSampler.resolve` |
 | `on` | 277–280 | 1 |  |
 | `WardenTactic.onTick` | 307–334 | 1 | `WardenTactic.finish`, `mineflayer.js:poseOf` |
 | `WardenTactic.finish` | 336–384 | 3 | `WardenTactic.resume`, `mineflayer.js:countInventory` |
@@ -4288,6 +4288,14 @@ _нет функций_
 
 _нет функций_
 
+## scripts/test/proc-sampler.test.mjs · 155 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `statLine` | 9–12 | 1 |  |
+| `fakeProc` | 15–28 |  | `read` |
+| `read` | 18–26 | 1 | `statLine` |
+
 ## scripts/test/protocol-fix-wire.test.mjs · 72 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4317,7 +4325,7 @@ _нет функций_
 | `stat` | 80–84 | 1 | `f`, `stats.js:percentile` |
 | `f` | 82–82 | 1 |  |
 | `spread` | 85–85 | 1 | `stats.js:percentile` |
-| `bootServer` | 90–110 | 2 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
+| `bootServer` | 90–110 | 3 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
 | `pluginStats` | 113–121 | 2 |  |
 | `locateBiome` | 124–129 | 1 |  |
 | `probe` | 138–155 | 1 | `at`, `floor`, `open`, `vec3` |
@@ -4329,15 +4337,15 @@ _нет функций_
 | `openest` | 184–197 | 1 |  |
 | `teleport` | 199–204 | 2 | `paper-it.mjs:sleep`, `paper-it.mjs:until` |
 | `pickSurface` | 207–237 | 1 | `flood` |
-| `placeStreamer` | 246–308 | 2 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
+| `placeStreamer` | 246–308 | 3 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
 | `botSees` | 313–321 | 2 |  |
-| `streamerFights` | 324–346 | 2 |  |
-| `streamerBot` | 349–367 | 2 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
+| `streamerFights` | 324–346 | 3 |  |
+| `streamerBot` | 349–367 | 3 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
 | `arm` | 351–353 | 1 | `IMMORTAL` |
 | `hangingLlm` | 372–390 | 1 | `close`, `requests` |
 | `requests` | 381–383 | 1 |  |
 | `close` | 384–388 | 3 |  |
-| `startDirectorService` | 393–459 | 2 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
+| `startDirectorService` | 393–459 | 3 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
 | `close` | 453–457 | 3 |  |
 | `lastTel` | 463–463 | 1 |  |
 | `tickRate` | 466–471 | 2 |  |
@@ -4378,12 +4386,33 @@ _нет функций_
 | `digest` | 40–40 | 1 |  |
 | `opt` | 61–64 |  |  |
 
+## server-pack/scripts/overlay-colocated.mjs · 376 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `r1` | 52–52 | 2 |  |
+| `r2` | 53–53 | 4 |  |
+| `startX264` | 58–86 | 1 |  |
+| `tickRate` | 90–95 | 2 |  |
+| `stat` | 97–100 | 1 | `r2`, `stats.js:percentile` |
+| `settle` | 106–117 | 1 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
+| `measureWindow` | 120–145 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stat`, `stats.js:percentile`, `tickRate` |
+| `overlayPhase` | 148–171 | 1 | `measureWindow`, `r2` |
+| `hostInfo` | 173–182 | 1 |  |
+| `main` | 186–368 |  | `check`, `director-stress.mjs:bootServer`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:streamerBot`, `director-stress.mjs:streamerFights`, `hostInfo`, `measureWindow`, `one`, `opt` +9 |
+| `opt` | 188–191 | 1 |  |
+| `check` | 214–217 | 1 |  |
+| `stopFight` | 228–228 | 1 |  |
+| `one` | 267–270 | 1 |  |
+| `groups` | 287–287 |  |  |
+| `fmt` | 324–324 |  |  |
+
 ## server-pack/scripts/paper-it.mjs · 945 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 72–72 | 14 |  |
-| `until` | 75–83 | 15 | `sleep` |
+| `sleep` | 72–72 | 17 |  |
+| `until` | 75–83 | 16 | `sleep` |
 | `freePort` | 85–94 | 4 |  |
 | `hdist` | 96–96 | 1 |  |
 | `viewAngle` | 102–110 | 1 |  |
@@ -4395,8 +4424,8 @@ _нет функций_
 | `Paper.waitLine` | 163–172 | 2 | `until` |
 | `Paper.query` | 175–179 | 1 | `Paper.command`, `Paper.waitLine` |
 | `Paper.stop` | 181–188 | 1 | `Paper.command`, `sleep` |
-| `paperBuild` | 191–197 | 5 | `fetch-paper.mjs:fetchPaper` |
-| `pluginJar` | 199–204 | 5 |  |
+| `paperBuild` | 191–197 | 6 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 199–204 | 6 |  |
 | `prepareServer` | 210–255 | 4 | `sub` |
 | `sub` | 246–249 | 1 |  |
 | `connectBot` | 259–287 | 5 | `fail`, `protocol-fix.js:patchMinecraftData` |
@@ -4415,6 +4444,24 @@ _нет функций_
 | `dctl` | 739–739 | 2 |  |
 | `withFrames` | 741–750 | 1 | `dctl`, `until` |
 | `worst` | 875–875 | 1 |  |
+
+## server-pack/scripts/proc-sampler.mjs · 202 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clockTicks` | 28–37 |  |  |
+| `parseStat` | 43–48 | 1 |  |
+| `procStat` | 51–57 | 3 | `parseStat` |
+| `processTable` | 60–67 | 1 | `procStat` |
+| `descendants` | 70–84 | 1 |  |
+| `memKb` | 87–97 | 1 | `field` |
+| `field` | 88–95 | 1 |  |
+| `r1` | 99–99 | 1 |  |
+| `ProcSampler.constructor` | 107–120 |  |  |
+| `ProcSampler.resolve` | 123–135 | 22 | `descendants`, `processTable` |
+| `ProcSampler.start` | 138–144 |  | `ProcSampler.resolve`, `procStat` |
+| `ProcSampler.sample` | 150–182 |  | `ProcSampler.resolve`, `memKb`, `procStat` |
+| `ProcSampler.summary` | 185–200 |  | `r1`, `stats.js:percentile` |
 
 ## server-pack/scripts/warden-live.mjs · 594 строк
 
