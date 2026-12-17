@@ -1735,8 +1735,43 @@ function moldLocalDestSafe(bot, stance) {
   return true;
 }
 
+function moldStepCellBad(block, floor) {
+  if (!block || block.waterlogged) return true;
+  const name = normalizeName(block.name);
+  if (/^(lava|flowing_lava|water|flowing_water|fire|soul_fire|magma_block|campfire|bubble_column)$/.test(name)) return true;
+  return floor ? !moldCellIsSolid(block) : moldCellIsSolid(block);
+}
+
+function moldLocalPathSafe(bot, stance) {
+  const p = bot?.entity?.position;
+  const tx = Number(stance?.x), ty = Math.floor(Number(stance?.y)), tz = Number(stance?.z);
+  if (!p || ![tx, Number(stance?.y), tz].every(Number.isFinite)) return false;
+  const sx = Number(p.x), sz = Number(p.z), dx = tx - sx, dz = tz - sz;
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.4));
+  let curY = Math.floor(Number(p.y)), prev = null;
+  const check = (cx, cz, fixed) => {
+    for (const y of fixed === undefined ? [curY, curY + 1, curY - 1] : [fixed]) {
+      if (Math.abs(y - curY) > 1) continue;
+      if (moldStepCellBad(blockAt(bot, cx, y - 1, cz), true)) continue;
+      if (moldStepCellBad(blockAt(bot, cx, y, cz), false)) continue;
+      if (moldStepCellBad(blockAt(bot, cx, y + 1, cz), false)) continue;
+      curY = y;
+      return true;
+    }
+    return false;
+  };
+  for (let i = 1; i <= steps; i += 1) {
+    const cx = Math.floor(sx + (dx * i) / steps), cz = Math.floor(sz + (dz * i) / steps);
+    const last = i === steps;
+    if (prev && cx !== prev[0] && cz !== prev[1] && (!check(cx, prev[1]) || !check(prev[0], cz))) return false;
+    if (!check(cx, cz, last ? ty : undefined)) return false;
+    prev = [cx, cz];
+  }
+  return true;
+}
+
 async function moldManualLocalStep(bot, ctx, stance) {
-  if (!moldLocalDestSafe(bot, stance)) return { ok: false, why: "local step unsafe" };
+  if (!moldLocalDestSafe(bot, stance) || !moldLocalPathSafe(bot, stance)) return { ok: false, why: "local step unsafe" };
   const p0 = bot?.entity?.position;
   if (!p0) return { ok: false, why: "no position" };
   const start = { x: Number(p0.x), y: Number(p0.y), z: Number(p0.z) };
