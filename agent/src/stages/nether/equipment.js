@@ -1172,6 +1172,25 @@ function dryReachCells(bot, maxNodes = 512) {
   }
   return set;
 }
+// m2b7-fix: a one-step carve only counts when the ore is directly mineable
+// from the resulting stand, not merely because the step itself is safe.
+function stepReachesOre(bot, step, cell) {
+  const eyeH = Number(bot?.entity?.eyeHeight);
+  const eye = { x: step.x + 0.5, y: step.y + (Number.isFinite(eyeH) && eyeH > 0 ? eyeH : EYE_HEIGHT), z: step.z + 0.5 };
+  const dx = cell.x + 0.5 - eye.x, dy = cell.y + 0.5 - eye.y, dz = cell.z + 0.5 - eye.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (!(dist <= MINE_REACH)) return false;
+  const skip = new Set([caveTargetKey(step), caveTargetKey({ x: step.x, y: step.y + 1, z: step.z }), caveTargetKey(cell)]);
+  const samples = Math.max(1, Math.ceil(dist / 0.25));
+  for (let i = 1; i < samples; i += 1) {
+    const t = i / samples;
+    const c = { x: Math.floor(eye.x + dx * t), y: Math.floor(eye.y + dy * t), z: Math.floor(eye.z + dz * t) };
+    if (skip.has(caveTargetKey(c))) continue;
+    const b = blockAtPosition(bot, c);
+    if (!b || b.boundingBox === "block") return false;
+  }
+  return true;
+}
 // m2b7: direct reach, a reachable dry stand, or one carveable 1x2 step inside reach.
 function oreAccessible(bot, block, drySet) {
   const p = block?.position;
@@ -1184,6 +1203,7 @@ function oreAccessible(bot, block, drySet) {
   if (distance > MINE_REACH + APPROACH_TUNNEL_REACH_SLACK) return false;
   const step = approachStepCell(bot, cell);
   if (!step || cellCenterDistance(bot, step) > MINE_REACH) return false;
+  if (!stepReachesOre(bot, step, cell)) return false;
   return [step, { x: step.x, y: step.y + 1, z: step.z }].every((c) => {
     const b = blockAtPosition(bot, c);
     return b && (isAirBlock(b) || /^(stone|deepslate|cobblestone|cobbled_deepslate|granite|andesite|diorite|tuff|dirt)$/.test(normalizeName(b.name)));

@@ -2043,10 +2043,20 @@ async function walkTrailBackward(bot, ctx, feet, guard, within, maxSteps = 6, bu
   const signature = ascentInventorySignature(bot);
   let currentIndex = index;
   let moved = 0;
+  let flatStalled = false;
   let from = feet;
   for (let i = index - 1; i >= 0 && moved < maxSteps && within(); i -= 1) {
-    const point = points[i];
+    let point = points[i];
     if (!trailCellWalkable(read, point)) break;
+    // m2b7-fix: flat trail steps must not burn the goto budget needed for a
+    // same-tick dry stair; collapse the flat run into one goto, then abandon.
+    const nextPoint = i > 0 ? points[i - 1] : null;
+    const flatStep = Number(point.y) <= Math.floor(Number(from?.y ?? point.y));
+    const flatTrail = flatStep && (!nextPoint || Number(nextPoint.y) <= Number(point.y));
+    if (flatTrail && budget) {
+      flatStalled = true;
+      while (i > 0 && Number(points[i - 1].y) <= Number(point.y) && trailCellWalkable(read, points[i - 1])) { i -= 1; point = points[i]; }
+    }
     if (reverseEdgeBlocked(ctx.state, from, point, signature)) break;
     // The trail shares the two-goto budget of the seekLavaStep call: six
     // recorded points must not become six pathfinder calls in one beat.
@@ -2067,9 +2077,10 @@ async function walkTrailBackward(bot, ctx, feet, guard, within, maxSteps = 6, bu
     from = after;
     currentIndex = i;
     moved += 1;
+    if (flatStalled) break;
   }
   mem.returnPathIndex = currentIndex;
-  return { moved, index: currentIndex };
+  return { moved, index: currentIndex, flatStalled };
 }
 // Lava-cast surfacing used to call the 35s stairwayUp once per planner beat and
 // gain 2-4 blocks: five beats burned 200s and the night still caught the bot
@@ -2973,7 +2984,7 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
         const at = posOf(bot?.entity?.position) || start;
         // m2b7: a multi-step trail that gains no height is a flat mine loop.
         // Abandon it for a dry 1x2 stair instead of crawling the old tunnel.
-        if (trail.moved >= 2 && Math.floor(at.y) <= Math.floor(start.y)) {
+        if ((trail.moved >= 2 || trail.flatStalled) && Math.floor(at.y) <= Math.floor(start.y)) {
           mem.trailAbandoned = true;
           if (mem.planIndex < 2) { mem.planIndex = 2; mem.plan = "stair"; }
           mem.noProgress = 0; mem.blockedStreak = 0; mem.blockedAt = null;
