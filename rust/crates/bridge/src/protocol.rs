@@ -619,7 +619,7 @@ impl WorldState {
             || self
                 .pending
                 .as_ref()
-                .map_or(true, |(k, _, _)| !strict_eq(k, &kf));
+                .is_none_or(|(k, _, _)| !strict_eq(k, &kf));
         if fresh {
             self.pending = Some((kf, IndexMap::new(), 0));
         }
