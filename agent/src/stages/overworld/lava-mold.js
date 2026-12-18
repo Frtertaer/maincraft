@@ -3958,7 +3958,10 @@ function moldDryApproachCell(bot, pool, sources) {
 export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : {};
   const move = { moved: false };
-  const hpStart = Number(bot?.health ?? 20);
+  const hpNow = Number(bot?.health ?? 20);
+  const hpStored = Number(state._lavaMoldHpStart);
+  const hpStart = Number.isFinite(hpStored) ? Math.max(hpNow, hpStored) : hpNow;
+  delete state._lavaMoldHpStart;
   const urgentLava = () => moldInLavaContact(bot) || Number(bot?.health ?? 20) <= 14 || Number(bot?.health ?? 20) <= hpStart - 4;
   if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return evac; }
   const startPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
@@ -4093,6 +4096,8 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
         else if (!support.done) {
           moldCommit(ctx, mold);
           noteProgress();
+          if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
+          state._lavaMoldHpStart = hpStart;
           return { ok: true, message: support.message || "temporary support pending", i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
         }
       }
@@ -4110,6 +4115,8 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
             moldCommit(ctx, mold);
             if (lava.deferred || mold.sub === 0) {
               noteProgress();
+              if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
+              state._lavaMoldHpStart = hpStart;
               return { ok: true, message: lava.message || "lava pour pending", i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
             }
             result = await moldCoolAndScoop(bot, ctx, mold, step, options, move);
