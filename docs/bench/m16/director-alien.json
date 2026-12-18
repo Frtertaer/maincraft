@@ -8,6 +8,7 @@
     "walk": 40,
     "sneak": 20,
     "fight": 120,
+    "habits": 480,
     "keep": false
   },
   "thresholds": {
@@ -41,16 +42,59 @@
         ]
       },
       "settle": {
-        "s": 10,
-        "p99": 22.61,
+        "s": 8,
+        "p99": 22.96,
         "tps": 20
       },
-      "windowS": 180.03,
+      "lantern": {
+        "x": 13,
+        "y": 66,
+        "z": 3
+      },
+      "fightBrains": {
+        "samples": 855,
+        "actions": {
+          "hold": 287,
+          "chase": 347,
+          "investigate": 175,
+          "attack": 18,
+          "retreat": 28
+        },
+        "tasks": {
+          "backstage": 396,
+          "sweep": 183
+        },
+        "confirmed": 441,
+        "inReach": 40,
+        "meleeBlocked": 0,
+        "relief": 287,
+        "atk": {
+          "idle": 819,
+          "windup": 21,
+          "lunge": 15
+        },
+        "near3": 111,
+        "knownPoi": 0,
+        "knownPoiMinDist": null,
+        "knownPoiByKind": {},
+        "memInWater": 0,
+        "branchWaitExit": 0,
+        "counter": 0,
+        "melee": 855,
+        "swimSeen": {
+          "total": 0,
+          "backstage": 0,
+          "counter": 0,
+          "exhausted": 0,
+          "free": 0
+        }
+      },
+      "windowS": 180.23,
       "tps": 20,
       "mspt": {
-        "p50": 0.76,
-        "p99": 3.59,
-        "max": 21.02
+        "p50": 1.59,
+        "p99": 5.8,
+        "max": 25.03
       },
       "alive": {
         "pluginMax": 3,
@@ -62,139 +106,171 @@
         "samples": 72,
         "after": false
       },
-      "menaceMax": 0.9,
+      "menaceMax": 0.99,
       "phases": {
-        "scout": 198,
-        "pressure": 252,
-        "peak": 108,
-        "relief": 150
+        "scout": 133,
+        "pressure": 190,
+        "peak": 116,
+        "relief": 270
       },
+      "fightLight": 12,
       "strikes": {
-        "windups": 4,
-        "allowed": 3
+        "windups": 15,
+        "allowed": 7
       },
       "noises": {
-        "passed": 67,
-        "far": 103,
-        "throttled": 4
+        "passed": 76,
+        "far": 105,
+        "throttled": 1
       },
       "hits": {
-        "melee": 3,
+        "melee": 7,
         "unstamped": 0,
         "short": 0,
         "windupTicks": {
           "min": 16,
           "median": 23,
-          "max": 26
+          "max": 27
         },
         "noOrder": 0,
         "shortMs": 0,
         "sinceWindupMs": {
-          "min": 906,
-          "median": 1208,
-          "max": 1408
+          "min": 948,
+          "median": 1248,
+          "max": 1449
         },
-        "damage": 12.6,
+        "damage": 22.2,
         "other": {},
         "list": [
+          {
+            "by": 156,
+            "amount": 1.8,
+            "windup": 23,
+            "sinceWindupMs": 1248
+          },
+          {
+            "by": 156,
+            "amount": 1.8,
+            "windup": 18,
+            "sinceWindupMs": 1048
+          },
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 21,
+            "sinceWindupMs": 1149
+          },
           {
             "by": 126,
             "amount": 4.2,
             "windup": 16,
-            "sinceWindupMs": 906
+            "sinceWindupMs": 948
           },
           {
             "by": 126,
             "amount": 4.2,
             "windup": 23,
-            "sinceWindupMs": 1208
+            "sinceWindupMs": 1250
           },
           {
             "by": 126,
             "amount": 4.2,
+            "windup": 27,
+            "sinceWindupMs": 1449
+          },
+          {
+            "by": 170,
+            "amount": 1.8,
             "windup": 26,
-            "sinceWindupMs": 1408
+            "sinceWindupMs": 1449
           }
         ]
       },
-      "lungeHitRate": 1,
+      "lungeHitRate": 0.7,
       "episodes": {
-        "windups": 4,
-        "lunged": 3,
-        "hit": 3,
+        "windups": 15,
+        "lunged": 10,
+        "hit": 7,
         "doubleHits": 0,
         "noLunge": {
-          "total": 1,
-          "botHitMob": 1
+          "total": 5,
+          "botHitMob": 4
         },
         "missed": {
-          "total": 0,
+          "total": 3,
           "late": 0,
-          "botHitMob": 0,
-          "untouched": 0
+          "botHitMob": 2,
+          "untouched": 1
         }
       },
       "frames": {
-        "sent": 1822,
-        "orders": 1237,
+        "sent": 1824,
+        "orders": 1050,
         "modes": {
-          "move": 1196,
-          "hold": 29,
-          "windup": 5,
-          "lunge": 7
+          "move": 1006,
+          "windup": 28,
+          "lunge": 14,
+          "hold": 3
         },
-        "looks": 33,
+        "looks": 42,
         "abilities": {},
         "events": {
           "bot_placed": 5,
-          "noise": 67,
-          "bot_hurt": 3,
-          "mob_hurt": 45
+          "noise": 76,
+          "bot_hurt": 7,
+          "mob_hurt": 41
         }
       },
       "plugin": {
-        "spawned": 6,
+        "spawned": 8,
         "errors": 0,
         "droppedEvents": 0,
         "abilitiesDone": {},
         "abilitiesRefused": {},
         "streamerBlocks": 5,
-        "tickP99Ms": 2.447,
-        "frameP99Ms": 0.198
+        "tickP99Ms": 0.143,
+        "frameP99Ms": 0.313
       },
       "director": {
         "style": "alien",
-        "menace": 0.301,
-        "phase": "relief",
+        "menace": 0.218,
+        "phase": "scout",
         "senses": {
           "plugin": true,
           "sneaking": false,
           "invisible": false,
-          "light": 1
+          "light": 12
         },
         "alien": {
           "area": {
-            "x": 12.6,
-            "z": 4.4,
-            "r": 19.7
+            "x": 19.6,
+            "z": -8.5,
+            "r": 23.2
           },
           "branches": [],
-          "backstage": 1,
+          "backstage": 2,
           "stats": {
             "hints": 13,
-            "sweeps": 19,
-            "ambushes": 2,
-            "backstage": 6,
-            "vanished": 4,
-            "returned": 3,
-            "exhausted": 1,
+            "sweeps": 13,
+            "ambushes": 1,
+            "backstage": 9,
+            "vanished": 7,
+            "returned": 5,
+            "exhausted": 3,
             "rested": 0,
             "profileUpdates": 3,
-            "branchesOpened": []
+            "counterTrials": 0,
+            "nemesisReturned": 0,
+            "branchesOpened": [],
+            "spotsPlanned": 0,
+            "spotsVisited": 0,
+            "exitWaits": 0,
+            "exitWaitTicks": 0,
+            "exitAmbushes": 0
           },
           "profile": {
             "aggression": 0.5,
-            "curiosity": 0.6,
+            "curiosity": 0.5,
             "caution": 0.4,
             "menaceThreshold": 0.8,
             "cooldownSec": 20,
@@ -202,19 +278,19 @@
           }
         },
         "live": {
-          "windups": 4,
-          "lunges": 3,
+          "windups": 15,
+          "lunges": 10,
           "engaged": 0,
-          "spawned": 6,
-          "despawned": 4,
-          "events": 120,
+          "spawned": 8,
+          "despawned": 7,
+          "events": 129,
           "terrain": 21,
           "reanchors": 1
         },
         "loopMs": {
-          "p50": 0,
-          "p99": 1,
-          "max": 4,
+          "p50": 0.25,
+          "p99": 0.801,
+          "max": 2.16,
           "n": 1200
         },
         "lateMs": {
@@ -224,21 +300,21 @@
           "n": 1200
         },
         "rttMs": {
-          "p50": 7,
-          "p99": 9,
+          "p50": 50,
+          "p99": 51,
           "max": 52,
           "n": 1200
         },
         "counts": {
           "activations": 1,
-          "frames": 1807,
-          "acked": 1806,
+          "frames": 1809,
+          "acked": 1808,
           "failed": {},
           "skipped": 0,
           "terrain": 21,
           "terrainFailed": {},
-          "personas": 50,
-          "lines": 16,
+          "personas": 64,
+          "lines": 21,
           "personasDropped": 0,
           "errors": 0
         },
@@ -261,9 +337,9 @@
         }
       },
       "bot": {
-        "swings": 43,
+        "swings": 41,
         "errors": 0,
-        "jumps": 58,
+        "jumps": 60,
         "placed": 5,
         "placedNoHunters": 2,
         "deaths": 0,
@@ -273,6 +349,615 @@
         "director": 0,
         "tempBlocks": 0,
         "reverted": 0
+      },
+      "habits": {
+        "seed": 20261212,
+        "arena": {
+          "built": true,
+          "corner": {
+            "x": -10.5,
+            "y": 67,
+            "z": -0.5
+          },
+          "behind": {
+            "x": -10.5,
+            "y": 67,
+            "z": -4.5
+          },
+          "outside": {
+            "x": -0.5,
+            "y": 67,
+            "z": 1.5
+          },
+          "westBank": {
+            "x": 6.5,
+            "y": 67,
+            "z": 1.5
+          },
+          "eastBank": {
+            "x": 16.5,
+            "y": 67,
+            "z": 1.5
+          }
+        },
+        "hide": {
+          "tries": 3,
+          "timeouts": 0,
+          "closeWaits": 0,
+          "count": 3,
+          "opened": {
+            "t": 37.04,
+            "byHabit": true,
+            "byLlm": false,
+            "count": {
+              "hide_spot": 3,
+              "water_escape": 0,
+              "block_walls": 0,
+              "fire": 0,
+              "pillar": 0,
+              "moat": 0,
+              "doorway": 0,
+              "kite": 0,
+              "shield": 0
+            },
+            "stats": {
+              "hints": 3,
+              "sweeps": 5,
+              "ambushes": 0,
+              "backstage": 0,
+              "vanished": 0,
+              "returned": 0,
+              "exhausted": 0,
+              "rested": 0,
+              "profileUpdates": 1,
+              "counterTrials": 0,
+              "nemesisReturned": 0,
+              "branchesOpened": [
+                {
+                  "t": 36,
+                  "branch": "check_hideouts"
+                },
+                {
+                  "t": 132,
+                  "branch": "counter_moat"
+                },
+                {
+                  "t": 172,
+                  "branch": "wait_exit"
+                }
+              ],
+              "spotsPlanned": 0,
+              "spotsVisited": 0,
+              "exitWaits": 0,
+              "exitWaitTicks": 0,
+              "exitAmbushes": 0
+            }
+          },
+          "spots": [
+            {
+              "x": -10.5,
+              "z": -0.5
+            }
+          ],
+          "spotNearCorner": 0,
+          "after": {
+            "planned": 11,
+            "visited": 1,
+            "visitS": 51.66,
+            "invisible": {
+              "applied": true,
+              "seen": true,
+              "cleared": true
+            },
+            "brains": {
+              "samples": 423,
+              "actions": {
+                "investigate": 382,
+                "attack": 12,
+                "chase": 29
+              },
+              "tasks": {
+                "sweep": 279,
+                "ambush:ahead": 80,
+                "backstage": 44
+              },
+              "confirmed": 36,
+              "inReach": 20,
+              "meleeBlocked": 0,
+              "relief": 0,
+              "atk": {
+                "idle": 406,
+                "windup": 8,
+                "lunge": 9
+              },
+              "near3": 26,
+              "knownPoi": 71,
+              "knownPoiMinDist": 1.53,
+              "knownPoiByKind": {
+                "zombie": 1.53,
+                "spider": 7.27
+              },
+              "memInWater": 0,
+              "branchWaitExit": 0,
+              "counter": 0,
+              "melee": 423,
+              "swimSeen": {
+                "total": 0,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 0
+              }
+            }
+          }
+        },
+        "water": {
+          "tries": 2,
+          "unseen": 0,
+          "stuck": 0,
+          "crossings": 2,
+          "afterCrossings": 0,
+          "count": 2,
+          "opened": {
+            "t": 121.45,
+            "byHabit": false,
+            "byLlm": true,
+            "count": {
+              "hide_spot": 4,
+              "water_escape": 2,
+              "block_walls": 0,
+              "fire": 0,
+              "pillar": 0,
+              "moat": 2,
+              "doorway": 0,
+              "kite": 0,
+              "shield": 0
+            },
+            "stats": {
+              "hints": 9,
+              "sweeps": 18,
+              "ambushes": 2,
+              "backstage": 4,
+              "vanished": 4,
+              "returned": 3,
+              "exhausted": 1,
+              "rested": 0,
+              "profileUpdates": 3,
+              "counterTrials": 0,
+              "nemesisReturned": 0,
+              "branchesOpened": [
+                {
+                  "t": 36,
+                  "branch": "check_hideouts"
+                },
+                {
+                  "t": 132,
+                  "branch": "counter_moat"
+                },
+                {
+                  "t": 172,
+                  "branch": "wait_exit"
+                }
+              ],
+              "spotsPlanned": 12,
+              "spotsVisited": 1,
+              "exitWaits": 0,
+              "exitWaitTicks": 0,
+              "exitAmbushes": 0
+            }
+          },
+          "after": {
+            "exitWaits": 1,
+            "exitWaitS": 1.8,
+            "exitAmbushes": 0,
+            "crossings": 1,
+            "brains": {
+              "samples": 459,
+              "actions": {
+                "chase": 153,
+                "investigate": 223,
+                "counter": 41,
+                "attack": 21,
+                "hold": 21
+              },
+              "tasks": {
+                "backstage": 254,
+                "ambush:ahead": 21,
+                "sweep": 80
+              },
+              "confirmed": 193,
+              "inReach": 30,
+              "meleeBlocked": 0,
+              "relief": 21,
+              "atk": {
+                "idle": 436,
+                "windup": 15,
+                "lunge": 8
+              },
+              "near3": 46,
+              "knownPoi": 72,
+              "knownPoiMinDist": 19.25,
+              "knownPoiByKind": {
+                "zombie": 32.21,
+                "spider": 19.25
+              },
+              "memInWater": 7,
+              "branchWaitExit": 459,
+              "counter": 80,
+              "melee": 459,
+              "swimSeen": {
+                "total": 7,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 7
+              }
+            }
+          }
+        },
+        "windowS": 184.63,
+        "tps": 20,
+        "mspt": {
+          "p50": 1.21,
+          "p99": 3.6,
+          "max": 118.52
+        },
+        "habits": {
+          "counts": {
+            "hide_spot": 5,
+            "water_escape": 3,
+            "block_walls": 0,
+            "fire": 0,
+            "pillar": 0,
+            "moat": 5,
+            "doorway": 0,
+            "kite": 0,
+            "shield": 0
+          },
+          "unlocked": [
+            "check_hideouts",
+            "counter_moat",
+            "wait_exit"
+          ],
+          "spots": [
+            {
+              "x": -10.3,
+              "z": -2.3
+            },
+            {
+              "x": 6.5,
+              "z": 8.8
+            }
+          ]
+        },
+        "branches": [
+          "check_hideouts",
+          "counter_moat",
+          "wait_exit"
+        ],
+        "profile": {
+          "aggression": 0.7,
+          "curiosity": 0.9,
+          "caution": 0.3,
+          "menaceThreshold": 0.85,
+          "cooldownSec": 15,
+          "branches": [
+            "check_hideouts",
+            "wait_exit"
+          ]
+        },
+        "alienStats": {
+          "hints": 13,
+          "sweeps": 22,
+          "ambushes": 2,
+          "backstage": 7,
+          "vanished": 6,
+          "returned": 4,
+          "exhausted": 3,
+          "rested": 0,
+          "profileUpdates": 4,
+          "counterTrials": 1,
+          "nemesisReturned": 0,
+          "branchesOpened": [
+            {
+              "t": 36,
+              "branch": "check_hideouts"
+            },
+            {
+              "t": 132,
+              "branch": "counter_moat"
+            },
+            {
+              "t": 172,
+              "branch": "wait_exit"
+            }
+          ],
+          "spotsPlanned": 16,
+          "spotsVisited": 1,
+          "exitWaits": 1,
+          "exitWaitTicks": 36,
+          "exitAmbushes": 0
+        },
+        "tuner": {
+          "enabled": true,
+          "everySec": 60,
+          "inFlight": false,
+          "lastReject": null,
+          "stats": {
+            "asked": 4,
+            "accepted": 4,
+            "rejected": 0,
+            "failed": 0,
+            "late": 0,
+            "skipped": 0,
+            "clamped": 0,
+            "dropped": 3
+          }
+        },
+        "llm": {
+          "profileRequests": 4,
+          "personaRequests": 12,
+          "other": 0,
+          "bad": 0,
+          "requests": [
+            {
+              "t": 1.11,
+              "habits": {
+                "hide_spot": 0,
+                "water_escape": 0,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 0,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            },
+            {
+              "t": 61.15,
+              "habits": {
+                "hide_spot": 3,
+                "water_escape": 0,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 0,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            },
+            {
+              "t": 121.18,
+              "habits": {
+                "hide_spot": 4,
+                "water_escape": 2,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 2,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            },
+            {
+              "t": 181.23,
+              "habits": {
+                "hide_spot": 5,
+                "water_escape": 3,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 5,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            }
+          ]
+        },
+        "engine": {
+          "entities": 1,
+          "lines": 15,
+          "fallback": 7,
+          "llmLines": 8,
+          "llmLate": 0,
+          "llmRequests": 12,
+          "llmRejected": 3
+        },
+        "hits": {
+          "melee": 10,
+          "unstamped": 0,
+          "short": 0,
+          "windupTicks": {
+            "min": 14,
+            "median": 16,
+            "max": 21
+          }
+        },
+        "timeline": [
+          {
+            "t": 2.09,
+            "what": "первый охотник на сцене"
+          },
+          {
+            "t": 13.15,
+            "what": "эпизод «прятался»",
+            "count": 1
+          },
+          {
+            "t": 25.06,
+            "what": "эпизод «прятался»",
+            "count": 2
+          },
+          {
+            "t": 37.04,
+            "what": "ветка check_hideouts открыта",
+            "byHabit": true,
+            "byLlm": false
+          },
+          {
+            "t": 37.17,
+            "what": "эпизод «прятался»",
+            "count": 3
+          },
+          {
+            "t": 88.9,
+            "what": "после ветки: охотник у места из памяти",
+            "planned": 11,
+            "visited": 1,
+            "visitS": 51.66,
+            "invisible": {
+              "applied": true,
+              "seen": true,
+              "cleared": true
+            },
+            "brains": {
+              "samples": 423,
+              "actions": {
+                "investigate": 382,
+                "attack": 12,
+                "chase": 29
+              },
+              "tasks": {
+                "sweep": 279,
+                "ambush:ahead": 80,
+                "backstage": 44
+              },
+              "confirmed": 36,
+              "inReach": 20,
+              "meleeBlocked": 0,
+              "relief": 0,
+              "atk": {
+                "idle": 406,
+                "windup": 8,
+                "lunge": 9
+              },
+              "near3": 26,
+              "knownPoi": 71,
+              "knownPoiMinDist": 1.53,
+              "knownPoiByKind": {
+                "zombie": 1.53,
+                "spider": 7.27
+              },
+              "memInWater": 0,
+              "branchWaitExit": 0,
+              "counter": 0,
+              "melee": 423,
+              "swimSeen": {
+                "total": 0,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 0
+              }
+            }
+          },
+          {
+            "t": 105.17,
+            "what": "эпизод «убегал по воде»",
+            "count": 1
+          },
+          {
+            "t": 121.45,
+            "what": "ветка wait_exit открыта",
+            "byHabit": false,
+            "byLlm": true
+          },
+          {
+            "t": 129.73,
+            "what": "эпизод «убегал по воде»",
+            "count": 2
+          },
+          {
+            "t": 185.32,
+            "what": "после ветки: ожидание у выхода",
+            "exitWaits": 1,
+            "exitWaitS": 1.8,
+            "exitAmbushes": 0,
+            "crossings": 1,
+            "brains": {
+              "samples": 459,
+              "actions": {
+                "chase": 153,
+                "investigate": 223,
+                "counter": 41,
+                "attack": 21,
+                "hold": 21
+              },
+              "tasks": {
+                "backstage": 254,
+                "ambush:ahead": 21,
+                "sweep": 80
+              },
+              "confirmed": 193,
+              "inReach": 30,
+              "meleeBlocked": 0,
+              "relief": 21,
+              "atk": {
+                "idle": 436,
+                "windup": 15,
+                "lunge": 8
+              },
+              "near3": 46,
+              "knownPoi": 72,
+              "knownPoiMinDist": 19.25,
+              "knownPoiByKind": {
+                "zombie": 32.21,
+                "spider": 19.25
+              },
+              "memInWater": 7,
+              "branchWaitExit": 459,
+              "counter": 80,
+              "melee": 459,
+              "swimSeen": {
+                "total": 7,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 7
+              }
+            }
+          }
+        ],
+        "errors": {
+          "loop": 0,
+          "lastError": null
+        }
       }
     },
     {
@@ -299,15 +984,58 @@
       },
       "settle": {
         "s": 11,
-        "p99": 4.41,
+        "p99": 22.4,
         "tps": 20
       },
-      "windowS": 180.06,
+      "lantern": {
+        "x": 2,
+        "y": 63,
+        "z": 64
+      },
+      "fightBrains": {
+        "samples": 773,
+        "actions": {
+          "chase": 248,
+          "attack": 18,
+          "investigate": 386,
+          "retreat": 57,
+          "hold": 64
+        },
+        "tasks": {
+          "backstage": 128,
+          "sweep": 398
+        },
+        "confirmed": 311,
+        "inReach": 28,
+        "meleeBlocked": 0,
+        "relief": 74,
+        "atk": {
+          "lunge": 8,
+          "windup": 13,
+          "idle": 752
+        },
+        "near3": 55,
+        "knownPoi": 0,
+        "knownPoiMinDist": null,
+        "knownPoiByKind": {},
+        "memInWater": 366,
+        "branchWaitExit": 0,
+        "counter": 0,
+        "melee": 773,
+        "swimSeen": {
+          "total": 0,
+          "backstage": 0,
+          "counter": 0,
+          "exhausted": 0,
+          "free": 0
+        }
+      },
+      "windowS": 180.09,
       "tps": 20,
       "mspt": {
-        "p50": 0.69,
-        "p99": 2.55,
-        "max": 23.59
+        "p50": 1.61,
+        "p99": 4.8,
+        "max": 24.74
       },
       "alive": {
         "pluginMax": 3,
@@ -319,152 +1047,153 @@
         "samples": 72,
         "after": false
       },
-      "menaceMax": 0.91,
+      "menaceMax": 0.61,
       "phases": {
-        "scout": 102,
-        "pressure": 295,
-        "peak": 172,
-        "relief": 142
+        "scout": 198,
+        "pressure": 318,
+        "peak": 115,
+        "relief": 60
       },
+      "fightLight": 12,
       "strikes": {
-        "windups": 15,
-        "allowed": 5
+        "windups": 11,
+        "allowed": 4
       },
       "noises": {
-        "passed": 74,
-        "far": 103,
-        "throttled": 3
+        "passed": 75,
+        "far": 97
       },
       "hits": {
-        "melee": 5,
+        "melee": 4,
         "unstamped": 0,
         "short": 0,
         "windupTicks": {
           "min": 16,
-          "median": 18,
-          "max": 25
+          "median": 17,
+          "max": 28
         },
         "noOrder": 0,
         "shortMs": 0,
         "sinceWindupMs": {
-          "min": 926,
-          "median": 1025,
-          "max": 1327
+          "min": 908,
+          "median": 957.5,
+          "max": 1508
         },
-        "damage": 7.8,
+        "damage": 5.4,
         "other": {},
         "list": [
           {
-            "by": 311,
+            "by": 312,
             "amount": 1.8,
             "windup": 18,
-            "sinceWindupMs": 1025
+            "sinceWindupMs": 1007
           },
           {
-            "by": 311,
-            "amount": 1.8,
-            "windup": 16,
-            "sinceWindupMs": 926
-          },
-          {
-            "by": 289,
+            "by": 290,
             "amount": 1.2,
             "windup": 16,
-            "sinceWindupMs": 927
+            "sinceWindupMs": 908
           },
           {
-            "by": 315,
-            "amount": 1.8,
-            "windup": 25,
-            "sinceWindupMs": 1325
-          },
-          {
-            "by": 316,
+            "by": 290,
             "amount": 1.2,
-            "windup": 25,
-            "sinceWindupMs": 1327
+            "windup": 28,
+            "sinceWindupMs": 1508
+          },
+          {
+            "by": 290,
+            "amount": 1.2,
+            "windup": 16,
+            "sinceWindupMs": 908
           }
         ]
       },
-      "lungeHitRate": 0.56,
+      "lungeHitRate": 0.67,
       "episodes": {
-        "windups": 15,
-        "lunged": 9,
-        "hit": 5,
+        "windups": 11,
+        "lunged": 6,
+        "hit": 4,
         "doubleHits": 0,
         "noLunge": {
-          "total": 6,
-          "botHitMob": 5
+          "total": 5,
+          "botHitMob": 4
         },
         "missed": {
-          "total": 4,
+          "total": 2,
           "late": 0,
-          "botHitMob": 4,
-          "untouched": 0
+          "botHitMob": 1,
+          "untouched": 1
         }
       },
       "frames": {
-        "sent": 1822,
-        "orders": 1258,
+        "sent": 1823,
+        "orders": 1163,
         "modes": {
-          "move": 1150,
-          "hold": 61,
-          "windup": 27,
-          "lunge": 20
+          "move": 1045,
+          "hold": 88,
+          "windup": 17,
+          "lunge": 13
         },
-        "looks": 90,
+        "looks": 108,
         "abilities": {},
         "events": {
-          "bot_placed": 4,
-          "noise": 74,
-          "bot_hurt": 5,
-          "mob_hurt": 65,
+          "bot_placed": 5,
+          "noise": 75,
+          "bot_hurt": 4,
+          "mob_hurt": 43,
           "mob_died": 1
         }
       },
       "plugin": {
-        "spawned": 7,
+        "spawned": 8,
         "errors": 0,
         "droppedEvents": 0,
         "abilitiesDone": {},
         "abilitiesRefused": {},
-        "streamerBlocks": 4,
-        "tickP99Ms": 0.277,
-        "frameP99Ms": 0.409
+        "streamerBlocks": 5,
+        "tickP99Ms": 0.501,
+        "frameP99Ms": 0.634
       },
       "director": {
         "style": "alien",
-        "menace": 0.774,
-        "phase": "relief",
+        "menace": 0.609,
+        "phase": "peak",
         "senses": {
           "plugin": true,
           "sneaking": false,
           "invisible": false,
-          "light": 2
+          "light": 12
         },
         "alien": {
           "area": {
-            "x": 0.4,
-            "z": 74.6,
-            "r": 17.2
+            "x": -1,
+            "z": 55.9,
+            "r": 21
           },
           "branches": [],
           "backstage": 0,
           "stats": {
-            "hints": 13,
-            "sweeps": 16,
+            "hints": 12,
+            "sweeps": 18,
             "ambushes": 0,
-            "backstage": 7,
-            "vanished": 3,
-            "returned": 3,
+            "backstage": 5,
+            "vanished": 4,
+            "returned": 4,
             "exhausted": 3,
             "rested": 0,
             "profileUpdates": 3,
-            "branchesOpened": []
+            "counterTrials": 0,
+            "nemesisReturned": 0,
+            "branchesOpened": [],
+            "spotsPlanned": 0,
+            "spotsVisited": 0,
+            "exitWaits": 0,
+            "exitWaitTicks": 0,
+            "exitAmbushes": 0
           },
           "profile": {
             "aggression": 0.5,
-            "curiosity": 0.5,
+            "curiosity": 0.7,
             "caution": 0.4,
             "menaceThreshold": 0.8,
             "cooldownSec": 20,
@@ -472,19 +1201,19 @@
           }
         },
         "live": {
-          "windups": 15,
-          "lunges": 9,
+          "windups": 11,
+          "lunges": 6,
           "engaged": 0,
-          "spawned": 7,
-          "despawned": 3,
-          "events": 149,
-          "terrain": 21,
+          "spawned": 8,
+          "despawned": 4,
+          "events": 128,
+          "terrain": 22,
           "reanchors": 1
         },
         "loopMs": {
-          "p50": 0,
-          "p99": 1,
-          "max": 3,
+          "p50": 0.318,
+          "p99": 0.871,
+          "max": 2.858,
           "n": 1200
         },
         "lateMs": {
@@ -494,21 +1223,21 @@
           "n": 1200
         },
         "rttMs": {
-          "p50": 26,
-          "p99": 28,
-          "max": 28,
+          "p50": 8,
+          "p99": 9,
+          "max": 16,
           "n": 1200
         },
         "counts": {
           "activations": 1,
           "frames": 1807,
-          "acked": 1806,
+          "acked": 1807,
           "failed": {},
           "skipped": 0,
-          "terrain": 21,
+          "terrain": 22,
           "terrainFailed": {},
-          "personas": 62,
-          "lines": 25,
+          "personas": 60,
+          "lines": 20,
           "personasDropped": 0,
           "errors": 0
         },
@@ -531,11 +1260,11 @@
         }
       },
       "bot": {
-        "swings": 64,
+        "swings": 42,
         "errors": 0,
-        "jumps": 59,
-        "placed": 4,
-        "placedNoHunters": 1,
+        "jumps": 57,
+        "placed": 5,
+        "placedNoHunters": 2,
         "deaths": 0,
         "heals": 0
       },
@@ -543,18 +1272,592 @@
         "director": 0,
         "tempBlocks": 0,
         "reverted": 0
+      },
+      "habits": {
+        "seed": 8675309,
+        "arena": {
+          "built": true,
+          "corner": {
+            "x": 5.5,
+            "y": 64,
+            "z": 79.5
+          },
+          "behind": {
+            "x": 5.5,
+            "y": 64,
+            "z": 75.5
+          },
+          "outside": {
+            "x": 15.5,
+            "y": 64,
+            "z": 81.5
+          },
+          "westBank": {
+            "x": 22.5,
+            "y": 64,
+            "z": 81.5
+          },
+          "eastBank": {
+            "x": 32.5,
+            "y": 64,
+            "z": 81.5
+          }
+        },
+        "hide": {
+          "tries": 3,
+          "timeouts": 0,
+          "closeWaits": 0,
+          "count": 3,
+          "opened": {
+            "t": 37.04,
+            "byHabit": true,
+            "byLlm": false,
+            "count": {
+              "hide_spot": 3,
+              "water_escape": 0,
+              "block_walls": 0,
+              "fire": 0,
+              "pillar": 0,
+              "moat": 0,
+              "doorway": 0,
+              "kite": 0,
+              "shield": 0
+            },
+            "stats": {
+              "hints": 3,
+              "sweeps": 5,
+              "ambushes": 0,
+              "backstage": 0,
+              "vanished": 0,
+              "returned": 0,
+              "exhausted": 0,
+              "rested": 0,
+              "profileUpdates": 1,
+              "counterTrials": 0,
+              "nemesisReturned": 0,
+              "branchesOpened": [
+                {
+                  "t": 36,
+                  "branch": "check_hideouts"
+                },
+                {
+                  "t": 92,
+                  "branch": "wait_exit"
+                },
+                {
+                  "t": 95,
+                  "branch": "counter_moat"
+                }
+              ],
+              "spotsPlanned": 0,
+              "spotsVisited": 0,
+              "exitWaits": 0,
+              "exitWaitTicks": 0,
+              "exitAmbushes": 0
+            }
+          },
+          "spots": [
+            {
+              "x": 5.5,
+              "z": 79.5
+            }
+          ],
+          "spotNearCorner": 0,
+          "after": {
+            "planned": 3,
+            "visited": 1,
+            "visitS": 7.94,
+            "invisible": {
+              "applied": true,
+              "seen": true,
+              "cleared": true
+            },
+            "brains": {
+              "samples": 64,
+              "actions": {
+                "investigate": 53,
+                "chase": 9,
+                "attack": 2
+              },
+              "tasks": {
+                "sweep": 63
+              },
+              "confirmed": 3,
+              "inReach": 3,
+              "meleeBlocked": 0,
+              "relief": 0,
+              "atk": {
+                "idle": 62,
+                "windup": 2
+              },
+              "near3": 5,
+              "knownPoi": 1,
+              "knownPoiMinDist": 1.28,
+              "knownPoiByKind": {
+                "zombie": 1.28
+              },
+              "memInWater": 17,
+              "branchWaitExit": 0,
+              "counter": 0,
+              "melee": 64,
+              "swimSeen": {
+                "total": 0,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 0
+              }
+            }
+          }
+        },
+        "water": {
+          "tries": 4,
+          "unseen": 0,
+          "stuck": 0,
+          "crossings": 4,
+          "afterCrossings": 0,
+          "count": 3,
+          "opened": {
+            "t": 93.01,
+            "byHabit": true,
+            "byLlm": false,
+            "count": {
+              "hide_spot": 3,
+              "water_escape": 3,
+              "block_walls": 0,
+              "fire": 0,
+              "pillar": 0,
+              "moat": 2,
+              "doorway": 0,
+              "kite": 0,
+              "shield": 0
+            },
+            "stats": {
+              "hints": 6,
+              "sweeps": 11,
+              "ambushes": 2,
+              "backstage": 2,
+              "vanished": 1,
+              "returned": 0,
+              "exhausted": 2,
+              "rested": 0,
+              "profileUpdates": 2,
+              "counterTrials": 0,
+              "nemesisReturned": 0,
+              "branchesOpened": [
+                {
+                  "t": 36,
+                  "branch": "check_hideouts"
+                },
+                {
+                  "t": 92,
+                  "branch": "wait_exit"
+                },
+                {
+                  "t": 95,
+                  "branch": "counter_moat"
+                }
+              ],
+              "spotsPlanned": 5,
+              "spotsVisited": 1,
+              "exitWaits": 1,
+              "exitWaitTicks": 1,
+              "exitAmbushes": 0
+            }
+          },
+          "after": {
+            "exitWaits": 4,
+            "exitWaitS": 18.85,
+            "exitAmbushes": 1,
+            "crossings": 1,
+            "brains": {
+              "samples": 146,
+              "actions": {
+                "investigate": 36,
+                "chase": 97,
+                "harass": 3,
+                "attack": 10
+              },
+              "tasks": {
+                "sweep": 36,
+                "ambush:wait_exit": 4
+              },
+              "confirmed": 109,
+              "inReach": 11,
+              "meleeBlocked": 3,
+              "relief": 0,
+              "atk": {
+                "idle": 136,
+                "windup": 6,
+                "lunge": 4
+              },
+              "near3": 14,
+              "knownPoi": 24,
+              "knownPoiMinDist": 1.99,
+              "knownPoiByKind": {
+                "zombie": 1.99
+              },
+              "memInWater": 112,
+              "branchWaitExit": 146,
+              "counter": 0,
+              "melee": 146,
+              "swimSeen": {
+                "total": 76,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 76
+              }
+            }
+          }
+        },
+        "windowS": 133.61,
+        "tps": 20,
+        "mspt": {
+          "p50": 1.32,
+          "p99": 5.02,
+          "max": 84.91
+        },
+        "habits": {
+          "counts": {
+            "hide_spot": 3,
+            "water_escape": 4,
+            "block_walls": 0,
+            "fire": 0,
+            "pillar": 0,
+            "moat": 4,
+            "doorway": 0,
+            "kite": 0,
+            "shield": 0
+          },
+          "unlocked": [
+            "check_hideouts",
+            "counter_moat",
+            "wait_exit"
+          ],
+          "spots": [
+            {
+              "x": 5.5,
+              "z": 79.5
+            }
+          ]
+        },
+        "branches": [
+          "check_hideouts",
+          "counter_moat",
+          "wait_exit"
+        ],
+        "profile": {
+          "aggression": 0.7,
+          "curiosity": 0.9,
+          "caution": 0.3,
+          "menaceThreshold": 0.85,
+          "cooldownSec": 15,
+          "branches": [
+            "check_hideouts",
+            "wait_exit"
+          ]
+        },
+        "alienStats": {
+          "hints": 9,
+          "sweeps": 13,
+          "ambushes": 3,
+          "backstage": 3,
+          "vanished": 3,
+          "returned": 2,
+          "exhausted": 2,
+          "rested": 0,
+          "profileUpdates": 3,
+          "counterTrials": 0,
+          "nemesisReturned": 0,
+          "branchesOpened": [
+            {
+              "t": 36,
+              "branch": "check_hideouts"
+            },
+            {
+              "t": 92,
+              "branch": "wait_exit"
+            },
+            {
+              "t": 95,
+              "branch": "counter_moat"
+            }
+          ],
+          "spotsPlanned": 7,
+          "spotsVisited": 1,
+          "exitWaits": 5,
+          "exitWaitTicks": 417,
+          "exitAmbushes": 1
+        },
+        "tuner": {
+          "enabled": true,
+          "everySec": 60,
+          "inFlight": false,
+          "lastReject": null,
+          "stats": {
+            "asked": 3,
+            "accepted": 3,
+            "rejected": 0,
+            "failed": 0,
+            "late": 0,
+            "skipped": 0,
+            "clamped": 0,
+            "dropped": 3
+          }
+        },
+        "llm": {
+          "profileRequests": 3,
+          "personaRequests": 13,
+          "other": 0,
+          "bad": 0,
+          "requests": [
+            {
+              "t": 1.09,
+              "habits": {
+                "hide_spot": 0,
+                "water_escape": 0,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 0,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            },
+            {
+              "t": 61.13,
+              "habits": {
+                "hide_spot": 3,
+                "water_escape": 1,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 1,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            },
+            {
+              "t": 121.17,
+              "habits": {
+                "hide_spot": 3,
+                "water_escape": 4,
+                "block_walls": 0,
+                "fire": 0,
+                "pillar": 0,
+                "moat": 4,
+                "doorway": 0,
+                "kite": 0,
+                "shield": 0
+              },
+              "sessionKeys": [
+                "minutes",
+                "contacts",
+                "huntersLost",
+                "damageDealt",
+                "hidesBroken",
+                "backstageCycles"
+              ]
+            }
+          ]
+        },
+        "engine": {
+          "entities": 2,
+          "lines": 20,
+          "fallback": 10,
+          "llmLines": 10,
+          "llmLate": 0,
+          "llmRequests": 13,
+          "llmRejected": 7
+        },
+        "hits": {
+          "melee": 6,
+          "unstamped": 0,
+          "short": 0,
+          "windupTicks": {
+            "min": 14,
+            "median": 16,
+            "max": 25
+          }
+        },
+        "timeline": [
+          {
+            "t": 2.09,
+            "what": "первый охотник на сцене"
+          },
+          {
+            "t": 12.99,
+            "what": "эпизод «прятался»",
+            "count": 1
+          },
+          {
+            "t": 25.1,
+            "what": "эпизод «прятался»",
+            "count": 2
+          },
+          {
+            "t": 37.02,
+            "what": "эпизод «прятался»",
+            "count": 3
+          },
+          {
+            "t": 37.04,
+            "what": "ветка check_hideouts открыта",
+            "byHabit": true,
+            "byLlm": false
+          },
+          {
+            "t": 45.15,
+            "what": "после ветки: охотник у места из памяти",
+            "planned": 3,
+            "visited": 1,
+            "visitS": 7.94,
+            "invisible": {
+              "applied": true,
+              "seen": true,
+              "cleared": true
+            },
+            "brains": {
+              "samples": 64,
+              "actions": {
+                "investigate": 53,
+                "chase": 9,
+                "attack": 2
+              },
+              "tasks": {
+                "sweep": 63
+              },
+              "confirmed": 3,
+              "inReach": 3,
+              "meleeBlocked": 0,
+              "relief": 0,
+              "atk": {
+                "idle": 62,
+                "windup": 2
+              },
+              "near3": 5,
+              "knownPoi": 1,
+              "knownPoiMinDist": 1.28,
+              "knownPoiByKind": {
+                "zombie": 1.28
+              },
+              "memInWater": 17,
+              "branchWaitExit": 0,
+              "counter": 0,
+              "melee": 64,
+              "swimSeen": {
+                "total": 0,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 0
+              }
+            }
+          },
+          {
+            "t": 60.67,
+            "what": "эпизод «убегал по воде»",
+            "count": 1
+          },
+          {
+            "t": 76.14,
+            "what": "эпизод «убегал по воде»",
+            "count": 2
+          },
+          {
+            "t": 93.01,
+            "what": "ветка wait_exit открыта",
+            "byHabit": true,
+            "byLlm": false
+          },
+          {
+            "t": 107.22,
+            "what": "эпизод «убегал по воде»",
+            "count": 3
+          },
+          {
+            "t": 134.3,
+            "what": "после ветки: ожидание у выхода",
+            "exitWaits": 4,
+            "exitWaitS": 18.85,
+            "exitAmbushes": 1,
+            "crossings": 1,
+            "brains": {
+              "samples": 146,
+              "actions": {
+                "investigate": 36,
+                "chase": 97,
+                "harass": 3,
+                "attack": 10
+              },
+              "tasks": {
+                "sweep": 36,
+                "ambush:wait_exit": 4
+              },
+              "confirmed": 109,
+              "inReach": 11,
+              "meleeBlocked": 3,
+              "relief": 0,
+              "atk": {
+                "idle": 136,
+                "windup": 6,
+                "lunge": 4
+              },
+              "near3": 14,
+              "knownPoi": 24,
+              "knownPoiMinDist": 1.99,
+              "knownPoiByKind": {
+                "zombie": 1.99
+              },
+              "memInWater": 112,
+              "branchWaitExit": 146,
+              "counter": 0,
+              "melee": 146,
+              "swimSeen": {
+                "total": 76,
+                "backstage": 0,
+                "counter": 0,
+                "exhausted": 0,
+                "free": 76
+              }
+            }
+          }
+        ],
+        "errors": {
+          "loop": 0,
+          "lastError": null
+        }
       }
     }
   ],
-  "plugin": "MaincraftBridge-0.6.0.jar",
-  "totalS": 433.24,
+  "plugin": "MaincraftBridge-0.6.1.jar",
+  "totalS": 759.31,
   "pass": true,
-  "checks": 36,
+  "checks": 64,
   "failed": [],
   "all": [
     {
       "seed": 20261212,
-      "name": "сервер с обычным миром запущен (14.8 с)",
+      "name": "сервер с обычным миром запущен (16.3 с)",
       "ok": true
     },
     {
@@ -562,13 +1865,13 @@
       "name": "SHOW MODE через show-сервис",
       "ok": true,
       "detail": {
-        "requestId": "operator-mxsdtyon-1",
+        "requestId": "operator-mxtfvv9l-1",
         "ok": true,
         "reason": null,
         "data": {
           "mode": "show",
           "label": "SHOW MODE",
-          "since": 1797561713148,
+          "since": 1797625627436,
           "source": "control",
           "changed": true
         }
@@ -595,11 +1898,11 @@
       "name": "Директор слал предупреждения и рывки, плагин их принял",
       "ok": true,
       "detail": {
-        "windups": 4,
-        "lunges": 3,
+        "windups": 15,
+        "lunges": 10,
         "plugin": {
-          "windups": 4,
-          "allowed": 3
+          "windups": 15,
+          "allowed": 7
         }
       }
     },
@@ -608,8 +1911,8 @@
       "name": "удары охотников по стримеру были (охотники не беззубые)",
       "ok": true,
       "detail": {
-        "hits": 3,
-        "allowed": 3
+        "hits": 7,
+        "allowed": 7
       }
     },
     {
@@ -617,41 +1920,65 @@
       "name": "каждый удар — после предупреждения ≥ 10 тиков (отметка плагина)",
       "ok": true,
       "detail": {
-        "melee": 3,
+        "melee": 7,
         "unstamped": 0,
         "short": 0,
         "windupTicks": {
           "min": 16,
           "median": 23,
-          "max": 26
+          "max": 27
         },
         "noOrder": 0,
         "shortMs": 0,
         "sinceWindupMs": {
-          "min": 906,
-          "median": 1208,
-          "max": 1408
+          "min": 948,
+          "median": 1248,
+          "max": 1449
         },
-        "damage": 12.6,
+        "damage": 22.2,
         "other": {},
         "list": [
+          {
+            "by": 156,
+            "amount": 1.8,
+            "windup": 23,
+            "sinceWindupMs": 1248
+          },
+          {
+            "by": 156,
+            "amount": 1.8,
+            "windup": 18,
+            "sinceWindupMs": 1048
+          },
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 21,
+            "sinceWindupMs": 1149
+          },
           {
             "by": 126,
             "amount": 4.2,
             "windup": 16,
-            "sinceWindupMs": 906
+            "sinceWindupMs": 948
           },
           {
             "by": 126,
             "amount": 4.2,
             "windup": 23,
-            "sinceWindupMs": 1208
+            "sinceWindupMs": 1250
           },
           {
             "by": 126,
             "amount": 4.2,
+            "windup": 27,
+            "sinceWindupMs": 1449
+          },
+          {
+            "by": 170,
+            "amount": 1.8,
             "windup": 26,
-            "sinceWindupMs": 1408
+            "sinceWindupMs": 1449
           }
         ]
       }
@@ -664,9 +1991,9 @@
         "noOrder": 0,
         "shortMs": 0,
         "sinceWindupMs": {
-          "min": 906,
-          "median": 1208,
-          "max": 1408
+          "min": 948,
+          "median": 1248,
+          "max": 1449
         }
       }
     },
@@ -675,8 +2002,8 @@
       "name": "ударов в событиях столько же, сколько разрешил плагин",
       "ok": true,
       "detail": {
-        "hits": 3,
-        "allowed": 3,
+        "hits": 7,
+        "allowed": 7,
         "dropped": 0
       }
     },
@@ -696,11 +2023,11 @@
       "ok": true,
       "detail": {
         "noises": {
-          "passed": 67,
-          "far": 103,
-          "throttled": 4
+          "passed": 76,
+          "far": 105,
+          "throttled": 1
         },
-        "events": 67
+        "events": 76
       }
     },
     {
@@ -709,15 +2036,22 @@
       "ok": true,
       "detail": {
         "hints": 13,
-        "sweeps": 19,
-        "ambushes": 2,
-        "backstage": 6,
-        "vanished": 4,
-        "returned": 3,
-        "exhausted": 1,
+        "sweeps": 13,
+        "ambushes": 1,
+        "backstage": 9,
+        "vanished": 7,
+        "returned": 5,
+        "exhausted": 3,
         "rested": 0,
         "profileUpdates": 3,
-        "branchesOpened": []
+        "counterTrials": 0,
+        "nemesisReturned": 0,
+        "branchesOpened": [],
+        "spotsPlanned": 0,
+        "spotsVisited": 0,
+        "exitWaits": 0,
+        "exitWaitTicks": 0,
+        "exitAmbushes": 0
       }
     },
     {
@@ -742,9 +2076,9 @@
       "name": "P99 MSPT < 35 мс",
       "ok": true,
       "detail": {
-        "p50": 0.76,
-        "p99": 3.59,
-        "max": 21.02
+        "p50": 1.59,
+        "p99": 5.8,
+        "max": 25.03
       }
     },
     {
@@ -763,13 +2097,13 @@
       "ok": true,
       "detail": {
         "back": {
-          "requestId": "operator-mxsdxvl1-2",
+          "requestId": "operator-mxtfzsdy-2",
           "ok": true,
           "reason": null,
           "data": {
             "mode": "clean",
             "label": "CLEAN RUN",
-            "since": 1797561895747,
+            "since": 1797625810335,
             "source": "control",
             "changed": true
           }
@@ -777,6 +2111,575 @@
         "director": 0,
         "tempBlocks": 0,
         "reverted": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки: площадка построена (хижина, пруд, фонари)",
+      "ok": true,
+      "detail": {
+        "built": true,
+        "corner": {
+          "x": -10.5,
+          "y": 67,
+          "z": -0.5
+        },
+        "behind": {
+          "x": -10.5,
+          "y": 67,
+          "z": -4.5
+        },
+        "outside": {
+          "x": -0.5,
+          "y": 67,
+          "z": 1.5
+        },
+        "westBank": {
+          "x": 6.5,
+          "y": 67,
+          "z": 1.5
+        },
+        "eastBank": {
+          "x": 16.5,
+          "y": 67,
+          "z": 1.5
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки: SHOW через второй show-сервис с подставным LLM",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxtfztqw-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797625812085,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки, LLM: профиль от подставного LLM принят и применён (числа как в ответе)",
+      "ok": true,
+      "detail": {
+        "tuner": {
+          "asked": 4,
+          "accepted": 4,
+          "rejected": 0,
+          "failed": 0,
+          "late": 0,
+          "skipped": 0,
+          "clamped": 0,
+          "dropped": 3
+        },
+        "profile": {
+          "aggression": 0.7,
+          "curiosity": 0.9,
+          "caution": 0.3,
+          "menaceThreshold": 0.85,
+          "cooldownSec": 15,
+          "branches": [
+            "check_hideouts",
+            "wait_exit"
+          ]
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки, LLM: ветки без доказанной привычки отброшены (первый ответ — до эпизодов)",
+      "ok": true,
+      "detail": {
+        "dropped": 3,
+        "first": {
+          "hide_spot": 0,
+          "water_escape": 0,
+          "block_walls": 0,
+          "fire": 0,
+          "pillar": 0,
+          "moat": 0,
+          "doorway": 0,
+          "kite": 0,
+          "shield": 0
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки, LLM: в запросах только профиль, счётчики привычек и сводка без смертей игрока",
+      "ok": true,
+      "detail": [
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        },
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        },
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        },
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20261212,
+      "name": "прятки: эпизоды засчитаны вживую, ветка check_hideouts открылась",
+      "ok": true,
+      "detail": {
+        "tries": 3,
+        "timeouts": 0,
+        "closeWaits": 0,
+        "count": 3,
+        "opened": {
+          "t": 37.04,
+          "byHabit": true,
+          "byLlm": false,
+          "count": {
+            "hide_spot": 3,
+            "water_escape": 0,
+            "block_walls": 0,
+            "fire": 0,
+            "pillar": 0,
+            "moat": 0,
+            "doorway": 0,
+            "kite": 0,
+            "shield": 0
+          },
+          "stats": {
+            "hints": 3,
+            "sweeps": 5,
+            "ambushes": 0,
+            "backstage": 0,
+            "vanished": 0,
+            "returned": 0,
+            "exhausted": 0,
+            "rested": 0,
+            "profileUpdates": 1,
+            "counterTrials": 0,
+            "nemesisReturned": 0,
+            "branchesOpened": [
+              {
+                "t": 36,
+                "branch": "check_hideouts"
+              },
+              {
+                "t": 132,
+                "branch": "counter_moat"
+              },
+              {
+                "t": 172,
+                "branch": "wait_exit"
+              }
+            ],
+            "spotsPlanned": 0,
+            "spotsVisited": 0,
+            "exitWaits": 0,
+            "exitWaitTicks": 0,
+            "exitAmbushes": 0
+          }
+        },
+        "spots": [
+          {
+            "x": -10.5,
+            "z": -0.5
+          }
+        ],
+        "spotNearCorner": 0,
+        "after": {
+          "planned": 11,
+          "visited": 1,
+          "visitS": 51.66,
+          "invisible": {
+            "applied": true,
+            "seen": true,
+            "cleared": true
+          },
+          "brains": {
+            "samples": 423,
+            "actions": {
+              "investigate": 382,
+              "attack": 12,
+              "chase": 29
+            },
+            "tasks": {
+              "sweep": 279,
+              "ambush:ahead": 80,
+              "backstage": 44
+            },
+            "confirmed": 36,
+            "inReach": 20,
+            "meleeBlocked": 0,
+            "relief": 0,
+            "atk": {
+              "idle": 406,
+              "windup": 8,
+              "lunge": 9
+            },
+            "near3": 26,
+            "knownPoi": 71,
+            "knownPoiMinDist": 1.53,
+            "knownPoiByKind": {
+              "zombie": 1.53,
+              "spider": 7.27
+            },
+            "memInWater": 0,
+            "branchWaitExit": 0,
+            "counter": 0,
+            "melee": 423,
+            "swimSeen": {
+              "total": 0,
+              "backstage": 0,
+              "counter": 0,
+              "exhausted": 0,
+              "free": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "прятки: место из памяти — в координатах мира, у угла хижины (≤ 2 блоков)",
+      "ok": true,
+      "detail": {
+        "spots": [
+          {
+            "x": -10.5,
+            "z": -0.5
+          }
+        ],
+        "corner": {
+          "x": -10.5,
+          "y": 67,
+          "z": -0.5
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "прятки: ветка изменила поиск — место из памяти в плане, охотник до него дошёл",
+      "ok": true,
+      "detail": {
+        "planned": 11,
+        "visited": 1,
+        "visitS": 51.66,
+        "invisible": {
+          "applied": true,
+          "seen": true,
+          "cleared": true
+        },
+        "brains": {
+          "samples": 423,
+          "actions": {
+            "investigate": 382,
+            "attack": 12,
+            "chase": 29
+          },
+          "tasks": {
+            "sweep": 279,
+            "ambush:ahead": 80,
+            "backstage": 44
+          },
+          "confirmed": 36,
+          "inReach": 20,
+          "meleeBlocked": 0,
+          "relief": 0,
+          "atk": {
+            "idle": 406,
+            "windup": 8,
+            "lunge": 9
+          },
+          "near3": 26,
+          "knownPoi": 71,
+          "knownPoiMinDist": 1.53,
+          "knownPoiByKind": {
+            "zombie": 1.53,
+            "spider": 7.27
+          },
+          "memInWater": 0,
+          "branchWaitExit": 0,
+          "counter": 0,
+          "melee": 423,
+          "swimSeen": {
+            "total": 0,
+            "backstage": 0,
+            "counter": 0,
+            "exhausted": 0,
+            "free": 0
+          }
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "вода: побеги засчитаны вживую, ветка wait_exit открылась",
+      "ok": true,
+      "detail": {
+        "tries": 2,
+        "unseen": 0,
+        "stuck": 0,
+        "crossings": 2,
+        "afterCrossings": 0,
+        "count": 2,
+        "opened": {
+          "t": 121.45,
+          "byHabit": false,
+          "byLlm": true,
+          "count": {
+            "hide_spot": 4,
+            "water_escape": 2,
+            "block_walls": 0,
+            "fire": 0,
+            "pillar": 0,
+            "moat": 2,
+            "doorway": 0,
+            "kite": 0,
+            "shield": 0
+          },
+          "stats": {
+            "hints": 9,
+            "sweeps": 18,
+            "ambushes": 2,
+            "backstage": 4,
+            "vanished": 4,
+            "returned": 3,
+            "exhausted": 1,
+            "rested": 0,
+            "profileUpdates": 3,
+            "counterTrials": 0,
+            "nemesisReturned": 0,
+            "branchesOpened": [
+              {
+                "t": 36,
+                "branch": "check_hideouts"
+              },
+              {
+                "t": 132,
+                "branch": "counter_moat"
+              },
+              {
+                "t": 172,
+                "branch": "wait_exit"
+              }
+            ],
+            "spotsPlanned": 12,
+            "spotsVisited": 1,
+            "exitWaits": 0,
+            "exitWaitTicks": 0,
+            "exitAmbushes": 0
+          }
+        },
+        "after": {
+          "exitWaits": 1,
+          "exitWaitS": 1.8,
+          "exitAmbushes": 0,
+          "crossings": 1,
+          "brains": {
+            "samples": 459,
+            "actions": {
+              "chase": 153,
+              "investigate": 223,
+              "counter": 41,
+              "attack": 21,
+              "hold": 21
+            },
+            "tasks": {
+              "backstage": 254,
+              "ambush:ahead": 21,
+              "sweep": 80
+            },
+            "confirmed": 193,
+            "inReach": 30,
+            "meleeBlocked": 0,
+            "relief": 21,
+            "atk": {
+              "idle": 436,
+              "windup": 15,
+              "lunge": 8
+            },
+            "near3": 46,
+            "knownPoi": 72,
+            "knownPoiMinDist": 19.25,
+            "knownPoiByKind": {
+              "zombie": 32.21,
+              "spider": 19.25
+            },
+            "memInWater": 7,
+            "branchWaitExit": 459,
+            "counter": 80,
+            "melee": 459,
+            "swimSeen": {
+              "total": 7,
+              "backstage": 0,
+              "counter": 0,
+              "exhausted": 0,
+              "free": 7
+            }
+          }
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "вода: ветка изменила погоню — охотник ждал у выхода (сам или в засаде Директора), а не плыл",
+      "ok": true,
+      "detail": {
+        "exitWaits": 1,
+        "exitWaitS": 1.8,
+        "exitAmbushes": 0,
+        "crossings": 1,
+        "brains": {
+          "samples": 459,
+          "actions": {
+            "chase": 153,
+            "investigate": 223,
+            "counter": 41,
+            "attack": 21,
+            "hold": 21
+          },
+          "tasks": {
+            "backstage": 254,
+            "ambush:ahead": 21,
+            "sweep": 80
+          },
+          "confirmed": 193,
+          "inReach": 30,
+          "meleeBlocked": 0,
+          "relief": 21,
+          "atk": {
+            "idle": 436,
+            "windup": 15,
+            "lunge": 8
+          },
+          "near3": 46,
+          "knownPoi": 72,
+          "knownPoiMinDist": 19.25,
+          "knownPoiByKind": {
+            "zombie": 32.21,
+            "spider": 19.25
+          },
+          "memInWater": 7,
+          "branchWaitExit": 459,
+          "counter": 80,
+          "melee": 459,
+          "swimSeen": {
+            "total": 7,
+            "backstage": 0,
+            "counter": 0,
+            "exhausted": 0,
+            "free": 7
+          }
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки: каждый удар — после предупреждения ≥ 10 тиков",
+      "ok": true,
+      "detail": {
+        "melee": 10,
+        "unstamped": 0,
+        "short": 0,
+        "windupTicks": {
+          "min": 14,
+          "median": 16,
+          "max": 21
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки: TPS ≥ 19.5, P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "mspt": {
+          "p50": 1.21,
+          "p99": 3.6,
+          "max": 118.52
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки: ошибок цикла Директора нет",
+      "ok": true,
+      "detail": {
+        "loop": 0,
+        "lastError": null
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "привычки: CLEAN RUN — охотники убраны",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxtg3s8h-2",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "clean",
+          "label": "CLEAN RUN",
+          "since": 1797625996735,
+          "source": "control",
+          "changed": true
+        }
       }
     },
     {
@@ -790,7 +2693,7 @@
     },
     {
       "seed": 8675309,
-      "name": "сервер с обычным миром запущен (14.7 с)",
+      "name": "сервер с обычным миром запущен (19.5 с)",
       "ok": true
     },
     {
@@ -798,13 +2701,13 @@
       "name": "SHOW MODE через show-сервис",
       "ok": true,
       "detail": {
-        "requestId": "operator-mxsdylug-1",
+        "requestId": "operator-mxtg4mom-1",
         "ok": true,
         "reason": null,
         "data": {
           "mode": "show",
           "label": "SHOW MODE",
-          "since": 1797561929788,
+          "since": 1797626036196,
           "source": "control",
           "changed": true
         }
@@ -831,11 +2734,11 @@
       "name": "Директор слал предупреждения и рывки, плагин их принял",
       "ok": true,
       "detail": {
-        "windups": 15,
-        "lunges": 9,
+        "windups": 11,
+        "lunges": 6,
         "plugin": {
-          "windups": 15,
-          "allowed": 5
+          "windups": 11,
+          "allowed": 4
         }
       }
     },
@@ -844,8 +2747,8 @@
       "name": "удары охотников по стримеру были (охотники не беззубые)",
       "ok": true,
       "detail": {
-        "hits": 5,
-        "allowed": 5
+        "hits": 4,
+        "allowed": 4
       }
     },
     {
@@ -853,53 +2756,47 @@
       "name": "каждый удар — после предупреждения ≥ 10 тиков (отметка плагина)",
       "ok": true,
       "detail": {
-        "melee": 5,
+        "melee": 4,
         "unstamped": 0,
         "short": 0,
         "windupTicks": {
           "min": 16,
-          "median": 18,
-          "max": 25
+          "median": 17,
+          "max": 28
         },
         "noOrder": 0,
         "shortMs": 0,
         "sinceWindupMs": {
-          "min": 926,
-          "median": 1025,
-          "max": 1327
+          "min": 908,
+          "median": 957.5,
+          "max": 1508
         },
-        "damage": 7.8,
+        "damage": 5.4,
         "other": {},
         "list": [
           {
-            "by": 311,
+            "by": 312,
             "amount": 1.8,
             "windup": 18,
-            "sinceWindupMs": 1025
+            "sinceWindupMs": 1007
           },
           {
-            "by": 311,
-            "amount": 1.8,
-            "windup": 16,
-            "sinceWindupMs": 926
-          },
-          {
-            "by": 289,
+            "by": 290,
             "amount": 1.2,
             "windup": 16,
-            "sinceWindupMs": 927
+            "sinceWindupMs": 908
           },
           {
-            "by": 315,
-            "amount": 1.8,
-            "windup": 25,
-            "sinceWindupMs": 1325
-          },
-          {
-            "by": 316,
+            "by": 290,
             "amount": 1.2,
-            "windup": 25,
-            "sinceWindupMs": 1327
+            "windup": 28,
+            "sinceWindupMs": 1508
+          },
+          {
+            "by": 290,
+            "amount": 1.2,
+            "windup": 16,
+            "sinceWindupMs": 908
           }
         ]
       }
@@ -912,9 +2809,9 @@
         "noOrder": 0,
         "shortMs": 0,
         "sinceWindupMs": {
-          "min": 926,
-          "median": 1025,
-          "max": 1327
+          "min": 908,
+          "median": 957.5,
+          "max": 1508
         }
       }
     },
@@ -923,8 +2820,8 @@
       "name": "ударов в событиях столько же, сколько разрешил плагин",
       "ok": true,
       "detail": {
-        "hits": 5,
-        "allowed": 5,
+        "hits": 4,
+        "allowed": 4,
         "dropped": 0
       }
     },
@@ -944,11 +2841,10 @@
       "ok": true,
       "detail": {
         "noises": {
-          "passed": 74,
-          "far": 103,
-          "throttled": 3
+          "passed": 75,
+          "far": 97
         },
-        "events": 74
+        "events": 75
       }
     },
     {
@@ -956,16 +2852,23 @@
       "name": "охотник уходил в тень (выдохся или пик угрозы)",
       "ok": true,
       "detail": {
-        "hints": 13,
-        "sweeps": 16,
+        "hints": 12,
+        "sweeps": 18,
         "ambushes": 0,
-        "backstage": 7,
-        "vanished": 3,
-        "returned": 3,
+        "backstage": 5,
+        "vanished": 4,
+        "returned": 4,
         "exhausted": 3,
         "rested": 0,
         "profileUpdates": 3,
-        "branchesOpened": []
+        "counterTrials": 0,
+        "nemesisReturned": 0,
+        "branchesOpened": [],
+        "spotsPlanned": 0,
+        "spotsVisited": 0,
+        "exitWaits": 0,
+        "exitWaitTicks": 0,
+        "exitAmbushes": 0
       }
     },
     {
@@ -973,10 +2876,10 @@
       "name": "каждый блок стримера — событие bot_placed Директору (и когда охотники в тени), плагин их учёл",
       "ok": true,
       "detail": {
-        "placed": 4,
-        "placedNoHunters": 1,
-        "events": 4,
-        "streamerBlocks": 4
+        "placed": 5,
+        "placedNoHunters": 2,
+        "events": 5,
+        "streamerBlocks": 5
       }
     },
     {
@@ -990,9 +2893,9 @@
       "name": "P99 MSPT < 35 мс",
       "ok": true,
       "detail": {
-        "p50": 0.69,
-        "p99": 2.55,
-        "max": 23.59
+        "p50": 1.61,
+        "p99": 4.8,
+        "max": 24.74
       }
     },
     {
@@ -1011,13 +2914,13 @@
       "ok": true,
       "detail": {
         "back": {
-          "requestId": "operator-mxse2irz-2",
+          "requestId": "operator-mxtg8jn9-2",
           "ok": true,
           "reason": null,
           "data": {
             "mode": "clean",
             "label": "CLEAN RUN",
-            "since": 1797562112437,
+            "since": 1797626218895,
             "source": "control",
             "changed": true
           }
@@ -1025,6 +2928,546 @@
         "director": 0,
         "tempBlocks": 0,
         "reverted": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки: площадка построена (хижина, пруд, фонари)",
+      "ok": true,
+      "detail": {
+        "built": true,
+        "corner": {
+          "x": 5.5,
+          "y": 64,
+          "z": 79.5
+        },
+        "behind": {
+          "x": 5.5,
+          "y": 64,
+          "z": 75.5
+        },
+        "outside": {
+          "x": 15.5,
+          "y": 64,
+          "z": 81.5
+        },
+        "westBank": {
+          "x": 22.5,
+          "y": 64,
+          "z": 81.5
+        },
+        "eastBank": {
+          "x": 32.5,
+          "y": 64,
+          "z": 81.5
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки: SHOW через второй show-сервис с подставным LLM",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxtg8kd6-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797626219845,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки, LLM: профиль от подставного LLM принят и применён (числа как в ответе)",
+      "ok": true,
+      "detail": {
+        "tuner": {
+          "asked": 3,
+          "accepted": 3,
+          "rejected": 0,
+          "failed": 0,
+          "late": 0,
+          "skipped": 0,
+          "clamped": 0,
+          "dropped": 3
+        },
+        "profile": {
+          "aggression": 0.7,
+          "curiosity": 0.9,
+          "caution": 0.3,
+          "menaceThreshold": 0.85,
+          "cooldownSec": 15,
+          "branches": [
+            "check_hideouts",
+            "wait_exit"
+          ]
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки, LLM: ветки без доказанной привычки отброшены (первый ответ — до эпизодов)",
+      "ok": true,
+      "detail": {
+        "dropped": 3,
+        "first": {
+          "hide_spot": 0,
+          "water_escape": 0,
+          "block_walls": 0,
+          "fire": 0,
+          "pillar": 0,
+          "moat": 0,
+          "doorway": 0,
+          "kite": 0,
+          "shield": 0
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки, LLM: в запросах только профиль, счётчики привычек и сводка без смертей игрока",
+      "ok": true,
+      "detail": [
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        },
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        },
+        {
+          "keys": [
+            "profile",
+            "habits",
+            "session"
+          ],
+          "sessionKeys": [
+            "minutes",
+            "contacts",
+            "huntersLost",
+            "damageDealt",
+            "hidesBroken",
+            "backstageCycles"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 8675309,
+      "name": "прятки: эпизоды засчитаны вживую, ветка check_hideouts открылась",
+      "ok": true,
+      "detail": {
+        "tries": 3,
+        "timeouts": 0,
+        "closeWaits": 0,
+        "count": 3,
+        "opened": {
+          "t": 37.04,
+          "byHabit": true,
+          "byLlm": false,
+          "count": {
+            "hide_spot": 3,
+            "water_escape": 0,
+            "block_walls": 0,
+            "fire": 0,
+            "pillar": 0,
+            "moat": 0,
+            "doorway": 0,
+            "kite": 0,
+            "shield": 0
+          },
+          "stats": {
+            "hints": 3,
+            "sweeps": 5,
+            "ambushes": 0,
+            "backstage": 0,
+            "vanished": 0,
+            "returned": 0,
+            "exhausted": 0,
+            "rested": 0,
+            "profileUpdates": 1,
+            "counterTrials": 0,
+            "nemesisReturned": 0,
+            "branchesOpened": [
+              {
+                "t": 36,
+                "branch": "check_hideouts"
+              },
+              {
+                "t": 92,
+                "branch": "wait_exit"
+              },
+              {
+                "t": 95,
+                "branch": "counter_moat"
+              }
+            ],
+            "spotsPlanned": 0,
+            "spotsVisited": 0,
+            "exitWaits": 0,
+            "exitWaitTicks": 0,
+            "exitAmbushes": 0
+          }
+        },
+        "spots": [
+          {
+            "x": 5.5,
+            "z": 79.5
+          }
+        ],
+        "spotNearCorner": 0,
+        "after": {
+          "planned": 3,
+          "visited": 1,
+          "visitS": 7.94,
+          "invisible": {
+            "applied": true,
+            "seen": true,
+            "cleared": true
+          },
+          "brains": {
+            "samples": 64,
+            "actions": {
+              "investigate": 53,
+              "chase": 9,
+              "attack": 2
+            },
+            "tasks": {
+              "sweep": 63
+            },
+            "confirmed": 3,
+            "inReach": 3,
+            "meleeBlocked": 0,
+            "relief": 0,
+            "atk": {
+              "idle": 62,
+              "windup": 2
+            },
+            "near3": 5,
+            "knownPoi": 1,
+            "knownPoiMinDist": 1.28,
+            "knownPoiByKind": {
+              "zombie": 1.28
+            },
+            "memInWater": 17,
+            "branchWaitExit": 0,
+            "counter": 0,
+            "melee": 64,
+            "swimSeen": {
+              "total": 0,
+              "backstage": 0,
+              "counter": 0,
+              "exhausted": 0,
+              "free": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "прятки: место из памяти — в координатах мира, у угла хижины (≤ 2 блоков)",
+      "ok": true,
+      "detail": {
+        "spots": [
+          {
+            "x": 5.5,
+            "z": 79.5
+          }
+        ],
+        "corner": {
+          "x": 5.5,
+          "y": 64,
+          "z": 79.5
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "прятки: ветка изменила поиск — место из памяти в плане, охотник до него дошёл",
+      "ok": true,
+      "detail": {
+        "planned": 3,
+        "visited": 1,
+        "visitS": 7.94,
+        "invisible": {
+          "applied": true,
+          "seen": true,
+          "cleared": true
+        },
+        "brains": {
+          "samples": 64,
+          "actions": {
+            "investigate": 53,
+            "chase": 9,
+            "attack": 2
+          },
+          "tasks": {
+            "sweep": 63
+          },
+          "confirmed": 3,
+          "inReach": 3,
+          "meleeBlocked": 0,
+          "relief": 0,
+          "atk": {
+            "idle": 62,
+            "windup": 2
+          },
+          "near3": 5,
+          "knownPoi": 1,
+          "knownPoiMinDist": 1.28,
+          "knownPoiByKind": {
+            "zombie": 1.28
+          },
+          "memInWater": 17,
+          "branchWaitExit": 0,
+          "counter": 0,
+          "melee": 64,
+          "swimSeen": {
+            "total": 0,
+            "backstage": 0,
+            "counter": 0,
+            "exhausted": 0,
+            "free": 0
+          }
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "вода: побеги засчитаны вживую, ветка wait_exit открылась",
+      "ok": true,
+      "detail": {
+        "tries": 4,
+        "unseen": 0,
+        "stuck": 0,
+        "crossings": 4,
+        "afterCrossings": 0,
+        "count": 3,
+        "opened": {
+          "t": 93.01,
+          "byHabit": true,
+          "byLlm": false,
+          "count": {
+            "hide_spot": 3,
+            "water_escape": 3,
+            "block_walls": 0,
+            "fire": 0,
+            "pillar": 0,
+            "moat": 2,
+            "doorway": 0,
+            "kite": 0,
+            "shield": 0
+          },
+          "stats": {
+            "hints": 6,
+            "sweeps": 11,
+            "ambushes": 2,
+            "backstage": 2,
+            "vanished": 1,
+            "returned": 0,
+            "exhausted": 2,
+            "rested": 0,
+            "profileUpdates": 2,
+            "counterTrials": 0,
+            "nemesisReturned": 0,
+            "branchesOpened": [
+              {
+                "t": 36,
+                "branch": "check_hideouts"
+              },
+              {
+                "t": 92,
+                "branch": "wait_exit"
+              },
+              {
+                "t": 95,
+                "branch": "counter_moat"
+              }
+            ],
+            "spotsPlanned": 5,
+            "spotsVisited": 1,
+            "exitWaits": 1,
+            "exitWaitTicks": 1,
+            "exitAmbushes": 0
+          }
+        },
+        "after": {
+          "exitWaits": 4,
+          "exitWaitS": 18.85,
+          "exitAmbushes": 1,
+          "crossings": 1,
+          "brains": {
+            "samples": 146,
+            "actions": {
+              "investigate": 36,
+              "chase": 97,
+              "harass": 3,
+              "attack": 10
+            },
+            "tasks": {
+              "sweep": 36,
+              "ambush:wait_exit": 4
+            },
+            "confirmed": 109,
+            "inReach": 11,
+            "meleeBlocked": 3,
+            "relief": 0,
+            "atk": {
+              "idle": 136,
+              "windup": 6,
+              "lunge": 4
+            },
+            "near3": 14,
+            "knownPoi": 24,
+            "knownPoiMinDist": 1.99,
+            "knownPoiByKind": {
+              "zombie": 1.99
+            },
+            "memInWater": 112,
+            "branchWaitExit": 146,
+            "counter": 0,
+            "melee": 146,
+            "swimSeen": {
+              "total": 76,
+              "backstage": 0,
+              "counter": 0,
+              "exhausted": 0,
+              "free": 76
+            }
+          }
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "вода: ветка изменила погоню — охотник ждал у выхода (сам или в засаде Директора), а не плыл",
+      "ok": true,
+      "detail": {
+        "exitWaits": 4,
+        "exitWaitS": 18.85,
+        "exitAmbushes": 1,
+        "crossings": 1,
+        "brains": {
+          "samples": 146,
+          "actions": {
+            "investigate": 36,
+            "chase": 97,
+            "harass": 3,
+            "attack": 10
+          },
+          "tasks": {
+            "sweep": 36,
+            "ambush:wait_exit": 4
+          },
+          "confirmed": 109,
+          "inReach": 11,
+          "meleeBlocked": 3,
+          "relief": 0,
+          "atk": {
+            "idle": 136,
+            "windup": 6,
+            "lunge": 4
+          },
+          "near3": 14,
+          "knownPoi": 24,
+          "knownPoiMinDist": 1.99,
+          "knownPoiByKind": {
+            "zombie": 1.99
+          },
+          "memInWater": 112,
+          "branchWaitExit": 146,
+          "counter": 0,
+          "melee": 146,
+          "swimSeen": {
+            "total": 76,
+            "backstage": 0,
+            "counter": 0,
+            "exhausted": 0,
+            "free": 76
+          }
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки: каждый удар — после предупреждения ≥ 10 тиков",
+      "ok": true,
+      "detail": {
+        "melee": 6,
+        "unstamped": 0,
+        "short": 0,
+        "windupTicks": {
+          "min": 14,
+          "median": 16,
+          "max": 25
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки: TPS ≥ 19.5, P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "mspt": {
+          "p50": 1.32,
+          "p99": 5.02,
+          "max": 84.91
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки: ошибок цикла Директора нет",
+      "ok": true,
+      "detail": {
+        "loop": 0,
+        "lastError": null
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "привычки: CLEAN RUN — охотники убраны",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxtgbfhx-2",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "clean",
+          "label": "CLEAN RUN",
+          "since": 1797626353495,
+          "source": "control",
+          "changed": true
+        }
       }
     },
     {

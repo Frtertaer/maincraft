@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { AIDirector } from "../src/director.js";
 import { MOBS } from "../src/mobs.js";
 import { MobBrain } from "../src/brain.js";
-import { newPlan, planRound, enclosure, hideScore, searchStep } from "../src/search.js";
+import { newPlan, planRound, enclosure, hideScore, searchStep, SEARCH } from "../src/search.js";
 import { HabitTracker, HABIT } from "../src/habits.js";
 import { DEFAULT_PROFILE } from "../src/profile.js";
 import { SensoryMemory, MemoryMap } from "../src/memory.js";
@@ -34,6 +34,10 @@ function searchRig({ g = new Grid(64, 64), area = { x: 32, z: 32, r: 12, source:
     standable: (j) => j >= 0 && g.h[j] === 0 && !g.liquid[j],
     noLook: () => false,
     hideSpots: () => spots,
+    noted: { planned: 0, visited: 0 },
+    noteSpots(kind, n) {
+      this.noted[kind] += n;
+    },
     searchArea: () => area,
     leadPoint: () => ({ x: area.x, z: area.z }),
     steerTo: (m, _p, x, z, o, speed) => {
@@ -120,6 +124,45 @@ test("Поиск с веткой «проверять укрытия»: изве
   assert.ok(firstOff <= N * 0.1, `без ветки — только случайно: ${firstOff}`);
   assert.equal(farOn, 0, "место вне круга (r + 2) не осматривается");
   assert.ok(repeat <= N * 0.1, `известное место — раз за поиск: повторно первым ${repeat}`);
+  // счёт для отчётов и живой проверки: место в плане; моб дошёл до него
+  const on = searchRig({ seed: "spots-walk", branches: new Set(["check_hideouts"]), spots });
+  const off = searchRig({ seed: "spots-walk", branches: null, spots });
+  for (let t = 0; t < 400; t++) {
+    on.step();
+    off.step();
+  }
+  assert.ok(on.d.noted.planned >= 1 && on.d.noted.visited >= 1, `с веткой: ${JSON.stringify(on.d.noted)}`);
+  assert.deepEqual(off.d.noted, { planned: 0, visited: 0 }, "без ветки места из памяти не планируются");
+});
+
+test("Поиск: точку пропускает застрявший (нет продвижения stuckTicks), а не медленный; на одну точку — не дольше poiMaxTicks", () => {
+  // одна точка плана в (x, 10.5), моб идёт к ней со своей скоростью v блоков за тик
+  const run = (v, x, ticks = 800) => {
+    const c = searchRig({ seed: "skip" });
+    const p = newPlan(c, x, 10.5, 4, "hint", 0);
+    p.pois = [{ x, z: 10.5, kind: "spot" }];
+    p.i = 0;
+    c.b.bb.plan = p;
+    for (let t = 1; t <= ticks; t++) {
+      c.now = t;
+      c.o.dir = null;
+      searchStep(c);
+      if (c.o.dir) {
+        c.m.x += c.o.dir.x * v;
+        c.m.z += c.o.dir.z * v;
+      }
+      if (p.dwellUntil > 0 && p.i === 0) return { reached: t, skipped: null };
+      if (p.i > 0 || c.b.bb.plan !== p) return { reached: null, skipped: t };
+    }
+    return { reached: null, skipped: null };
+  };
+  // живой зомби в поиске на Paper — около 1.1 блока/с (0.055 за тик): 18 блоков — дольше stuckTicks, но он идёт
+  const slow = run(0.055, 28.5);
+  assert.ok(slow.reached > SEARCH.stuckTicks && slow.skipped == null, `медленный дошёл: ${JSON.stringify(slow)}`);
+  const stuck = run(0, 28.5);
+  assert.ok(stuck.skipped > SEARCH.stuckTicks && stuck.skipped <= SEARCH.stuckTicks + 2, `застрявший пропустил: ${JSON.stringify(stuck)}`);
+  const far = run(0.02, 40.5); // 30 блоков по 0.02 — 1500 тиков
+  assert.equal(far.skipped, SEARCH.poiMaxTicks + 1, `слишком далеко: ${JSON.stringify(far)}`);
 });
 
 test("Замкнутость: внутри хижины выше, чем у её наружной стены; с веткой поиск чаще заходит внутрь", () => {
@@ -230,7 +273,7 @@ function pondCrossing(seed, branch) {
     }
     for (const e of exits) if (e.gap == null) e.gap = Math.min(Infinity, ...s.world.mobs.map((m) => Math.hypot(m.x - e.x, m.z - e.z)));
   }
-  return { swim, gaps: exits.map((e) => e.gap), opened: s.dir.alien.branches().has("wait_exit") };
+  return { swim, gaps: exits.map((e) => e.gap), opened: s.dir.alien.branches().has("wait_exit"), waits: s.dir.alien.stats.exitWaits };
 }
 
 test("Ветка «ждать у выхода»: охотник не плывёт за пловцом, а ждёт там, где тот выйдет; утопленник плывёт всегда", () => {
@@ -242,6 +285,7 @@ test("Ветка «ждать у выхода»: охотник не плывё�
     const a = pondCrossing(`pond-${k}`, true);
     const b = pondCrossing(`pond-${k}`, false);
     assert.equal(b.opened, false, "без ветки она не открылась сама (два побега < порога)");
+    assert.ok(a.waits >= 1 && b.waits === 0, `заходов ожидания у выхода: ${a.waits} с веткой, ${b.waits} без`);
     on.push(...a.gaps);
     off.push(...b.gaps);
     swimOn += a.swim;

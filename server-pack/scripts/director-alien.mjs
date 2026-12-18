@@ -4,7 +4,7 @@
  * (SHOW_DIRECTOR_STYLE=alien), плагин MaincraftBridge исполняет его кадры, стример — бот Mineflayer.
  *
  *   node server-pack/scripts/director-alien.mjs --accept-eula [--seeds 20261212,8675309] [--walk 40] [--sneak 20]
- *        [--fight 120] [--json <файл>] [--keep]
+ *        [--fight 120] [--habits 480] [--json <файл>] [--keep]
  *
  * --accept-eula обязателен: запуская сервер Minecraft, вы соглашаетесь с Minecraft EULA (https://aka.ms/MinecraftEULA).
  * Изоляция как в paper-it.mjs: временный каталог, только 127.0.0.1, случайные порты (25565 запрещён), offline-mode,
@@ -16,7 +16,9 @@
  *   0. сразу после SHOW, пока охотников ещё нет, ставит блок: событие bot_placed должно дойти до Директора и без мобов;
  *   1. ходит по квадрату и через раз бежит (шаги — шумы для охотников);
  *   2. крадётся на месте (плагин сообщает Директору «крадётся»);
- *   3. ставит три блока и дерётся кулаками с теми, кто подошёл, подпрыгивая (приземление — шум).
+ *   3. у места боя загорается фонарь (командой сервера: ночью в лесу темно, и без света охотник видит стримера в 5 раз
+ *      хуже — ударов за окно то 0, то 3); стример ставит три блока и дерётся кулаками с теми, кто подошёл,
+ *      подпрыгивая (приземление — шум).
  * В конце окна стример уходит в режим наблюдателя (удары больше невозможны), и через 1.5 с, когда дошли все ack,
  * снимается статистика плагина: число ударов в событиях сверяется с его счётчиком точно.
  * Проверки:
@@ -30,8 +32,22 @@
  *   - каждый блок стримера — событие bot_placed Директору (и тот, что поставлен без охотников на сцене), плагин их учёл;
  *   - в CLEAN RUN охотники убраны и временных блоков мобов не осталось;
  *   - TPS ≥ 19.5, P99 MSPT < 35 мс, ошибок цикла Директора и плагина нет.
+ * Затем фаза привычек (--habits — её предел в секундах, 0 — пропустить): свой show-сервис (счётчики привычек с нуля)
+ * и подставной LLM на 127.0.0.1 (протокол ollama), который на запрос профиля охотников отвечает FAKE_PROFILE.
+ * Командами fill рядом строятся хижина (тёмный угол, дверь 2 × 2) и освещённый пруд. Стример прячется в угол
+ * хижины, пока не будет трёх засчитанных эпизодов «прятался» (или ветка не откроется раньше от LLM), потом ждёт
+ * охотника на берегу и переплывает пруд, пока не будет трёх эпизодов «убегал по воде». Проверки:
+ *   - профиль от LLM принят с теми же числами; ветки в нём, пока привычка не доказана (< 2 эпизодов), отброшены;
+ *     в запросах к LLM — только профиль, счётчики привычек и сводка сессии без смертей игрока;
+ *   - ветки check_hideouts и wait_exit открылись от поведения стримера;
+ *   - место укрытия запомнено в координатах мира (у угла хижины), и после ветки охотник кладёт его в план поиска
+ *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример прячется за хижиной невидимым — чтобы
+ *     охотник не нашёл его по дороге и проверялась память мест, а не погоня;
+ *   - после ветки wait_exit охотник ближнего боя ждал у выхода из воды (exitWaits), а не плыл следом;
+ *   - те же правила честности (удар только после предупреждения), TPS/MSPT, ошибок нет, CLEAN RUN.
  * Код выхода 0 — все проверки прошли.
  */
+import http from "node:http";
 import { rmSync, writeFileSync } from "node:fs";
 import { join, resolve, basename, dirname } from "node:path";
 import { createRequire } from "node:module";
@@ -42,9 +58,19 @@ import { bootServer, pluginStats, placeStreamer, startDirectorService, settle, t
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { percentile } from "../../modules/core/src/stats.js";
+import { MOBS } from "../../modules/ai-director/src/mobs.js";
+import { WATER } from "../../modules/ai-director/src/grid.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ALIEN_THRESH = Object.freeze({ tps: 19.5, msptP99: 35, huntersMax: 3, minWindupTicks: 10, minWindupMs: 400 });
+
+/**
+ * Профиль, который возвращает подставной LLM в фазе привычек: числа внутри границ (Директор применяет их как есть),
+ * ветки «проверять укрытия» и «ждать у выхода» — Директор оставит их, только когда привычка доказана (≥ 2 эпизода).
+ */
+export const FAKE_PROFILE = Object.freeze({ aggression: 0.7, curiosity: 0.9, caution: 0.3, menaceThreshold: 0.85, cooldownSec: 15, branches: Object.freeze(["check_hideouts", "wait_exit"]) });
+/** Что разрешено в запросе профиля (modules/ai-director/src/profile.js profilePrompt): смертей игрока там нет. */
+const PROFILE_SESSION_KEYS = new Set(["minutes", "contacts", "huntersLost", "damageDealt", "hidesBroken", "backstageCycles"]);
 
 const r2 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 100) / 100);
 const span = (xs) => (xs.length ? { min: Math.min(...xs), median: percentile(xs, 50), max: Math.max(...xs) } : null);
@@ -219,6 +245,475 @@ async function placeBeside(bot, vec3) {
   return false;
 }
 
+/**
+ * Фонарь рядом со стримером — командой сервера, а не блоком стримера (событий bot_placed не даёт). Ночью в лесу свет у
+ * стримера 0, и охотник видит его в 5 раз хуже: подтверждений мало, и число ударов за окно боя скачет от прогона к
+ * прогону (на сиде 20261212 — от 0 до 3). У освещённого места боя охотники видят стримера, ударов больше.
+ */
+async function lightUp(ctx, vec3) {
+  const bot = ctx.bot;
+  const p = bot.entity.position.floored();
+  // кольцо 1, затем кольцо 2 (свет фонаря 15, у стримера 11–14); на уровне ног, ступенью выше или ниже
+  const ring = (r) => {
+    const out = [];
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) if (Math.max(Math.abs(dx), Math.abs(dz)) === r) out.push([dx, dz]);
+    return out;
+  };
+  for (const [dx, dz] of [...ring(1), ...ring(2)]) {
+    for (const dy of [0, 1, -1]) {
+      const below = bot.blockAt(vec3(p.x + dx, p.y + dy - 1, p.z + dz));
+      const at = bot.blockAt(vec3(p.x + dx, p.y + dy, p.z + dz));
+      // на целый блок, в клетку без столкновений: воздух, трава, папоротник, цветы (в лесу у ног почти всегда растения)
+      if (!below || !at || below.boundingBox !== "block" || at.boundingBox !== "empty" || /water|lava/.test(at.name)) continue;
+      const q = { x: p.x + dx, y: p.y + dy, z: p.z + dz };
+      const r = await ctx.server.query(`setblock ${q.x} ${q.y} ${q.z} minecraft:lantern`, /Changed the block|Could not set the block/i, 5000);
+      if (r && /Changed the block/i.test(r.line)) return q;
+    }
+  }
+  return null;
+}
+
+/**
+ * Подставной LLM (протокол ollama /api/chat) на 127.0.0.1: на запрос профиля охотников (Система A, ProfileTuner)
+ * отвечает profile, на запрос реплики моба — короткой репликой. Пишет, что Система A спрашивала: счётчики привычек
+ * и ключи сводки сессии (смертей игрока там быть не должно).
+ */
+export async function fakeLlm(profile = FAKE_PROFILE) {
+  const log = { profile: [], persona: 0, other: 0, bad: 0 };
+  const srv = http.createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (c) => {
+      body += c;
+      if (body.length > 1_000_000) req.destroy();
+    });
+    req.on("end", () => {
+      let msg = null;
+      try {
+        msg = JSON.parse(body);
+      } catch {
+        log.bad++;
+      }
+      const text = (role) => msg?.messages?.find((m) => m.role === role)?.content ?? "";
+      const system = text("system");
+      let content;
+      if (system.includes("настраиваешь характер охотников")) {
+        let input = null;
+        try {
+          input = JSON.parse(text("user"));
+        } catch {
+          log.bad++;
+        }
+        log.profile.push({ at: Date.now(), habits: input?.habits ?? null, sessionKeys: Object.keys(input?.session ?? {}), keys: Object.keys(input ?? {}) });
+        content = JSON.stringify(profile);
+      } else if (system.includes("реплики мобов")) {
+        log.persona++;
+        content = JSON.stringify({ line: "Я слышу, как ты дышишь.", thought: "Он где-то рядом.", intent: "stalk" });
+      } else {
+        log.other++;
+        content = "{}";
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ model: "stub", message: { role: "assistant", content }, done: true }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${srv.address().port}`,
+    log,
+    async close() {
+      srv.closeAllConnections();
+      await new Promise((r) => srv.close(r));
+    },
+  };
+}
+
+/** Телепорт стримера и ожидание, пока клиент бота не встал в точку. */
+async function tpBot(ctx, p) {
+  ctx.server.command(`tp ${BOT} ${p.x} ${p.y} ${p.z}`);
+  return until(() => ctx.bot.entity && Math.hypot(ctx.bot.entity.position.x - p.x, ctx.bot.entity.position.z - p.z) < 1 && Math.abs(ctx.bot.entity.position.y - p.y) < 1.5, 10_000, 50);
+}
+
+/** Команда fill с ответом сервера: true — блоки поставлены. */
+async function fill(ctx, args) {
+  const r = await ctx.server.query(`fill ${args}`, /Successfully filled|No blocks were filled|Too many blocks|cannot place|not loaded|Unknown|Incorrect/i, 5000);
+  return !!r && /Successfully filled|No blocks were filled/i.test(r.line);
+}
+
+/**
+ * Площадка для привычек вокруг (x, y, z) — точки стримера (ноги на y, земля на y − 1):
+ * - ровная трава 33 × 33 без деревьев;
+ * - хижина 7 × 7 на западе: стены и крыша из булыжника, внутри темно, дверь 2 × 2 на восток (паук проходит).
+ *   Прятаться — в дальнем от двери углу;
+ * - пруд 7 × 7 глубиной 2 на востоке в каменной чаше, по углам фонари (у воды светло — охотник видит стримера).
+ *   Стример ждёт на западном берегу и плывёт на восточный.
+ */
+async function buildHabitsArena(ctx, { x, y, z }) {
+  const ok = [];
+  ok.push(await fill(ctx, `${x - 16} ${y} ${z - 16} ${x + 16} ${y + 10} ${z + 16} minecraft:air`));
+  ok.push(await fill(ctx, `${x - 16} ${y - 1} ${z - 16} ${x + 16} ${y - 1} ${z + 16} minecraft:grass_block`));
+  ok.push(await fill(ctx, `${x - 13} ${y} ${z - 3} ${x - 7} ${y + 3} ${z + 3} minecraft:cobblestone hollow`));
+  ok.push(await fill(ctx, `${x - 12} ${y} ${z - 2} ${x - 8} ${y} ${z + 2} minecraft:air`)); // пол хижины — трава площадки
+  ok.push(await fill(ctx, `${x - 7} ${y} ${z} ${x - 7} ${y + 1} ${z + 1} minecraft:air`)); // дверь
+  ok.push(await fill(ctx, `${x + 6} ${y - 3} ${z - 4} ${x + 14} ${y - 1} ${z + 4} minecraft:stone`));
+  ok.push(await fill(ctx, `${x + 7} ${y - 2} ${z - 3} ${x + 13} ${y - 1} ${z + 3} minecraft:water`));
+  for (const [dx, dz] of [
+    [6, -4],
+    [14, -4],
+    [6, 4],
+    [14, 4],
+  ]) {
+    ok.push(await fill(ctx, `${x + dx} ${y} ${z + dz} ${x + dx} ${y} ${z + dz} minecraft:lantern`));
+  }
+  return {
+    built: ok.every(Boolean),
+    corner: { x: x - 12 + 0.5, y, z: z - 2 + 0.5 },
+    // за северной стеной хижины, в 4 блоках от угла (дальше радиуса слияния мест пряток): отсюда стример не виден
+    // тому, кто заходит в дверь на востоке
+    behind: { x: x - 12 + 0.5, y, z: z - 6 + 0.5 },
+    outside: { x: x - 2 + 0.5, y, z: z + 0.5 },
+    westBank: { x: x + 5 + 0.5, y, z: z + 0.5 },
+    eastBank: { x: x + 15 + 0.5, y, z: z + 0.5 },
+  };
+}
+
+/** Переплыть пруд с запада на восток (вперёд и прыжок: в воде — всплывать, у берега — выбраться). */
+async function swimAcross(bot, to, vec3, timeoutMs = 20_000) {
+  await bot.lookAt(vec3(to.x, to.y + 1.6, to.z), true);
+  bot.setControlState("sneak", false);
+  bot.setControlState("sprint", false);
+  bot.setControlState("forward", true);
+  bot.setControlState("jump", true);
+  const steer = setInterval(() => {
+    if (bot.entity) bot.lookAt(vec3(to.x, to.y + 1.6, to.z), true).catch(() => {});
+  }, 500);
+  const ok = await until(() => bot.entity && bot.entity.position.x >= to.x - 0.6 && !bot.entity.isInWater, timeoutMs, 50);
+  clearInterval(steer);
+  bot.setControlState("forward", false);
+  bot.setControlState("jump", false);
+  return !!ok;
+}
+
+/**
+ * Что делают охотники (раз в 250 мс, по каждому мозгу Директора): действие, задача, подтверждена ли цель, текущая
+ * точка плана поиска (из памяти ли она и сколько до неё), цель в воде по памяти моба. Для отчёта: почему ветка
+ * сработала или нет.
+ */
+function brainSampler(host, every = 250) {
+  // swimSeen — охотник видит стримера в воде: что ему мешало ждать у выхода (тень, испытание контрмеры, выдохся)
+  const agg = {
+    samples: 0,
+    actions: {},
+    tasks: {},
+    confirmed: 0,
+    inReach: 0,
+    meleeBlocked: 0,
+    relief: 0,
+    atk: {},
+    near3: 0,
+    knownPoi: 0,
+    knownPoiMinDist: null,
+    knownPoiByKind: {},
+    memInWater: 0,
+    branchWaitExit: 0,
+    counter: 0,
+    melee: 0,
+    swimSeen: { total: 0, backstage: 0, counter: 0, exhausted: 0, free: 0 },
+  };
+  const inc = (o, k) => (o[k] = (o[k] ?? 0) + 1);
+  const t = setInterval(() => {
+    const d = host.live.dir;
+    if (!d) return;
+    const now = d.tickNo;
+    for (const b of d.brainList) {
+      const m = d.mobs.get(b.id);
+      if (!m || !b.hunter) continue;
+      agg.samples++;
+      inc(agg.actions, b.action);
+      if (b.task) inc(agg.tasks, `${b.task.type}${b.task.why ? `:${b.task.why}` : ""}`);
+      if (b.mem.confirmed(now)) agg.confirmed++;
+      if (b.f?.inReach) agg.inReach++;
+      if (b.f?.meleeBlocked) agg.meleeBlocked++;
+      if (b.f?.relief) agg.relief++;
+      inc(agg.atk, b.atk?.phase ?? "none");
+      const truth = d.truth ?? null;
+      if (truth && Math.hypot(truth.x - m.x, truth.z - m.z) <= 3) agg.near3++;
+      if (b.counter) agg.counter++;
+      if (MOBS[m.kind]?.melee) agg.melee++;
+      if (b.branches?.has("wait_exit")) agg.branchWaitExit++;
+      const j = d.grid.cellAt(b.mem.x, b.mem.z);
+      const inWater = j >= 0 && d.grid.liquid[j] === WATER;
+      if (inWater) agg.memInWater++;
+      if (inWater && b.mem.confirmed(now)) {
+        const w = agg.swimSeen;
+        w.total++;
+        if (b.task?.type === "backstage") w.backstage++;
+        else if (b.counter) w.counter++;
+        else if (b.exhausted) w.exhausted++;
+        else w.free++;
+      }
+      const p = b.bb.plan;
+      const poi = p && !p.done ? p.pois[p.i] : null;
+      if (poi?.known) {
+        agg.knownPoi++;
+        const dd = Math.hypot(poi.x - m.x, poi.z - m.z);
+        agg.knownPoiMinDist = agg.knownPoiMinDist == null ? r2(dd) : Math.min(agg.knownPoiMinDist, r2(dd));
+        agg.knownPoiByKind[m.kind] = Math.min(agg.knownPoiByKind[m.kind] ?? Infinity, r2(dd));
+      }
+    }
+  }, every);
+  return () => {
+    clearInterval(t);
+    return agg;
+  };
+}
+
+/**
+ * Фаза привычек (раунд 1 критика): ветка открывается вживую от поведения стримера и меняет поведение охотников.
+ * Свой show-сервис (привычки с нуля) с подставным LLM: профиль раз в 60 с.
+ *   1. Прятки: стример сидит в тёмном углу хижины, крадётся, пока Директор не засчитает эпизод (10 с охотник ищет
+ *      рядом и никто его не видит), выходит наружу, пока эпизод не закроется (место — в память), и снова прячется.
+ *      Три эпизода — ветка check_hideouts (по привычке; LLM может открыть её и на втором). Потом ещё раз прячется
+ *      там же: охотник должен прийти к месту из памяти.
+ *   2. Вода: стример ждёт на освещённом западном берегу, пока охотник его не подтвердит, и сразу плывёт на восточный
+ *      берег; на берегу 11 с, чтобы привычка снова «взвелась». Три побега — ветка wait_exit. Потом ещё переправы:
+ *      охотник ближнего боя должен ждать у выхода, а не плыть.
+ */
+async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
+  const out = { seed };
+  const bot = ctx.bot;
+  const t0 = Date.now();
+  const deadline = t0 + opts.habits * 1000;
+  const sec = () => r2((Date.now() - t0) / 1000);
+  const timeline = [];
+  const mark = (what, extra = {}) => {
+    timeline.push({ t: sec(), what, ...extra });
+    console.log(`  [${sec()} с] ${what}${Object.keys(extra).length ? ` ${JSON.stringify(extra)}` : ""}`);
+  };
+  ctx.server.command(`gamemode survival ${BOT}`);
+  await tpBot(ctx, { x: ctx.place.x + 0.5, y: ctx.place.y, z: ctx.place.z + 0.5 });
+  const geo = await buildHabitsArena(ctx, ctx.place);
+  out.arena = geo;
+  check("привычки: площадка построена (хижина, пруд, фонари)", geo.built, geo);
+  const llm = await fakeLlm();
+  let svc = null;
+  let tapped = null;
+  try {
+    svc = await startDirectorService(ctx, {
+      seedLabel: `alien-habits-${seed}`,
+      mobs: 0,
+      labels: true,
+      llmUrl: llm.url,
+      extraEnv: { SHOW_DIRECTOR_STYLE: "alien", SHOW_DIRECTOR_PROFILE_SEC: "60", SHOW_MODERATION_CLASSIFIER: "off" },
+    });
+    const host = svc.service.director;
+    tapped = tapDirector(host.upstream);
+    const sw = await svc.app.control("control.mode", { mode: "show" });
+    check("привычки: SHOW через второй show-сервис с подставным LLM", sw.ok === true, sw);
+    const w0 = Date.now();
+    const A = () => host.live.dir?.alien ?? null;
+    const counts = () => A()?.habits.counts ?? {};
+    const branches = () => A()?.branches() ?? new Set();
+    const stats = () => A()?.stats ?? {};
+    const sinceConfirmed = () => {
+      const d = host.live.dir;
+      return d ? (d.tickNo - d.alien.lastConfirmedTick) / 20 : Infinity;
+    };
+    const opened = {};
+    const watch = setInterval(() => {
+      for (const b of ["check_hideouts", "wait_exit"]) {
+        if (opened[b] || !branches().has(b)) continue;
+        const a = A();
+        opened[b] = { t: sec(), byHabit: a.habits.unlocked.has(b), byLlm: a.profile.branches.includes(b), count: { ...counts() }, stats: { ...stats() } };
+        mark(`ветка ${b} открыта`, { byHabit: opened[b].byHabit, byLlm: opened[b].byLlm });
+      }
+    }, 100);
+    await until(() => A() && host.live.alive() > 0, 60_000, 100);
+    mark("первый охотник на сцене");
+
+    // 1. прятки (до половины фазы)
+    const hideDeadline = t0 + opts.habits * 500;
+    const hide = { tries: 0, timeouts: 0, closeWaits: 0 };
+    while ((counts().hide_spot ?? 0) < 3 && !branches().has("check_hideouts") && Date.now() < hideDeadline) {
+      if (A()?.habits.hide?.counted) {
+        // эпизод засчитан и не закрыт: выйти и ждать снаружи, пока Директор его закроет — рядом ищет охотник
+        // (стример дальше 3 блоков от места) или стримера увидели; тогда место уходит в память
+        await tpBot(ctx, geo.outside);
+        if (!(await until(() => !A()?.habits.hide?.counted, Math.min(60_000, Math.max(0, hideDeadline - Date.now())), 200))) hide.closeWaits++;
+        continue;
+      }
+      const before = counts().hide_spot ?? 0;
+      hide.tries++;
+      await tpBot(ctx, geo.corner);
+      bot.setControlState("sneak", true);
+      const counted = await until(() => (counts().hide_spot ?? 0) > before || branches().has("check_hideouts"), Math.min(80_000, Math.max(0, hideDeadline - Date.now())), 200);
+      bot.setControlState("sneak", false);
+      if (!counted) {
+        hide.timeouts++;
+        continue;
+      }
+      mark("эпизод «прятался»", { count: counts().hide_spot ?? 0 });
+    }
+    out.hide = { ...hide, count: counts().hide_spot ?? 0, opened: opened.check_hideouts ?? null };
+    const spots = host.live.state().alien?.habits.spots ?? [];
+    const near = spots.map((p) => Math.hypot(p.x - geo.corner.x, p.z - geo.corner.z));
+    out.hide.spots = spots;
+    out.hide.spotNearCorner = near.length ? r2(Math.min(...near)) : null;
+    // после ветки стример прячется за хижиной: охотник, прочёсывая район, первым делом идёт в угол хижины — место из
+    // памяти, — хотя стримера там нет (в самом углу он бы увидел стримера раньше, чем дошёл, и это был бы бой, а не
+    // осмотр места). На это окно стример ещё и невидим (зелье, видимость ×0.15 в чувствах; вплотную, ближе 1.5 блока,
+    // его всё равно почуют): иначе охотник по дороге к углу замечает его за стеной и идёт в бой, а не к месту —
+    // так было на сиде 8675309 (подтверждён в 493 замерах из 923, до угла не дошёл). Проверка — про память мест,
+    // а не про то, найдут ли стримера по пути
+    if (branches().has("check_hideouts")) {
+      const s0 = { ...stats() };
+      const sample = brainSampler(host);
+      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 150 0 true`, /Applied effect|Unable to apply/i, 5000);
+      await tpBot(ctx, geo.behind);
+      bot.setControlState("sneak", true);
+      const invSeen = await until(() => host.live.bot.invisible === true, 5000, 100);
+      const found0 = Date.now();
+      const visited = await until(() => (stats().spotsVisited ?? 0) > (s0.spotsVisited ?? 0), Math.max(5000, Math.min(120_000, deadline - Date.now())), 200);
+      bot.setControlState("sneak", false);
+      await ctx.server.query(`effect clear ${BOT} minecraft:invisibility`, /Removed effect|doesn't have/i, 5000);
+      const invCleared = await until(() => host.live.bot.invisible === false, 5000, 100);
+      out.hide.after = {
+        planned: (stats().spotsPlanned ?? 0) - (s0.spotsPlanned ?? 0),
+        visited: (stats().spotsVisited ?? 0) - (s0.spotsVisited ?? 0),
+        visitS: visited ? r2((Date.now() - found0) / 1000) : null,
+        invisible: { applied: !!inv && /Applied effect/i.test(inv.line), seen: !!invSeen, cleared: !!invCleared },
+        brains: sample(),
+      };
+      mark("после ветки: охотник у места из памяти", out.hide.after);
+    }
+
+    // 2. вода
+    const water = { tries: 0, unseen: 0, stuck: 0, crossings: 0, afterCrossings: 0 };
+    // охотник в игре видит стримера: ближнего боя, не пловец, не в тени (уход в тень после пика угрозы — сильнее
+    // погони, и ждать у выхода он не станет), не выдохся, не в испытании контрмеры
+    const readyHunter = () => {
+      const d = host.live.dir;
+      if (!d) return false;
+      return d.brainList.some((b) => {
+        const m = d.mobs.get(b.id);
+        const spec = m ? MOBS[m.kind] : null;
+        return b.hunter && spec?.melee && !spec.swimmer && b.task?.type !== "backstage" && !b.exhausted && !b.counter && b.mem.confirmed(d.tickNo);
+      });
+    };
+    const swimOnce = async (needReady = false) => {
+      water.tries++;
+      await tpBot(ctx, geo.westBank);
+      await bot.lookAt(vec3(geo.eastBank.x, geo.eastBank.y + 1.6, geo.eastBank.z), true);
+      // ждать, пока охотник его подтвердит; переминаться (шаги — шум)
+      let k = 0;
+      const seen = await until(() => {
+        if (++k % 20 === 0) {
+          bot.setControlState("jump", true);
+          setTimeout(() => bot.setControlState("jump", false), 200);
+        }
+        return needReady ? readyHunter() : sinceConfirmed() < 1.5;
+      }, Math.min(90_000, Math.max(0, deadline - Date.now())), 100);
+      if (!seen) {
+        water.unseen++;
+        return false;
+      }
+      const crossed = await swimAcross(bot, geo.eastBank, vec3);
+      if (!crossed) water.stuck++;
+      else water.crossings++;
+      // на берегу: привычка снова «взводится» через 10 с вне воды
+      await sleep(11_000);
+      return crossed;
+    };
+    while ((counts().water_escape ?? 0) < 3 && !branches().has("wait_exit") && Date.now() < deadline) {
+      const before = counts().water_escape ?? 0;
+      await swimOnce();
+      if ((counts().water_escape ?? 0) > before) mark("эпизод «убегал по воде»", { count: counts().water_escape ?? 0 });
+    }
+    out.water = { ...water, count: counts().water_escape ?? 0, opened: opened.wait_exit ?? null };
+    if (branches().has("wait_exit")) {
+      const s0 = { ...stats() };
+      const sample = brainSampler(host);
+      // ещё переправы, когда стримера видит охотник в игре: он ждёт у выхода, а не плывёт (или Директор ставит
+      // засаду у выхода тому, кто пловца не видит)
+      const waited = () => (stats().exitWaits ?? 0) + (stats().exitAmbushes ?? 0) > (s0.exitWaits ?? 0) + (s0.exitAmbushes ?? 0);
+      while (!waited() && water.afterCrossings < 5 && Date.now() < deadline) {
+        if (await swimOnce(true)) water.afterCrossings++;
+      }
+      out.water.after = {
+        exitWaits: (stats().exitWaits ?? 0) - (s0.exitWaits ?? 0),
+        exitWaitS: r2(((stats().exitWaitTicks ?? 0) - (s0.exitWaitTicks ?? 0)) / 20),
+        exitAmbushes: (stats().exitAmbushes ?? 0) - (s0.exitAmbushes ?? 0),
+        crossings: water.afterCrossings,
+        brains: sample(),
+      };
+      mark("после ветки: ожидание у выхода", out.water.after);
+    }
+    clearInterval(watch);
+    // наблюдатель отмечает открытие раз в 100 мс, а цикл пряток выходит сразу, как ветка появилась: в out.hide
+    // отметки могло ещё не быть — переписать после фазы
+    out.hide.opened = opened.check_hideouts ?? null;
+    out.water.opened = opened.wait_exit ?? null;
+    for (const c of ["forward", "sprint", "jump", "sneak"]) bot.setControlState(c, false);
+
+    const w1 = Date.now();
+    const live = host.live.state();
+    const st = host.status();
+    const tel = ctx.telemetry.filter((t) => t.at > w0 && t.at <= w1);
+    const ms = tel.flatMap((t) => t.d.msptLast ?? []);
+    const hits = tapped.summary(ALIEN_THRESH.minWindupTicks, ALIEN_THRESH.minWindupMs);
+    const tuner = st.tuner ?? {};
+    const a = live.alien ?? {};
+    Object.assign(out, {
+      windowS: r2((w1 - w0) / 1000),
+      tps: r2(tickRate(tel)),
+      mspt: ms.length ? { p50: r2(percentile(ms, 50)), p99: r2(percentile(ms, 99)), max: r2(Math.max(...ms)) } : null,
+      habits: a.habits,
+      branches: a.branches,
+      profile: a.profile,
+      alienStats: a.stats,
+      tuner,
+      llm: { profileRequests: llm.log.profile.length, personaRequests: llm.log.persona, other: llm.log.other, bad: llm.log.bad, requests: llm.log.profile.map((r) => ({ t: r2((r.at - t0) / 1000), habits: r.habits, sessionKeys: r.sessionKeys })) },
+      engine: st.engine,
+      hits: { melee: hits.melee, unstamped: hits.unstamped, short: hits.short, windupTicks: hits.windupTicks },
+      timeline,
+      errors: { loop: st.counts.errors, lastError: st.lastError },
+    });
+    const P = a.profile ?? {};
+    const numbersApplied = ["aggression", "curiosity", "caution", "menaceThreshold", "cooldownSec"].every((k) => P[k] === FAKE_PROFILE[k]);
+    check("привычки, LLM: профиль от подставного LLM принят и применён (числа как в ответе)", (tuner.stats?.accepted ?? 0) >= 1 && numbersApplied, { tuner: tuner.stats, profile: P });
+    check("привычки, LLM: ветки без доказанной привычки отброшены (первый ответ — до эпизодов)", (tuner.stats?.dropped ?? 0) >= 1 && llm.log.profile.length >= 1 && (llm.log.profile[0].habits?.hide_spot ?? 0) < 2, { dropped: tuner.stats?.dropped, first: llm.log.profile[0]?.habits ?? null });
+    check(
+      "привычки, LLM: в запросах только профиль, счётчики привычек и сводка без смертей игрока",
+      llm.log.profile.length >= 1 && llm.log.bad === 0 && llm.log.profile.every((r) => r.keys.join(",") === "profile,habits,session" && r.sessionKeys.every((k) => PROFILE_SESSION_KEYS.has(k)) && !Object.keys(r.habits ?? {}).some((k) => /death|died|смерт/i.test(k))),
+      llm.log.profile.map((r) => ({ keys: r.keys, sessionKeys: r.sessionKeys })),
+    );
+    const ho = opened.check_hideouts;
+    check("прятки: эпизоды засчитаны вживую, ветка check_hideouts открылась", !!ho && (counts().hide_spot ?? 0) >= 2 && (ho.byHabit || ho.byLlm), out.hide);
+    check("прятки: место из памяти — в координатах мира, у угла хижины (≤ 2 блоков)", out.hide.spotNearCorner != null && out.hide.spotNearCorner <= 2, { spots: out.hide.spots, corner: geo.corner });
+    check("прятки: ветка изменила поиск — место из памяти в плане, охотник до него дошёл", (out.hide.after?.planned ?? 0) >= 1 && (out.hide.after?.visited ?? 0) >= 1, out.hide.after ?? null);
+    const wo = opened.wait_exit;
+    check("вода: побеги засчитаны вживую, ветка wait_exit открылась", !!wo && (counts().water_escape ?? 0) >= 2 && (wo.byHabit || wo.byLlm), out.water);
+    check("вода: ветка изменила погоню — охотник ждал у выхода (сам или в засаде Директора), а не плыл", (out.water.after?.exitWaits ?? 0) + (out.water.after?.exitAmbushes ?? 0) >= 1, out.water.after ?? null);
+    check(`привычки: каждый удар — после предупреждения ≥ ${ALIEN_THRESH.minWindupTicks} тиков`, hits.unstamped === 0 && hits.short === 0, out.hits);
+    check(`привычки: TPS ≥ ${ALIEN_THRESH.tps}, P99 MSPT < ${ALIEN_THRESH.msptP99} мс`, out.tps >= ALIEN_THRESH.tps && out.mspt != null && out.mspt.p99 < ALIEN_THRESH.msptP99, { tps: out.tps, mspt: out.mspt });
+    check("привычки: ошибок цикла Директора нет", st.counts.errors === 0, out.errors);
+    const back = await svc.app.control("control.mode", { mode: "clean" });
+    const gone = await until(() => ctx.telemetry.at(-1)?.d.mode === "clean" && ctx.telemetry.at(-1)?.d.director === 0, 10_000, 200);
+    check("привычки: CLEAN RUN — охотники убраны", back.ok === true && !!gone, back);
+    console.log(
+      `  привычки: прятки ${out.hide.count} (попыток ${hide.tries}), ветка ${ho ? `на ${ho.t} с (${ho.byHabit ? "привычка" : ""}${ho.byLlm ? " LLM" : ""})` : "нет"}, ` +
+        `место из памяти в плане ${out.hide.after?.planned ?? 0}, дошёл ${out.hide.after?.visited ?? 0} (${out.hide.after?.visitS ?? "—"} с${out.hide.after?.invisible?.seen ? ", стример невидим" : ""}); ` +
+        `вода ${out.water.count} (переправ ${water.crossings}, не увидели ${water.unseen}), ветка ${wo ? `на ${wo.t} с (${wo.byHabit ? "привычка" : ""}${wo.byLlm ? " LLM" : ""})` : "нет"}, ` +
+        `ожиданий у выхода ${out.water.after?.exitWaits ?? 0} (${out.water.after?.exitWaitS ?? 0} с), засад у выхода ${out.water.after?.exitAmbushes ?? 0}; LLM: профилей ${llm.log.profile.length}, принято ${tuner.stats?.accepted ?? 0}, отброшено веток ${tuner.stats?.dropped ?? 0}`,
+    );
+  } finally {
+    tapped?.restore();
+    if (svc) await svc.close();
+    await llm.close();
+  }
+  return out;
+}
+
 /** Один сид: свой Paper и show-сервис, сценарий стримера, проверки (check), отчёт сида. */
 async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
   const report = { seed };
@@ -269,6 +764,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
       }
     }
     const w0 = Date.now();
+    const sampleFight = { stop: null };
     const smp = { alivePlugin: [], aliveHost: [], sneakSeen: 0, sneakSamples: 0, sneakAfter: null, menaceMax: 0, phases: {}, firstHunterS: null };
     let lastSwing = 0;
     let lastJump = 0;
@@ -308,6 +804,8 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
         if (smp.sneakAfter === null && s > opts.walk + opts.sneak + 2) smp.sneakAfter = host.live.bot.sneaking;
         if (!placedTried) {
           placedTried = true;
+          report.lantern = await lightUp(ctx, vec3);
+          sampleFight.stop = brainSampler(host);
           for (let k = 0; k < 3; k++) if (await placeBeside(bot, vec3)) fight.placed++;
         }
         // все охотники в тени: стример строит стену, пока его не видят — Директор знает и это (привычка «стены»)
@@ -340,11 +838,14 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
       smp.aliveHost.push(alive);
       if (alive > 0 && smp.firstHunterS === null) smp.firstHunterS = r2(s);
       const st = host.live.state();
+      if (placedTried) smp.fightLight = Math.max(smp.fightLight ?? 0, host.live.bot.light ?? 0);
       smp.menaceMax = Math.max(smp.menaceMax, st.menace);
       smp.phases[st.phase] = (smp.phases[st.phase] ?? 0) + 1;
       await sleep(250);
     }
     for (const c of ["forward", "sprint", "jump", "sneak"]) bot.setControlState(c, false);
+    // что делали охотники в фазе боя (для разбора, почему ударов столько, сколько есть)
+    report.fightBrains = sampleFight.stop?.() ?? null;
     const w1 = Date.now();
     const wEnd = performance.now();
     const live = host.live.state();
@@ -369,6 +870,8 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
       sneak: { seen: smp.sneakSeen, samples: smp.sneakSamples, after: smp.sneakAfter },
       menaceMax: r2(smp.menaceMax),
       phases: smp.phases,
+      // свет у стримера в фазе боя по данным плагина (фонарь рядом — 14)
+      fightLight: smp.fightLight ?? null,
       strikes,
       noises,
       hits,
@@ -438,8 +941,19 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
         `блоков ${fight.placed} (без охотников ${fight.placedNoHunters}), предупреждение ${hits.windupTicks?.min}–${hits.windupTicks?.max} тиков (медиана ${hits.windupTicks?.median}), ` +
         `от приказа ${hits.sinceWindupMs?.min}–${hits.sinceWindupMs?.max} мс; отказано ${strikes.refused ?? 0}, сквозь стену ${strikes.throughWall ?? 0}; ` +
         `шумы ${noises.passed ?? 0} (далеко ${noises.far ?? 0}); в тень ${a.backstage ?? 0}, исчезли ${a.vanished ?? 0}, вернулись ${a.returned ?? 0}; ` +
-        `смертей стримера ${ctx.obs.deaths}, лечений ${ctx.obs.heals}`,
+        `смертей стримера ${ctx.obs.deaths}, лечений ${ctx.obs.heals}; ` +
+        (report.lantern ? `фонарь у места боя, свет у стримера до ${report.fightLight}` : `фонарь поставить не удалось — бой в темноте (свет до ${report.fightLight})`),
     );
+    if (report.fightBrains) console.log(`  охотники в фазе боя: ${JSON.stringify(report.fightBrains)}`);
+    if (opts.habits > 0) {
+      // привычки — своим show-сервисом (счётчики с нуля, подставной LLM); основной закрыт, чтобы кадры слал один
+      tapped.restore();
+      tapped = null;
+      await svc.close();
+      svc = null;
+      ctx.place = report.place;
+      report.habits = await habitsPhase(ctx, seed, opts, check, { vec3 });
+    }
   } catch (e) {
     check("прогон без исключений", false, e?.stack ?? String(e));
   } finally {
@@ -477,7 +991,7 @@ async function main() {
     .split(",")
     .map((x) => Number(x.trim()))
     .filter(Number.isFinite);
-  const opts = { seeds, walk: Number(opt("walk", "40")), sneak: Number(opt("sneak", "20")), fight: Number(opt("fight", "120")), keep: args.includes("--keep") };
+  const opts = { seeds, walk: Number(opt("walk", "40")), sneak: Number(opt("sneak", "20")), fight: Number(opt("fight", "120")), habits: Number(opt("habits", "480")), keep: args.includes("--keep") };
   const jsonOut = opt("json");
   const checks = [];
   const report = { paper: `${VERSION}-${BUILD}`, opts, thresholds: ALIEN_THRESH, seeds: [] };

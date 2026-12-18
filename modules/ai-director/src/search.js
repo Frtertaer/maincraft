@@ -29,7 +29,11 @@ export const SEARCH = Object.freeze({
   backtrackChance: 0.2,
   dwell: [12, 30],
   reach: 1.6,
+  /** Застрял: столько тиков ни на progress блоков ближе к точке — следующая. Дальняя точка, к которой моб идёт, не
+   * пропускается (живой моб на Paper идёт медленнее модели), но больше poiMaxTicks на одну точку — пропуск. */
   stuckTicks: 120,
+  progress: 0.5,
+  poiMaxTicks: 600,
   /** Перезапуск плана той же зацепкой: зацепка сдвинулась дальше, блоков, или постарела, тиков. */
   moved: 3,
   stale: 40,
@@ -79,7 +83,7 @@ export function enclosure(g, j) {
 
 /** Новый план вокруг (x, z) радиуса r. */
 export function newPlan(c, x, z, r, source, clueTick) {
-  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, done: false, visits: 0, backtracks: 0, spotsDone: [] };
+  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, poiFrom: c.now, poiBest: Infinity, done: false, visits: 0, backtracks: 0, spotsDone: [] };
   // по свежей своей зацепке сначала — сама точка: вдруг он ещё там
   if (source === "memory") p.pois.push({ x, z, kind: "clue" });
   planRound(c, p, p.pois.length > 0);
@@ -103,8 +107,9 @@ export function planRound(c, p, append = false) {
       const pz = Math.floor(j / g.w) + 0.5;
       if (d.noLook(px, pz)) continue;
       p.spotsDone.push(j);
-      known.push({ j, x: px, z: pz, kind: "hideout" });
+      known.push({ j, x: px, z: pz, kind: "hideout", known: true });
     }
+    if (known.length) d.noteSpots?.("planned", known.length);
   }
   const cand = [];
   for (let k = 0; k < SEARCH.candidates; k++) {
@@ -146,7 +151,7 @@ export function planRound(c, p, append = false) {
         }
       }
       const q = group.splice(bi, 1)[0];
-      order.push({ x: q.x, z: q.z, kind: q.kind });
+      order.push(q.known ? { x: q.x, z: q.z, kind: q.kind, known: true } : { x: q.x, z: q.z, kind: q.kind });
       fx = q.x;
       fz = q.z;
     }
@@ -162,7 +167,7 @@ export function planRound(c, p, append = false) {
   }
   if (order.length >= 3 && rng.chance(SEARCH.backtrackChance)) {
     const back = rng.int(0, order.length - 2);
-    order.splice(back + 2, 0, { ...order[back], kind: "backtrack" });
+    order.splice(back + 2, 0, { x: order[back].x, z: order[back].z, kind: "backtrack" });
     p.backtracks++;
   }
   if (append) p.pois.push(...order);
@@ -170,7 +175,14 @@ export function planRound(c, p, append = false) {
     p.pois = order;
     p.i = 0;
   }
-  p.poiSince = c.now;
+  nextPoi(p, c.now);
+}
+
+/** Новая текущая точка плана: отсчёт застревания — с нуля. */
+function nextPoi(p, now) {
+  p.poiSince = now;
+  p.poiFrom = now;
+  p.poiBest = Infinity;
 }
 
 /** Шаг поиска мозга (лист дерева поведения). */
@@ -211,7 +223,7 @@ function followPlan(c, p) {
     p.dwellUntil = 0;
     p.i++;
     p.visits++;
-    p.poiSince = now;
+    nextPoi(p, now);
   }
   if (p.i >= p.pois.length) {
     if (p.round + 1 >= SEARCH.maxRounds) {
@@ -230,6 +242,7 @@ function followPlan(c, p) {
   const poi = p.pois[p.i];
   const d = Math.hypot(poi.x - c.m.x, poi.z - c.m.z);
   if (d <= SEARCH.reach) {
+    if (poi.known) c.d.noteSpots?.("visited", 1); // дошёл до места, где игрок уже прятался
     const [lo, hi] = SEARCH.dwell;
     const long = b.branches?.has("check_hideouts") && poi.kind === "hideout" ? 2 : 1;
     p.dwellFrom = now;
@@ -238,9 +251,13 @@ function followPlan(c, p) {
     if (Math.hypot(p.cz - c.m.z, p.cx - c.m.x) < 1) p.scanBase = b.rng.range(-Math.PI, Math.PI);
     return RUNNING;
   }
-  if (now - p.poiSince > SEARCH.stuckTicks) {
-    p.i++;
+  if (d < p.poiBest - SEARCH.progress) {
+    p.poiBest = d;
     p.poiSince = now;
+  }
+  if (now - p.poiSince > SEARCH.stuckTicks || now - p.poiFrom > SEARCH.poiMaxTicks) {
+    p.i++;
+    nextPoi(p, now);
     b.stats.searchSkips = (b.stats.searchSkips ?? 0) + 1;
     return RUNNING;
   }

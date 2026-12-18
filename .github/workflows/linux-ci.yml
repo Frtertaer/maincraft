@@ -383,7 +383,7 @@ jobs:
           retention-days: 14
 
   director-alien:
-    name: Live Paper 1.21.1 — hunters (alien style, honest strikes)
+    name: Live Paper 1.21.1 — hunters (alien style, honest strikes, habit branches)
     needs: plugin
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -417,7 +417,7 @@ jobs:
           path: server-pack/.cache
           key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
 
-      - name: director-alien (every hit after a warning of ≥ 10 ticks, ≤ 3 hunters, noises, backstage)
+      - name: director-alien (every hit after a warning of ≥ 10 ticks, ≤ 3 hunters, noises, backstage; habits phase with a fake LLM — branches open live and change search and chase)
         run: node server-pack/scripts/director-alien.mjs --accept-eula --seeds 20261212 --json "$RUNNER_TEMP/director-alien.json"
 
       - name: Upload report

@@ -219,8 +219,10 @@ export class AIDirector {
   waterExit(x, z, vx = 0, vz = 0, fromX = x, fromZ = z) {
     const g = this.grid;
     const v = Math.hypot(vx, vz);
+    // берег — сухая клетка, где можно стоять: ровная или ступень. В живом срезе ноги пловца — в верхнем блоке воды,
+    // на блок ниже пола берега, и у клетки берега у воды h 1 над соседом-водой (live/terrain.js)
     const shore = (j) => {
-      if (!this.standable(j) || g.liquid[j]) return null;
+      if (j < 0 || g.liquid[j] || g.window[j] || g.h[j] > 1) return null;
       const cx = (j % g.w) + 0.5;
       const cz = Math.floor(j / g.w) + 0.5;
       if (this.noLook(cx, cz)) return null;
@@ -262,6 +264,23 @@ export class AIDirector {
       if (best) return best;
     }
     return null;
+  }
+
+  /**
+   * Счёт поиска по памяти мест пряток (ветка check_hideouts) для отчётов и живой проверки: planned — мест в плане
+   * поиска, visited — моб дошёл до такого места.
+   */
+  noteSpots(kind, n) {
+    const st = this.alien.stats;
+    if (kind === "planned") st.spotsPlanned += n;
+    else if (kind === "visited") st.spotsVisited += n;
+  }
+
+  /** Ожидание у выхода из воды (ветка wait_exit): start — новый заход ожидания, иначе ещё один тик. */
+  noteExitWait(start) {
+    const st = this.alien.stats;
+    if (start) st.exitWaits++;
+    st.exitWaitTicks++;
   }
 
   /** Профиль охотников от Системы A (LLM): проверен по границам; правила без LLM больше его не трогают. */

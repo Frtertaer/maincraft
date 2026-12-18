@@ -546,6 +546,9 @@ const EXIT_WAIT = act("ждать у выхода", (c) => {
     e = bb.exit = { x: p?.x, z: p?.z, none: !p, tx: mem.x, tz: mem.z, until: c.now + 20 };
   }
   if (e.none) return engageTick(c);
+  // заход ожидания — если прошлый тик ожидания был больше секунды назад
+  c.d.noteExitWait?.(!(c.now - (bb.exitLast ?? -1e9) <= 20));
+  bb.exitLast = c.now;
   if (Math.hypot(e.x - c.m.x, e.z - c.m.z) > 1.2) c.d.steerTo(c.m, c.b.profile, e.x, e.z, c.o, 1);
   lookAtMem(c);
   return RUNNING;

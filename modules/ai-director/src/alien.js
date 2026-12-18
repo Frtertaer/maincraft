@@ -86,7 +86,7 @@ export class AlienLayer {
     this.profileAt = 0;
     this.plan = null; // контрмера ждёт охотника: {tactic, counter, need (виды), since, mob (вернувшаяся немезида)}
     this.session = { contacts: 0, huntersLost: 0, damageDealt: 0, hidesBroken: 0, backstageCycles: 0 };
-    this.stats = { hints: 0, sweeps: 0, ambushes: 0, backstage: 0, vanished: 0, returned: 0, exhausted: 0, rested: 0, profileUpdates: 0, counterTrials: 0, nemesisReturned: 0, branchesOpened: [] };
+    this.stats = { hints: 0, sweeps: 0, ambushes: 0, backstage: 0, vanished: 0, returned: 0, exhausted: 0, rested: 0, profileUpdates: 0, counterTrials: 0, nemesisReturned: 0, branchesOpened: [], spotsPlanned: 0, spotsVisited: 0, exitWaits: 0, exitWaitTicks: 0, exitAmbushes: 0 };
   }
 
   get alien() {
@@ -388,6 +388,7 @@ export class AlienLayer {
       if (amb) {
         b.task = amb;
         this.stats.ambushes++;
+        if (amb.why === "wait_exit") this.stats.exitAmbushes++;
         d.emit({ type: "ambush", id: b.id, x: +amb.x.toFixed(1), z: +amb.z.toFixed(1) });
         continue;
       }

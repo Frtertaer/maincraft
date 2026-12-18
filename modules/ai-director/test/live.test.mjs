@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { LiveDirector, LIVE, KIND_TITLES } from "../live/live-director.js";
 import { LiveTerrain, decodeSlice, CELL } from "../live/terrain.js";
 import { SOLID, WATER } from "../src/grid.js";
+import { AIDirector } from "../src/director.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
 
 // Пороги времени: жёсткие — только в замере (npm run test:perf, по одному файлу, MAINCRAFT_PERF=1); в общем
@@ -228,6 +229,22 @@ test("LiveTerrain: классы → карта, высота над местно
   assert.equal(t.updates, 2);
   assert.equal(t.unchanged, 1);
   assert.throws(() => t.update(decodeSlice(slice({ x0: 8, z0: 0, w: 40, d: 40 }))));
+});
+
+test("Выход из воды на живом рельефе: пруд на блок ниже берега, клетка берега у воды — ступень (h 1), и она годится", () => {
+  // как пруд director-alien.mjs и любой пруд вровень с травой: ноги пловца — в верхнем блоке воды, на блок ниже
+  // пола берега; в срезе пол воды 63, берега 64
+  const pond = (x, z) => x >= 20 && x <= 26 && z >= 20 && z <= 26;
+  const s = slice({ x0: 0, z0: 0, w: 48, d: 48, cls: (x, z) => (pond(x, z) ? CELL.water : CELL.floor), floor: (x, z) => (pond(x, z) ? 63 : 64) });
+  const g = LiveTerrain.fromData(s).grid;
+  assert.equal(g.h[g.idx(19, 23)], 1, "берег у воды — ступень над водой");
+  assert.equal(g.h[g.idx(17, 23)], 0);
+  const d = new AIDirector({ seed: "bank", grid: g, spawn: () => null, style: "alien" });
+  const east = d.waterExit(21.5, 23.5, 0.1, 0);
+  assert.ok(east && east.x === 27.5 && Math.abs(east.z - 23.5) <= 1, `плывёт на восток — восточный берег у воды: ${JSON.stringify(east)}`);
+  const still = d.waterExit(23.5, 21.5, 0, 0);
+  assert.ok(still && still.z === 19.5, `стоит у северного края — северный берег: ${JSON.stringify(still)}`);
+  for (const p of [east, still]) assert.equal(g.liquid[g.cellAt(p.x, p.z)], 0);
 });
 
 test("Освежение среза без изменений: поля путей Директора не строятся заново", () => {
