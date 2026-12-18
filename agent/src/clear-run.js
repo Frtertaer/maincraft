@@ -364,14 +364,24 @@ async function main() {
     if (reason instanceof Error) return [reason.message || reason.name, reason.code != null ? `code=${reason.code}` : "", reason.stack ? String(reason.stack).split("\n").slice(0, 3).join(" | ") : ""].filter(Boolean).join(" | ").slice(0, 300);
     const parts = [];
     for (const key of ["reason", "message", "text", "translate", "code", "status", "name", "stack"]) {
-      const value = reason[key];
+      let value;
+      try { value = reason[key]; } catch { continue; }
       if (value == null || value === "") continue;
       if (typeof value === "string") parts.push(`${key}=${value.slice(0, 160)}`);
       else if (value instanceof Error) parts.push(`${key}=${value.message}${value.code != null ? ` code=${value.code}` : ""}`);
-      else { try { parts.push(`${key}=${JSON.stringify(value).slice(0, 160)}`); } catch { parts.push(`${key}=${String(value).slice(0, 160)}`); } }
+      else { try { parts.push(`${key}=${JSON.stringify(value).slice(0, 160)}`); } catch { try { parts.push(`${key}=${String(value).slice(0, 160)}`); } catch { parts.push(`${key}=[object/unserializable]`); } } }
     }
     if (parts.length) return parts.join(" | ").slice(0, 300);
-    try { return JSON.stringify(reason).slice(0, 300); } catch { return String(reason).slice(0, 200); }
+    try { return JSON.stringify(reason).slice(0, 300); } catch {
+      try {
+        if (typeof reason === "number" || typeof reason === "boolean" || typeof reason === "bigint") return `${reason}`.slice(0, 200);
+        const desc = Object.getOwnPropertyDescriptor(reason, "message") || Object.getOwnPropertyDescriptor(reason, "code") || Object.getOwnPropertyDescriptor(reason, "name") || Object.getOwnPropertyDescriptor(reason, "text") || Object.getOwnPropertyDescriptor(reason, "translate");
+        if (desc && typeof desc.value === "string") return desc.value.slice(0, 200);
+        return "[object/unserializable kick reason]";
+      } catch {
+        return "[object/unserializable kick reason]";
+      }
+    }
   }
   async function connect() {
     const nb = mineflayer.createBot({
