@@ -31,7 +31,8 @@
  *      переход в clean посреди проклятия возвращает предметы сразу (ended, причина clean_mode);
  *   8. warden_lure — Варден (/summon) идёт к точке приманки;
  *  8b. исполнитель Директора (control.director): срез рельефа плоского мира, появление моба с подписью — бот видит его
- *      там, где просили, флаг 16 в world.*; move — моб доходит до точки; честный удар (M16): engage для моба ближнего
+ *      там, где просили, флаг 16 в world.*; ванильное превращение (кадавр под водой → зомби, DrownedConversionTime)
+ *      плагин отменяет; move — моб доходит до точки; честный удар (M16): engage для моба ближнего
  *      боя — стоять, удара нет; урон от имени моба (/damage … by) без предупреждения и сквозь стену плагин отменяет;
  *      windup → lunge у стримера — удар с отметкой предупреждения ≥ 10 тиков (bot_hurt в ack);
  *      способности (M16): временный булыжник моба, блок мира моб не ломает, блок стримера из шоу — ломает; телепорт
@@ -769,6 +770,23 @@ async function main() {
     check("director: бот видит моба Директора там, где просили (±1.5)", zSeen && zSeen.name === "husk" && hdist(zSeen.position, { x: 12.5, z: 0.5 }) <= 1.5, zSeen?.position);
     const zw = await until(() => dz && tool.world.entities.get(dz.id), 3000);
     check("director: в world.* флаг 16 (моб Директора)", zw && (zw.flags & 16) === 16, zw);
+    // Ванильное превращение (кадавр под водой → зомби; таймер DrownedConversionTime) сделало бы новую сущность с
+    // подписью, о которой плагин не знает, и CLEAN RUN её бы не убрал. Плагин отменяет превращения мобов Директора.
+    const directorNow = async () => {
+      const r = await server.query("bridge", /(\{.*"director":\{.*\})\s*$/, 5000);
+      return r ? JSON.parse(r.m[1]).director ?? null : null;
+    };
+    const tb0 = (await directorNow())?.transformsBlocked ?? null;
+    server.command("execute as @e[type=minecraft:husk] run data merge entity @s {DrownedConversionTime:1}");
+    await withFrames(() => false, 1500);
+    const tb1 = (await directorNow())?.transformsBlocked ?? null;
+    const asHusk = dz && bot.entities[dz.id];
+    const zombieSeen = Object.values(bot.entities).some((e) => e.name === "zombie");
+    check(
+      "director: ванильное превращение моба Директора отменено (кадавр не стал зомби, transformsBlocked +1)",
+      tb0 != null && tb1 === tb0 + 1 && asHusk?.name === "husk" && !zombieSeen,
+      { tb0, tb1, entity: asHusk?.name ?? null, zombieSeen },
+    );
     const fr2 = await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "move", x: 12.5, y: -60, z: 9.5, speed: 1, label: "husk · обход" }], despawn: [] });
     check("director frame: приказ move принят", fr2.ok && fr2.data.missing.length === 0, fr2);
     const reached = await withFrames(() => {

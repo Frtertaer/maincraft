@@ -24,7 +24,7 @@
  */
 import { Rng } from "../../core/src/rng.js";
 import { MOBS } from "./mobs.js";
-import { flowField, stepAlong, PROFILES, UNREACHABLE, moveCost } from "./grid.js";
+import { LazyField, MAX_EDGE, stepAlong, PROFILES, UNREACHABLE, moveCost } from "./grid.js";
 import { MemoryMap, SensoryMemory, sense, SENSE } from "./memory.js";
 import { SquadManager } from "./squad.js";
 import { CheeseDetector, AntiCheeseMatrix, COUNTERS, counterCost, TACTIC_COUNTERS } from "./cheese.js";
@@ -39,7 +39,9 @@ export const DIRECTOR = Object.freeze({
   detectEvery: 10,
   macroEvery: 20,
   fieldCache: 64,
-  fieldBuildsPerTick: 3,
+  // новых полей за тик: по клеткам карты, а не штукам. 3 поля арены 64×64 симулятора; на живой карте 112×112 — одно
+  // (первое за тик заводится всегда). Поле ленивое (LazyField): строится круг до спрашивающего моба, а не вся карта
+  fieldCellsPerTick: 3 * 64 * 64,
   spawnRing: [14, 24],
   spawnsPerSecond: 3,
   trialWindow: 400,
@@ -130,6 +132,7 @@ export class AIDirector {
     this.intel = new SensoryMemory(); // свежайшее, что знают мобы (для макро-уровня)
     this.fields = new Map();
     this.fieldBuilds = 0;
+    this.fieldCells = 0;
     this.fieldsBuilt = 0;
     this.budget = 0;
     this.damageSince = 0;
@@ -207,7 +210,11 @@ export class AIDirector {
     return this.alien.setProfile(p, by);
   }
 
-  /** Поле расстояний профиля до клетки (кеш по версии карты; не больше 4 построений за тик). */
+  /**
+   * Поле расстояний профиля до клетки (кеш по версии карты; новых полей за тик — по бюджету клеток fieldCellsPerTick).
+   * Поле ленивое: читать f.dist можно только после f.settle(клетка) или f.settleTo(расстояние).
+   * @returns {LazyField|null}
+   */
   fieldFor(profile, cell, build = true) {
     const g = this.grid;
     const key = (g.version * PROFILE_KEYS.length + PROFILE_INDEX[profile]) * g.n + cell;
@@ -217,17 +224,18 @@ export class AIDirector {
       this.fields.set(key, f);
       return f;
     }
-    if (!build || this.fieldBuilds >= DIRECTOR.fieldBuildsPerTick) return null;
+    if (!build || (this.fieldBuilds > 0 && this.fieldCells + g.n > DIRECTOR.fieldCellsPerTick)) return null;
     this.fieldBuilds++;
+    this.fieldCells += g.n;
     this.fieldsBuilt++;
-    // массив вытесненного поля переиспользуется (без мусора для сборщика)
+    // вытесненное поле переиспользуется со всеми массивами (без мусора для сборщика)
     let spare = null;
     while (this.fields.size >= DIRECTOR.fieldCache) {
       const old = this.fields.keys().next().value;
       spare = this.fields.get(old);
       this.fields.delete(old);
     }
-    const nf = flowField(g, [cell], PROFILES[profile], spare);
+    const nf = spare ? spare.reset(g, cell, PROFILES[profile]) : new LazyField(g, cell, PROFILES[profile]);
     this.fields.set(key, nf);
     return nf;
   }
@@ -255,7 +263,7 @@ export class AIDirector {
     const here = g.cellAt(mob.x, mob.z);
     if (goal < 0 || here < 0 || goal === here) return false;
     const f = this.fieldFor(brain.profile, goal, false);
-    return !!f && f[here] === UNREACHABLE;
+    return !!f && f.settle(here) === UNREACHABLE;
   }
 
   /** Игрок в комнате или на острове (внутренний обход не вышел наружу). */
@@ -293,8 +301,9 @@ export class AIDirector {
     const brain = this.brains.get(m.id);
     if (goal >= 0 && here >= 0 && goal !== here) {
       const f = this.fieldFor(profile, goal);
-      if (f && f[here] !== UNREACHABLE) {
-        const s = stepAlong(g, f, m.x, m.z, PROFILES[profile]);
+      // спуск смотрит только на соседей ближе к цели: окончательной клетки моба достаточно
+      if (f && f.settle(here) !== UNREACHABLE) {
+        const s = stepAlong(g, f.dist, m.x, m.z, PROFILES[profile]);
         if (s) {
           this.setDir(o, brain, s.x, s.z, speed);
           return true;
@@ -318,8 +327,11 @@ export class AIDirector {
     const g = this.grid;
     const goal = g.cellAt(x, z);
     const here = g.cellAt(m.x, m.z);
-    const f = goal >= 0 ? this.fieldFor(profile, goal) : null;
-    if (f && here >= 0 && f[here] !== UNREACHABLE) {
+    const lf = goal >= 0 ? this.fieldFor(profile, goal) : null;
+    if (lf && here >= 0 && lf.settle(here) !== UNREACHABLE) {
+      // подъём смотрит на соседей дальше от цели: достроить до расстояния клетки + самое дорогое ребро
+      lf.settleTo(lf.dist[here] + MAX_EDGE);
+      const f = lf.dist;
       const cx = here % g.w;
       const cz = (here - cx) / g.w;
       let best = f[here];
@@ -554,6 +566,7 @@ export class AIDirector {
     const now = view.tick;
     this.tickNo = now;
     this.fieldBuilds = 0;
+    this.fieldCells = 0;
     const out = this.out;
     out.orders.clear();
     out.events = this.carry;

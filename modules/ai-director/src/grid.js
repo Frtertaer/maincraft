@@ -262,42 +262,61 @@ export function flowField(g, goals, profile, out = null) {
   const dd = g.d;
   const cost = costArray(g, profile);
   const dist = out && out.length === g.n ? out.fill(UNREACHABLE) : new Uint16Array(g.n).fill(UNREACHABLE);
+  // Корзины Дейкстры — списки в типизированных массивах (без мусора для сборщика): цена ребра ≤ 14·4 < B, поэтому
+  // в очереди одновременно расстояния из [cur, cur + 56] и у каждого своя корзина. Порядок внутри корзины на
+  // расстояния не влияет: поле то же, что у очереди на массивах.
   const B = 64;
-  const buckets = Array.from({ length: B }, () => []);
+  const head = Q.head.fill(-1);
+  let qc = Q.cell;
+  let qn = Q.next;
+  let cap = Q.cap;
+  let top = 0;
+  const off = OFF;
+  for (let k = 0; k < 8; k++) off[k] = DZ[k] * w + DX[k];
   let pending = 0;
   for (const i of goals) {
     if (i < 0) continue;
     dist[i] = 0;
-    buckets[0].push(i);
+    if (top === cap) ({ qc, qn, cap } = growQueue());
+    qc[top] = i;
+    qn[top] = head[0];
+    head[0] = top++;
     pending++;
   }
   let cur = 0;
   while (pending > 0) {
-    const bucket = buckets[cur % B];
-    if (!bucket.length) {
+    const b = cur % B;
+    const e = head[b];
+    if (e < 0) {
       cur++;
       continue;
     }
-    const i = bucket.pop();
+    head[b] = qn[e];
+    const i = qc[e];
     pending--;
     const di = dist[i];
     if (di !== cur) continue;
     const cx = i % w;
     const cz = (i - cx) / w;
+    const inner = cx > 0 && cz > 0 && cx < w - 1 && cz < dd - 1;
     for (let k = 0; k < 8; k++) {
-      const ox = DX[k];
-      const oz = DZ[k];
-      const nx = cx + ox;
-      const nz = cz + oz;
-      if (nx < 0 || nz < 0 || nx >= w || nz >= dd) continue;
-      const j = i + oz * w + ox;
+      if (!inner) {
+        const nx = cx + DX[k];
+        const nz = cz + DZ[k];
+        if (nx < 0 || nz < 0 || nx >= w || nz >= dd) continue;
+      }
+      const j = i + off[k];
       const c = cost[j];
       if (c === 0) continue;
-      if (k >= 4 && (cost[i + ox] === 0 || cost[i + oz * w] === 0)) continue;
+      if (k >= 4 && (cost[i + DX[k]] === 0 || cost[i + DZ[k] * w] === 0)) continue;
       const nd = di + DW[k] * c;
       if (nd < dist[j] && nd < UNREACHABLE) {
         dist[j] = nd;
-        buckets[nd % B].push(j);
+        if (top === cap) ({ qc, qn, cap } = growQueue());
+        const nb = nd % B;
+        qc[top] = j;
+        qn[top] = head[nb];
+        head[nb] = top++;
         pending++;
       }
     }
@@ -305,9 +324,192 @@ export function flowField(g, goals, profile, out = null) {
   return dist;
 }
 
+const OFF = new Int32Array(8);
+
+/** Общая очередь flowField (не реентерабельна: поле строится целиком за вызов). Растёт вдвое при нехватке. */
+const Q = { head: new Int32Array(64), cap: 1 << 15, cell: new Int32Array(1 << 15), next: new Int32Array(1 << 15) };
+
+function growQueue() {
+  const cap = Q.cap * 2;
+  const cell = new Int32Array(cap);
+  const next = new Int32Array(cap);
+  cell.set(Q.cell);
+  next.set(Q.next);
+  Q.cap = cap;
+  Q.cell = cell;
+  Q.next = next;
+  return { qc: cell, qn: next, cap };
+}
+
 const DX = Int8Array.from(DIRS, (d) => d[0]);
 const DZ = Int8Array.from(DIRS, (d) => d[1]);
 const DW = Uint8Array.from(DIRS, (d) => d[2]);
+
+/** Самое дорогое ребро поля: диагональ (14) по воде для пешего (×4). */
+export const MAX_EDGE = 14 * 4;
+
+/**
+ * Поле расстояний, которое достраивается по запросу: та же Дейкстра на корзинах, что flowField, но она
+ * останавливается, как только нужная клетка получила окончательное расстояние, и продолжается со следующим запросом.
+ * Дейкстра отдаёт клетки по возрастанию расстояния, поэтому окончательные значения — те же, что у полного поля, а
+ * спуск по полю (stepAlong) из окончательной клетки смотрит только на соседей ближе к цели — они уже окончательные.
+ * Мобы обычно ближе к цели, чем край карты: строится круг до самого дальнего из спрашивающих, а не вся карта
+ * (живая карта — 112×112).
+ *
+ * Читать dist можно только у окончательных клеток: settle(i) — клетка i, settleTo(d) — все клетки с расстоянием
+ * ≤ d, complete() — все. Поле привязано к версии карты: читать его после изменения карты нельзя (Директор ищет поля
+ * по версии карты и старые не достаёт).
+ */
+export class LazyField {
+  /**
+   * @param {Grid} g
+   * @param {number} goal клетка-цель (может быть непроходимой: цель — стоять рядом)
+   * @param {object} profile PROFILES.*
+   */
+  constructor(g, goal, profile) {
+    this.dist = new Uint16Array(g.n);
+    this.head = new Int32Array(B_LAZY);
+    this.qc = new Int32Array(256);
+    this.qn = new Int32Array(256);
+    this.reset(g, goal, profile);
+  }
+
+  /** Новое поле в тех же массивах (вытесненное из кеша поле переиспользуется без мусора для сборщика). */
+  reset(g, goal, profile) {
+    this.g = g;
+    this.version = g.version;
+    this.cost = costArray(g, profile);
+    if (this.dist.length !== g.n) this.dist = new Uint16Array(g.n);
+    this.dist.fill(UNREACHABLE);
+    this.head.fill(-1);
+    this.top = 0;
+    this.free = -1;
+    this.pending = 0;
+    this.cur = 0;
+    this.settled = 0; // клеток с окончательным расстоянием, отданных очередью
+    if (goal >= 0 && goal < g.n) {
+      this.dist[goal] = 0;
+      this.qc[0] = goal;
+      this.qn[0] = -1;
+      this.head[0] = 0;
+      this.top = 1;
+      this.pending = 1;
+    }
+    return this;
+  }
+
+  /** Все клетки окончательные (очередь пуста). */
+  get done() {
+    return this.pending === 0;
+  }
+
+  /**
+   * Достроить, пока клетка i не станет окончательной.
+   * @returns {number} расстояние клетки; UNREACHABLE — недостижима (очередь кончилась)
+   */
+  settle(i) {
+    if (this.pending === 0 || this.dist[i] <= this.cur) return this.dist[i];
+    // непроходимая клетка (кроме цели) расстояния не получает никогда: не заливать ради неё всю карту
+    if (this.cost[i] === 0) return UNREACHABLE;
+    this.run(i, Infinity);
+    return this.dist[i];
+  }
+
+  /** Достроить все клетки с расстоянием ≤ d. */
+  settleTo(d) {
+    if (this.pending > 0 && this.cur <= d) this.run(-1, d);
+  }
+
+  /** Достроить всё поле (то же, что flowField). */
+  complete() {
+    if (this.pending > 0) this.run(-1, Infinity);
+    return this.dist;
+  }
+
+  /** Дейкстра до окончательности клетки target (или до расстояния limit); состояние очереди сохраняется. */
+  run(target, limit) {
+    const g = this.g;
+    if (this.version !== g.version) throw new Error("LazyField: карта изменилась после построения поля");
+    const w = g.w;
+    const dd = g.d;
+    const cost = this.cost;
+    const dist = this.dist;
+    const head = this.head;
+    let qc = this.qc;
+    let qn = this.qn;
+    let cap = qc.length;
+    let top = this.top;
+    let free = this.free;
+    let pending = this.pending;
+    let cur = this.cur;
+    let settled = this.settled;
+    const off = OFF;
+    for (let k = 0; k < 8; k++) off[k] = DZ[k] * w + DX[k];
+    while (pending > 0) {
+      // все клетки с расстоянием ≤ cur уже окончательные (рёбра дороже 0)
+      if (cur > limit || (target >= 0 && dist[target] <= cur)) break;
+      const b = cur & (B_LAZY - 1);
+      const e = head[b];
+      if (e < 0) {
+        cur++;
+        continue;
+      }
+      head[b] = qn[e];
+      const i = qc[e];
+      qn[e] = free; // ячейка очереди свободна: в очереди только фронт, а не все добавления
+      free = e;
+      pending--;
+      const di = dist[i];
+      if (di !== cur) continue;
+      settled++;
+      const cx = i % w;
+      const cz = (i - cx) / w;
+      const inner = cx > 0 && cz > 0 && cx < w - 1 && cz < dd - 1;
+      for (let k = 0; k < 8; k++) {
+        if (!inner) {
+          const nx = cx + DX[k];
+          const nz = cz + DZ[k];
+          if (nx < 0 || nz < 0 || nx >= w || nz >= dd) continue;
+        }
+        const j = i + off[k];
+        const c = cost[j];
+        if (c === 0) continue;
+        if (k >= 4 && (cost[i + DX[k]] === 0 || cost[i + DZ[k] * w] === 0)) continue;
+        const nd = di + DW[k] * c;
+        if (nd < dist[j] && nd < UNREACHABLE) {
+          dist[j] = nd;
+          let s = free;
+          if (s >= 0) free = qn[s];
+          else {
+            if (top === cap) {
+              cap *= 2;
+              const nc = new Int32Array(cap);
+              const nn = new Int32Array(cap);
+              nc.set(qc);
+              nn.set(qn);
+              qc = this.qc = nc;
+              qn = this.qn = nn;
+            }
+            s = top++;
+          }
+          const nb = nd & (B_LAZY - 1);
+          qc[s] = j;
+          qn[s] = head[nb];
+          head[nb] = s;
+          pending++;
+        }
+      }
+    }
+    this.top = top;
+    this.free = free;
+    this.pending = pending;
+    this.cur = cur;
+    this.settled = settled;
+  }
+}
+
+/** Корзин у ленивого поля: степень двойки больше самого дорогого ребра. */
+const B_LAZY = 64;
 const COSTS = new WeakMap(); // Grid → Map(профиль → {version, arr})
 
 /** Цены клеток профиля (moveCost для всех клеток), кеш по версии сетки. */

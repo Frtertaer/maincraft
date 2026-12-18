@@ -14,7 +14,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     # локальное имя: образ собирается здесь (build выше) и никуда не публикуется — в нём сервер Mojang
-    image: maincraft/paper-bridge:0.6.0
+    image: maincraft/paper-bridge:0.6.1
     restart: unless-stopped
     environment:
       EULA: ${EULA:-}

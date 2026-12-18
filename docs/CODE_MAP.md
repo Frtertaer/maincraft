@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 328 · функций: 3322 · рёбер вызова: 3721
+Файлов: 330 · функций: 3342 · рёбер вызова: 3736
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1098,25 +1098,25 @@ _нет функций_
 | `LiveDirector.alienState` | 758–763 | 1 | `LiveDirector.state` |
 | `LiveDirector.reset` | 766–791 |  |  |
 
-## modules/ai-director/live/terrain.js · 155 строк
+## modules/ai-director/live/terrain.js · 168 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `fromBase64` | 20–25 | 1 |  |
 | `isInt` | 27–27 |  |  |
 | `decodeSlice` | 33–44 | 2 | `fromBase64` |
-| `LiveTerrain.constructor` | 48–58 |  | `LiveTerrain.load` |
-| `LiveTerrain.fromData` | 60–62 |  | `decodeSlice` |
-| `LiveTerrain.sameArea` | 65–67 | 1 |  |
-| `LiveTerrain.update` | 70–74 |  | `LiveTerrain.load`, `LiveTerrain.sameArea` |
-| `LiveTerrain.load` | 76–117 | 2 |  |
-| `LiveTerrain.cellAt` | 120–122 | 1 |  |
-| `LiveTerrain.inside` | 124–126 |  |  |
-| `LiveTerrain.center` | 129–131 |  |  |
-| `LiveTerrain.floorOf` | 134–136 |  |  |
-| `LiveTerrain.groundAt` | 139–143 | 2 | `LiveTerrain.cellAt` |
-| `LiveTerrain.relY` | 146–148 |  | `LiveTerrain.groundAt` |
-| `LiveTerrain.absY` | 151–153 |  | `LiveTerrain.groundAt` |
+| `LiveTerrain.constructor` | 48–59 |  | `LiveTerrain.load` |
+| `LiveTerrain.fromData` | 61–63 |  | `decodeSlice` |
+| `LiveTerrain.sameArea` | 66–68 | 1 |  |
+| `LiveTerrain.update` | 71–77 |  | `LiveTerrain.load`, `LiveTerrain.sameArea` |
+| `LiveTerrain.load` | 84–130 | 2 |  |
+| `LiveTerrain.cellAt` | 133–135 | 1 |  |
+| `LiveTerrain.inside` | 137–139 |  |  |
+| `LiveTerrain.center` | 142–144 |  |  |
+| `LiveTerrain.floorOf` | 147–149 |  |  |
+| `LiveTerrain.groundAt` | 152–156 | 2 | `LiveTerrain.cellAt` |
+| `LiveTerrain.relY` | 159–161 |  | `LiveTerrain.groundAt` |
+| `LiveTerrain.absY` | 164–166 |  | `LiveTerrain.groundAt` |
 
 ## modules/ai-director/sim/arenas.js · 125 строк
 
@@ -1333,79 +1333,79 @@ _нет функций_
 | `CheeseDetector.noteShot` | 302–304 |  |  |
 | `CheeseDetector.update` | 313–394 |  | `enclosure` |
 
-## modules/ai-director/src/director.js · 1243 строк
+## modules/ai-director/src/director.js · 1256 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `AIDirector.constructor` | 92–156 |  |  |
-| `AIDirector.phase` | 160–162 |  |  |
-| `AIDirector.activeTactic` | 164–166 |  |  |
-| `AIDirector.persona` | 168–170 | 2 |  |
-| `AIDirector.hasLead` | 172–174 |  |  |
-| `AIDirector.leadPoint` | 177–189 |  |  |
-| `AIDirector.searchArea` | 192–197 |  |  |
-| `AIDirector.noLook` | 200–202 | 1 |  |
-| `AIDirector.setProfile` | 205–208 |  |  |
-| `AIDirector.fieldFor` | 211–233 | 3 | `grid.js:flowField` |
-| `AIDirector.goalCell` | 239–248 | 2 | `grid.js:moveCost` |
-| `AIDirector.pathless` | 251–259 |  | `AIDirector.fieldFor`, `AIDirector.goalCell` |
-| `AIDirector.enclosedTarget` | 262–265 |  |  |
-| `AIDirector.unawareShare` | 267–278 |  |  |
-| `AIDirector.setDir` | 280–286 | 4 |  |
-| `AIDirector.steerTo` | 289–305 |  | `AIDirector.fieldFor`, `AIDirector.goalCell`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:stepAlong` |
-| `AIDirector.steerDirect` | 307–314 | 2 | `AIDirector.setDir` |
-| `AIDirector.steerAway` | 317–348 |  | `AIDirector.fieldFor`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:moveCost` |
-| `AIDirector.strafe` | 351–357 |  | `AIDirector.setDir` |
-| `AIDirector.standable` | 359–362 | 5 |  |
-| `AIDirector.findCover` | 365–388 |  | `AIDirector.standable` |
-| `AIDirector.findFiringSpot` | 391–413 |  | `AIDirector.standable` |
-| `AIDirector.cellNear` | 416–438 |  | `AIDirector.standable` |
-| `AIDirector.wallToBreach` | 441–465 |  |  |
-| `AIDirector.call` | 468–482 |  | `AIDirector.emit` |
-| `AIDirector.register` | 487–503 | 1 |  |
-| `AIDirector.unregister` | 505–518 | 3 | `AIDirector.mobRecord` |
-| `AIDirector.mobRecord` | 520–523 | 2 |  |
-| `AIDirector.mobRecords` | 526–528 |  | `AIDirector.mobRecord` |
-| `AIDirector.actionCounts` | 531–535 |  |  |
-| `AIDirector.toPersona` | 537–539 | 6 | `AIDirector.emit` |
-| `AIDirector.emit` | 541–543 | 12 |  |
-| `AIDirector.tick` | 552–582 |  | `AIDirector.detect`, `AIDirector.handleEvents`, `AIDirector.macro`, `AIDirector.measure`, `AIDirector.perceive`, `AIDirector.persona`, `AIDirector.syncMobs`, `AIDirector.thinkEvery`, `AIDirector.updateTrial` |
-| `AIDirector.lodDist` | 585–588 | 2 |  |
-| `AIDirector.thinkEvery` | 590–595 | 1 | `AIDirector.lodDist` |
-| `AIDirector.senseEvery` | 597–603 | 1 | `AIDirector.lodDist` |
-| `AIDirector.measure` | 606–614 | 1 |  |
-| `AIDirector.syncMobs` | 616–626 | 1 | `AIDirector.unregister` |
-| `AIDirector.handleEvents` | 628–690 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.toPersona`, `AIDirector.touched`, `AIDirector.unregister` |
-| `AIDirector.touched` | 696–716 | 1 |  |
-| `AIDirector.noteNoises` | 719–726 | 1 |  |
-| `AIDirector.perceive` | 729–786 | 1 | `AIDirector.noisesSince`, `AIDirector.noteNoises`, `AIDirector.persona`, `AIDirector.senseEvery`, `AIDirector.toPersona`, `memory.js:sense` |
-| `AIDirector.noisesSince` | 789–797 | 1 |  |
-| `AIDirector.detect` | 800–819 | 1 | `AIDirector.emit`, `AIDirector.toPersona` |
-| `AIDirector.pressure` | 827–848 | 1 |  |
-| `AIDirector.macro` | 850–874 | 1 | `AIDirector.emit`, `AIDirector.pressure`, `AIDirector.promoted`, `AIDirector.returnNemesis`, `AIDirector.spawnWave`, `AIDirector.toPersona` |
-| `AIDirector.aliveCost` | 876–880 | 3 |  |
-| `AIDirector.spawnPoint` | 883–913 | 2 | `AIDirector.noLook`, `AIDirector.standable` |
-| `AIDirector.nearFree` | 916–928 | 1 | `AIDirector.standable` |
-| `AIDirector.waveWeights` | 931–942 | 1 |  |
-| `AIDirector.pickKind` | 944–949 | 1 | `AIDirector.waveWeights` |
-| `AIDirector.doSpawn` | 951–960 | 4 | `AIDirector.emit`, `AIDirector.nearFree`, `AIDirector.register`, `AIDirector.spawnPoint` |
-| `AIDirector.vanish` | 966–974 |  | `AIDirector.unregister` |
-| `AIDirector.forceSpawn` | 982–986 |  | `AIDirector.doSpawn` |
-| `AIDirector.surge` | 993–1001 |  | `AIDirector.emit` |
-| `AIDirector.spawnWave` | 1003–1013 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.pickKind` |
-| `AIDirector.returnNemesis` | 1015–1033 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.emit` |
-| `AIDirector.promoted` | 1035–1039 | 2 | `AIDirector.emit`, `AIDirector.toPersona` |
-| `AIDirector.counterMult` | 1044–1047 | 2 | `cheese.js:counterCost` |
-| `AIDirector.counterPossible` | 1050–1052 | 1 | `AIDirector.counterMult` |
-| `AIDirector.counterPlan` | 1055–1074 | 1 | `AIDirector.aliveCost`, `AIDirector.counterMult` |
-| `AIDirector.prepareTrial` | 1081–1098 | 1 | `AIDirector.counterPlan`, `AIDirector.counterPossible`, `AIDirector.emit`, `AIDirector.startTrial` |
-| `AIDirector.startTrial` | 1100–1126 | 1 | `AIDirector.doSpawn`, `AIDirector.emit`, `AIDirector.spawnPoint` |
-| `AIDirector.updateTrial` | 1128–1176 | 1 | `AIDirector.emit`, `AIDirector.prepareTrial`, `AIDirector.toPersona` |
-| `AIDirector.contextFor` | 1179–1192 |  |  |
-| `AIDirector.rebase` | 1202–1235 |  |  |
-| `AIDirector.endSession` | 1238–1241 |  |  |
+| `AIDirector.constructor` | 94–159 |  |  |
+| `AIDirector.phase` | 163–165 |  |  |
+| `AIDirector.activeTactic` | 167–169 |  |  |
+| `AIDirector.persona` | 171–173 | 2 |  |
+| `AIDirector.hasLead` | 175–177 |  |  |
+| `AIDirector.leadPoint` | 180–192 |  |  |
+| `AIDirector.searchArea` | 195–200 |  |  |
+| `AIDirector.noLook` | 203–205 | 1 |  |
+| `AIDirector.setProfile` | 208–211 |  |  |
+| `AIDirector.fieldFor` | 218–241 | 3 |  |
+| `AIDirector.goalCell` | 247–256 | 2 | `grid.js:moveCost` |
+| `AIDirector.pathless` | 259–267 |  | `AIDirector.fieldFor`, `AIDirector.goalCell` |
+| `AIDirector.enclosedTarget` | 270–273 |  |  |
+| `AIDirector.unawareShare` | 275–286 |  |  |
+| `AIDirector.setDir` | 288–294 | 4 |  |
+| `AIDirector.steerTo` | 297–314 |  | `AIDirector.fieldFor`, `AIDirector.goalCell`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:stepAlong` |
+| `AIDirector.steerDirect` | 316–323 | 2 | `AIDirector.setDir` |
+| `AIDirector.steerAway` | 326–360 |  | `AIDirector.fieldFor`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:moveCost` |
+| `AIDirector.strafe` | 363–369 |  | `AIDirector.setDir` |
+| `AIDirector.standable` | 371–374 | 5 |  |
+| `AIDirector.findCover` | 377–400 |  | `AIDirector.standable` |
+| `AIDirector.findFiringSpot` | 403–425 |  | `AIDirector.standable` |
+| `AIDirector.cellNear` | 428–450 |  | `AIDirector.standable` |
+| `AIDirector.wallToBreach` | 453–477 |  |  |
+| `AIDirector.call` | 480–494 |  | `AIDirector.emit` |
+| `AIDirector.register` | 499–515 | 1 |  |
+| `AIDirector.unregister` | 517–530 | 3 | `AIDirector.mobRecord` |
+| `AIDirector.mobRecord` | 532–535 | 2 |  |
+| `AIDirector.mobRecords` | 538–540 |  | `AIDirector.mobRecord` |
+| `AIDirector.actionCounts` | 543–547 |  |  |
+| `AIDirector.toPersona` | 549–551 | 6 | `AIDirector.emit` |
+| `AIDirector.emit` | 553–555 | 12 |  |
+| `AIDirector.tick` | 564–595 |  | `AIDirector.detect`, `AIDirector.handleEvents`, `AIDirector.macro`, `AIDirector.measure`, `AIDirector.perceive`, `AIDirector.persona`, `AIDirector.syncMobs`, `AIDirector.thinkEvery`, `AIDirector.updateTrial` |
+| `AIDirector.lodDist` | 598–601 | 2 |  |
+| `AIDirector.thinkEvery` | 603–608 | 1 | `AIDirector.lodDist` |
+| `AIDirector.senseEvery` | 610–616 | 1 | `AIDirector.lodDist` |
+| `AIDirector.measure` | 619–627 | 1 |  |
+| `AIDirector.syncMobs` | 629–639 | 1 | `AIDirector.unregister` |
+| `AIDirector.handleEvents` | 641–703 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.toPersona`, `AIDirector.touched`, `AIDirector.unregister` |
+| `AIDirector.touched` | 709–729 | 1 |  |
+| `AIDirector.noteNoises` | 732–739 | 1 |  |
+| `AIDirector.perceive` | 742–799 | 1 | `AIDirector.noisesSince`, `AIDirector.noteNoises`, `AIDirector.persona`, `AIDirector.senseEvery`, `AIDirector.toPersona`, `memory.js:sense` |
+| `AIDirector.noisesSince` | 802–810 | 1 |  |
+| `AIDirector.detect` | 813–832 | 1 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.pressure` | 840–861 | 1 |  |
+| `AIDirector.macro` | 863–887 | 1 | `AIDirector.emit`, `AIDirector.pressure`, `AIDirector.promoted`, `AIDirector.returnNemesis`, `AIDirector.spawnWave`, `AIDirector.toPersona` |
+| `AIDirector.aliveCost` | 889–893 | 3 |  |
+| `AIDirector.spawnPoint` | 896–926 | 2 | `AIDirector.noLook`, `AIDirector.standable` |
+| `AIDirector.nearFree` | 929–941 | 1 | `AIDirector.standable` |
+| `AIDirector.waveWeights` | 944–955 | 1 |  |
+| `AIDirector.pickKind` | 957–962 | 1 | `AIDirector.waveWeights` |
+| `AIDirector.doSpawn` | 964–973 | 4 | `AIDirector.emit`, `AIDirector.nearFree`, `AIDirector.register`, `AIDirector.spawnPoint` |
+| `AIDirector.vanish` | 979–987 |  | `AIDirector.unregister` |
+| `AIDirector.forceSpawn` | 995–999 |  | `AIDirector.doSpawn` |
+| `AIDirector.surge` | 1006–1014 |  | `AIDirector.emit` |
+| `AIDirector.spawnWave` | 1016–1026 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.pickKind` |
+| `AIDirector.returnNemesis` | 1028–1046 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.emit` |
+| `AIDirector.promoted` | 1048–1052 | 2 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.counterMult` | 1057–1060 | 2 | `cheese.js:counterCost` |
+| `AIDirector.counterPossible` | 1063–1065 | 1 | `AIDirector.counterMult` |
+| `AIDirector.counterPlan` | 1068–1087 | 1 | `AIDirector.aliveCost`, `AIDirector.counterMult` |
+| `AIDirector.prepareTrial` | 1094–1111 | 1 | `AIDirector.counterPlan`, `AIDirector.counterPossible`, `AIDirector.emit`, `AIDirector.startTrial` |
+| `AIDirector.startTrial` | 1113–1139 | 1 | `AIDirector.doSpawn`, `AIDirector.emit`, `AIDirector.spawnPoint` |
+| `AIDirector.updateTrial` | 1141–1189 | 1 | `AIDirector.emit`, `AIDirector.prepareTrial`, `AIDirector.toPersona` |
+| `AIDirector.contextFor` | 1192–1205 |  |  |
+| `AIDirector.rebase` | 1215–1248 |  |  |
+| `AIDirector.endSession` | 1251–1254 |  |  |
 
-## modules/ai-director/src/grid.js · 403 строк
+## modules/ai-director/src/grid.js · 605 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1428,12 +1428,20 @@ _нет функций_
 | `Grid.wallAt` | 233–237 | 1 | `Grid.inside` |
 | `Grid.narrow` | 240–244 | 1 | `Grid.wallAt` |
 | `Grid.reachable` | 247–249 |  |  |
-| `flowField` | 260–306 | 2 | `costArray` |
-| `costArray` | 314–328 | 1 | `moveCost` |
-| `moveCost` | 331–348 | 5 | `Grid.narrow` |
-| `FlowCache.constructor` | 352–357 |  |  |
-| `FlowCache.get` | 359–372 |  | `flowField` |
-| `stepAlong` | 379–402 | 1 | `Grid.cellAt`, `Grid.idx`, `Grid.inside`, `moveCost` |
+| `flowField` | 260–325 | 1 | `costArray`, `growQueue` |
+| `growQueue` | 332–342 | 1 |  |
+| `LazyField.constructor` | 369–375 |  | `LazyField.reset` |
+| `LazyField.reset` | 378–399 | 1 | `costArray` |
+| `LazyField.done` | 402–404 |  |  |
+| `LazyField.settle` | 410–416 |  | `LazyField.run` |
+| `LazyField.settleTo` | 419–421 |  | `LazyField.run` |
+| `LazyField.complete` | 424–427 |  | `LazyField.run` |
+| `LazyField.run` | 430–508 | 3 |  |
+| `costArray` | 516–530 | 2 | `moveCost` |
+| `moveCost` | 533–550 | 5 | `Grid.narrow` |
+| `FlowCache.constructor` | 554–559 |  |  |
+| `FlowCache.get` | 561–574 |  | `flowField` |
+| `stepAlong` | 581–604 | 1 | `Grid.cellAt`, `Grid.idx`, `Grid.inside`, `moveCost` |
 
 ## modules/ai-director/src/habits.js · 144 строк
 
@@ -1620,11 +1628,13 @@ _нет функций_
 | `systemB` | 100–103 | 1 |  |
 | `run` | 104–104 |  | `hunter.js:runSession`, `systemB` |
 
-## modules/ai-director/test/grid.test.mjs · 125 строк
+## modules/ai-director/test/grid.test.mjs · 211 строк
 
-_нет функций_
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `randomGrid` | 128–144 |  |  |
 
-## modules/ai-director/test/live.test.mjs · 557 строк
+## modules/ai-director/test/live.test.mjs · 586 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1638,7 +1648,7 @@ _нет функций_
 | `FakePaper.strike` | 152–163 |  |  |
 | `rig` | 167–192 |  | `FakePaper.entities`, `FakePaper.frame`, `FakePaper.step`, `terrainFor` |
 | `terrainFor` | 171–172 | 1 | `slice`, `wall` |
-| `wall` | 299–299 | 1 |  |
+| `wall` | 328–328 | 1 |  |
 
 ## modules/ai-director/test/world.test.mjs · 313 строк
 
@@ -3094,7 +3104,7 @@ _нет функций_
 | `act` | 15–15 |  |  |
 | `one` | 229–229 |  |  |
 
-## modules/perf.mjs · 30 строк
+## modules/perf.mjs · 31 строк
 
 _нет функций_
 
@@ -3148,28 +3158,36 @@ _нет функций_
 | `directorStyle` | 319–323 | 1 |  |
 | `noLookFromEnv` | 326–340 | 1 |  |
 
-## modules/show-service/src/director-host.js · 337 строк
+## modules/show-service/src/cpu-wait.js · 61 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `summary` | 37–40 | 1 | `stats.js:percentile` |
-| `push` | 42–45 | 3 |  |
-| `DirectorHost.constructor` | 58–86 |  | `DirectorHost.newLive` |
-| `DirectorHost.newLive` | 89–105 | 2 |  |
-| `DirectorHost.start` | 111–126 |  | `DirectorHost.personas`, `DirectorHost.state` |
-| `tick` | 115–122 |  | `DirectorHost.loop` |
-| `DirectorHost.stop` | 128–134 |  | `DirectorHost.deactivate` |
-| `DirectorHost.onUpstream` | 137–139 |  |  |
-| `DirectorHost.ready` | 141–143 | 1 |  |
-| `DirectorHost.activate` | 145–151 | 1 |  |
-| `DirectorHost.deactivate` | 153–161 | 2 | `DirectorHost.newLive`, `DirectorHost.state` |
-| `DirectorHost.loop` | 164–183 | 1 | `DirectorHost.activate`, `DirectorHost.deactivate`, `DirectorHost.ready`, `DirectorHost.requestTerrain`, `DirectorHost.sendFrame`, `push` |
-| `DirectorHost.requestTerrain` | 185–209 | 1 |  |
-| `DirectorHost.sendFrame` | 211–242 | 1 | `push` |
-| `DirectorHost.personas` | 248–283 | 1 | `push` |
-| `DirectorHost.state` | 285–289 | 3 | `DirectorHost.tune` |
-| `DirectorHost.tune` | 295–309 | 1 |  |
-| `DirectorHost.status` | 312–335 |  | `DirectorHost.state`, `summary` |
+| `cpuWaitReader` | 20–60 | 1 | `fields` |
+| `fields` | 28–32 | 1 |  |
+
+## modules/show-service/src/director-host.js · 379 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `summary` | 44–47 | 1 | `stats.js:percentile` |
+| `waitSummary` | 50–59 | 1 |  |
+| `push` | 61–64 | 3 |  |
+| `DirectorHost.constructor` | 77–110 |  | `DirectorHost.newLive` |
+| `DirectorHost.newLive` | 113–129 | 2 |  |
+| `DirectorHost.start` | 135–151 |  | `DirectorHost.personas`, `DirectorHost.state`, `cpu-wait.js:cpuWaitReader` |
+| `tick` | 140–147 |  | `DirectorHost.loop` |
+| `DirectorHost.stop` | 153–161 |  | `DirectorHost.deactivate` |
+| `DirectorHost.onUpstream` | 164–166 |  |  |
+| `DirectorHost.ready` | 168–170 | 1 |  |
+| `DirectorHost.activate` | 172–178 | 1 |  |
+| `DirectorHost.deactivate` | 180–188 | 2 | `DirectorHost.newLive`, `DirectorHost.state` |
+| `DirectorHost.loop` | 191–221 | 1 | `DirectorHost.activate`, `DirectorHost.deactivate`, `DirectorHost.ready`, `DirectorHost.requestTerrain`, `DirectorHost.sendFrame`, `push` |
+| `DirectorHost.requestTerrain` | 223–247 | 1 |  |
+| `DirectorHost.sendFrame` | 249–280 | 1 | `push` |
+| `DirectorHost.personas` | 286–321 | 1 | `push` |
+| `DirectorHost.state` | 323–327 | 3 | `DirectorHost.tune` |
+| `DirectorHost.tune` | 333–347 | 1 |  |
+| `DirectorHost.status` | 350–377 |  | `DirectorHost.state`, `summary`, `waitSummary` |
 
 ## modules/show-service/src/donation-host.js · 750 строк
 
@@ -3321,26 +3339,35 @@ _нет функций_
 |---|---|---|---|
 | `err` | 52–52 |  |  |
 
-## modules/show-service/test/director-host.test.mjs · 463 строк
+## modules/show-service/test/cpu-wait.test.mjs · 134 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `budget` | 20–20 |  |  |
-| `sleep` | 24–24 | 1 |  |
-| `until` | 26–34 | 1 | `sleep` |
-| `b64` | 36–36 | 1 |  |
-| `slice` | 39–53 | 1 | `b64` |
-| `fakePaper` | 56–164 | 1 | `close`, `frame`, `server.js:startBridgeServer`, `slice` |
-| `frame` | 59–99 | 1 |  |
-| `close` | 159–162 | 2 |  |
-| `tokens` | 166–169 | 1 |  |
-| `startPair` | 171–211 |  | `adapters.test.mjs:fetch`, `close`, `fakePaper`, `tokens`, `until` |
-| `close` | 204–209 | 2 |  |
-| `manualTimers` | 340–353 |  | `fire` |
-| `fire` | 347–351 | 1 |  |
-| `now` | 357–357 |  |  |
-| `reply` | 360–360 |  |  |
-| `flush` | 373–373 |  |  |
+| `firstCpu` | 58–61 |  |  |
+| `PROBE` | 65–65 |  |  |
+| `median` | 88–91 |  |  |
+| `run` | 118–118 |  |  |
+
+## modules/show-service/test/director-host.test.mjs · 482 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `budget` | 21–21 |  |  |
+| `sleep` | 25–25 | 1 |  |
+| `until` | 27–35 | 1 | `sleep` |
+| `b64` | 37–37 | 1 |  |
+| `slice` | 40–54 | 1 | `b64` |
+| `fakePaper` | 57–165 | 1 | `close`, `frame`, `server.js:startBridgeServer`, `slice` |
+| `frame` | 60–100 | 1 |  |
+| `close` | 160–163 | 2 |  |
+| `tokens` | 167–170 | 1 |  |
+| `startPair` | 172–212 |  | `adapters.test.mjs:fetch`, `close`, `fakePaper`, `tokens`, `until` |
+| `close` | 205–210 | 2 |  |
+| `manualTimers` | 359–372 |  | `fire` |
+| `fire` | 366–370 | 1 |  |
+| `now` | 376–376 |  |  |
+| `reply` | 379–379 |  |  |
+| `flush` | 392–392 |  |  |
 
 ## modules/show-service/test/donation-host.test.mjs · 923 строк
 
@@ -4753,50 +4780,53 @@ _нет функций_
 | `vec3` | 488–488 | 1 |  |
 | `check` | 492–495 | 1 |  |
 
-## server-pack/scripts/director-stress.mjs · 735 строк
+## server-pack/scripts/director-stress.mjs · 749 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `vec3` | 48–48 | 1 |  |
-| `IMMORTAL` | 71–76 | 1 |  |
-| `r1` | 78–78 | 4 |  |
-| `r2` | 79–79 | 2 |  |
-| `stat` | 80–84 | 1 | `f`, `stats.js:percentile` |
-| `f` | 82–82 | 1 |  |
-| `spread` | 85–85 | 1 | `stats.js:percentile` |
-| `bootServer` | 90–110 | 4 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
-| `pluginStats` | 113–121 | 3 |  |
-| `locateBiome` | 124–129 | 1 |  |
-| `probe` | 138–155 | 1 | `at`, `floor`, `open`, `vec3` |
-| `at` | 140–140 | 1 |  |
-| `open` | 141–141 | 1 |  |
-| `floor` | 142–142 | 2 |  |
-| `flood` | 158–181 | 2 | `key` |
-| `key` | 159–159 | 1 |  |
-| `openest` | 184–197 | 1 |  |
-| `teleport` | 199–204 | 2 | `paper-it.mjs:sleep`, `paper-it.mjs:until` |
-| `pickSurface` | 207–237 | 1 | `flood` |
-| `placeStreamer` | 246–308 | 4 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
-| `botSees` | 313–321 | 2 |  |
-| `streamerFights` | 324–346 | 3 |  |
-| `streamerBot` | 349–367 | 3 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
-| `arm` | 351–353 | 1 | `IMMORTAL` |
-| `hangingLlm` | 372–390 | 1 | `close`, `requests` |
-| `requests` | 381–383 | 1 |  |
-| `close` | 384–388 | 3 |  |
-| `startDirectorService` | 393–459 | 4 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
-| `close` | 453–457 | 3 |  |
-| `lastTel` | 463–463 | 1 |  |
-| `tickRate` | 466–471 | 3 |  |
-| `settle` | 474–487 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
-| `diffMap` | 489–496 | 2 |  |
-| `runScene` | 499–602 | 1 | `botSees`, `check`, `close`, `diffMap`, `hangingLlm`, `lastTel`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `placeStreamer`, `pluginStats` +9 |
-| `stopFight` | 513–513 | 1 |  |
-| `hostInfo` | 606–623 | 1 |  |
-| `main` | 625–729 |  | `bootServer`, `check`, `hostInfo`, `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `paper-it.mjs:until`, `r1`, `scene`, `streamerBot` +2 |
-| `opt` | 627–630 | 1 |  |
-| `check` | 648–651 | 3 |  |
-| `scene` | 681–691 | 1 | `check`, `runScene` |
+| `vec3` | 53–53 | 1 |  |
+| `IMMORTAL` | 76–81 | 1 |  |
+| `r1` | 83–83 | 4 |  |
+| `r2` | 84–84 | 2 |  |
+| `stat` | 85–89 | 2 | `f`, `stats.js:percentile` |
+| `f` | 87–87 | 1 |  |
+| `spread` | 90–90 | 1 | `stats.js:percentile` |
+| `bootServer` | 95–115 | 4 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
+| `pluginStats` | 118–126 | 3 |  |
+| `locateBiome` | 129–134 | 1 |  |
+| `probe` | 143–160 | 1 | `at`, `floor`, `open`, `vec3` |
+| `at` | 145–145 | 1 |  |
+| `open` | 146–146 | 1 |  |
+| `floor` | 147–147 | 2 |  |
+| `flood` | 163–186 | 2 | `key` |
+| `key` | 164–164 | 1 |  |
+| `openest` | 189–202 | 1 |  |
+| `teleport` | 204–209 | 2 | `paper-it.mjs:sleep`, `paper-it.mjs:until` |
+| `pickSurface` | 212–242 | 1 | `flood` |
+| `placeStreamer` | 251–313 | 4 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
+| `botSees` | 318–326 | 2 |  |
+| `streamerFights` | 329–351 | 3 |  |
+| `streamerBot` | 354–372 | 3 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
+| `arm` | 356–358 | 1 | `IMMORTAL` |
+| `hangingLlm` | 377–395 | 1 | `close`, `requests` |
+| `requests` | 386–388 | 1 |  |
+| `close` | 389–393 | 3 |  |
+| `startDirectorService` | 398–464 | 4 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
+| `close` | 458–462 | 3 |  |
+| `lastTel` | 468–468 | 1 |  |
+| `tickRate` | 471–476 | 3 |  |
+| `settle` | 479–492 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
+| `diffMap` | 494–501 | 2 |  |
+| `runScene` | 504–622 | 1 | `botSees`, `check`, `close`, `diffMap`, `hangingLlm`, `lastTel`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `placeStreamer`, `pluginStats` +11 |
+| `stopFight` | 518–518 | 1 |  |
+| `span` | 552–552 | 2 |  |
+| `win` | 553–553 | 1 | `span`, `stat` |
+| `javaVersion` | 627–631 | 1 |  |
+| `hostInfo` | 633–637 | 1 | `javaVersion` |
+| `main` | 639–743 |  | `bootServer`, `check`, `hostInfo`, `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `paper-it.mjs:until`, `r1`, `scene`, `streamerBot` +2 |
+| `opt` | 641–644 | 1 |  |
+| `check` | 662–665 | 3 |  |
+| `scene` | 695–705 | 1 | `check`, `runScene` |
 
 ## server-pack/scripts/donations-e2e.mjs · 634 строк
 
@@ -4847,53 +4877,54 @@ _нет функций_
 | `groups` | 287–287 |  |  |
 | `fmt` | 324–324 |  |  |
 
-## server-pack/scripts/paper-it.mjs · 1081 строк
+## server-pack/scripts/paper-it.mjs · 1099 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 76–76 | 19 |  |
-| `until` | 79–87 | 17 | `sleep` |
-| `freePort` | 89–98 | 4 |  |
-| `hdist` | 100–100 | 2 |  |
-| `viewAngle` | 106–114 | 1 |  |
-| `percentile` | 116–122 | 1 |  |
-| `Paper.constructor` | 127–132 |  |  |
-| `Paper.start` | 134–161 | 1 | `persona.js:r` |
-| `onLine` | 148–152 |  |  |
-| `Paper.command` | 163–165 | 4 |  |
-| `Paper.waitLine` | 167–176 | 2 | `until` |
-| `Paper.query` | 179–183 | 2 | `Paper.command`, `Paper.waitLine` |
-| `Paper.stop` | 185–192 | 1 | `Paper.command`, `sleep` |
-| `paperBuild` | 195–201 | 7 | `fetch-paper.mjs:fetchPaper` |
-| `pluginJar` | 203–208 | 7 |  |
-| `prepareServer` | 214–259 | 4 | `sub` |
-| `sub` | 250–253 | 1 |  |
-| `connectBot` | 263–291 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
-| `fail` | 271–276 | 1 |  |
-| `item` | 293–296 | 2 |  |
-| `hotbar` | 297–297 | 1 | `item` |
-| `sameItems` | 298–298 | 1 |  |
-| `countOf` | 299–299 | 1 |  |
-| `main` | 303–1072 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +32 |
-| `opt` | 305–308 | 1 |  |
-| `check` | 317–320 | 1 |  |
-| `waitFeed` | 412–412 | 1 | `until` |
-| `cmd` | 432–439 | 1 | `sleep` |
-| `invSnap` | 450–450 | 1 |  |
-| `invIs` | 625–625 | 1 |  |
-| `dctl` | 743–743 | 4 |  |
-| `withFrames` | 745–754 | 1 | `dctl`, `until` |
-| `hurtBy` | 782–782 | 2 |  |
-| `damageByHusk` | 793–793 | 1 | `Paper.command` |
-| `noHurt` | 794–801 | 1 | `dctl`, `hurtBy`, `sleep` |
-| `strikesNow` | 802–805 | 1 | `Paper.query` |
-| `blockName` | 849–849 | 2 |  |
-| `floorFree` | 850–850 | 1 | `blockName` |
-| `around` | 854–854 | 1 |  |
-| `awayFromBot` | 855–855 | 1 |  |
-| `ability` | 857–857 | 1 | `dctl` |
-| `enderAt` | 897–900 | 1 | `hdist` |
-| `worst` | 1011–1011 | 1 |  |
+| `sleep` | 77–77 | 19 |  |
+| `until` | 80–88 | 17 | `sleep` |
+| `freePort` | 90–99 | 4 |  |
+| `hdist` | 101–101 | 2 |  |
+| `viewAngle` | 107–115 | 1 |  |
+| `percentile` | 117–123 | 1 |  |
+| `Paper.constructor` | 128–133 |  |  |
+| `Paper.start` | 135–162 | 1 | `persona.js:r` |
+| `onLine` | 149–153 |  |  |
+| `Paper.command` | 164–166 | 4 |  |
+| `Paper.waitLine` | 168–177 | 2 | `until` |
+| `Paper.query` | 180–184 | 3 | `Paper.command`, `Paper.waitLine` |
+| `Paper.stop` | 186–193 | 1 | `Paper.command`, `sleep` |
+| `paperBuild` | 196–202 | 7 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 204–209 | 7 |  |
+| `prepareServer` | 215–260 | 4 | `sub` |
+| `sub` | 251–254 | 1 |  |
+| `connectBot` | 264–292 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
+| `fail` | 272–277 | 1 |  |
+| `item` | 294–297 | 2 |  |
+| `hotbar` | 298–298 | 1 | `item` |
+| `sameItems` | 299–299 | 1 |  |
+| `countOf` | 300–300 | 1 |  |
+| `main` | 304–1090 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
+| `opt` | 306–309 | 1 |  |
+| `check` | 318–321 | 1 |  |
+| `waitFeed` | 413–413 | 1 | `until` |
+| `cmd` | 433–440 | 1 | `sleep` |
+| `invSnap` | 451–451 | 1 |  |
+| `invIs` | 626–626 | 1 |  |
+| `dctl` | 744–744 | 4 |  |
+| `withFrames` | 746–755 | 1 | `dctl`, `until` |
+| `directorNow` | 775–778 | 1 | `Paper.query` |
+| `hurtBy` | 800–800 | 2 |  |
+| `damageByHusk` | 811–811 | 1 | `Paper.command` |
+| `noHurt` | 812–819 | 1 | `dctl`, `hurtBy`, `sleep` |
+| `strikesNow` | 820–823 | 1 | `Paper.query` |
+| `blockName` | 867–867 | 2 |  |
+| `floorFree` | 868–868 | 1 | `blockName` |
+| `around` | 872–872 | 1 |  |
+| `awayFromBot` | 873–873 | 1 |  |
+| `ability` | 875–875 | 1 | `dctl` |
+| `enderAt` | 915–918 | 1 | `hdist` |
+| `worst` | 1029–1029 | 1 |  |
 
 ## server-pack/scripts/proc-sampler.mjs · 202 строк
 

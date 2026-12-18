@@ -370,7 +370,7 @@ jobs:
           path: server-pack/.cache
           key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
 
-      - name: director-stress --quick (TPS ≥ 19.5, P99 MSPT < 35 ms, 20–30 mobs)
+      - name: director-stress --quick (TPS ≥ 19.5, P99 MSPT < 35 ms, 20–30 mobs, System B step p99 < 2 ms, hung LLM scene)
         run: node server-pack/scripts/director-stress.mjs --accept-eula --quick --json "$RUNNER_TEMP/director-stress.json"
 
       - name: Upload report

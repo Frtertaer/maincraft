@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Grid, flowField, stepAlong, costArray, moveCost, PROFILES, UNREACHABLE, SOLID, WATER, LAVA } from "../src/grid.js";
+import { Grid, flowField, stepAlong, costArray, moveCost, LazyField, MAX_EDGE, PROFILES, UNREACHABLE, SOLID, WATER, LAVA } from "../src/grid.js";
+import { Rng } from "../../core/src/rng.js";
 
 test("Линия видимости: открытое поле, стена в 2 блока, бойница на высоте [1, 2), край карты", () => {
   const g = new Grid(16, 16);
@@ -121,4 +122,89 @@ test("Блоки: установка в жидкость засыпает её, 
   assert.equal(g.clearStack(j), 2);
   assert.equal(g.h[j], 1, "местность остаётся");
   assert.ok(g.version > v);
+});
+
+/** Случайная карта: скала, ступени, столбы, вода, лава, окна, постройки (ломаемые блоки). */
+function randomGrid(rng, w, d) {
+  const g = new Grid(w, d);
+  for (let i = 0; i < g.n; i++) {
+    const r = rng.float();
+    if (r < 0.12) g.h[i] = SOLID;
+    else if (r < 0.18) g.h[i] = g.fixed[i] = 1;
+    else if (r < 0.22) g.h[i] = g.fixed[i] = rng.int(2, 6);
+    else if (r < 0.3) g.liquid[i] = WATER;
+    else if (r < 0.32) g.liquid[i] = LAVA;
+    else if (r < 0.34) {
+      g.h[i] = 3;
+      g.window[i] = 1;
+    } else if (r < 0.37) g.h[i] = rng.int(1, 3); // поставленные блоки (fixed 0)
+  }
+  g.version++;
+  return g;
+}
+
+test("Ленивое поле: окончательные клетки — как у полного поля; спуск и подъём по нему те же", () => {
+  const rng = new Rng(20261218);
+  let checked = 0;
+  let reached = 0;
+  for (let k = 0; k < 24; k++) {
+    const g = randomGrid(rng, rng.int(6, 40), rng.int(6, 40));
+    const profile = PROFILES[rng.pick(Object.keys(PROFILES))];
+    const goal = rng.int(0, g.n - 1); // цель бывает и в скале: стоять рядом с ней
+    const full = flowField(g, [goal], profile);
+    const lazy = new LazyField(g, goal, profile);
+    const order = rng.shuffle([...Array(g.n).keys()]).slice(0, 40);
+    for (const i of order) {
+      assert.equal(lazy.settle(i), full[i], `клетка ${i}`);
+      checked++;
+      if (full[i] === UNREACHABLE) continue; // недостижимой клетке хватает самого ответа
+      // все клетки ближе к цели, чем i, уже окончательные: спуск по полю тот же
+      for (let j = 0; j < g.n; j++) if (full[j] < full[i]) assert.equal(lazy.dist[j], full[j]);
+      const x = (i % g.w) + 0.5;
+      const z = Math.floor(i / g.w) + 0.5;
+      assert.deepEqual(stepAlong(g, lazy.dist, x, z, profile), stepAlong(g, full, x, z, profile));
+      // подъём (прочь от цели): соседи по проходимому ребру окончательные после settleTo(расстояние + MAX_EDGE)
+      lazy.settleTo(full[i] + MAX_EDGE);
+      for (let j = 0; j < g.n; j++) if (full[j] <= full[i] + MAX_EDGE) assert.equal(lazy.dist[j], full[j]);
+      reached++;
+    }
+    assert.deepEqual(Array.from(lazy.complete()), Array.from(full), "достроенное поле — то же, что flowField");
+    assert.ok(lazy.done);
+  }
+  assert.ok(checked >= 900);
+  assert.ok(reached >= 300, `достижимых проверок ${reached}`);
+});
+
+test("Ленивое поле строит круг до спрашивающего, а не всю карту; переиспользуется; после изменения карты не читается", () => {
+  const g = new Grid(112, 112);
+  for (let z = 20; z < 90; z++) g.setTerrain(70, z, SOLID);
+  const goal = g.idx(56, 56);
+  const lazy = new LazyField(g, goal, PROFILES.walker);
+  const near = g.idx(62, 60);
+  assert.equal(lazy.settle(near), flowField(g, [goal], PROFILES.walker)[near]);
+  assert.ok(lazy.settled < g.n / 20, `моб в 7 блоках: окончательных клеток ${lazy.settled} из ${g.n}`);
+  const far = g.idx(100, 56); // за стеной: путь в обход
+  const full = flowField(g, [goal], PROFILES.walker);
+  assert.equal(lazy.settle(far), full[far]);
+  assert.ok(lazy.settled < g.n);
+  // вытесненное поле — новое поле в тех же массивах
+  const dist = lazy.dist;
+  lazy.reset(g, g.idx(10, 10), PROFILES.climber);
+  assert.equal(lazy.dist, dist);
+  assert.deepEqual(Array.from(lazy.complete()), Array.from(flowField(g, [g.idx(10, 10)], PROFILES.climber)));
+  // клетка в скале (не цель) расстояния не получает: ответ сразу, без заливки карты
+  const rock = new LazyField(g, goal, PROFILES.walker);
+  assert.equal(rock.settle(g.idx(70, 50)), UNREACHABLE);
+  assert.equal(rock.settled, 0);
+  // недостижимая клетка: очередь кончается, ответ UNREACHABLE
+  const boxed = new Grid(12, 12);
+  for (let x = 0; x < 12; x++) boxed.setTerrain(x, 6, SOLID);
+  const f = new LazyField(boxed, boxed.idx(2, 2), PROFILES.walker);
+  assert.equal(f.settle(boxed.idx(2, 10)), UNREACHABLE);
+  assert.ok(f.done);
+  // поле привязано к версии карты
+  const h = new LazyField(g, goal, PROFILES.walker);
+  h.settle(near);
+  g.placeBlock(g.idx(30, 30));
+  assert.throws(() => h.settle(g.idx(5, 5)), /карта изменилась/);
 });

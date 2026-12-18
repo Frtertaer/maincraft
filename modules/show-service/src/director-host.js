@@ -13,6 +13,12 @@
  * Наружу: director.state (4 Гц) и persona.update (все реплики; карточки без слов — не чаще personaPerSec) — вниз
  * оверлеям и сайту.
  *
+ * Замеры (performance.now, доли миллисекунды): stepMs — только шаг Системы B (LiveDirector.step), observeMs — разбор
+ * мира моста, loopMs — весь тик (разбор, шаг, кадр и его отправка наверх); lateMs — опоздание тика к сроку (по часам
+ * хоста). На Linux ещё stepWaitMs — сколько из шага поток ждал процессор, пока ОС отдавала ядро другим (Paper, бот,
+ * кодировщик), по точному счётчику ядра (cpu-wait.js); stepRunMs — шаг без этого ожидания. Порог «шаг Системы B
+ * p99 < 2 мс» (по stepMs, с ожиданием) проверяет живой стресс (server-pack/scripts/director-stress.mjs).
+ *
  * M16: режим охоты alien (1–3 охотника, уход в тень, поиск) по умолчанию; привычки стримера и профиль охотников
  * переживают сессии вместе с матрицей. Раз в profileSec (60–300 с) Система A (ProfileTuner) спрашивает LLM о профиле —
  * асинхронно, на таймере состояния (4 Гц), не в цикле Директора; принятый ответ (строгий JSON, числа в границах,
@@ -22,6 +28,7 @@ import { LiveDirector } from "../../ai-director/live/live-director.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
 import { ProfileTuner } from "../../character-engine/src/profile-tuner.js";
 import { percentile } from "../../core/src/stats.js";
+import { cpuWaitReader } from "./cpu-wait.js";
 
 export const DIRECTOR_HOST = Object.freeze({
   hz: 20,
@@ -37,6 +44,18 @@ export const DIRECTOR_HOST = Object.freeze({
 function summary(xs, digits = 3) {
   if (!xs.length) return null;
   return { p50: +percentile(xs, 50).toFixed(digits), p99: +percentile(xs, 99).toFixed(digits), max: +Math.max(...xs).toFixed(digits), n: xs.length };
+}
+
+/** Ожидание процессора за шаги: сколько шагов ждали (> 0), самое долгое ожидание, всего замеров. */
+function waitSummary(xs, digits = 3) {
+  if (!xs.length) return null;
+  let steps = 0;
+  let max = 0;
+  for (const x of xs) {
+    if (x > 0) steps++;
+    if (x > max) max = x;
+  }
+  return { steps, maxMs: +max.toFixed(digits), n: xs.length };
 }
 
 const push = (arr, v, keep = DIRECTOR_HOST.keep) => {
@@ -76,6 +95,11 @@ export class DirectorHost {
     this.stateTimer = null;
     this.expected = 0;
     this.loopMs = [];
+    this.stepMs = [];
+    this.stepWaitMs = [];
+    this.stepRunMs = [];
+    this.cpuWait = null;
+    this.observeMs = [];
     this.lateMs = [];
     this.rttMs = [];
     this.personaMs = [];
@@ -111,6 +135,7 @@ export class DirectorHost {
   start() {
     const period = 1000 / DIRECTOR_HOST.hz;
     this.running = true;
+    this.cpuWait ??= cpuWaitReader(); // из потока цикла: счётчик ядра — этого потока
     this.expected = this.now() + period;
     const tick = () => {
       if (!this.running) return;
@@ -130,6 +155,8 @@ export class DirectorHost {
     if (this.timer) this.timers.clearTimeout(this.timer);
     for (const t of [this.personaTimer, this.stateTimer]) if (t) this.timers.clearInterval(t);
     this.timer = this.personaTimer = this.stateTimer = null;
+    this.cpuWait?.close();
+    this.cpuWait = null;
     if (this.active) this.deactivate("stop");
   }
 
@@ -162,24 +189,35 @@ export class DirectorHost {
 
   /** Тик цикла (20 Гц). */
   loop() {
-    const t0 = this.now();
-    push(this.lateMs, Math.max(0, t0 - this.expected));
+    push(this.lateMs, Math.max(0, this.now() - this.expected));
     if (!this.ready()) {
       if (this.active) this.deactivate(!this.upstream.open ? "нет связи с плагином" : this.mode() !== "show" ? "CLEAN RUN" : "нет мира");
       return;
     }
     if (!this.active) this.activate();
+    const t0 = performance.now();
     try {
       const w = this.upstream.world;
       this.live.observe({ entities: w.entities, streamerId: this.streamerId, tick: w.tick });
+      const w1 = this.cpuWait ? this.cpuWait.waitMs() : null;
+      const t1 = performance.now();
       const r = this.live.step();
+      const t2 = performance.now();
+      const w2 = w1 == null ? null : this.cpuWait.waitMs();
+      push(this.observeMs, t1 - t0);
+      push(this.stepMs, t2 - t1);
+      if (w2 != null) {
+        const wait = Math.max(0, Math.min(w2 - w1, t2 - t1));
+        push(this.stepWaitMs, wait);
+        push(this.stepRunMs, t2 - t1 - wait);
+      }
       if (r.terrain) this.requestTerrain(r.terrain);
       if (r.frame) this.sendFrame(r.frame);
     } catch (e) {
       this.counts.errors++;
       this.lastError = e?.message ?? String(e);
     }
-    push(this.loopMs, this.now() - t0);
+    push(this.loopMs, performance.now() - t0);
   }
 
   requestTerrain(area) {
@@ -247,7 +285,7 @@ export class DirectorHost {
    */
   personas() {
     if (!this.active) return;
-    const t0 = this.now();
+    const t0 = performance.now();
     let updates;
     try {
       updates = this.live.updatePersonas(1 / DIRECTOR_HOST.personaHz);
@@ -256,7 +294,7 @@ export class DirectorHost {
       this.lastError = e?.message ?? String(e);
       return;
     }
-    push(this.personaMs, this.now() - t0);
+    push(this.personaMs, performance.now() - t0);
     const now = this.now();
     this.personaBudget = Math.min(DIRECTOR_HOST.personaPerSec, this.personaBudget + ((now - this.personaAt) / 1000) * DIRECTOR_HOST.personaPerSec);
     this.personaAt = now;
@@ -323,6 +361,10 @@ export class DirectorHost {
       director: this.active ? this.live.state() : null,
       tuner: this.tuner.state(),
       loopMs: summary(this.loopMs),
+      stepMs: summary(this.stepMs),
+      stepRunMs: summary(this.stepRunMs),
+      cpuWait: waitSummary(this.stepWaitMs),
+      observeMs: summary(this.observeMs),
       lateMs: summary(this.lateMs, 1),
       rttMs: summary(this.rttMs, 1),
       personaMs: summary(this.personaMs),

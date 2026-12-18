@@ -49,6 +49,7 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.entity.EntityTransformEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.projectiles.ProjectileSource;
 import org.bukkit.util.BoundingBox;
@@ -236,6 +237,7 @@ public final class DirectorHost implements Listener {
     private double terrainMainMax;
     private double terrainAsyncLast;
     private int orphaned;
+    private int transformsBlocked;
     private int droppedEvents;
     private int errors;
     private final TempBlocks<BlockData> blocks = new TempBlocks<>(MAX_TEMP_BLOCKS, MAX_STREAMER_BLOCKS);
@@ -929,7 +931,10 @@ public final class DirectorHost implements Listener {
         return reverted - before;
     }
 
-    /** Убрать всех мобов Директора (переход в clean, выключение плагина, сервис пропал). */
+    /**
+     * Убрать всех мобов Директора (переход в clean, выключение плагина, сервис пропал): отслеживаемых и, на всякий
+     * случай, любые сущности мира с меткой Директора (метку несёт и копия моба, если её сделал не плагин).
+     */
     public int clear() {
         int n = 0;
         for (Ctl c : mobs.values()) {
@@ -940,6 +945,7 @@ public final class DirectorHost implements Listener {
         }
         mobs.clear();
         events.clear();
+        n += sweepStale();
         revertAll();
         return n;
     }
@@ -1114,6 +1120,20 @@ public final class DirectorHost implements Listener {
         }
     }
 
+    /**
+     * Ванильное превращение (зомби под водой → утопленник, кадавр → зомби, скелет в рыхлом снегу → зимогор) делает
+     * из моба Директора новую сущность с той же подписью: ни Директор, ни плагин о ней не знают, и CLEAN RUN её не
+     * уберёт (нашёл полный стресс, сцена «вода»). Мобы Директора — его марионетки: превращение отменяется, Spigot сам
+     * останавливает таймер превращения (без повтора события каждый тик).
+     */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onTransform(EntityTransformEvent e) {
+        if (ours(e.getEntity())) {
+            e.setCancelled(true);
+            transformsBlocked++;
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onDeath(EntityDeathEvent e) {
         LivingEntity le = e.getEntity();
@@ -1227,6 +1247,7 @@ public final class DirectorHost implements Listener {
         o.add("frameP99Ms", Json.num(TickStats.round3(f.p99())));
         o.add("frameMaxMs", Json.num(TickStats.round3(f.max())));
         o.addProperty("orphaned", orphaned);
+        o.addProperty("transformsBlocked", transformsBlocked);
         o.addProperty("droppedEvents", droppedEvents);
         o.addProperty("errors", errors);
         JsonObject st = new JsonObject();

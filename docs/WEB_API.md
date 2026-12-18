@@ -246,7 +246,11 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
   "enabled": true, "active": true, "seed": "show", "stress": 0, "labels": true, "style": "alien", "noLook": 1,
   "director": { "menace": 0.62, "phase": "pressure", "alive": 2, "pending": 0, "squads": 1, "cheese": null, "adaptations": [], "tickMs": { "p50": 0.24, "p99": 2.9, "max": 7.5 }, "style": "alien", "alien": { "area": { "x": 131.4, "z": -52.0, "r": 19 }, "backstage": 0 } },
   "tuner": { "enabled": true, "everySec": 120, "inFlight": false, "lastReject": null, "stats": { "asked": 3, "accepted": 2, "rejected": 1, "failed": 0, "late": 0, "skipped": 0, "clamped": 1, "dropped": 0 } },
-  "loopMs": { "p50": 1, "p99": 3, "max": 10, "n": 1200 },
+  "loopMs": { "p50": 0.466, "p99": 1.414, "max": 2.946, "n": 1200 },
+  "stepMs": { "p50": 0.332, "p99": 1.077, "max": 2.584, "n": 1200 },
+  "stepRunMs": { "p50": 0.331, "p99": 1.073, "max": 2.584, "n": 1200 },
+  "cpuWait": { "steps": 4, "maxMs": 1.083, "n": 1200 },
+  "observeMs": { "p50": 0.053, "p99": 0.103, "max": 2.533, "n": 1200 },
   "lateMs": { "p50": 0, "p99": 1, "max": 4, "n": 1200 },
   "rttMs": { "p50": 23, "p99": 48.4, "max": 50, "n": 600 },
   "counts": { "activations": 1, "frames": 600, "acked": 600, "failed": {}, "terrain": 6, "personas": 230, "lines": 41, "errors": 0 },
@@ -256,8 +260,22 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 }
 ```
 
-`director` — то же, что `director.state` (раздел 4.1); `loopMs` — время шага Директора, `lateMs` — насколько тик
-20 Гц позже срока, `rttMs` — кадр плагину и ответ; все за последние 60 с. `tuner` — настройщик профиля охотников
+`director` — то же, что `director.state` (раздел 4.1). Замеры — за последние 60 с, по `performance.now`, в долях
+миллисекунды (в примере `loopMs`, `stepMs`, `stepRunMs`, `cpuWait`, `observeMs` — из полного стресса, сид 8675309,
+лес: `docs/bench/m16/director-stress.json`):
+- `stepMs` — шаг Системы B (`LiveDirector.step`: прокси мобов, тик Директора, приказы, кадр); порог p99 < 2 мс
+  проверяет живой стресс;
+- `stepRunMs` и `cpuWait` (Linux) — шаг без ожидания процессора и сколько шагов поток его ждал, пока ОС отдавала ядро
+  другим процессам (`steps`; самое долгое ожидание — `maxMs`). Ожидание берётся из счётчика ядра
+  (`/proc/thread-self/schedstat`, время в очереди к CPU), он точен до наносекунд. Разница между `stepMs` и
+  `stepRunMs` — нагрузка машины, а не работа Директора. `process.threadCpuUsage` для этого не годится: у работающего
+  потока ядро обновляет его время только по тику таймера (4 мс), и короткий шаг почти всегда получает 0. Без
+  счётчика (не Linux) оба поля — `null`;
+- `observeMs` — разбор мира моста;
+- `loopMs` — весь тик: разбор, шаг, кадр и его отправка наверх;
+- `director.tickMs` — только тик ядра Директора внутри шага.
+
+`lateMs` — насколько тик 20 Гц позже срока, `rttMs` — кадр плагину и ответ. `tuner` — настройщик профиля охотников
 (M16): сколько раз спросил LLM, сколько ответов принято, отклонено (не JSON, лишний ключ, не те типы), не дошло,
 опоздало к дедлайну, пропущено (клиент LLM занят); `clamped` — чисел, обрезанных по границам; `dropped` — веток без
 доказанной привычки.

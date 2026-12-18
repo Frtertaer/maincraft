@@ -213,12 +213,41 @@ test("LiveTerrain: классы → карта, высота над местно
   assert.equal(t.relY(25.5, 65, 0.5), 0);
   assert.equal(t.floorOf(g.idx(3, 30)), null);
   assert.equal(t.floorOf(g.idx(25, 0)), 65);
-  // та же область — заливка с ростом версии; другая — исключение
+  // тот же срез ещё раз (плагин освежает срез раз в refreshMs и без изменений): версия карты не растёт,
+  // поля путей и цены клеток из кеша остаются верными
+  const v0 = g.version;
+  assert.equal(t.update(decodeSlice(s)), false);
+  assert.equal(g.version, v0, "освежение без изменений не меняет версию карты");
+  assert.equal(t.unchanged, 1);
+  // та же область с другим рельефом — заливка с ростом версии; другая — исключение
   const v = g.version;
-  t.update(decodeSlice(slice({ x0: 0, z0: 0, w: 40, d: 40 })));
+  assert.equal(t.update(decodeSlice(slice({ x0: 0, z0: 0, w: 40, d: 40 }))), true);
   assert.ok(g.version > v);
   assert.equal(g.h[g.idx(5, 5)], 0);
+  assert.equal(g.liquid[g.idx(11, 0)], 0, "вода ушла вместе с прежним срезом");
+  assert.equal(t.updates, 2);
+  assert.equal(t.unchanged, 1);
   assert.throws(() => t.update(decodeSlice(slice({ x0: 8, z0: 0, w: 40, d: 40 }))));
+});
+
+test("Освежение среза без изменений: поля путей Директора не строятся заново", () => {
+  const W = 48;
+  const live = new LiveDirector({ seed: 3, now: () => 0, maxAlive: 4 });
+  const s = slice({ x0: 0, z0: 0, w: W, d: W, cls: (x, z) => (x === 20 && z > 4 && z < 40 ? CELL.wall : CELL.floor) });
+  live.setTerrain(s);
+  const dir = live.dir;
+  const goal = dir.grid.idx(30, 24);
+  const f = dir.fieldFor("walker", goal);
+  assert.ok(f, "поле построено");
+  const built = dir.fieldsBuilt;
+  live.setTerrain(slice({ x0: 0, z0: 0, w: W, d: W, cls: (x, z) => (x === 20 && z > 4 && z < 40 ? CELL.wall : CELL.floor) }));
+  assert.equal(dir.fieldFor("walker", goal, false), f, "тот же срез: поле берётся из кеша");
+  assert.equal(dir.fieldsBuilt, built);
+  // стену проломили: срез другой — версия выросла, старое поле больше не подходит
+  live.setTerrain(slice({ x0: 0, z0: 0, w: W, d: W, cls: (x, z) => (x === 20 && z > 4 && z < 40 && z !== 24 ? CELL.wall : CELL.floor) }));
+  assert.equal(dir.fieldFor("walker", goal, false), null, "рельеф изменился: поле из кеша не берётся");
+  assert.equal(live.terrain.updates, 2);
+  assert.equal(live.terrain.unchanged, 1);
 });
 
 test("decodeSlice: битые срезы отклоняются", () => {

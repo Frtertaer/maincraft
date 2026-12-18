@@ -22,10 +22,14 @@
  *   TPS — по счётчику тиков и часам сервера из telemetry.server (tick/ts), а не скользящее среднее Paper;
  *   P99 MSPT — точный, по длительности каждого тика окна (msptLast: каждый тик ровно один раз);
  *   живые мобы Директора — по телеметрии плагина и независимо по тому, что видит бот (мобы с подписью);
- *   цикл Директора в сервисе (шаг, опоздание тика 20 Гц), RTT кадров, отказы появления, время плагина на кадр и срез.
- * Сцена «LLM висит» (по умолчанию на первом сиде, лес): Система A ходит в «провайдера», который принимает запрос и
+ *   цикл Директора в сервисе: шаг Системы B (LiveDirector.step) отдельно, по performance.now с долями миллисекунды,
+ *   и сколько из шага поток ждал процессор, пока ОС отдавала ядро Paper и боту (Linux, счётчик ядра; cpu-wait.js);
+ *   весь тик (разбор мира, шаг, кадр наверх) и опоздание тика 20 Гц; RTT кадров, отказы появления, время плагина на
+ *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM, прогрев 10 с (JIT), окно 20 с.
+ * Сцена «LLM висит» (на первом сиде, лес; и в --quick): Система A ходит в «провайдера», который принимает запрос и
  * молчит (дедлайн реплики 1.5 с, тайм-аут клиента 4 с) — TPS, MSPT и тик Директора те же, реплики — фолбэком.
- * Пороги: TPS ≥ 19.5, P99 MSPT < 35 мс, медиана живых 20–30 (не больше 30), опоздание тика Директора p99 < 25 мс.
+ * Пороги: TPS ≥ 19.5, P99 MSPT < 35 мс, медиана живых 20–30 (не больше 30), шаг Системы B p99 < 2 мс, опоздание
+ * тика Директора p99 < 25 мс.
  * Код выхода 0 — все проверки прошли.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -33,13 +37,14 @@ import { tmpdir, cpus, totalmem } from "node:os";
 import { join, resolve, basename, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
+import { DIRECTOR_HOST } from "../../modules/show-service/src/director-host.js";
 import { percentile } from "../../modules/core/src/stats.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -48,7 +53,7 @@ let Vec3Ctor = null;
 const vec3 = (x, y, z) => new (Vec3Ctor ??= createRequire(join(ROOT, "agent/package.json"))("vec3").Vec3)(x, y, z);
 
 export const KINDS = new Set(["zombie", "husk", "drowned", "skeleton", "spider", "creeper", "vindicator", "pillager", "witch", "enderman"]);
-export const THRESH = Object.freeze({ tps: 19.5, msptP99: 35, aliveMin: 20, aliveMax: 30, lateP99: 25 });
+export const THRESH = Object.freeze({ tps: 19.5, msptP99: 35, aliveMin: 20, aliveMax: 30, stepP99: 2, lateP99: 25 });
 export const DEFAULT_SEEDS = [20261212, 8675309];
 
 export const GAMERULES = [
@@ -542,8 +547,19 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     out.botSees = spread(seenBot);
     out.hostAlive = spread(hostAlive);
     const st = svc.service.director.status();
+    // шаг, разбор мира и весь тик — ровно за окно замера: последние windowS × 20 тиков (кольцо хоста — 60 с)
+    const host = svc.service.director;
+    const span = (xs) => xs.slice(-Math.min(xs.length, Math.round(out.windowS * DIRECTOR_HOST.hz)));
+    const win = (xs) => stat(span(xs), 3);
+    // ожидание процессора (Linux, счётчик ядра): в скольких шагах окна поток ждал, пока ядро у Paper или бота, и
+    // самое долгое ожидание; stepRunMs — шаг без него
+    const waits = span(host.stepWaitMs);
     out.director = {
-      loopMs: st.loopMs,
+      stepMs: win(host.stepMs),
+      stepRunMs: win(host.stepRunMs),
+      cpuWait: waits.length ? { steps: waits.filter((w) => w > 0).length, maxMs: +Math.max(...waits).toFixed(3), n: waits.length } : null,
+      observeMs: win(host.observeMs),
+      loopMs: win(host.loopMs),
       lateMs: st.lateMs,
       rttMs: st.rttMs,
       personaMs: st.personaMs,
@@ -568,6 +584,8 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
       spawned: (d1.spawned ?? 0) - (d0.spawned ?? 0),
       failed: diffMap(d0.failed, d1.failed),
       paths: (d1.paths ?? 0) - (d0.paths ?? 0),
+      // ванильные превращения мобов Директора (зомби → утопленник в воде), отменённые плагином (0.6.1)
+      transformsBlocked: (d1.transformsBlocked ?? 0) - (d0.transformsBlocked ?? 0),
       errors: (d1.errors ?? 0) - (d0.errors ?? 0),
     };
     out.bot = { attacks: fight.attacks, kills: ctx.obs.kills - obs0.kills, deaths: ctx.obs.deaths - obs0.deaths };
@@ -582,6 +600,8 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     check(`${label}: P99 MSPT < ${THRESH.msptP99} мс`, out.mspt && out.mspt.p99 < THRESH.msptP99, out.mspt);
     check(`${label}: живых мобов Директора ${THRESH.aliveMin}–${THRESH.aliveMax} (медиана окна, не больше ${THRESH.aliveMax})`, out.alive && out.alive.median >= THRESH.aliveMin && out.alive.max <= THRESH.aliveMax, out.alive);
     check(`${label}: бот видит столько же мобов Директора (медиана, ±3)`, out.botSees && Math.abs(out.botSees.median - out.alive.median) <= 3, { bot: out.botSees, plugin: out.alive });
+    const step = out.director.stepMs;
+    check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= opts.measure * 10 && step.p99 < THRESH.stepP99, { step, run: out.director.stepRunMs, cpuWait: out.director.cpuWait, observe: out.director.observeMs, loop: out.director.loopMs });
     check(`${label}: тик Директора 20 Гц без опозданий (p99 < ${THRESH.lateP99} мс)`, st.lateMs && st.lateMs.p99 < THRESH.lateP99, st.lateMs);
     const failedFrames = Object.values(st.counts.failed).reduce((a, b) => a + b, 0);
     check(`${label}: кадры Директора подтверждены, ошибок нет`, st.counts.errors === 0 && st.counts.acked >= st.counts.frames - failedFrames - 3 && (out.plugin.errors ?? 0) === 0, { counts: st.counts, lastError: st.lastError, pluginErrors: out.plugin.errors });
@@ -591,7 +611,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     }
     log(
       `  TPS ${out.tps} (Paper ${out.tpsPaper}), MSPT p50 ${out.mspt?.p50} p99 ${out.mspt?.p99} max ${out.mspt?.max} мс, живых ${out.alive?.min}–${out.alive?.max} (медиана ${out.alive?.median}), бот видит ${out.botSees?.median}, ` +
-        `шаг Директора p99 ${st.loopMs?.p99} мс, опоздание p99 ${st.lateMs?.p99} мс, RTT кадра p50 ${st.rttMs?.p50} мс, убито ботом ${out.bot.kills}, реплик ${out.overlay.lines}`,
+        `шаг Системы B p99 ${step?.p99} мс (max ${step?.max}; без ожидания процессора p99 ${out.director.stepRunMs?.p99} мс, ждал процессор в ${out.director.cpuWait?.steps ?? "?"} шагах, до ${out.director.cpuWait?.maxMs ?? "?"} мс), весь тик p99 ${out.director.loopMs?.p99} мс, опоздание p99 ${st.lateMs?.p99} мс, RTT кадра p50 ${st.rttMs?.p50} мс, убито ботом ${out.bot.kills}, реплик ${out.overlay.lines}`,
     );
   } finally {
     stopFight();
@@ -603,21 +623,15 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
 
 // ---------------------------------------------------------------------------------------------- запуск
 
+/** Строка версии Java: `java -version` пишет в stderr, и первой строкой там может быть эхо JAVA_TOOL_OPTIONS. */
+function javaVersion() {
+  const r = spawnSync("java", ["-version"], { encoding: "utf8" });
+  const lines = `${r.stderr ?? ""}\n${r.stdout ?? ""}`.split("\n").map((l) => l.trim());
+  return lines.find((l) => /\bversion\b/.test(l) && !l.startsWith("Picked up")) ?? null;
+}
+
 function hostInfo() {
-  let java = null;
-  try {
-    java = execFileSync("java", ["-version"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim() || null;
-  } catch (e) {
-    java = String(e.stderr ?? "").split("\n")[0] || null;
-  }
-  if (!java) {
-    try {
-      const r = execFileSync("sh", ["-c", "java -version 2>&1 | head -1"], { encoding: "utf8" });
-      java = r.trim();
-    } catch {
-      java = null;
-    }
-  }
+  const java = javaVersion();
   const c = cpus();
   return { cpus: c.length, cpu: c[0]?.model ?? null, memGb: Math.round(totalmem() / 2 ** 30), node: process.version, java };
 }
@@ -637,9 +651,9 @@ async function main() {
     seeds: (opt("seeds") ?? (quick ? String(DEFAULT_SEEDS[0]) : DEFAULT_SEEDS.join(","))).split(",").map((s) => Number(s.trim())),
     scenes: (opt("scenes") ?? (quick ? "forest" : "forest,cave,water")).split(",").map((s) => s.trim()),
     mobs: Number(opt("mobs", "24")),
-    warmup: Number(opt("warmup", quick ? "5" : "10")),
+    warmup: Number(opt("warmup", "10")), // прогрев и в --quick: первая сцена иначе мерится на непрогретом JIT
     measure: Number(opt("measure", quick ? "20" : "60")),
-    hungLlm: !args.includes("--no-hung-llm") && !quick,
+    hungLlm: !args.includes("--no-hung-llm"),
     keep: args.includes("--keep"),
   };
   for (const s of opts.scenes) if (!SCENE_BIOMES[s]) throw new Error(`неизвестная сцена ${s} (forest, cave, water)`);
@@ -718,10 +732,10 @@ async function main() {
   report.checks = checks.length;
   report.failed = checks.filter((c) => !c.ok);
   if (jsonOut) writeFileSync(resolve(jsonOut), `${JSON.stringify({ ...report, all: checks }, null, 2)}\n`);
-  console.log("\nсцена                        TPS    MSPT p50/p99/max      живых (мед.)  бот  шаг Дир. p99  опозд. p99  реплик");
+  console.log("\nсцена                        TPS    MSPT p50/p99/max      живых (мед.)  бот  шаг B p99  без ожид.  ждал  тик p99  опозд. p99  реплик");
   for (const s of report.scenes) {
     console.log(
-      `${`${s.seed} ${s.scene}`.padEnd(28)} ${String(s.tps).padEnd(6)} ${`${s.mspt?.p50}/${s.mspt?.p99}/${s.mspt?.max}`.padEnd(21)} ${String(s.alive?.median).padEnd(13)} ${String(s.botSees?.median).padEnd(4)} ${String(s.director?.loopMs?.p99).padEnd(13)} ${String(s.director?.lateMs?.p99).padEnd(11)} ${s.overlay?.lines}`,
+      `${`${s.seed} ${s.scene}`.padEnd(28)} ${String(s.tps).padEnd(6)} ${`${s.mspt?.p50}/${s.mspt?.p99}/${s.mspt?.max}`.padEnd(21)} ${String(s.alive?.median).padEnd(13)} ${String(s.botSees?.median).padEnd(4)} ${String(s.director?.stepMs?.p99).padEnd(10)} ${String(s.director?.stepRunMs?.p99).padEnd(10)} ${String(s.director?.cpuWait?.steps).padEnd(5)} ${String(s.director?.loopMs?.p99).padEnd(8)} ${String(s.director?.lateMs?.p99).padEnd(11)} ${s.overlay?.lines}`,
     );
   }
   console.log(`${report.pass ? "PASS" : "FAIL"} ${checks.filter((c) => c.ok).length}/${checks.length} за ${report.totalS} с`);

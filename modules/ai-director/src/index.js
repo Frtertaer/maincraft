@@ -16,5 +16,5 @@ export { SquadManager, Squad, SQUAD } from "./squad.js";
 export { SensoryMemory, MemoryMap, sense, visibility, audibility, coneHalf, SENSE } from "./memory.js";
 export { UtilityReasoner, utilityAction, consideration, scoreAction, CURVES } from "./utility.js";
 export { SUCCESS, FAILURE, RUNNING, Sequence, Selector, Condition, Action, Inverter, Switch } from "./bt.js";
-export { Grid, flowField, FlowCache, stepAlong, moveCost, PROFILES, SOLID, WATER, LAVA, UNREACHABLE } from "./grid.js";
+export { Grid, flowField, FlowCache, LazyField, MAX_EDGE, stepAlong, moveCost, PROFILES, SOLID, WATER, LAVA, UNREACHABLE } from "./grid.js";
 export * from "./mobs.js";

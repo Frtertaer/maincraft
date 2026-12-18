@@ -10,6 +10,7 @@ import { BridgeClient } from "../../bridge/src/client.js";
 import { startShowService, configFromEnv } from "../src/index.js";
 import { CELL } from "../../ai-director/live/terrain.js";
 import { DirectorHost } from "../src/director-host.js";
+import { cpuWaitReader } from "../src/cpu-wait.js";
 import { AIDirector } from "../../ai-director/src/director.js";
 import { Grid } from "../../ai-director/src/grid.js";
 import { DEFAULT_PROFILE } from "../../ai-director/src/profile.js";
@@ -253,8 +254,26 @@ test("Директор сервиса: в CLEAN RUN молчит; SHOW MODE — 
     assert.ok(plugin.st.labels.size >= 10 && [...plugin.st.labels.values()].every((l) => l.length <= 40 && l.includes("·")), "подписи над мобами");
     assert.ok(Object.keys(plugin.st.kinds).length >= 3, `виды: ${Object.keys(plugin.st.kinds)}`);
     assert.ok(h.loopMs.p99 < budget(15), `цикл Директора p99 ${h.loopMs.p99} мс`);
+    // шаг Системы B меряется отдельно (performance.now, доли мс) — в каждом тике и внутри тика
+    assert.ok(h.stepMs && h.observeMs, "шаг Системы B и разбор мира — отдельные замеры");
+    assert.equal(h.stepMs.n, h.loopMs.n, "шаг меряется в каждом тике");
+    assert.ok(h.stepMs.max <= h.loopMs.max && h.observeMs.max <= h.loopMs.max, "шаг и разбор мира — части тика");
+    assert.ok(!Number.isInteger(h.stepMs.p50) || !Number.isInteger(h.stepMs.max), `доли миллисекунды: ${JSON.stringify(h.stepMs)}`);
+    // ожидание процессора (Linux, счётчик ядра): замер на каждый шаг; шаг без ожидания не длиннее шага
+    if (h.cpuWait) {
+      assert.equal(h.cpuWait.n, h.stepMs.n);
+      assert.equal(h.stepRunMs.n, h.stepMs.n);
+      assert.ok(h.stepRunMs.p50 <= h.stepMs.p50 && h.stepRunMs.max <= h.stepMs.max, `без ожидания ${JSON.stringify(h.stepRunMs)} против ${JSON.stringify(h.stepMs)}`);
+      assert.ok(Number.isInteger(h.cpuWait.steps) && h.cpuWait.steps >= 0 && h.cpuWait.steps <= h.cpuWait.n && h.cpuWait.maxMs >= 0);
+    } else {
+      assert.equal(h.stepRunMs, null, "нет счётчика ядра — нет и шага без ожидания");
+    }
+    const probe = cpuWaitReader();
+    probe?.close();
+    assert.equal(probe !== null, h.cpuWait !== null, "счётчик есть у процесса — есть и у цикла");
+    // порог 2 мс — в живом стрессе после прогрева (director-stress.mjs); здесь 2 с холодного старта (JIT, первый срез)
     assert.ok(h.lateMs.p99 < budget(40), `опоздание тика p99 ${h.lateMs.p99} мс`);
-    if (process.env.DIRECTOR_TEST_VERBOSE) console.log("director-host", JSON.stringify({ loop: h.loopMs, late: h.lateMs, rtt: h.rttMs }));
+    if (process.env.DIRECTOR_TEST_VERBOSE) console.log("director-host", JSON.stringify({ step: h.stepMs, observe: h.observeMs, loop: h.loopMs, late: h.lateMs, rtt: h.rttMs }));
     assert.ok(h.rttMs.p50 < budget(50), `кадр туда-обратно p50 ${h.rttMs.p50} мс`);
     assert.ok(h.engine.entities >= 10, "личности у Системы A");
 

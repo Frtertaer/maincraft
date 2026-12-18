@@ -744,7 +744,7 @@ export class LiveDirector {
       cheese: d ? d.detector.active : null,
       adaptations: d ? d.trials.slice(-5).map((x) => ({ tactic: x.tactic, counter: x.counter, outcome: x.outcome, reward: x.reward })) : [],
       tickMs: ms.length ? { p50: +percentile(ms, 50).toFixed(3), p99: +percentile(ms, 99).toFixed(3), max: +Math.max(...ms).toFixed(3) } : null,
-      terrain: t ? { x0: t.x0, z0: t.z0, w: t.w, d: t.d, reached: t.reached, ageMs: Math.round(this.now() - this.terrainAt) } : null,
+      terrain: t ? { x0: t.x0, z0: t.z0, w: t.w, d: t.d, reached: t.reached, ageMs: Math.round(this.now() - this.terrainAt), refreshes: t.updates, unchanged: t.unchanged } : null,
       labels: this.labels,
       stress: this.stressMobs,
       style: d ? d.style : this.stressMobs > 0 ? "horde" : this.style,

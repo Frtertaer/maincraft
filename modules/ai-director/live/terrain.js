@@ -54,6 +54,7 @@ export class LiveTerrain {
     this.floor = new Int16Array(slice.w * slice.d);
     this.ground = new Int16Array(slice.w * slice.d);
     this.updates = 0;
+    this.unchanged = 0; // освежения без изменений: версия карты не росла, поля путей не строились заново
     this.load(slice);
   }
 
@@ -66,13 +67,20 @@ export class LiveTerrain {
     return slice.x0 === this.x0 && slice.z0 === this.z0 && slice.w === this.w && slice.d === this.d;
   }
 
-  /** Залить срез того же прямоугольника. */
+  /** Залить срез того же прямоугольника. @returns {boolean} изменилась ли карта */
   update(slice) {
     if (!this.sameArea(slice)) throw new Error("LiveTerrain.update: другой прямоугольник");
-    this.load(slice);
+    const changed = this.load(slice);
     this.updates++;
+    if (!changed) this.unchanged++;
+    return changed;
   }
 
+  /**
+   * Залить срез в карту. Версия карты (ключ кеша полей путей и цен клеток) растёт, только если клетки карты
+   * изменились: срез освежается раз в refreshMs и без изменений, и тогда поля путей не строятся заново.
+   * @returns {boolean} изменилась ли карта
+   */
   load(slice) {
     const { w, d } = this;
     const g = this.grid;
@@ -84,36 +92,41 @@ export class LiveTerrain {
       floor[i] = c === CELL.wall || c === CELL.unknown ? NO_FLOOR : slice.refY + slice.dy[i];
       if (floor[i] !== NO_FLOOR) this.reached++;
     }
+    let changed = false;
     for (let cz = 0; cz < d; cz++) {
       for (let cx = 0; cx < w; cx++) {
         const i = cz * w + cx;
-        g.window[i] = 0;
-        if (floor[i] === NO_FLOOR) {
-          g.h[i] = SOLID;
-          g.fixed[i] = SOLID;
-          g.liquid[i] = 0;
-          this.ground[i] = NO_FLOOR;
-          continue;
-        }
-        let low = floor[i];
-        for (let dz = -1; dz <= 1; dz++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const x = cx + dx;
-            const z = cz + dz;
-            if (x < 0 || z < 0 || x >= w || z >= d) continue;
-            const f = floor[z * w + x];
-            if (f !== NO_FLOOR && f < low) low = f;
+        let h = SOLID;
+        let liquid = 0;
+        if (floor[i] === NO_FLOOR) this.ground[i] = NO_FLOOR;
+        else {
+          let low = floor[i];
+          for (let dz = -1; dz <= 1; dz++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const x = cx + dx;
+              const z = cz + dz;
+              if (x < 0 || z < 0 || x >= w || z >= d) continue;
+              const f = floor[z * w + x];
+              if (f !== NO_FLOOR && f < low) low = f;
+            }
           }
+          this.ground[i] = low;
+          h = Math.min(SOLID - 1, floor[i] - low);
+          const c = slice.cls[i];
+          liquid = c === CELL.water ? WATER : c === CELL.lava ? LAVA : 0;
         }
-        this.ground[i] = low;
-        const h = Math.min(SOLID - 1, floor[i] - low);
-        g.h[i] = h;
-        g.fixed[i] = h; // живые мобы блоки не ломают: всё, что есть, — местность
-        const c = slice.cls[i];
-        g.liquid[i] = c === CELL.water ? WATER : c === CELL.lava ? LAVA : 0;
+        // живые мобы блоки не ломают: всё, что есть, — местность (fixed = h)
+        if (g.h[i] !== h || g.fixed[i] !== h || g.liquid[i] !== liquid || g.window[i] !== 0) {
+          g.h[i] = h;
+          g.fixed[i] = h;
+          g.liquid[i] = liquid;
+          g.window[i] = 0;
+          changed = true;
+        }
       }
     }
-    g.version++;
+    if (changed) g.version++;
+    return changed;
   }
 
   /** Клетка карты под точкой мира (x, z) или −1. */
