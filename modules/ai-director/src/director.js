@@ -49,6 +49,8 @@ export const DIRECTOR = Object.freeze({
   trialAbandon: 100,
   musterMax: 600,
   trialGap: 40,
+  /** «Чужой»: испытание кончено, если в нём никого нет столько тиков (смена не пришла). */
+  trialRegroup: 200,
   trialDamage: 5,
   callRange: 24,
   callCooldown: 200,
@@ -526,7 +528,8 @@ export class AIDirector {
     if (k >= 0) this.brainList.splice(k, 1);
     this.mobs.delete(id);
     this.squads.leave(id);
-    if (this.trial) this.trial.units.delete(id);
+    // «Чужой»: место выбывшего охотника в испытании освобождается, его вид снова нужен (замена придёт по лимиту)
+    if (this.trial?.units.delete(id) && this.trial.need) this.trial.need.push(b.kind);
   }
 
   mobRecord(b) {
@@ -580,7 +583,7 @@ export class AIDirector {
     if (now % DIRECTOR.detectEvery === 0) this.detect(now);
     if (now % DIRECTOR.macroEvery === 0) this.macro(now);
     this.squads.update(now, this.mobs);
-    if (this.style === "horde") this.updateTrial(now);
+    this.updateTrial(now);
     for (const b of this.brainList) {
       const m = this.mobs.get(b.id);
       if (now >= b.nextThink) {
@@ -982,6 +985,7 @@ export class AIDirector {
     if (!m || !this.despawnFn(b.id)) return false;
     this.stats.vanished++;
     this.nemesis.onMobLeft(b.id);
+    if (this.trial?.units.has(b.id)) this.trial.left++;
     this.unregister(b.id);
     return true;
   }
@@ -1134,14 +1138,38 @@ export class AIDirector {
     }
     if (!units.size) return;
     if (this.intel.known(now)) sq.broadcast(this.intel);
-    this.trial = { tactic, counter, start: now, engagedAt: -1, active: 0, units, damage: 0, offSince: -1, fell: false, squad: sq.id };
+    this.trial = { tactic, counter, start: now, engagedAt: -1, active: 0, units, damage: 0, offSince: -1, fell: false, left: 0, squad: sq.id };
     this.emit({ type: "counter_start", tactic, counter, units: [...units] });
+  }
+
+  /**
+   * Испытание контрмеры охотниками (стиль «Чужой»): начинает охотник, который уже на сцене и знает, где игрок;
+   * need — виды, которые ещё войдут (AlienLayer.joinTrial), отдельного отряда и волны нет. Итог (урон, брошенный
+   * приём, уход охотников в тень) учит ту же матрицу, что испытания отрядов.
+   */
+  startHunterTrial(now, tactic, counter, b, need = []) {
+    this.trial = { tactic, counter, start: now, engagedAt: -1, active: 0, units: new Set(), damage: 0, offSince: -1, fell: false, left: 0, squad: null, need, emptySince: -1 };
+    this.joinTrial(b, false);
+    this.emit({ type: "counter_start", tactic, counter, units: [b.id] });
+  }
+
+  /** Охотник входит в идущее испытание: берёт его контрмеру. */
+  joinTrial(b, announce = true) {
+    const t = this.trial;
+    b.counter = t.counter;
+    b.tactic = t.tactic;
+    b.bb = {};
+    t.units.add(b.id);
+    if (announce) this.emit({ type: "counter_join", id: b.id, tactic: t.tactic, counter: t.counter });
   }
 
   updateTrial(now) {
     const t = this.trial;
     if (!t) {
-      if (now >= this.trialCooldownUntil && now % DIRECTOR.detectEvery === 0) this.prepareTrial(now);
+      if (now >= this.trialCooldownUntil && now % DIRECTOR.detectEvery === 0) {
+        if (this.style === "alien") this.alien.prepareTrial(now);
+        else this.prepareTrial(now);
+      }
       return;
     }
     if (this.menace.phase !== "relief") t.active++;
@@ -1162,13 +1190,17 @@ export class AIDirector {
     // если отряд не ранил игрока, испытание продолжается до гибели отряда или конца окна
     const knocked = t.tactic === "pillar" && t.fell && t.engagedAt >= 0;
     const abandoned = t.damage > 0 && (knocked || (t.engagedAt >= 0 && t.offSince >= 0 && now - t.offSince >= DIRECTOR.trialAbandon));
-    const wiped = t.units.size === 0;
+    // у охотников «Чужого» выбывших сменяют новые: испытание кончено, если в нём никого нет trialRegroup тиков
+    if (t.units.size > 0) t.emptySince = -1;
+    else if (t.emptySince < 0) t.emptySince = now;
+    const wiped = t.units.size === 0 && (!t.need || now - t.emptySince >= DIRECTOR.trialRegroup);
     const timeout = t.engagedAt >= 0 ? t.active >= DIRECTOR.trialWindow : t.active >= DIRECTOR.trialMaxTicks;
     if (!(abandoned || wiped || timeout)) return;
     let reward = Math.min(1, t.damage / DIRECTOR.trialDamage);
     if (abandoned) reward = Math.max(reward, 0.8);
     this.matrix.update(t.tactic, t.counter, reward);
-    const outcome = abandoned ? "abandoned" : wiped ? "wiped" : "timeout";
+    // охотник ушёл в тень (лимит наездов, передышка) — не гибель отряда
+    const outcome = abandoned ? "abandoned" : wiped ? (t.left > 0 ? "left" : "wiped") : "timeout";
     const rec = { tactic: t.tactic, counter: t.counter, start: t.start, end: now, damage: +t.damage.toFixed(3), reward: +reward.toFixed(3), fell: t.fell, outcome };
     this.trials.push(rec);
     for (const id of t.units) {

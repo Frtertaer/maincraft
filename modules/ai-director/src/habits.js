@@ -4,13 +4,21 @@
  * проверять укрытия, обходить стены с фланга, ждать у выхода из воды, бить и отходить. Так «учится» Чужой:
  * не машинным обучением, а открытием заранее написанных веток.
  *
+ * Сыр (раунд 1 критика): столб, ров, укрытие с дверью, кайт, щит — тоже привычки. Эпизод — новое узнавание приёма
+ * детектором (cheese.js; не чаще раза в cheeseSec секунд) и каждые следующие cheeseSec секунд, пока он узнаёт приём
+ * без перерыва: так считаются и долгий столб, и кайт вспышками. Ветка counter_* разрешает охотникам ответ —
+ * контрмеру по матрице (alien.js, испытание одно за раз).
+ *
  * Эпизоды считает Директор (он знает, где игрок): входы — только поведение игрока. Смерти игрока здесь нет
  * вообще — ни как входа, ни как условия: ветка за смерть не открывается (правило Брэя). Счётчики и ветки
  * переходят из сессии в сессию (toJSON/fromJSON), как матрица контрмер.
  */
 import { BRANCHES } from "./profile.js";
 
-export const HABITS = Object.freeze(["hide_spot", "water_escape", "block_walls", "fire"]);
+export const HABITS = Object.freeze(["hide_spot", "water_escape", "block_walls", "fire", "pillar", "moat", "doorway", "kite", "shield"]);
+
+/** Приём детектора (cheese.js TACTICS) → привычка. */
+export const TACTIC_HABIT = Object.freeze({ pillar: "pillar", moat_water: "moat", moat_lava: "moat", doorway: "doorway", kite: "kite", shield: "shield" });
 
 export const HABIT = Object.freeze({
   /** Эпизодов до открытия ветки. */
@@ -26,6 +34,8 @@ export const HABIT = Object.freeze({
   wallWindowSec: 20,
   /** Огонь: не чаще эпизода за столько секунд. */
   fireGapSec: 10,
+  /** Сыр: новое узнавание приёма — эпизод (не чаще раза в столько секунд); без перерыва — эпизод за столько секунд. */
+  cheeseSec: 20,
   /** Ветку, открытую профилем (LLM), держит привычка с таким счётчиком. */
   minEvidence: 2,
 });
@@ -41,6 +51,7 @@ export class HabitTracker {
     this.walls = []; // времена блоков
     this.wallsArmedAt = 0;
     this.fireAt = -1e9;
+    this.cheese = {}; // привычка сыра → {on: узнаётся сейчас, run: секунд подряд, last: время эпизода}
   }
 
   /**
@@ -73,9 +84,10 @@ export class HabitTracker {
    * @param {boolean} s.searching охотник ищет в 24 блоках от игрока
    * @param {number} s.placed блоков поставлено за эту секунду
    * @param {number} s.fireHits ударов огнём по мобам за эту секунду
+   * @param {string|null} [s.tactic] приём, который детектор узнаёт сейчас (cheese.js TACTICS)
    * @returns {string[]} открытые за эту секунду ветки
    */
-  observe(t, { player = null, inWater = false, sinceConfirmed = Infinity, searching = false, placed = 0, fireHits = 0 }) {
+  observe(t, { player = null, inWater = false, sinceConfirmed = Infinity, searching = false, placed = 0, fireHits = 0, tactic = null }) {
     const opened = [];
     const add = (h) => {
       const b = this.note(h, t);
@@ -112,6 +124,24 @@ export class HabitTracker {
     if (fireHits > 0 && t - this.fireAt >= HABIT.fireGapSec) {
       this.fireAt = t;
       add("fire");
+    }
+    // сыр: новое узнавание — эпизод (не чаще раза в cheeseSec), без перерыва — эпизод каждые cheeseSec
+    const ch = tactic ? TACTIC_HABIT[tactic] : null;
+    for (const [h, st] of Object.entries(this.cheese)) if (h !== ch) st.on = false;
+    if (ch) {
+      const st = (this.cheese[ch] ??= { on: false, run: 0, last: -1e9 });
+      if (!st.on) {
+        st.on = true;
+        st.run = 0;
+        if (t - st.last >= HABIT.cheeseSec) {
+          st.last = t;
+          add(ch);
+        }
+      } else if (++st.run >= HABIT.cheeseSec) {
+        st.run = 0;
+        st.last = t;
+        add(ch);
+      }
     }
     return opened;
   }

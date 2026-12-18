@@ -8,11 +8,11 @@ import { STRIKE } from "../src/brain.js";
 import { UtilityReasoner, utilityAction, consideration } from "../src/utility.js";
 import { SEARCH, newPlan, planRound, radiusFor, hideScore, searchStep } from "../src/search.js";
 import { HabitTracker, HABIT, HABITS } from "../src/habits.js";
-import { parseProfileResponse, clampProfile, ruleProfile, profilePrompt, DEFAULT_PROFILE, BRANCHES } from "../src/profile.js";
+import { parseProfileResponse, clampProfile, ruleProfile, profilePrompt, DEFAULT_PROFILE, BRANCHES, COUNTER_BRANCH } from "../src/profile.js";
 import { ALIEN } from "../src/alien.js";
 import { SensoryMemory, MemoryMap } from "../src/memory.js";
 import { TELEGRAPH } from "../sim/world.js";
-import { HunterSession, runSession } from "../sim/hunter.js";
+import { HunterSession, runSession, runScenario } from "../sim/hunter.js";
 import { Grid } from "../src/grid.js";
 import { Rng } from "../../core/src/rng.js";
 
@@ -72,20 +72,36 @@ test("Режим «Чужой»: не больше 3 охотников, вол�
     let maxHunters = 0;
     const hints = [];
     const kinds = new Set();
+    const branchAt = new Map();
+    const starts = [];
+    let maxTrialUnits = 0;
     for (let t = 1; t <= s.ticks && s.step(); t++) {
       maxHunters = Math.max(maxHunters, s.world.mobs.length);
+      maxTrialUnits = Math.max(maxTrialUnits, s.dir.trial?.units.size ?? 0);
       for (const e of s.dir.out.events) {
         kinds.add(e.type);
         if (e.type === "hint") {
           const b = s.world.bot;
           hints.push({ ...e, off: Math.hypot(e.x - b.x, e.z - b.z) });
         }
+        if (e.type === "spawn") assert.ok(e.hunter, `${strategy}: появляются только охотники (волн нет)`);
+        if (e.type === "branch" && !branchAt.has(e.branch)) branchAt.set(e.branch, t);
+        if (e.type === "counter_start") starts.push({ ...e, t });
       }
     }
     const r = s.finish({});
     assert.ok(maxHunters <= ALIEN.huntersMax, `${strategy}: на сцене ${maxHunters}`);
     assert.ok(r.mobs.spawned >= 1);
-    assert.equal(r.director.trials.length, 0, `${strategy}: испытаний контрмер (волн) нет`);
+    // испытание контрмеры — только после доказанной привычки к приёму; начинает один охотник, нашедший игрока,
+    // остальные входят по одному (counter_join); отдельного отряда нет, и в испытании не больше трёх охотников
+    for (const st of starts) {
+      assert.equal(st.units.length, 1, `${strategy}: испытание начинает один охотник`);
+      const at = branchAt.get(COUNTER_BRANCH[st.tactic]);
+      assert.ok(at !== undefined && at <= st.t, `${strategy}: ${st.counter} против ${st.tactic} до ветки ${COUNTER_BRANCH[st.tactic]}`);
+    }
+    assert.ok(maxTrialUnits <= ALIEN.huntersMax, `${strategy}: в испытании ${maxTrialUnits} охотников`);
+    assert.ok(r.director.trials.length <= starts.length);
+    if (strategy === "fight") assert.equal(starts.length, 0, "fight: сыра нет — испытаний нет");
     assert.ok(hints.length >= 3, `${strategy}: подсказок района ${hints.length}`);
     for (const h of hints) {
       assert.ok(h.r >= ALIEN.hintRadius[0] && h.r <= ALIEN.hintRadius[1], `радиус ${h.r}`);
@@ -149,6 +165,87 @@ function searchRig({ noLook = [], area = { x: 32, z: 32, r: 20, source: "hint" }
   };
   return c;
 }
+
+/** N сессий подряд (матрица, привычки, профиль, немезиды переходят): урон по боту и награды испытаний по сессиям. */
+function alienRuns(strategy, learn, seeds, sessions) {
+  const taken = Array(sessions).fill(0);
+  const reward = Array(sessions).fill(0);
+  const trials = Array(sessions).fill(0);
+  const late = {};
+  for (const seed of seeds) {
+    const sc = runScenario({ strategy, seed, sessions, learn, style: "alien" });
+    sc.sessions.forEach((r, i) => {
+      taken[i] += r.taken;
+      for (const t of r.director.trials) {
+        reward[i] += t.reward;
+        trials[i]++;
+        if (i >= sessions - 4) late[t.counter] = (late[t.counter] ?? 0) + 1;
+      }
+    });
+  }
+  const mean = (a, b) => {
+    let r = 0;
+    let n = 0;
+    for (let i = a; i < b; i++) {
+      r += reward[i];
+      n += trials[i];
+    }
+    return n ? r / n : 0;
+  };
+  return { taken, trials, early: mean(0, 2), late: mean(sessions - 4, sessions), lateCounters: late };
+}
+
+test("«Чужой» против сыра: столб и кайт ранят стримера; против столба награда обучения растёт и выше контроля", () => {
+  const seeds = ["ac1", "ac2", "ac3", "ac4", "ac5", "ac6"];
+  const N = 8;
+  const learn = alienRuns("pillar", true, seeds, N);
+  const control = alienRuns("pillar", false, seeds, N);
+  // до раунда 1 критика: 0 урона во всех сессиях, испытаний 0
+  for (let i = 2; i < N; i++) assert.ok(learn.taken[i] > 0, `столб, сессия ${i + 1}: урон ${learn.taken[i]}`);
+  assert.ok(learn.trials.every((n, i) => i === 0 || n > 0), `испытания в каждой сессии после первой: ${learn.trials}`);
+  // обучение: награда поздних сессий выше ранних и выше контроля; выбор смещается к лучникам
+  assert.ok(learn.late >= learn.early + 0.08, `награда ${learn.early.toFixed(3)} → ${learn.late.toFixed(3)}`);
+  assert.ok(learn.late >= control.late + 0.08, `обучение ${learn.late.toFixed(3)} против контроля ${control.late.toFixed(3)}`);
+  const share = (c) => (c.ranged_focus ?? 0) / Object.values(c).reduce((a, b) => a + b, 0);
+  assert.ok(share(learn.lateCounters) > share(control.lateCounters), `лучники: ${share(learn.lateCounters).toFixed(2)} против ${share(control.lateCounters).toFixed(2)}`);
+  const lateTaken = (r) => r.taken.slice(N - 4).reduce((a, b) => a + b, 0);
+  assert.ok(lateTaken(learn) > lateTaken(control), `поздний урон: обучение ${lateTaken(learn).toFixed(1)}, контроль ${lateTaken(control).toFixed(1)}`);
+  // кайт: привычка доказывается вспышками узнавания, испытания идут, урон есть
+  const kite = alienRuns("kite", true, seeds, N);
+  assert.ok(kite.trials.slice(2).every((n) => n > 0), `кайт: испытания ${kite.trials}`);
+  assert.ok(kite.taken.slice(2).reduce((a, b) => a + b, 0) >= 10, `кайт: урон ${kite.taken.map((x) => x.toFixed(1))}`);
+});
+
+test("Эпизод сыра: новое узнавание (не чаще раза в 20 с) и каждые 20 с без перерыва; ветка counter_* — на третьем", () => {
+  const h = new HabitTracker();
+  const opened = [];
+  let t = 0;
+  // столб без перерыва: эпизод сразу, потом через 20 и 40 с
+  for (let k = 0; k <= 2 * HABIT.cheeseSec; k++) opened.push(...h.observe(++t, { tactic: "pillar" }));
+  assert.equal(h.counts.pillar, 3);
+  assert.deepEqual(opened, ["counter_pillar"]);
+  // кайт вспышками: узнавание через каждые 25 с — эпизод каждый раз; мигание чаще 20 с — один эпизод
+  const k = new HabitTracker();
+  let tt = 0;
+  for (let ep = 0; ep < 3; ep++) {
+    for (let j = 0; j < 5; j++) k.observe(++tt, { tactic: "kite" });
+    for (let j = 0; j < 20; j++) k.observe(++tt, {});
+  }
+  assert.equal(k.counts.kite, 3);
+  assert.ok(k.unlocked.has("counter_kite"));
+  const f = new HabitTracker();
+  for (let j = 0; j < 19; j++) f.observe(j, { tactic: j % 2 ? "kite" : null });
+  assert.equal(f.counts.kite, 1, "мигание детектора — один эпизод");
+  // рвы — одна привычка, ветка одна
+  const m = new HabitTracker();
+  let tm = 0;
+  for (const tactic of ["moat_water", "moat_lava", "moat_water"]) {
+    m.observe(++tm, { tactic });
+    for (let j = 0; j < HABIT.cheeseSec; j++) m.observe(++tm, {});
+  }
+  assert.equal(m.counts.moat, 3);
+  assert.ok(m.unlocked.has("counter_moat"));
+});
 
 test("Поиск: точки интереса в районе, круги сужаются ×0.7, неидеальный порядок с возвратами, зоны без взгляда", () => {
   const noLook = [{ x: 32, z: 32, r: 6 }];
@@ -221,7 +318,7 @@ test("Поиск: ветка «проверять укрытия» тянет т
 
 test("Привычки: эпизоды открывают ветки на пороге 3; смерти игрока нет среди входов; сохранение требует доказательств", () => {
   const h = new HabitTracker();
-  assert.deepEqual(HABITS, ["hide_spot", "water_escape", "block_walls", "fire"]);
+  assert.deepEqual(HABITS, ["hide_spot", "water_escape", "block_walls", "fire", "pillar", "moat", "doorway", "kite", "shield"]);
   // прятался: 10 с на месте, пока охотник искал рядом и никто его не подтвердил
   let opened = [];
   let t = 0;

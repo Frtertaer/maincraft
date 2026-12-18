@@ -18,12 +18,23 @@
  * без LLM — правила ruleProfile раз в минуту). Профиль задаёт предупреждение перед ударом, лимит наездов за заход
  * (2–4), порог ухода в тень и время отката. Зоны без взгляда (noLook): туда не ведут ни район, ни поиск, ни засада,
  * ни возвращение.
+ *
+ * Ответ на сыр (раунд 1 критика): детектор узнал приём (столб, ров, укрытие с дверью, кайт, щит), а привычка к нему
+ * доказана — ветка counter_* открыта. Тогда матрица анти-сыра (та же, что у орды) выбирает контрмеру, а исполняют её
+ * охотники: состав контрмеры (cheese.js COUNTERS — лучники, ведьма, строители башни, эндермен, пауки…), но не больше
+ * трёх и не сверх лимита фазы. Первым в испытание входит охотник нужного вида, который уже нашёл игрока; следующие
+ * охотники появляются нужного вида и входят, когда тоже найдут игрока. Скелеты и ведьмы приходят только так —
+ * ответом на доказанный сыр; их предупреждение — ванильное (тетива, бросок зелья). Испытание одно за раз, его итог
+ * учит матрицу, и следующая контрмера против того же приёма выбирается с учётом прошлых.
+ * В передышку немезида может вернуться следующим охотником (возвращение немезид, как в орде).
  */
 import { Rng } from "../../core/src/rng.js";
 import { WATER } from "./grid.js";
 import { MOBS } from "./mobs.js";
 import { HabitTracker, HABIT } from "./habits.js";
-import { DEFAULT_PROFILE, clampProfile, ruleProfile, BRANCHES } from "./profile.js";
+import { DEFAULT_PROFILE, clampProfile, ruleProfile, BRANCHES, COUNTER_BRANCH } from "./profile.js";
+import { NemesisMemory } from "./nemesis.js";
+import { COUNTERS } from "./cheese.js";
 
 export const ALIEN = Object.freeze({
   huntersMax: 3,
@@ -42,6 +53,10 @@ export const ALIEN = Object.freeze({
   returnAhead: Object.freeze([16, 24]),
   profileEverySec: 60,
   playerCone: 1.05,
+  /** План контрмеры ждёт охотника нужного вида, нашедшего игрока, не дольше (с), потом выбор заново. */
+  planSec: 30,
+  /** Немезида приходит следующим охотником с такой вероятностью (в давлении и пике). */
+  nemesisChance: 0.25,
 });
 
 const PLAYER_EYE = 1.62;
@@ -69,8 +84,9 @@ export class AlienLayer {
     this.fireHits = 0;
     this.lastConfirmedTick = -1e9;
     this.profileAt = 0;
+    this.plan = null; // контрмера ждёт охотника: {tactic, counter, need (виды), since, mob (вернувшаяся немезида)}
     this.session = { contacts: 0, huntersLost: 0, damageDealt: 0, hidesBroken: 0, backstageCycles: 0 };
-    this.stats = { hints: 0, sweeps: 0, ambushes: 0, backstage: 0, vanished: 0, returned: 0, exhausted: 0, rested: 0, profileUpdates: 0, branchesOpened: [] };
+    this.stats = { hints: 0, sweeps: 0, ambushes: 0, backstage: 0, vanished: 0, returned: 0, exhausted: 0, rested: 0, profileUpdates: 0, counterTrials: 0, nemesisReturned: 0, branchesOpened: [] };
   }
 
   get alien() {
@@ -136,6 +152,7 @@ export class AlienLayer {
     if (this.alien) {
       this.spawnHunters(now);
       this.returnHunters(now, truth);
+      this.joinTrial(now);
     }
     this.assignTasks(now, truth);
     if (this.alien) this.vanishHunters(now, truth);
@@ -188,6 +205,7 @@ export class AlienLayer {
         searching,
         placed: this.placed,
         fireHits: this.fireHits,
+        tactic: d.detector.active,
       });
       for (const b of opened) {
         this.stats.branchesOpened.push({ t: +this.time.toFixed(1), branch: b });
@@ -211,10 +229,109 @@ export class AlienLayer {
     let have = this.backstage.length;
     for (const b of d.brainList) if (b.hunter) have++;
     if (have >= this.huntersWanted() || this.time - this.lastHunterSpawn < ALIEN.spawnGapSec) return;
-    const kinds = Object.keys(ALIEN.kinds);
-    const kind = kinds[this.rng.weighted(kinds.map((k) => ALIEN.kinds[k]))];
+    if (this.returnNemesis(now)) return;
+    // контрмере не хватает охотника нужного вида — он и приходит
+    const need = this.plan?.need ?? d.trial?.need ?? null;
+    let kind = need ? this.missingKind(need) : null;
+    if (!kind) {
+      const kinds = Object.keys(ALIEN.kinds);
+      kind = kinds[this.rng.weighted(kinds.map((k) => ALIEN.kinds[k]))];
+    }
     const brain = d.doSpawn(kind, {}, { squad: d.squads.create(now), now, hunter: true });
     if (brain) this.lastHunterSpawn = this.time;
+  }
+
+  /** Вид из состава need, которого нет среди свободных охотников сцены (null — все есть). */
+  missingKind(need) {
+    const d = this.dir;
+    const have = {};
+    for (const b of d.brainList) if (b.hunter && !d.trial?.units.has(b.id)) have[b.kind] = (have[b.kind] ?? 0) + 1;
+    for (const k of need) {
+      if ((have[k] ?? 0) > 0) have[k]--;
+      else return k;
+    }
+    return null;
+  }
+
+  /** Состав контрмеры для охотников: виды отряда орды, но не больше трёх. */
+  counterNeed(counter) {
+    return COUNTERS[counter].kinds.slice(0, ALIEN.huntersMax);
+  }
+
+  /** Свободный охотник одного из видов need, который знает, где игрок (prefer — первым). */
+  readyHunter(now, need, prefer = null) {
+    const d = this.dir;
+    let unit = null;
+    for (const b of d.brainList) {
+      if (!b.hunter || !need.includes(b.kind) || b.exhausted || b.task?.type === "backstage" || !b.mem.known(now) || d.trial?.units.has(b.id)) continue;
+      if (!unit || b.id === prefer) unit = b;
+    }
+    return unit;
+  }
+
+  /**
+   * Немезида (охотник, которого игрок запомнил: убил игрока или его контрмера сработала) приходит следующим
+   * охотником — сильнее и со своей контрмерой, если игрок снова в том же приёме. Только в давлении и пике.
+   */
+  returnNemesis(now) {
+    const d = this.dir;
+    const phase = d.menace.phase;
+    if (phase !== "pressure" && phase !== "peak") return false;
+    // ушедшая в тень немезида вернётся сама (returnHunters): второй копии не будет
+    const list = d.nemesis.returnable().filter((r) => !this.backstage.some((x) => x.nemesisId === r.id));
+    if (!list.length || !this.rng.chance(ALIEN.nemesisChance)) return false;
+    const r = list[0];
+    const boost = NemesisMemory.boost(r.level);
+    const brain = d.doSpawn(r.kind, { hpMul: boost.hpMul, armorBonus: boost.armorBonus, tag: r.id, personaKey: r.personaKey }, { squad: d.squads.create(now), nemesisId: r.id, now, hunter: true });
+    if (!brain) return false;
+    this.lastHunterSpawn = this.time;
+    this.stats.nemesisReturned++;
+    d.stats.nemesisReturned++;
+    const tactic = d.detector.active;
+    if (r.counter && tactic && !d.trial && this.branches().has(COUNTER_BRANCH[tactic]) && d.matrix.cell(tactic, r.counter) && this.counterNeed(r.counter).includes(r.kind)) {
+      // немезида помнит, что сработало против этого приёма: эту контрмеру она и возьмёт, когда найдёт игрока
+      this.plan = { tactic, counter: r.counter, need: this.counterNeed(r.counter), since: now, mob: brain.id };
+    }
+    d.emit({ type: "nemesis_return", id: brain.id, nemesisId: r.id, level: r.level });
+    return true;
+  }
+
+  /**
+   * Ответ на сыр: приём узнан, привычка доказана (ветка counter_* открыта), испытания нет — матрица выбирает
+   * контрмеру, испытание начинает охотник её состава, который уже нашёл игрока (без цели контрмера увела бы его с
+   * поиска к старой точке; вернувшаяся немезида — первой). Нет такого — план ждёт: следующим придёт охотник нужного
+   * вида (spawnHunters), не сверх лимита. Вызывает Директор раз в detectEvery тиков вне испытания.
+   */
+  prepareTrial(now) {
+    const d = this.dir;
+    // план переживает паузы детектора (кайт узнаётся вспышками), но не другой приём
+    const p = this.plan;
+    if (p && ((d.detector.active && p.tactic !== d.detector.active) || now - p.since > ALIEN.planSec * 20)) this.plan = null;
+    const tactic = d.detector.active ?? this.plan?.tactic ?? null;
+    if (!tactic || !this.branches().has(COUNTER_BRANCH[tactic])) return;
+    if (!this.plan) {
+      const counter = d.matrix.choose(tactic, d.trialRng);
+      if (!counter) return;
+      this.plan = { tactic, counter, need: this.counterNeed(counter), since: now, mob: null };
+      d.emit({ type: "counter_plan", tactic, counter });
+    }
+    const unit = this.readyHunter(now, this.plan.need, this.plan.mob);
+    if (!unit) return;
+    const { counter, need } = this.plan;
+    this.plan = null;
+    need.splice(need.indexOf(unit.kind), 1);
+    d.startHunterTrial(now, tactic, counter, unit, need);
+    this.stats.counterTrials++;
+  }
+
+  /** Испытание идёт, а состав не полон: охотник нужного вида, нашедший игрока, входит в него (раз в секунду). */
+  joinTrial(now) {
+    const t = this.dir.trial;
+    if (!t?.need?.length) return;
+    const unit = this.readyHunter(now, t.need);
+    if (!unit) return;
+    t.need.splice(t.need.indexOf(unit.kind), 1);
+    this.dir.joinTrial(unit);
   }
 
   /** Задачи охотникам (в орде — всем мобам) раз в секунду. */
@@ -228,7 +345,7 @@ export class AlienLayer {
       if (this.alien && !b.hunter) continue;
       const m = d.mobs.get(b.id);
       if (!m) continue;
-      if (this.alien) {
+      if (this.alien && !d.trial?.units.has(b.id)) {
         // ветка «обходить стены»: против столба и двери охотник ломает блоки сбоку (контрмера пролома)
         const want = walls && MOBS[b.kind].roles.includes("breach") ? "breach_blocks" : null;
         if (b.counter !== want) {
@@ -480,6 +597,7 @@ export class AlienLayer {
       habits: this.habits.toJSON(),
       branches: [...this.branches()].sort(),
       backstage: this.backstage.length,
+      plan: this.plan ? { tactic: this.plan.tactic, counter: this.plan.counter, need: [...this.plan.need] } : null,
       stats: { ...this.stats, branchesOpened: this.stats.branchesOpened.slice(-8) },
     };
   }

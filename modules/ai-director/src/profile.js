@@ -30,7 +30,16 @@ export const BRANCHES = Object.freeze({
   flank_walls: Object.freeze({ habit: "block_walls", title: "обходит стены с фланга" }),
   wait_exit: Object.freeze({ habit: "water_escape", title: "ждёт у выхода из воды" }),
   hit_and_run: Object.freeze({ habit: "fire", title: "бьёт и отходит" }),
+  // ответ на сыр: охотник берёт контрмеру по матрице (одну на сцену); какую — решает обучение, не ветка
+  counter_pillar: Object.freeze({ habit: "pillar", title: "достаёт со столба" }),
+  counter_moat: Object.freeze({ habit: "moat", title: "переходит ров" }),
+  counter_doorway: Object.freeze({ habit: "doorway", title: "вскрывает укрытие" }),
+  counter_kite: Object.freeze({ habit: "kite", title: "догоняет того, кто убегает и стреляет" }),
+  counter_shield: Object.freeze({ habit: "shield", title: "обходит щит" }),
 });
+
+/** Ветка ответа на приём детектора (cheese.js TACTICS). */
+export const COUNTER_BRANCH = Object.freeze({ pillar: "counter_pillar", moat_water: "counter_moat", moat_lava: "counter_moat", doorway: "counter_doorway", kite: "counter_kite", shield: "counter_shield" });
 
 export const PROFILE_KEYS = Object.freeze([...Object.keys(PROFILE_BOUNDS), "branches"]);
 

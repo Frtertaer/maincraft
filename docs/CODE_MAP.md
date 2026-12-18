@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 330 · функций: 3342 · рёбер вызова: 3736
+Файлов: 331 · функций: 3394 · рёбер вызова: 3818
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1122,15 +1122,15 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `arenaFor` | 13–18 | 1 |  |
-| `makeArena` | 25–124 | 2 | `free` |
+| `arenaFor` | 13–18 | 2 |  |
+| `makeArena` | 25–124 | 3 | `free` |
 | `free` | 36–36 | 1 |  |
 
 ## modules/ai-director/sim/bot.js · 444 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `visibleMobs` | 27–40 | 7 |  |
+| `visibleMobs` | 27–40 | 8 |  |
 | `aimArrow` | 46–66 | 1 | `ballistics.js:solvePitch` |
 | `face` | 68–70 | 7 |  |
 | `dirTo` | 72–77 | 6 |  |
@@ -1158,13 +1158,13 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `cheeseEfficiency` | 27–27 | 1 |  |
-| `HunterSession.constructor` | 43–95 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy` |
+| `HunterSession.constructor` | 43–95 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy`, `director-alien-sim.mjs:policy` |
 | `HunterSession.spawn` | 98–108 | 1 |  |
 | `HunterSession.personaKey` | 111–113 |  |  |
 | `HunterSession.step` | 120–180 | 1 |  |
 | `HunterSession.finish` | 183–246 | 1 | `cheeseEfficiency`, `persona.js:makePersona` |
 | `runSession` | 273–281 | 4 | `HunterSession.finish`, `HunterSession.step` |
-| `runScenario` | 287–305 |  | `runSession` |
+| `runScenario` | 287–305 | 1 | `runSession` |
 
 ## modules/ai-director/sim/world.js · 1275 строк
 
@@ -1221,32 +1221,38 @@ _нет функций_
 | `World.view` | 1227–1229 |  |  |
 | `segmentCylinder` | 1236–1274 | 1 |  |
 
-## modules/ai-director/src/alien.js · 487 строк
+## modules/ai-director/src/alien.js · 605 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `AlienLayer.constructor` | 57–74 |  | `profile.js:clampProfile` |
-| `AlienLayer.alien` | 76–78 |  |  |
-| `AlienLayer.branches` | 81–85 | 4 |  |
-| `AlienLayer.inNoLook` | 87–90 | 4 |  |
-| `AlienLayer.tune` | 93–98 | 2 | `AlienLayer.branches` |
-| `AlienLayer.setProfile` | 101–110 | 1 | `AlienLayer.tune`, `profile.js:clampProfile` |
-| `AlienLayer.profileInput` | 113–115 | 1 |  |
-| `AlienLayer.macro` | 123–142 |  | `AlienLayer.assignTasks`, `AlienLayer.observeHabits`, `AlienLayer.profileInput`, `AlienLayer.returnHunters`, `AlienLayer.setProfile`, `AlienLayer.spawnHunters`, `AlienLayer.updateArea`, `AlienLayer.vanishHunters`, `profile.js:ruleProfile` |
-| `AlienLayer.updateArea` | 145–167 | 1 | `AlienLayer.inNoLook` |
-| `AlienLayer.observeHabits` | 169–200 | 1 | `AlienLayer.tune` |
-| `AlienLayer.huntersWanted` | 204–207 | 2 |  |
-| `AlienLayer.spawnHunters` | 209–218 | 1 | `AlienLayer.huntersWanted` |
-| `AlienLayer.assignTasks` | 221–283 | 1 | `AlienLayer.ambushTask`, `AlienLayer.backstageTask`, `AlienLayer.branches` |
-| `AlienLayer.backstageTask` | 286–316 | 1 | `AlienLayer.playerSees` |
-| `AlienLayer.ambushTask` | 319–348 | 1 | `AlienLayer.branches`, `AlienLayer.inNoLook`, `AlienLayer.shoreNear` |
-| `AlienLayer.shoreNear` | 351–380 | 1 | `AlienLayer.inNoLook` |
-| `AlienLayer.vanishHunters` | 383–401 | 1 | `AlienLayer.playerSees` |
-| `AlienLayer.playerSees` | 407–418 | 3 |  |
-| `AlienLayer.returnHunters` | 421–440 | 1 | `AlienLayer.huntersWanted`, `AlienLayer.returnPoint` |
-| `AlienLayer.returnPoint` | 442–457 | 1 | `AlienLayer.inNoLook`, `AlienLayer.playerSees` |
-| `AlienLayer.shift` | 460–473 |  |  |
-| `AlienLayer.state` | 475–485 |  | `AlienLayer.branches` |
+| `AlienLayer.constructor` | 72–90 |  | `profile.js:clampProfile` |
+| `AlienLayer.alien` | 92–94 |  |  |
+| `AlienLayer.branches` | 97–101 | 6 |  |
+| `AlienLayer.inNoLook` | 103–106 | 4 |  |
+| `AlienLayer.tune` | 109–114 | 2 | `AlienLayer.branches` |
+| `AlienLayer.setProfile` | 117–126 | 1 | `AlienLayer.tune`, `profile.js:clampProfile` |
+| `AlienLayer.profileInput` | 129–131 | 1 |  |
+| `AlienLayer.macro` | 139–159 |  | `AlienLayer.assignTasks`, `AlienLayer.joinTrial`, `AlienLayer.observeHabits`, `AlienLayer.profileInput`, `AlienLayer.returnHunters`, `AlienLayer.setProfile`, `AlienLayer.spawnHunters`, `AlienLayer.updateArea`, `AlienLayer.vanishHunters`, `profile.js:ruleProfile` |
+| `AlienLayer.updateArea` | 162–184 | 1 | `AlienLayer.inNoLook` |
+| `AlienLayer.observeHabits` | 186–218 | 1 | `AlienLayer.tune` |
+| `AlienLayer.huntersWanted` | 222–225 | 2 |  |
+| `AlienLayer.spawnHunters` | 227–242 | 1 | `AlienLayer.huntersWanted`, `AlienLayer.missingKind`, `AlienLayer.returnNemesis` |
+| `AlienLayer.missingKind` | 245–254 | 1 |  |
+| `AlienLayer.counterNeed` | 257–259 | 2 |  |
+| `AlienLayer.readyHunter` | 262–270 | 2 |  |
+| `AlienLayer.returnNemesis` | 276–297 | 1 | `AlienLayer.branches`, `AlienLayer.counterNeed` |
+| `AlienLayer.prepareTrial` | 305–325 |  | `AlienLayer.branches`, `AlienLayer.counterNeed`, `AlienLayer.readyHunter` |
+| `AlienLayer.joinTrial` | 328–335 | 1 | `AlienLayer.readyHunter` |
+| `AlienLayer.assignTasks` | 338–400 | 1 | `AlienLayer.ambushTask`, `AlienLayer.backstageTask`, `AlienLayer.branches` |
+| `AlienLayer.backstageTask` | 403–433 | 1 | `AlienLayer.playerSees` |
+| `AlienLayer.ambushTask` | 436–465 | 1 | `AlienLayer.branches`, `AlienLayer.inNoLook`, `AlienLayer.shoreNear` |
+| `AlienLayer.shoreNear` | 468–497 | 1 | `AlienLayer.inNoLook` |
+| `AlienLayer.vanishHunters` | 500–518 | 1 | `AlienLayer.playerSees` |
+| `AlienLayer.playerSees` | 524–535 | 3 |  |
+| `AlienLayer.returnHunters` | 538–557 | 1 | `AlienLayer.huntersWanted`, `AlienLayer.returnPoint` |
+| `AlienLayer.returnPoint` | 559–574 | 1 | `AlienLayer.inNoLook`, `AlienLayer.playerSees` |
+| `AlienLayer.shift` | 577–590 |  |  |
+| `AlienLayer.state` | 592–603 |  | `AlienLayer.branches` |
 
 ## modules/ai-director/src/brain.js · 778 строк
 
@@ -1333,77 +1339,79 @@ _нет функций_
 | `CheeseDetector.noteShot` | 302–304 |  |  |
 | `CheeseDetector.update` | 313–394 |  | `enclosure` |
 
-## modules/ai-director/src/director.js · 1256 строк
+## modules/ai-director/src/director.js · 1288 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `AIDirector.constructor` | 94–159 |  |  |
-| `AIDirector.phase` | 163–165 |  |  |
-| `AIDirector.activeTactic` | 167–169 |  |  |
-| `AIDirector.persona` | 171–173 | 2 |  |
-| `AIDirector.hasLead` | 175–177 |  |  |
-| `AIDirector.leadPoint` | 180–192 |  |  |
-| `AIDirector.searchArea` | 195–200 |  |  |
-| `AIDirector.noLook` | 203–205 | 1 |  |
-| `AIDirector.setProfile` | 208–211 |  |  |
-| `AIDirector.fieldFor` | 218–241 | 3 |  |
-| `AIDirector.goalCell` | 247–256 | 2 | `grid.js:moveCost` |
-| `AIDirector.pathless` | 259–267 |  | `AIDirector.fieldFor`, `AIDirector.goalCell` |
-| `AIDirector.enclosedTarget` | 270–273 |  |  |
-| `AIDirector.unawareShare` | 275–286 |  |  |
-| `AIDirector.setDir` | 288–294 | 4 |  |
-| `AIDirector.steerTo` | 297–314 |  | `AIDirector.fieldFor`, `AIDirector.goalCell`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:stepAlong` |
-| `AIDirector.steerDirect` | 316–323 | 2 | `AIDirector.setDir` |
-| `AIDirector.steerAway` | 326–360 |  | `AIDirector.fieldFor`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:moveCost` |
-| `AIDirector.strafe` | 363–369 |  | `AIDirector.setDir` |
-| `AIDirector.standable` | 371–374 | 5 |  |
-| `AIDirector.findCover` | 377–400 |  | `AIDirector.standable` |
-| `AIDirector.findFiringSpot` | 403–425 |  | `AIDirector.standable` |
-| `AIDirector.cellNear` | 428–450 |  | `AIDirector.standable` |
-| `AIDirector.wallToBreach` | 453–477 |  |  |
-| `AIDirector.call` | 480–494 |  | `AIDirector.emit` |
-| `AIDirector.register` | 499–515 | 1 |  |
-| `AIDirector.unregister` | 517–530 | 3 | `AIDirector.mobRecord` |
-| `AIDirector.mobRecord` | 532–535 | 2 |  |
-| `AIDirector.mobRecords` | 538–540 |  | `AIDirector.mobRecord` |
-| `AIDirector.actionCounts` | 543–547 |  |  |
-| `AIDirector.toPersona` | 549–551 | 6 | `AIDirector.emit` |
-| `AIDirector.emit` | 553–555 | 12 |  |
-| `AIDirector.tick` | 564–595 |  | `AIDirector.detect`, `AIDirector.handleEvents`, `AIDirector.macro`, `AIDirector.measure`, `AIDirector.perceive`, `AIDirector.persona`, `AIDirector.syncMobs`, `AIDirector.thinkEvery`, `AIDirector.updateTrial` |
-| `AIDirector.lodDist` | 598–601 | 2 |  |
-| `AIDirector.thinkEvery` | 603–608 | 1 | `AIDirector.lodDist` |
-| `AIDirector.senseEvery` | 610–616 | 1 | `AIDirector.lodDist` |
-| `AIDirector.measure` | 619–627 | 1 |  |
-| `AIDirector.syncMobs` | 629–639 | 1 | `AIDirector.unregister` |
-| `AIDirector.handleEvents` | 641–703 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.toPersona`, `AIDirector.touched`, `AIDirector.unregister` |
-| `AIDirector.touched` | 709–729 | 1 |  |
-| `AIDirector.noteNoises` | 732–739 | 1 |  |
-| `AIDirector.perceive` | 742–799 | 1 | `AIDirector.noisesSince`, `AIDirector.noteNoises`, `AIDirector.persona`, `AIDirector.senseEvery`, `AIDirector.toPersona`, `memory.js:sense` |
-| `AIDirector.noisesSince` | 802–810 | 1 |  |
-| `AIDirector.detect` | 813–832 | 1 | `AIDirector.emit`, `AIDirector.toPersona` |
-| `AIDirector.pressure` | 840–861 | 1 |  |
-| `AIDirector.macro` | 863–887 | 1 | `AIDirector.emit`, `AIDirector.pressure`, `AIDirector.promoted`, `AIDirector.returnNemesis`, `AIDirector.spawnWave`, `AIDirector.toPersona` |
-| `AIDirector.aliveCost` | 889–893 | 3 |  |
-| `AIDirector.spawnPoint` | 896–926 | 2 | `AIDirector.noLook`, `AIDirector.standable` |
-| `AIDirector.nearFree` | 929–941 | 1 | `AIDirector.standable` |
-| `AIDirector.waveWeights` | 944–955 | 1 |  |
-| `AIDirector.pickKind` | 957–962 | 1 | `AIDirector.waveWeights` |
-| `AIDirector.doSpawn` | 964–973 | 4 | `AIDirector.emit`, `AIDirector.nearFree`, `AIDirector.register`, `AIDirector.spawnPoint` |
-| `AIDirector.vanish` | 979–987 |  | `AIDirector.unregister` |
-| `AIDirector.forceSpawn` | 995–999 |  | `AIDirector.doSpawn` |
-| `AIDirector.surge` | 1006–1014 |  | `AIDirector.emit` |
-| `AIDirector.spawnWave` | 1016–1026 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.pickKind` |
-| `AIDirector.returnNemesis` | 1028–1046 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.emit` |
-| `AIDirector.promoted` | 1048–1052 | 2 | `AIDirector.emit`, `AIDirector.toPersona` |
-| `AIDirector.counterMult` | 1057–1060 | 2 | `cheese.js:counterCost` |
-| `AIDirector.counterPossible` | 1063–1065 | 1 | `AIDirector.counterMult` |
-| `AIDirector.counterPlan` | 1068–1087 | 1 | `AIDirector.aliveCost`, `AIDirector.counterMult` |
-| `AIDirector.prepareTrial` | 1094–1111 | 1 | `AIDirector.counterPlan`, `AIDirector.counterPossible`, `AIDirector.emit`, `AIDirector.startTrial` |
-| `AIDirector.startTrial` | 1113–1139 | 1 | `AIDirector.doSpawn`, `AIDirector.emit`, `AIDirector.spawnPoint` |
-| `AIDirector.updateTrial` | 1141–1189 | 1 | `AIDirector.emit`, `AIDirector.prepareTrial`, `AIDirector.toPersona` |
-| `AIDirector.contextFor` | 1192–1205 |  |  |
-| `AIDirector.rebase` | 1215–1248 |  |  |
-| `AIDirector.endSession` | 1251–1254 |  |  |
+| `AIDirector.constructor` | 96–161 |  |  |
+| `AIDirector.phase` | 165–167 |  |  |
+| `AIDirector.activeTactic` | 169–171 |  |  |
+| `AIDirector.persona` | 173–175 | 2 |  |
+| `AIDirector.hasLead` | 177–179 |  |  |
+| `AIDirector.leadPoint` | 182–194 |  |  |
+| `AIDirector.searchArea` | 197–202 |  |  |
+| `AIDirector.noLook` | 205–207 | 1 |  |
+| `AIDirector.setProfile` | 210–213 |  |  |
+| `AIDirector.fieldFor` | 220–243 | 3 |  |
+| `AIDirector.goalCell` | 249–258 | 2 | `grid.js:moveCost` |
+| `AIDirector.pathless` | 261–269 |  | `AIDirector.fieldFor`, `AIDirector.goalCell` |
+| `AIDirector.enclosedTarget` | 272–275 |  |  |
+| `AIDirector.unawareShare` | 277–288 |  |  |
+| `AIDirector.setDir` | 290–296 | 4 |  |
+| `AIDirector.steerTo` | 299–316 |  | `AIDirector.fieldFor`, `AIDirector.goalCell`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:stepAlong` |
+| `AIDirector.steerDirect` | 318–325 | 2 | `AIDirector.setDir` |
+| `AIDirector.steerAway` | 328–362 |  | `AIDirector.fieldFor`, `AIDirector.setDir`, `AIDirector.steerDirect`, `grid.js:moveCost` |
+| `AIDirector.strafe` | 365–371 |  | `AIDirector.setDir` |
+| `AIDirector.standable` | 373–376 | 5 |  |
+| `AIDirector.findCover` | 379–402 |  | `AIDirector.standable` |
+| `AIDirector.findFiringSpot` | 405–427 |  | `AIDirector.standable` |
+| `AIDirector.cellNear` | 430–452 |  | `AIDirector.standable` |
+| `AIDirector.wallToBreach` | 455–479 |  |  |
+| `AIDirector.call` | 482–496 |  | `AIDirector.emit` |
+| `AIDirector.register` | 501–517 | 1 |  |
+| `AIDirector.unregister` | 519–533 | 3 | `AIDirector.mobRecord` |
+| `AIDirector.mobRecord` | 535–538 | 2 |  |
+| `AIDirector.mobRecords` | 541–543 |  | `AIDirector.mobRecord` |
+| `AIDirector.actionCounts` | 546–550 |  |  |
+| `AIDirector.toPersona` | 552–554 | 6 | `AIDirector.emit` |
+| `AIDirector.emit` | 556–558 | 14 |  |
+| `AIDirector.tick` | 567–598 |  | `AIDirector.detect`, `AIDirector.handleEvents`, `AIDirector.macro`, `AIDirector.measure`, `AIDirector.perceive`, `AIDirector.persona`, `AIDirector.syncMobs`, `AIDirector.thinkEvery`, `AIDirector.updateTrial` |
+| `AIDirector.lodDist` | 601–604 | 2 |  |
+| `AIDirector.thinkEvery` | 606–611 | 1 | `AIDirector.lodDist` |
+| `AIDirector.senseEvery` | 613–619 | 1 | `AIDirector.lodDist` |
+| `AIDirector.measure` | 622–630 | 1 |  |
+| `AIDirector.syncMobs` | 632–642 | 1 | `AIDirector.unregister` |
+| `AIDirector.handleEvents` | 644–706 | 1 | `AIDirector.emit`, `AIDirector.promoted`, `AIDirector.toPersona`, `AIDirector.touched`, `AIDirector.unregister` |
+| `AIDirector.touched` | 712–732 | 1 |  |
+| `AIDirector.noteNoises` | 735–742 | 1 |  |
+| `AIDirector.perceive` | 745–802 | 1 | `AIDirector.noisesSince`, `AIDirector.noteNoises`, `AIDirector.persona`, `AIDirector.senseEvery`, `AIDirector.toPersona`, `memory.js:sense` |
+| `AIDirector.noisesSince` | 805–813 | 1 |  |
+| `AIDirector.detect` | 816–835 | 1 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.pressure` | 843–864 | 1 |  |
+| `AIDirector.macro` | 866–890 | 1 | `AIDirector.emit`, `AIDirector.pressure`, `AIDirector.promoted`, `AIDirector.returnNemesis`, `AIDirector.spawnWave`, `AIDirector.toPersona` |
+| `AIDirector.aliveCost` | 892–896 | 3 |  |
+| `AIDirector.spawnPoint` | 899–929 | 2 | `AIDirector.noLook`, `AIDirector.standable` |
+| `AIDirector.nearFree` | 932–944 | 1 | `AIDirector.standable` |
+| `AIDirector.waveWeights` | 947–958 | 1 |  |
+| `AIDirector.pickKind` | 960–965 | 1 | `AIDirector.waveWeights` |
+| `AIDirector.doSpawn` | 967–976 | 4 | `AIDirector.emit`, `AIDirector.nearFree`, `AIDirector.register`, `AIDirector.spawnPoint` |
+| `AIDirector.vanish` | 982–991 |  | `AIDirector.unregister` |
+| `AIDirector.forceSpawn` | 999–1003 |  | `AIDirector.doSpawn` |
+| `AIDirector.surge` | 1010–1018 |  | `AIDirector.emit` |
+| `AIDirector.spawnWave` | 1020–1030 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.pickKind` |
+| `AIDirector.returnNemesis` | 1032–1050 | 1 | `AIDirector.aliveCost`, `AIDirector.doSpawn`, `AIDirector.emit` |
+| `AIDirector.promoted` | 1052–1056 | 2 | `AIDirector.emit`, `AIDirector.toPersona` |
+| `AIDirector.counterMult` | 1061–1064 | 2 | `cheese.js:counterCost` |
+| `AIDirector.counterPossible` | 1067–1069 | 1 | `AIDirector.counterMult` |
+| `AIDirector.counterPlan` | 1072–1091 | 1 | `AIDirector.aliveCost`, `AIDirector.counterMult` |
+| `AIDirector.prepareTrial` | 1098–1115 | 1 | `AIDirector.counterPlan`, `AIDirector.counterPossible`, `AIDirector.emit`, `AIDirector.startTrial` |
+| `AIDirector.startTrial` | 1117–1143 | 1 | `AIDirector.doSpawn`, `AIDirector.emit`, `AIDirector.spawnPoint` |
+| `AIDirector.startHunterTrial` | 1150–1154 |  | `AIDirector.emit`, `AIDirector.joinTrial` |
+| `AIDirector.joinTrial` | 1157–1164 | 1 | `AIDirector.emit` |
+| `AIDirector.updateTrial` | 1166–1221 | 1 | `AIDirector.emit`, `AIDirector.prepareTrial`, `AIDirector.toPersona` |
+| `AIDirector.contextFor` | 1224–1237 |  |  |
+| `AIDirector.rebase` | 1247–1280 |  |  |
+| `AIDirector.endSession` | 1283–1286 |  |  |
 
 ## modules/ai-director/src/grid.js · 605 строк
 
@@ -1443,17 +1451,17 @@ _нет функций_
 | `FlowCache.get` | 561–574 |  | `flowField` |
 | `stepAlong` | 581–604 | 1 | `Grid.cellAt`, `Grid.idx`, `Grid.inside`, `moveCost` |
 
-## modules/ai-director/src/habits.js · 144 строк
+## modules/ai-director/src/habits.js · 174 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `HabitTracker.constructor` | 34–44 |  |  |
-| `HabitTracker.note` | 51–64 | 1 |  |
-| `HabitTracker.observe` | 78–117 |  | `add` |
-| `add` | 80–83 | 1 | `HabitTracker.note` |
-| `HabitTracker.unlock` | 120–126 |  |  |
-| `HabitTracker.toJSON` | 128–130 |  |  |
-| `HabitTracker.fromJSON` | 132–142 |  |  |
+| `HabitTracker.constructor` | 44–55 |  |  |
+| `HabitTracker.note` | 62–75 | 1 |  |
+| `HabitTracker.observe` | 90–147 |  | `add` |
+| `add` | 92–95 | 1 | `HabitTracker.note` |
+| `HabitTracker.unlock` | 150–156 |  |  |
+| `HabitTracker.toJSON` | 158–160 |  |  |
+| `HabitTracker.fromJSON` | 162–172 |  |  |
 
 ## modules/ai-director/src/index.js · 21 строк
 
@@ -1533,16 +1541,16 @@ _нет функций_
 | `NemesisMemory.toJSON` | 197–199 |  |  |
 | `NemesisMemory.fromJSON` | 201–210 |  |  |
 
-## modules/ai-director/src/profile.js · 148 строк
+## modules/ai-director/src/profile.js · 157 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `clampTo` | 46–46 | 1 |  |
-| `clampProfile` | 52–61 | 4 | `clampTo` |
-| `parseProfileResponse` | 70–102 | 1 | `clampProfile` |
-| `profilePrompt` | 108–123 | 1 |  |
-| `ruleProfile` | 129–147 | 1 | `clampProfile`, `step` |
-| `step` | 130–130 | 1 |  |
+| `clampTo` | 55–55 | 1 |  |
+| `clampProfile` | 61–70 | 4 | `clampTo` |
+| `parseProfileResponse` | 79–111 | 1 | `clampProfile` |
+| `profilePrompt` | 117–132 | 1 |  |
+| `ruleProfile` | 138–156 | 1 | `clampProfile`, `step` |
+| `step` | 139–139 | 1 |  |
 
 ## modules/ai-director/src/search.js · 205 строк
 
@@ -1584,13 +1592,17 @@ _нет функций_
 | `UtilityReasoner.choose` | 86–119 |  | `scoreAction` |
 | `UtilityReasoner.lastScores` | 122–126 |  |  |
 
-## modules/ai-director/test/alien.test.mjs · 373 строк
+## modules/ai-director/test/alien.test.mjs · 470 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `still` | 19–19 |  |  |
-| `searchRig` | 120–151 | 1 | `search.js:searchStep` |
-| `share` | 204–218 |  | `search.js:newPlan`, `searchRig` |
+| `searchRig` | 136–167 | 1 | `search.js:searchStep` |
+| `alienRuns` | 170–196 |  | `hunter.js:runScenario`, `mean` |
+| `mean` | 186–194 | 1 |  |
+| `share` | 209–209 |  |  |
+| `lateTaken` | 211–211 |  |  |
+| `share` | 301–315 |  | `search.js:newPlan`, `searchRig` |
 
 ## modules/ai-director/test/chaos-hooks.test.mjs · 150 строк
 
@@ -4364,6 +4376,51 @@ _нет функций_
 | `scenario` | 40–61 | 1 |  |
 | `offline` | 63–160 |  | `arg`, `scenario` |
 | `live` | 162–210 |  | `arg` |
+
+## scripts/bench/director-alien-sim.mjs · 748 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `signTest` | 76–88 | 3 |  |
+| `sha` | 90–90 | 2 |  |
+| `round` | 91–91 | 10 |  |
+| `sum` | 92–92 | 4 |  |
+| `mean` | 93–93 | 8 | `sum` |
+| `median` | 94–99 | 2 |  |
+| `workerMain` | 103–331 |  | `fixProfile`, `hide`, `hideSpot`, `scenario`, `tension`, `water` |
+| `confirmer` | 111–119 | 3 |  |
+| `scenario` | 122–173 | 1 | `confirmer`, `round`, `sha` |
+| `tension` | 176–182 | 1 |  |
+| `hideSpot` | 185–206 | 2 |  |
+| `hidePolicy` | 209–219 | 1 | `act` |
+| `act` | 210–218 | 2 |  |
+| `fixProfile` | 221–223 | 3 |  |
+| `hide` | 226–246 | 1 | `arenas.js:arenaFor`, `arenas.js:makeArena`, `confirmer`, `fixProfile`, `hidePolicy`, `hideSpot` |
+| `water` | 249–319 | 1 | `confirmer`, `fixProfile` |
+| `policy` | 253–296 | 1 | `act` |
+| `act` | 254–295 | 2 | `bot.js:visibleMobs`, `go` |
+| `go` | 263–269 | 1 |  |
+| `Pool.constructor` | 336–363 |  | `Pool.pump` |
+| `Pool.run` | 365–373 | 1 | `Pool.pump` |
+| `Pool.pump` | 375–383 | 2 |  |
+| `Pool.close` | 385–387 | 1 |  |
+| `entropy` | 393–400 | 1 | `sum` |
+| `jaccard` | 402–408 | 1 |  |
+| `resultant` | 411–416 | 1 | `sum` |
+| `sessionReward` | 418–418 |  | `mean` |
+| `learning` | 420–466 | 1 | `arm`, `mean`, `round`, `signTest` |
+| `arm` | 428–447 | 1 | `mean`, `round` |
+| `predictability` | 468–494 | 1 | `entropy`, `jaccard`, `mean`, `quant`, `resultant`, `round` |
+| `quant` | 496–500 | 2 |  |
+| `tensionSummary` | 502–542 | 1 | `round`, `summarize` |
+| `summarize` | 532–540 | 1 | `mean`, `median`, `quant`, `round` |
+| `hideSummary` | 544–582 | 1 | `round`, `s`, `signTest` |
+| `s` | 580–580 | 1 | `mean`, `median`, `round` |
+| `waterSummary` | 584–616 | 1 | `mean`, `round`, `signTest`, `sum` |
+| `args` | 620–636 | 1 |  |
+| `get` | 622–625 |  |  |
+| `main` | 638–744 |  | `Pool.close`, `Pool.run`, `args`, `hideSummary`, `learning`, `mean`, `predictability`, `progress`, `round`, `sha` +2 |
+| `progress` | 643–646 | 1 |  |
 
 ## scripts/bench/director-hunter.mjs · 785 строк
 
