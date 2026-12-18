@@ -3,7 +3,7 @@
 # паритет проверяют scripts/test/rust-parity*.test.mjs (одни и те же входы через JS и через Rust).
 [workspace]
 resolver = "2"
-members = ["crates/bridge", "crates/parity"]
+members = ["crates/bridge", "crates/parity", "show-service"]
 
 [workspace.package]
 edition = "2021"
@@ -21,3 +21,4 @@ sha2 = "0.10"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+strip = true
