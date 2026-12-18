@@ -1602,12 +1602,13 @@ function moldLineOfSightClear(bot, from, to, ignoreKeys = new Set()) {
   return true;
 }
 
-function moldPickStance(bot, mold, u, v, { planned = false, lineOfSight = false } = {}) {
+function moldPickStance(bot, mold, u, v, { planned = false, lineOfSight = false, state = null } = {}) {
   const geom = moldGeometry(mold);
   const face = moldFacePoint(geom, u, v);
   const candidates = moldStanceCandidates(mold, { planned, bot: planned ? null : bot }).filter((s) => s.kind === "stair" || s.kind === "ground");
   let best = null;
   for (const stance of candidates) {
+    if (state && moldWorkStandBanned(state, stance)) continue;
     const reach = moldStanceFaceReach(bot, mold, stance, u, v, { verify: false });
     if (!reach.ok) continue;
     if (lineOfSight && !planned && bot && face) {
@@ -1809,6 +1810,11 @@ const MOLD_STAND_BAN_MS = 25000;
 function moldStandKey(stance) { return `${Math.floor(Number(stance?.cell?.x ?? stance?.x))},${Math.floor(Number(stance?.cell?.y ?? stance?.y))},${Math.floor(Number(stance?.cell?.z ?? stance?.z))}`; }
 function moldWorkStandBanned(state, stance) { const bans = state && typeof state === "object" ? moldScoopBans(state) : null; return !!(bans && Number(bans[`workstand:${moldStandKey(stance)}`]) > Date.now()); }
 function moldBanWorkStand(state, stance, ms = MOLD_STAND_BAN_MS) { if (!state || typeof state !== "object") return; moldScoopBans(state)[`workstand:${moldStandKey(stance)}`] = Date.now() + Math.max(1000, Number(ms) || MOLD_STAND_BAN_MS); }
+function moldBanWetStance(state, target) {
+  if (!state || !target) return;
+  if (target.shoreKey) moldBanLavaScoop(state, target.srcKey || null, target.shoreKey, { standToo: true, ttl: 60000 });
+  else moldBanWorkStand(state, target, 60000);
+}
 function moldShoreishStance(state, stance) {
   const sources = (state && (state._lavaMold || state))?.pool?.sources || [];
   const x = Number(stance?.x), y = Number(stance?.y), z = Number(stance?.z);
@@ -1856,15 +1862,23 @@ async function moldGoto(bot, ctx, stance, move) {
   const timeoutMs = local ? 2500 : flat <= 12 ? 4000 : 4500;
   // m2b3: a wet stance is not a footing. Refuse the walk before the body can
   // enter deep water; the site survives and the next selection stays dry.
+  const workStand = !target.shoreKey && target.kind !== "shore" && !moldShoreishStance(ctx?.state, target);
   if (!moldLocalDestSafe(bot, { x: Math.floor(Number(target.x)), y: Math.floor(Number(target.y)), z: Math.floor(Number(target.z)) })) {
+    moldBanWetStance(ctx?.state, target);
     return { ok: false, deferred: true, reason: "wet-stance", why: "destination stance is not dry" };
   }
   const result = await action(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (result && result.ok === false) {
     const why = result.message || "goto refused";
     const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
-    if (/deep water|wet|shallow/i.test(why)) return { ok: false, deferred: true, reason: "wet-route", why };
-    const workStand = !target.shoreKey && target.kind !== "shore" && !moldShoreishStance(ctx?.state, target);
+    if (/deep water|wet|shallow/i.test(why)) {
+      if (local || (workStand && flat <= 4 && dy <= 1)) {
+        const manual = await moldManualLocalStep(bot, ctx, target);
+        if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
+      }
+      moldBanWetStance(ctx?.state, target);
+      return { ok: false, deferred: true, reason: "wet-route", why };
+    }
     if (local || (workStand && flat <= 4 && dy <= 1)) {
       const manual = await moldManualLocalStep(bot, ctx, target);
       if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
@@ -2149,7 +2163,7 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
         }
         moldCommit(ctx, mold);
       }
-      return { ok: false, deferred: true, why: moved.why || "scoop stance" };
+      return { ok: false, deferred: true, reason: moved.reason, why: moved.why || "scoop stance" };
     }
     const after = bot?.entity?.position;
     const disp = p0 && after ? Math.hypot(Number(after.x) - p0.x, Number(after.y) - p0.y, Number(after.z) - p0.z) : 0;
@@ -2867,7 +2881,7 @@ async function moldPourLava(bot, ctx, mold, pour, options, move) {
     if (scoop.deferred || scoop.moved) return { ok: true, deferred: true, message: scoop.message || "moved for a lava scoop" };
     return { ok: true, deferred: true, message: scoop.message || "lava scooped" };
   }
-  const stance = moldPickStance(bot, mold, pour.u, pour.v, { planned: false, lineOfSight: true });
+  const stance = moldPickStance(bot, mold, pour.u, pour.v, { planned: false, lineOfSight: true, state: ctx?.state });
   if (!stance) return { ok: false, fail: `no verified pour stance for ${pour.u},${pour.v}` };
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
@@ -2912,7 +2926,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
           return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
         }
       }
-      const stance = moldPickStance(bot, mold, cool.u, cool.v, { planned: false, lineOfSight: true });
+      const stance = moldPickStance(bot, mold, cool.u, cool.v, { planned: false, lineOfSight: true, state: ctx?.state });
       if (!stance) return { ok: false, fail: `no verified cooling stance for ${cool.u},${cool.v}` };
       if (!moldStanceCurrent(bot, stance)) {
         const moved = await moldGoto(bot, ctx, stance, move);
@@ -3008,7 +3022,7 @@ async function moldCleanInterior(bot, ctx, mold, options, move) {
       cleaned += 1;
       continue;
     }
-    const stance = moldPickStance(bot, mold, u, v, { planned: false });
+    const stance = moldPickStance(bot, mold, u, v, { planned: false, state: ctx?.state });
     if (!stance) return { ok: false, fail: `no interior-clean stance for ${u},${v}` };
     if (!moldStanceCurrent(bot, stance)) {
       const moved = await moldGoto(bot, ctx, stance, move);
@@ -3903,6 +3917,7 @@ function moldDryApproachCell(bot, pool, sources) {
 export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : {};
   const move = { moved: false };
+  const startPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
   let mold = state._lavaMold;
   if (mold && mold.v !== 2) {
     // A mold from the old progression engine has a different step table. Do
@@ -4120,14 +4135,16 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   }
   if (result.ok === false && result.deferred) {
     const detail = String(result.why || "lava mold repositioning");
-    if (move.moved) {
+    const nowPos = bot?.entity?.position;
+    const drift = startPos && nowPos ? Math.hypot(Number(nowPos.x) - startPos.x, Number(nowPos.z) - startPos.z) : 0;
+    if (move.moved || drift >= 2) {
       // The body really moved: this beat made progress even though the step
       // did not finish.
       moldResetIdle(ctx);
       moldResetStepFails(ctx, mold);
       return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
     }
-    if (result.reason === "wet-stance" || result.reason === "wet-route" || /deep water/i.test(detail)) {
+    if (result.reason === "wet-stance" || result.reason === "wet-route" || /deep water|wet goal rejected|not dry|shallow/i.test(detail)) {
       moldResetIdle(ctx);
       return { ok: true, message: `lava mold: ${detail} — site preserved, dry reroute next beat`, i: Number(mold.i) || 0, wet: mold.wet, pit: mold.pit, deferred: true };
     }
@@ -4138,16 +4155,34 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
       /* diagnostics must never break the cast */
     }
     if (idle.n >= (/pathfinder|timeout|blocked|refused/i.test(detail) ? 2 : MOLD_IDLE_ESCALATE)) {
-      // Same spot, same refusal, three beats: the pad is dead. Ban it and let
-      // the next beat pick another approach instead of repeating the idle
-      // route until the planner's five-second cooldown looks like a stall.
+      // Same spot, same refusal, three beats: the pad is dead. Ban it and move
+      // to another valid dry site at the same lake (never ban the whole lake).
       const key = banMoldSite(state, mold);
       delete state._lavaMold;
       delete state._lavaMoldIdle;
+      const live = moldLiveLavaSources(bot, mold).map((s) => ({ x: s.x, y: s.y, z: s.z }));
+      const resitPool = options.pool?.sources?.length
+        ? options.pool
+        : (live.length ? { key: mold.pool?.key || null, sources: live, count: live.length } : null);
+      const nextSite = resitPool ? await chooseLavaMoldSite(bot, ctx, resitPool, { ...options }) : null;
+      if (nextSite) {
+        const nextMold = createMoldState(nextSite, resitPool);
+        moldCommit(ctx, nextMold);
+        moldResetIdle(ctx);
+        return {
+          ok: true,
+          banned: true,
+          selected: true,
+          message: `lava mold: ${idle.n} idle beats at site ${key} (${detail}) — site banned; next site ${nextMold.ox},${nextMold.oy},${nextMold.oz}`,
+          i: 0,
+          wet: 0,
+          pit: 0,
+        };
+      }
       return {
         ok: true,
         escalated: true,
-        message: `lava mold: ${MOLD_IDLE_ESCALATE} idle beats at site ${key} (${detail}) — site banned, re-siting`,
+        message: `lava mold: ${idle.n} idle beats at site ${key} (${detail}) — site banned, re-siting`,
         i: Number(mold.i) || 0,
         wet: Number(mold.wet) || 0,
         pit: Number(mold.pit) || 0,

@@ -111,7 +111,7 @@ const SCOUT_BEARING_CASCADE_LIMIT = 5;
 const SCOUT_RETREAT_MIN = 20;
 const SCOUT_RETREAT_MAX = 26;
 const SCOUT_RETREAT_KEEP_DIST = 22;
-const SCOUT_RETREAT_TIMEOUT_MS = 6000;
+const SCOUT_RETREAT_TIMEOUT_MS = 4500;
 const SCOUT_RETREAT_PROGRESS = 8;
 const SCOUT_RANGED_THREATS = new Set(["skeleton", "stray", "bogged", "pillager", "witch", "blaze", "ghast", "illusioner", "evoker"]);
 const SCOUT_UNREACHABLE_MELEE = new Set(["phantom"]);
@@ -1800,7 +1800,7 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
     });
   }
   if (cast.ok === false || cast.timeout || cast.cancelled) {
-    if (!active) banPool(state, pool);
+    if (!active && !/wet goal rejected|wet-route|deep water|shallow/i.test(String(cast.message || ""))) banPool(state, pool);
     const why = cast.message || (cast.cancelled ? "control ownership changed" : "no result");
     return blocked(`lava portal cast failed: ${why}`, { phase: "portal", reason: "cast-lava-portal-failed" });
   }
@@ -1827,6 +1827,7 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
   const afterPos = posOf(bot?.entity?.position);
   const moved = !!(beforePos && afterPos && dist(beforePos, afterPos) >= 0.5);
   const progressed =
+    cast.selected === true ||
     afterI > beforeI ||
     afterWet !== beforeWet ||
     afterPit !== beforePit ||
@@ -3571,9 +3572,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
       // approach plus a hurt on the beacon cannot add a third goto.
       if (hop && spendGotoBudget(gotoBudget)) {
         await equipCheapestPickaxe(bot, ctx);
-        await withoutPathDigging(bot, () => runAction(bot, ctx, {
-          type: "goto", x: hop.x, y: hop.y, z: hop.z, range: 2, timeoutMs: SCOUT_TIMEOUT_MS,
-        })).catch(() => null);
+        await scoutGoto(bot, ctx, { x: hop.x, y: hop.y, z: hop.z, range: 2, timeoutMs: SCOUT_TIMEOUT_MS }).catch(() => null);
         const afterPos = posOf(bot?.entity?.position) || nowPos;
         const after = Math.hypot(Number(afterPos.x) - Number(goal.x), Number(afterPos.z) - Number(goal.z));
         if (Number.isFinite(after) && after < before - 1) {
@@ -3810,13 +3809,17 @@ function cellTerrainScore(bot, cell, me = null) {
   return terrainScore(y, slope) + (me ? Math.abs(y - (Number(me.y) || y)) * 0.1 : 0);
 }
 async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, timeoutMs = SCOUT_TIMEOUT_MS }) {
-  const bound = Math.max(1000, Math.min(6500, Number(timeoutMs) || SCOUT_TIMEOUT_MS));
+  const bound = Math.max(1000, Math.min(SCOUT_TIMEOUT_MS, Number(timeoutMs) || SCOUT_TIMEOUT_MS));
   let timer;
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       withoutPathDigging(bot, () => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound })),
       new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "scout hop timeout" }), bound + 250); }),
     ]);
+    if (result && /step cancelled \(watchdog\)/i.test(String(result.message || ""))) {
+      return { ...result, reason: "step-cancelled", message: "scout hop stopped (step abandoned)" };
+    }
+    return result;
   } finally {
     clearTimeout(timer);
     try { bot?.pathfinder?.setGoal?.(null); } catch { /* ignore */ }
@@ -6623,6 +6626,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   const maxAttempts = Math.max(1, Math.min(2, Number(opts.maxAttempts) || 2));
   let lastMessage = "no reachable lava scout bearing";
   let retryTarget = null;
+  let wetReroute = false;
+  const wetReject = (r) => !!r && (r.reason === "wet_goal" || r.reason === "wet_goal_repeat" || /wet goal rejected/i.test(String(r.message || "")));
   attemptLoop: for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const at = posOf(bot?.entity?.position) || me;
     let target = retryTarget;
@@ -6771,6 +6776,17 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           }
           throw err;
         }
+        if (wetReject(result)) {
+          noteScoutHopArea(course, hop);
+          noteBeaconRayBan(course, at, hop.deg, beacon.key);
+          noteScoutFailure(course, beaconRouteTarget(at, beacon));
+          noteBeaconFails(state, beacon);
+          course.shoreHandoff = beacon.key;
+          ctx.log?.(`[scout] wet goal rejected on beacon hop ${hop.x},${hop.y},${hop.z} — dry shoreline reroute`);
+          lastMessage = `lava beacon hop ${hop.x},${hop.y},${hop.z} blocked: ${result?.message || "wet goal rejected"}`;
+          if (attempt + 1 < maxAttempts) retryTarget = nextScoutTarget(bot, state);
+          continue;
+        }
         if (result?.reason === "pathfinder_timeout") course.terrainTimeoutAt = Date.now();
         if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
           noteScoutHopArea(course, hop);
@@ -6881,6 +6897,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // this attempt, drive a dry lateral toward it (or hold), never the sweep.
     const beaconOwned = !!(beacon && state._portalLavaBeacon);
     let goal = beaconOwned ? null : shortScoutHop(bot, at, target, course);
+    if (!beaconOwned && wetReroute) {
+      const descent = shoreDescentHop(bot, at, target, { banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z) });
+      if (descent) { goal = { ...descent, hop: true }; wetReroute = false; }
+    }
     if (goal?.hop) noteScoutHop(course, goal);
     const stuck = Number(state._portalScoutStuck) || 0;
     const boomerang = !beaconOwned && !!(goal && coveredElsewhere(course, at, goal));
@@ -6984,6 +7004,24 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     }
     const afterScout = posOf(bot?.entity?.position);
     const movedDist = afterScout ? dist(afterScout, at) : 0;
+    if (wetReject(result) && movedDist < SCOUT_PROGRESS_MIN) {
+      const wetAt = goal || target;
+      noteScoutHopArea(course, wetAt);
+      noteScoutFailure(course, target);
+      if (goal?.sweep) noteSweepFailure(course, goal.sweep);
+      if (beacon && goal?.deg != null) noteBeaconRayBan(course, at, goal.deg, beacon.key);
+      wetReroute = true;
+      ctx.log?.(`[scout] wet goal rejected at ${Math.round(Number(wetAt.x))},${Math.round(Number(wetAt.z))} — banned, switching to a dry shoreline flank`);
+      lastMessage = `lava scout route blocked: ${result?.message || "wet goal rejected (route)"}`;
+      if (attempt + 1 < maxAttempts) {
+        const retry = nextScoutTarget(bot, state);
+        retryTarget = retry;
+        if (retry && `${retry.x},${retry.z}` !== `${target.x},${target.z}`) {
+          ctx.log?.(`[scout] bearing=${target.bearing} blocked — rotating to bearing=${retry.bearing} ring=${retry.ring} in the same beat`);
+        }
+        continue;
+      }
+    }
     const timedOut = result?.reason === "pathfinder_timeout";
     if (timedOut) course.terrainTimeoutAt = Date.now();
     const terrainSector = goal?.sweep ? goal.sweep : target;
