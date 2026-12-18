@@ -2035,6 +2035,7 @@ async function moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used,
     if (curEye && (await moldVisiblePlacementFace(bot, spot.cell, curEye))) stance = { current: true };
     if (!stance) {
       for (const sh of stands) {
+        if (moldScoopBanned(ctx?.state, null, sh.key)) continue;
         if (moldCenter(spot.cell).distanceTo(sh.eye) > MOLD_REACH + 0.001) continue;
         if (!(await moldVisiblePlacementFace(bot, spot.cell, sh.eye))) continue;
         stance = { x: sh.x + 0.5, y: sh.y, z: sh.z + 0.5, kind: "shore", shoreKey: sh.key, range: 0.5, tol: 0.6 };
@@ -4138,15 +4139,41 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     const nowPos = bot?.entity?.position;
     const drift = startPos && nowPos ? Math.hypot(Number(nowPos.x) - startPos.x, Number(nowPos.z) - startPos.z) : 0;
     if (move.moved || drift >= 2) {
-      // The body really moved: this beat made progress even though the step
-      // did not finish.
-      moldResetIdle(ctx);
-      moldResetStepFails(ctx, mold);
-      return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
+      const site = moldSiteKey(mold) || "site";
+      const rep = state._moldRepos?.key === site ? state._moldRepos : (state._moldRepos = { key: site, cells: {}, n: 0 });
+      const cellOf = (p) => (p ? `${Math.floor(Number(p.x))},${Math.floor(Number(p.y))},${Math.floor(Number(p.z))}` : null);
+      if (startPos) rep.cells[cellOf(startPos)] = 1;
+      const cell = cellOf(nowPos);
+      if (cell && !rep.cells[cell]) {
+        rep.cells[cell] = 1; rep.n = 0; moldResetIdle(ctx); moldResetStepFails(ctx, mold);
+        return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
+      }
+      rep.n = (Number(rep.n) || 0) + 1;
+      if (rep.n < 5) return { ok: true, message: detail, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
     }
-    if (result.reason === "wet-stance" || result.reason === "wet-route" || /deep water|wet goal rejected|not dry|shallow/i.test(detail)) {
-      moldResetIdle(ctx);
-      return { ok: true, message: `lava mold: ${detail} — site preserved, dry reroute next beat`, i: Number(mold.i) || 0, wet: mold.wet, pit: mold.pit, deferred: true };
+    const wet = result.reason === "wet-stance" || /wet goal rejected|not dry/i.test(detail);
+    if (wet || /deep water|wet goal rejected|not dry|shallow/i.test(detail)) {
+      const key = moldSiteKey(mold) || "site";
+      const n = !wet ? 0 : state._lavaMoldWet?.key === key ? (Number(state._lavaMoldWet.n) || 0) + 1 : 1;
+      if (n < 3) {
+        if (wet) state._lavaMoldWet = { key, n };
+        moldResetIdle(ctx);
+        return { ok: true, message: `lava mold: ${detail} — site preserved, dry reroute next beat`, i: Number(mold.i) || 0, wet: mold.wet, pit: mold.pit, deferred: true };
+      }
+      const wetBan = Object.keys(moldScoopBans(state)).find((k) => k.startsWith("stand:"));
+      if (wetBan) { const [bx, by, bz] = wetBan.slice(6).split(",").map(Number); await moldGoto(bot, ctx, { x: bx + 0.5, y: by, z: bz + 0.5, kind: "shore", shoreKey: wetBan.slice(6), range: 0.5, tol: 0.6 }, move); }
+      const wetKey = banMoldSite(state, mold);
+      delete state._lavaMold; delete state._lavaMoldIdle;
+      const wetLive = moldLiveLavaSources(bot, mold).map((s) => ({ x: s.x, y: s.y, z: s.z }));
+      const wetPool = options.pool?.sources?.length ? options.pool : wetLive.length ? { key: mold.pool?.key || null, sources: wetLive, count: wetLive.length } : null;
+      let wetSite = wetPool ? await chooseLavaMoldSite(bot, ctx, wetPool, { ...options }) : null;
+      if (!wetSite && wetPool) for (const o of moldPadOrigins(bot)) if (!moldSiteBanned(state, o) && moldPadPlan(bot, o, wetPool).ok) { wetSite = o; break; }
+      if (wetSite) {
+        const nextMold = createMoldState(wetSite, wetPool || wetSite.pool);
+        moldCommit(ctx, nextMold); moldResetIdle(ctx);
+        return { ok: true, banned: true, selected: true, deferred: true, message: `lava mold: ${n} wet-route beats at site ${wetKey} (${detail}) — site banned; next site ${nextMold.ox},${nextMold.oy},${nextMold.oz}`, i: 0, wet: 0, pit: 0 };
+      }
+      return { ok: true, escalated: true, deferred: true, message: `lava mold: ${n} wet-route beats at site ${wetKey} (${detail}) — site banned, re-siting`, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 };
     }
     const idle = moldNoteIdle(ctx, mold, detail, result.reason);
     try {
@@ -4154,7 +4181,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     } catch {
       /* diagnostics must never break the cast */
     }
-    if (idle.n >= (/pathfinder|timeout|blocked|refused/i.test(detail) ? 2 : MOLD_IDLE_ESCALATE)) {
+    if ((state._moldRepos?.key === (moldSiteKey(mold) || "site") && Number(state._moldRepos?.n) >= 5) || idle.n >= (/pathfinder|timeout|blocked|refused/i.test(detail) ? 2 : MOLD_IDLE_ESCALATE)) {
       // Same spot, same refusal, three beats: the pad is dead. Ban it and move
       // to another valid dry site at the same lake (never ban the whole lake).
       const key = banMoldSite(state, mold);
@@ -4182,6 +4209,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
       return {
         ok: true,
         escalated: true,
+        deferred: true,
         message: `lava mold: ${idle.n} idle beats at site ${key} (${detail}) — site banned, re-siting`,
         i: Number(mold.i) || 0,
         wet: Number(mold.wet) || 0,
