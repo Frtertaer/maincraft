@@ -463,7 +463,7 @@ export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels =
 const lastTel = (ctx) => ctx.telemetry.at(-1) ?? null;
 
 /** TPS по телеметрии: тики сервера за время сервера. */
-function tickRate(tel) {
+export function tickRate(tel) {
   if (tel.length < 2) return null;
   const a = tel[0];
   const b = tel.at(-1);
@@ -471,7 +471,7 @@ function tickRate(tel) {
 }
 
 /** Ждать стабильного тика (после телепорта грузятся и генерируются чанки). */
-async function settle(ctx, { minMs = 8000, maxMs = 150_000 } = {}) {
+export async function settle(ctx, { minMs = 8000, maxMs = 150_000 } = {}) {
   const t0 = Date.now();
   await sleep(minMs);
   for (;;) {
@@ -486,7 +486,7 @@ async function settle(ctx, { minMs = 8000, maxMs = 150_000 } = {}) {
   }
 }
 
-function diffMap(a = {}, b = {}) {
+export function diffMap(a = {}, b = {}) {
   const out = {};
   for (const [k, v] of Object.entries(b)) {
     const d = v - (a[k] ?? 0);

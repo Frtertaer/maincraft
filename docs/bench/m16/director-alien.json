@@ -1,0 +1,1040 @@
+{
+  "paper": "1.21.1-133",
+  "opts": {
+    "seeds": [
+      20261212,
+      8675309
+    ],
+    "walk": 40,
+    "sneak": 20,
+    "fight": 120,
+    "keep": false
+  },
+  "thresholds": {
+    "tps": 19.5,
+    "msptP99": 35,
+    "huntersMax": 3,
+    "minWindupTicks": 10,
+    "minWindupMs": 400
+  },
+  "seeds": [
+    {
+      "seed": 20261212,
+      "place": {
+        "kind": "forest",
+        "biome": "minecraft:forest",
+        "x": 1,
+        "y": 67,
+        "z": 1,
+        "area": 2500,
+        "locateDist": 0,
+        "attempts": [
+          {
+            "biome": "minecraft:forest",
+            "shift": null,
+            "at": [
+              0,
+              0
+            ],
+            "area": 2500
+          }
+        ]
+      },
+      "settle": {
+        "s": 10,
+        "p99": 22.61,
+        "tps": 20
+      },
+      "windowS": 180.03,
+      "tps": 20,
+      "mspt": {
+        "p50": 0.76,
+        "p99": 3.59,
+        "max": 21.02
+      },
+      "alive": {
+        "pluginMax": 3,
+        "hostMax": 3,
+        "firstHunterS": 0.5
+      },
+      "sneak": {
+        "seen": 72,
+        "samples": 72,
+        "after": false
+      },
+      "menaceMax": 0.9,
+      "phases": {
+        "scout": 198,
+        "pressure": 252,
+        "peak": 108,
+        "relief": 150
+      },
+      "strikes": {
+        "windups": 4,
+        "allowed": 3
+      },
+      "noises": {
+        "passed": 67,
+        "far": 103,
+        "throttled": 4
+      },
+      "hits": {
+        "melee": 3,
+        "unstamped": 0,
+        "short": 0,
+        "windupTicks": {
+          "min": 16,
+          "median": 23,
+          "max": 26
+        },
+        "noOrder": 0,
+        "shortMs": 0,
+        "sinceWindupMs": {
+          "min": 906,
+          "median": 1208,
+          "max": 1408
+        },
+        "damage": 12.6,
+        "other": {},
+        "list": [
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 16,
+            "sinceWindupMs": 906
+          },
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 23,
+            "sinceWindupMs": 1208
+          },
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 26,
+            "sinceWindupMs": 1408
+          }
+        ]
+      },
+      "lungeHitRate": 1,
+      "episodes": {
+        "windups": 4,
+        "lunged": 3,
+        "hit": 3,
+        "doubleHits": 0,
+        "noLunge": {
+          "total": 1,
+          "botHitMob": 1
+        },
+        "missed": {
+          "total": 0,
+          "late": 0,
+          "botHitMob": 0,
+          "untouched": 0
+        }
+      },
+      "frames": {
+        "sent": 1822,
+        "orders": 1237,
+        "modes": {
+          "move": 1196,
+          "hold": 29,
+          "windup": 5,
+          "lunge": 7
+        },
+        "looks": 33,
+        "abilities": {},
+        "events": {
+          "bot_placed": 5,
+          "noise": 67,
+          "bot_hurt": 3,
+          "mob_hurt": 45
+        }
+      },
+      "plugin": {
+        "spawned": 6,
+        "errors": 0,
+        "droppedEvents": 0,
+        "abilitiesDone": {},
+        "abilitiesRefused": {},
+        "streamerBlocks": 5,
+        "tickP99Ms": 2.447,
+        "frameP99Ms": 0.198
+      },
+      "director": {
+        "style": "alien",
+        "menace": 0.301,
+        "phase": "relief",
+        "senses": {
+          "plugin": true,
+          "sneaking": false,
+          "invisible": false,
+          "light": 1
+        },
+        "alien": {
+          "area": {
+            "x": 12.6,
+            "z": 4.4,
+            "r": 19.7
+          },
+          "branches": [],
+          "backstage": 1,
+          "stats": {
+            "hints": 13,
+            "sweeps": 19,
+            "ambushes": 2,
+            "backstage": 6,
+            "vanished": 4,
+            "returned": 3,
+            "exhausted": 1,
+            "rested": 0,
+            "profileUpdates": 3,
+            "branchesOpened": []
+          },
+          "profile": {
+            "aggression": 0.5,
+            "curiosity": 0.6,
+            "caution": 0.4,
+            "menaceThreshold": 0.8,
+            "cooldownSec": 20,
+            "branches": []
+          }
+        },
+        "live": {
+          "windups": 4,
+          "lunges": 3,
+          "engaged": 0,
+          "spawned": 6,
+          "despawned": 4,
+          "events": 120,
+          "terrain": 21,
+          "reanchors": 1
+        },
+        "loopMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 4,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 3,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 7,
+          "p99": 9,
+          "max": 52,
+          "n": 1200
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 1807,
+          "acked": 1806,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 21,
+          "terrainFailed": {},
+          "personas": 50,
+          "lines": 16,
+          "personasDropped": 0,
+          "errors": 0
+        },
+        "lastError": null,
+        "tuner": {
+          "enabled": false,
+          "everySec": 120,
+          "inFlight": false,
+          "lastReject": null,
+          "stats": {
+            "asked": 0,
+            "accepted": 0,
+            "rejected": 0,
+            "failed": 0,
+            "late": 0,
+            "skipped": 0,
+            "clamped": 0,
+            "dropped": 0
+          }
+        }
+      },
+      "bot": {
+        "swings": 43,
+        "errors": 0,
+        "jumps": 58,
+        "placed": 5,
+        "placedNoHunters": 2,
+        "deaths": 0,
+        "heals": 0
+      },
+      "afterClean": {
+        "director": 0,
+        "tempBlocks": 0,
+        "reverted": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "place": {
+        "kind": "forest",
+        "biome": "minecraft:forest",
+        "x": 17,
+        "y": 64,
+        "z": 81,
+        "area": 2500,
+        "locateDist": 0,
+        "attempts": [
+          {
+            "biome": "minecraft:forest",
+            "shift": null,
+            "at": [
+              16,
+              80
+            ],
+            "area": 2500
+          }
+        ]
+      },
+      "settle": {
+        "s": 11,
+        "p99": 4.41,
+        "tps": 20
+      },
+      "windowS": 180.06,
+      "tps": 20,
+      "mspt": {
+        "p50": 0.69,
+        "p99": 2.55,
+        "max": 23.59
+      },
+      "alive": {
+        "pluginMax": 3,
+        "hostMax": 3,
+        "firstHunterS": 0.5
+      },
+      "sneak": {
+        "seen": 72,
+        "samples": 72,
+        "after": false
+      },
+      "menaceMax": 0.91,
+      "phases": {
+        "scout": 102,
+        "pressure": 295,
+        "peak": 172,
+        "relief": 142
+      },
+      "strikes": {
+        "windups": 15,
+        "allowed": 5
+      },
+      "noises": {
+        "passed": 74,
+        "far": 103,
+        "throttled": 3
+      },
+      "hits": {
+        "melee": 5,
+        "unstamped": 0,
+        "short": 0,
+        "windupTicks": {
+          "min": 16,
+          "median": 18,
+          "max": 25
+        },
+        "noOrder": 0,
+        "shortMs": 0,
+        "sinceWindupMs": {
+          "min": 926,
+          "median": 1025,
+          "max": 1327
+        },
+        "damage": 7.8,
+        "other": {},
+        "list": [
+          {
+            "by": 311,
+            "amount": 1.8,
+            "windup": 18,
+            "sinceWindupMs": 1025
+          },
+          {
+            "by": 311,
+            "amount": 1.8,
+            "windup": 16,
+            "sinceWindupMs": 926
+          },
+          {
+            "by": 289,
+            "amount": 1.2,
+            "windup": 16,
+            "sinceWindupMs": 927
+          },
+          {
+            "by": 315,
+            "amount": 1.8,
+            "windup": 25,
+            "sinceWindupMs": 1325
+          },
+          {
+            "by": 316,
+            "amount": 1.2,
+            "windup": 25,
+            "sinceWindupMs": 1327
+          }
+        ]
+      },
+      "lungeHitRate": 0.56,
+      "episodes": {
+        "windups": 15,
+        "lunged": 9,
+        "hit": 5,
+        "doubleHits": 0,
+        "noLunge": {
+          "total": 6,
+          "botHitMob": 5
+        },
+        "missed": {
+          "total": 4,
+          "late": 0,
+          "botHitMob": 4,
+          "untouched": 0
+        }
+      },
+      "frames": {
+        "sent": 1822,
+        "orders": 1258,
+        "modes": {
+          "move": 1150,
+          "hold": 61,
+          "windup": 27,
+          "lunge": 20
+        },
+        "looks": 90,
+        "abilities": {},
+        "events": {
+          "bot_placed": 4,
+          "noise": 74,
+          "bot_hurt": 5,
+          "mob_hurt": 65,
+          "mob_died": 1
+        }
+      },
+      "plugin": {
+        "spawned": 7,
+        "errors": 0,
+        "droppedEvents": 0,
+        "abilitiesDone": {},
+        "abilitiesRefused": {},
+        "streamerBlocks": 4,
+        "tickP99Ms": 0.277,
+        "frameP99Ms": 0.409
+      },
+      "director": {
+        "style": "alien",
+        "menace": 0.774,
+        "phase": "relief",
+        "senses": {
+          "plugin": true,
+          "sneaking": false,
+          "invisible": false,
+          "light": 2
+        },
+        "alien": {
+          "area": {
+            "x": 0.4,
+            "z": 74.6,
+            "r": 17.2
+          },
+          "branches": [],
+          "backstage": 0,
+          "stats": {
+            "hints": 13,
+            "sweeps": 16,
+            "ambushes": 0,
+            "backstage": 7,
+            "vanished": 3,
+            "returned": 3,
+            "exhausted": 3,
+            "rested": 0,
+            "profileUpdates": 3,
+            "branchesOpened": []
+          },
+          "profile": {
+            "aggression": 0.5,
+            "curiosity": 0.5,
+            "caution": 0.4,
+            "menaceThreshold": 0.8,
+            "cooldownSec": 20,
+            "branches": []
+          }
+        },
+        "live": {
+          "windups": 15,
+          "lunges": 9,
+          "engaged": 0,
+          "spawned": 7,
+          "despawned": 3,
+          "events": 149,
+          "terrain": 21,
+          "reanchors": 1
+        },
+        "loopMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 3,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 2,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 26,
+          "p99": 28,
+          "max": 28,
+          "n": 1200
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 1807,
+          "acked": 1806,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 21,
+          "terrainFailed": {},
+          "personas": 62,
+          "lines": 25,
+          "personasDropped": 0,
+          "errors": 0
+        },
+        "lastError": null,
+        "tuner": {
+          "enabled": false,
+          "everySec": 120,
+          "inFlight": false,
+          "lastReject": null,
+          "stats": {
+            "asked": 0,
+            "accepted": 0,
+            "rejected": 0,
+            "failed": 0,
+            "late": 0,
+            "skipped": 0,
+            "clamped": 0,
+            "dropped": 0
+          }
+        }
+      },
+      "bot": {
+        "swings": 64,
+        "errors": 0,
+        "jumps": 59,
+        "placed": 4,
+        "placedNoHunters": 1,
+        "deaths": 0,
+        "heals": 0
+      },
+      "afterClean": {
+        "director": 0,
+        "tempBlocks": 0,
+        "reverted": 0
+      }
+    }
+  ],
+  "plugin": "MaincraftBridge-0.6.0.jar",
+  "totalS": 433.24,
+  "pass": true,
+  "checks": 36,
+  "failed": [],
+  "all": [
+    {
+      "seed": 20261212,
+      "name": "сервер с обычным миром запущен (14.8 с)",
+      "ok": true
+    },
+    {
+      "seed": 20261212,
+      "name": "SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxsdtyon-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797561713148,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "режим «Чужой»: Директор в стиле alien",
+      "ok": true,
+      "detail": "alien"
+    },
+    {
+      "seed": 20261212,
+      "name": "охотников на сцене от 1 до 3 (плагин и Директор)",
+      "ok": true,
+      "detail": {
+        "pluginMax": 3,
+        "hostMax": 3,
+        "firstHunterS": 0.5
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "Директор слал предупреждения и рывки, плагин их принял",
+      "ok": true,
+      "detail": {
+        "windups": 4,
+        "lunges": 3,
+        "plugin": {
+          "windups": 4,
+          "allowed": 3
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "удары охотников по стримеру были (охотники не беззубые)",
+      "ok": true,
+      "detail": {
+        "hits": 3,
+        "allowed": 3
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "каждый удар — после предупреждения ≥ 10 тиков (отметка плагина)",
+      "ok": true,
+      "detail": {
+        "melee": 3,
+        "unstamped": 0,
+        "short": 0,
+        "windupTicks": {
+          "min": 16,
+          "median": 23,
+          "max": 26
+        },
+        "noOrder": 0,
+        "shortMs": 0,
+        "sinceWindupMs": {
+          "min": 906,
+          "median": 1208,
+          "max": 1408
+        },
+        "damage": 12.6,
+        "other": {},
+        "list": [
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 16,
+            "sinceWindupMs": 906
+          },
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 23,
+            "sinceWindupMs": 1208
+          },
+          {
+            "by": 126,
+            "amount": 4.2,
+            "windup": 26,
+            "sinceWindupMs": 1408
+          }
+        ]
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "и по часам сервиса: от приказа windup до удара ≥ 400 мс",
+      "ok": true,
+      "detail": {
+        "noOrder": 0,
+        "shortMs": 0,
+        "sinceWindupMs": {
+          "min": 906,
+          "median": 1208,
+          "max": 1408
+        }
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "ударов в событиях столько же, сколько разрешил плагин",
+      "ok": true,
+      "detail": {
+        "hits": 3,
+        "allowed": 3,
+        "dropped": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "плагин сообщил состояние стримера: крадётся — и перестал",
+      "ok": true,
+      "detail": {
+        "seen": 72,
+        "samples": 72,
+        "after": false
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "шумы стримера: плагин пропустил, Директор получил",
+      "ok": true,
+      "detail": {
+        "noises": {
+          "passed": 67,
+          "far": 103,
+          "throttled": 4
+        },
+        "events": 67
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "охотник уходил в тень (выдохся или пик угрозы)",
+      "ok": true,
+      "detail": {
+        "hints": 13,
+        "sweeps": 19,
+        "ambushes": 2,
+        "backstage": 6,
+        "vanished": 4,
+        "returned": 3,
+        "exhausted": 1,
+        "rested": 0,
+        "profileUpdates": 3,
+        "branchesOpened": []
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "каждый блок стримера — событие bot_placed Директору (и когда охотники в тени), плагин их учёл",
+      "ok": true,
+      "detail": {
+        "placed": 5,
+        "placedNoHunters": 2,
+        "events": 5,
+        "streamerBlocks": 5
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": 20
+    },
+    {
+      "seed": 20261212,
+      "name": "P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 0.76,
+        "p99": 3.59,
+        "max": 21.02
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "ошибок цикла Директора и плагина нет",
+      "ok": true,
+      "detail": {
+        "errors": 0,
+        "lastError": null,
+        "plugin": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "CLEAN RUN: охотники убраны, временных блоков мобов нет",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxsdxvl1-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797561895747,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "tempBlocks": 0,
+        "reverted": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "name": "сервер остановлен чисто",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "сервер с обычным миром запущен (14.7 с)",
+      "ok": true
+    },
+    {
+      "seed": 8675309,
+      "name": "SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxsdylug-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797561929788,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "режим «Чужой»: Директор в стиле alien",
+      "ok": true,
+      "detail": "alien"
+    },
+    {
+      "seed": 8675309,
+      "name": "охотников на сцене от 1 до 3 (плагин и Директор)",
+      "ok": true,
+      "detail": {
+        "pluginMax": 3,
+        "hostMax": 3,
+        "firstHunterS": 0.5
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "Директор слал предупреждения и рывки, плагин их принял",
+      "ok": true,
+      "detail": {
+        "windups": 15,
+        "lunges": 9,
+        "plugin": {
+          "windups": 15,
+          "allowed": 5
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "удары охотников по стримеру были (охотники не беззубые)",
+      "ok": true,
+      "detail": {
+        "hits": 5,
+        "allowed": 5
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "каждый удар — после предупреждения ≥ 10 тиков (отметка плагина)",
+      "ok": true,
+      "detail": {
+        "melee": 5,
+        "unstamped": 0,
+        "short": 0,
+        "windupTicks": {
+          "min": 16,
+          "median": 18,
+          "max": 25
+        },
+        "noOrder": 0,
+        "shortMs": 0,
+        "sinceWindupMs": {
+          "min": 926,
+          "median": 1025,
+          "max": 1327
+        },
+        "damage": 7.8,
+        "other": {},
+        "list": [
+          {
+            "by": 311,
+            "amount": 1.8,
+            "windup": 18,
+            "sinceWindupMs": 1025
+          },
+          {
+            "by": 311,
+            "amount": 1.8,
+            "windup": 16,
+            "sinceWindupMs": 926
+          },
+          {
+            "by": 289,
+            "amount": 1.2,
+            "windup": 16,
+            "sinceWindupMs": 927
+          },
+          {
+            "by": 315,
+            "amount": 1.8,
+            "windup": 25,
+            "sinceWindupMs": 1325
+          },
+          {
+            "by": 316,
+            "amount": 1.2,
+            "windup": 25,
+            "sinceWindupMs": 1327
+          }
+        ]
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "и по часам сервиса: от приказа windup до удара ≥ 400 мс",
+      "ok": true,
+      "detail": {
+        "noOrder": 0,
+        "shortMs": 0,
+        "sinceWindupMs": {
+          "min": 926,
+          "median": 1025,
+          "max": 1327
+        }
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "ударов в событиях столько же, сколько разрешил плагин",
+      "ok": true,
+      "detail": {
+        "hits": 5,
+        "allowed": 5,
+        "dropped": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "плагин сообщил состояние стримера: крадётся — и перестал",
+      "ok": true,
+      "detail": {
+        "seen": 72,
+        "samples": 72,
+        "after": false
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "шумы стримера: плагин пропустил, Директор получил",
+      "ok": true,
+      "detail": {
+        "noises": {
+          "passed": 74,
+          "far": 103,
+          "throttled": 3
+        },
+        "events": 74
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "охотник уходил в тень (выдохся или пик угрозы)",
+      "ok": true,
+      "detail": {
+        "hints": 13,
+        "sweeps": 16,
+        "ambushes": 0,
+        "backstage": 7,
+        "vanished": 3,
+        "returned": 3,
+        "exhausted": 3,
+        "rested": 0,
+        "profileUpdates": 3,
+        "branchesOpened": []
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "каждый блок стримера — событие bot_placed Директору (и когда охотники в тени), плагин их учёл",
+      "ok": true,
+      "detail": {
+        "placed": 4,
+        "placedNoHunters": 1,
+        "events": 4,
+        "streamerBlocks": 4
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": 20
+    },
+    {
+      "seed": 8675309,
+      "name": "P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 0.69,
+        "p99": 2.55,
+        "max": 23.59
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "ошибок цикла Директора и плагина нет",
+      "ok": true,
+      "detail": {
+        "errors": 0,
+        "lastError": null,
+        "plugin": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "CLEAN RUN: охотники убраны, временных блоков мобов нет",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxse2irz-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797562112437,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "tempBlocks": 0,
+        "reverted": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "name": "сервер остановлен чисто",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    }
+  ]
+}

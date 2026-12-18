@@ -1,5 +1,6 @@
 package maincraft.bridge.director;
 
+import org.bukkit.util.BoundingBox;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -14,6 +15,7 @@ class HonestyTest {
     @Test
     void strikeNeedsWindupOfTenTicksAndOneHitPerLunge() {
         StrikeGuard g = new StrikeGuard();
+        assertEquals(-1, g.lastHitWindup(), "ударов ещё не было");
         assertFalse(g.allowHit(100), "без предупреждения удара нет");
         assertFalse(g.lunge(100), "рывок без предупреждения не взводится");
         assertTrue(g.windup(100), "предупреждение началось");
@@ -27,6 +29,7 @@ class HonestyTest {
         assertFalse(g.allowHit(109));
         assertTrue(g.active(110));
         assertTrue(g.allowHit(112), "один удар в окне");
+        assertEquals(12, g.lastHitWindup(), "удар через 12 тиков после начала предупреждения");
         assertFalse(g.allowHit(113), "второй удар за рывок — нет");
         assertTrue(g.spent(113));
         assertEquals(1, g.allowed());
@@ -112,5 +115,26 @@ class HonestyTest {
         assertEquals(24, DirectorHost.noiseRadius("explode", false));
         assertTrue(DirectorHost.MODES.containsAll(List.of("windup", "lunge")));
         assertTrue(DirectorHost.ABILITIES.containsAll(List.of("break", "place", "tower", "teleport")));
+    }
+
+    /** Рамка сущности ширины w и высоты h, стоящей в (x, y, z). */
+    private static BoundingBox box(double x, double y, double z, double w, double h) {
+        return new BoundingBox(x - w / 2, y, z - w / 2, x + w / 2, y + h, z + w / 2);
+    }
+
+    @Test
+    void lungeReachMatchesVanillaMelee() {
+        // зомби (0.6 × 1.95) и игрок (0.6 × 1.8): по оси достаёт до 0.3 + (√2.04 − 0.6) + 0.3 ≈ 1.43 блока между центрами
+        BoundingBox zombie = box(0, 64, 0, 0.6, 1.95);
+        assertTrue(DirectorHost.inMeleeReach(zombie, box(1.4, 64, 0, 0.6, 1.8)), "1.4 блока — достаёт");
+        assertTrue(DirectorHost.inMeleeReach(zombie, box(1.4, 64, 1.4, 0.6, 1.8)), "по диагонали рамки тоже пересекаются");
+        assertFalse(DirectorHost.inMeleeReach(zombie, box(1.5, 64, 0, 0.6, 1.8)), "1.5 блока — нет");
+        assertFalse(DirectorHost.inMeleeReach(zombie, box(1, 66.5, 0, 0.6, 1.8)), "игрок над головой — по вертикали досягаемость не растёт");
+        assertTrue(DirectorHost.inMeleeReach(zombie, box(1, 65.5, 0, 0.6, 1.8)), "игрок на блоке рядом — достаёт");
+        // паук шире (1.4): достаёт дальше
+        assertTrue(DirectorHost.inMeleeReach(box(0, 64, 0, 1.4, 0.9), box(1.8, 64, 0, 0.6, 1.8)));
+        assertEquals(Math.sqrt(2.04) - 0.6, DirectorHost.MELEE_REACH, 1e-12);
+        // рамка моба не меняется: проверка не портит рамку, которую вернул сервер
+        assertEquals(0.6, zombie.getWidthX(), 1e-12);
     }
 }

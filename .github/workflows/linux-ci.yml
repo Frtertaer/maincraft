@@ -1,8 +1,8 @@
 name: Linux CI
 
 # Полная проверка шоу-стека на Linux (M13): модули и инварианты, приложение, плагин (JUnit), живые прогоны на
-# изолированном Paper 1.21.1-133 — paper-it, app-paper (Electron), донаты, стресс Директора, установка staging —
-# и оверлей 60 FPS в headless Chromium.
+# изолированном Paper 1.21.1-133 — paper-it, app-paper (Electron), донаты, стресс Директора, охотники M16,
+# установка staging — и оверлей 60 FPS в headless Chromium.
 #
 # Сервер Minecraft запускается только во временных каталогах, на 127.0.0.1 и случайных портах (staging — 25566);
 # порт 25565 и чужие миры не трогаются. Флаг --accept-eula передаёт серверу -Dcom.mojang.eula.agree=true:
@@ -331,6 +331,53 @@ jobs:
         with:
           name: director-stress-report
           path: ${{ runner.temp }}/director-stress.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  director-alien:
+    name: Live Paper 1.21.1 — hunters (alien style, honest strikes)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: director-alien (every hit after a warning of ≥ 10 ticks, ≤ 3 hunters, noises, backstage)
+        run: node server-pack/scripts/director-alien.mjs --accept-eula --seeds 20261212 --json "$RUNNER_TEMP/director-alien.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-alien-report
+          path: ${{ runner.temp }}/director-alien.json
           if-no-files-found: ignore
           retention-days: 14
 

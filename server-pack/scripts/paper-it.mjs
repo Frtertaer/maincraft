@@ -31,8 +31,12 @@
  *      переход в clean посреди проклятия возвращает предметы сразу (ended, причина clean_mode);
  *   8. warden_lure — Варден (/summon) идёт к точке приманки;
  *  8b. исполнитель Директора (control.director): срез рельефа плоского мира, появление моба с подписью — бот видит его
- *      там, где просили, флаг 16 в world.*; move — моб доходит до точки; engage — бьёт стримера (bot_hurt в ack);
- *      clear; без кадров orphan-seconds — мобы убраны; переход в clean убирает моба Директора;
+ *      там, где просили, флаг 16 в world.*; move — моб доходит до точки; честный удар (M16): engage для моба ближнего
+ *      боя — стоять, удара нет; урон от имени моба (/damage … by) без предупреждения и сквозь стену плагин отменяет;
+ *      windup → lunge у стримера — удар с отметкой предупреждения ≥ 10 тиков (bot_hurt в ack);
+ *      способности (M16): временный булыжник моба, блок мира моб не ломает, блок стримера из шоу — ломает; телепорт
+ *      эндермена в точку и отказ ближе 2 блоков к стримеру; clear убирает мобов и временный булыжник; без кадров
+ *      orphan-seconds — мобы убраны; clean убирает моба Директора;
  *   9. нагрузка: 40 мобов вокруг стримера 60 с — время моста за тик (бюджет p99 < 2 мс), TPS, поток world.delta;
  *  10. телеметрия, исполнение воздействий ≤ 25 мс после прогрева, /bridge;
  *  11. Варден: арена сида val83 из симулятора (бот сверяет её клетка в клетку), снаряжение сида (зелья видны —
@@ -774,19 +778,144 @@ async function main() {
     check("director move: моб дошёл до точки приказа (глазами бота)", reached, dz && bot.entities[dz.id]?.position);
     const label = dz && bot.entities[dz.id]?.metadata?.[2];
     check("director: подпись над мобом видна боту", label && JSON.stringify(label).includes("обход"), label);
+    // M16: ближний бой без предупреждения не бьёт — engage для кадавра плагин исполняет как «стоять»
+    const hurtBy = (f) => f.data?.events?.find((e) => e.type === "bot_hurt" && e.by === dz?.id) ?? null;
     await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "engage", label: "husk · в бой" }], despawn: [] });
-    const tHit = Date.now();
-    let hit = null;
-    while (!hit && Date.now() - tHit < 15000) {
+    let early = null;
+    for (const tE = Date.now(); !early && Date.now() - tE < 2000; ) {
       await sleep(400);
-      const f = await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] });
-      hit = f.data?.events?.find((e) => e.type === "bot_hurt" && e.by === dz?.id) ?? null;
+      early = hurtBy(await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] }));
     }
-    metrics.directorEngageMs = hit ? Date.now() - tHit : null;
-    check("director engage: моб пошёл на стримера и ударил — bot_hurt от него в ack кадра", hit && hit.via === "melee", { hit, ms: metrics.directorEngageMs });
+    const zStill = dz && bot.entities[dz.id];
+    check("director engage: моб ближнего боя без предупреждения не идёт и не бьёт (M16: engage = стоять)", !early && zStill && hdist(zStill.position, { x: 12.5, z: 9.5 }) <= 1.5, { early, pos: zStill?.position });
+    // Сторож удара сам по себе: урон от имени моба Директора (/damage … by) без окна рывка и сквозь стену плагин
+    // отменяет — bot_hurt нет, растут strikes.refused и strikes.throughWall (сверка в /bridge ниже)
+    const damageByHusk = () => server.command(`damage ${BOT} 2 minecraft:mob_attack by @e[type=minecraft:husk,limit=1]`);
+    const noHurt = async () => {
+      let got = null;
+      for (let k = 0; k < 3 && !got; k++) {
+        await sleep(150);
+        got = hurtBy(await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] }));
+      }
+      return got;
+    };
+    const strikesNow = async () => {
+      const r = await server.query("bridge", /(\{.*"director":\{.*\})\s*$/, 5000);
+      return r ? JSON.parse(r.m[1]).director?.strikes ?? null : null;
+    };
+    const sg0 = await strikesNow();
+    damageByHusk();
+    const hurtNoWindow = await noHurt();
+    const sg1 = await strikesNow();
+    server.command("fill 6 -60 -4 6 -57 14 minecraft:stone"); // стена между стримером (0.5, 0.5) и мобом (12.5, 9.5)
+    await sleep(200);
+    damageByHusk();
+    const hurtThroughWall = await noHurt();
+    const sg2 = await strikesNow();
+    server.command("fill 6 -60 -4 6 -57 14 minecraft:air");
+    await sleep(200);
+    check(
+      "director: урон от имени моба без предупреждения и сквозь стену плагин отменяет (bot_hurt нет, strikes.refused и throughWall +1)",
+      sg0 && sg1 && sg2 && !hurtNoWindow && !hurtThroughWall && sg1.refused === sg0.refused + 1 && sg1.throughWall === sg0.throughWall &&
+        sg2.throughWall === sg1.throughWall + 1 && sg2.allowed === sg0.allowed,
+      { hurtNoWindow, hurtThroughWall, sg0, sg1, sg2 },
+    );
+    // честный удар: подойти, предупреждение (windup), рывок раньше 10 тиков — плагин ждёт минимум, потом один удар
+    await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "move", x: 1.5, y: -60, z: 1.5, speed: 1, label: "husk · подход" }], despawn: [] });
+    const close = await withFrames(() => {
+      const e = dz && bot.entities[dz.id];
+      return e && hdist(e.position, bot.entity.position) <= 2.2;
+    }, 10000);
+    const eye = bot.entity.position;
+    const look = { x: +eye.x.toFixed(2), y: +(eye.y + 1.6).toFixed(2), z: +eye.z.toFixed(2) };
+    await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "windup", look, label: "husk · замах" }], despawn: [] });
+    const tHit = Date.now();
+    await sleep(150);
+    await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "lunge", look }], despawn: [] });
+    let hit = null;
+    while (!hit && Date.now() - tHit < 6000) {
+      await sleep(200);
+      hit = hurtBy(await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] }));
+    }
+    metrics.directorStrikeMs = hit ? Date.now() - tHit : null;
+    check(
+      "director windup → lunge: моб у стримера ударил после предупреждения ≥ 10 тиков (bot_hurt.windup в ack)",
+      close && hit && hit.via === "melee" && Number.isInteger(hit.windup) && hit.windup >= 10 && metrics.directorStrikeMs >= 450,
+      { close: !!close, hit, ms: metrics.directorStrikeMs },
+    );
+    // Способности (M16, находка 13 раунда 0): мобы не портят мир стримера. Булыжник моба — временный, сломать можно
+    // только блок, который стример поставил во время шоу; clear возвращает временные блоки.
+    const { Vec3 } = createRequire(join(ROOT, "agent/package.json"))("vec3");
+    const blockName = (x, y, z) => bot.blockAt(new Vec3(x, y, z))?.name ?? null;
+    const floorFree = (x, z) => blockName(x, -60, z) === "air" && blockName(x, -61, z) === "grass_block";
+    const zPos = dz && bot.entities[dz.id] ? bot.entities[dz.id].position.clone() : bot.entity.position.clone();
+    const zCell = zPos.floored();
+    const botCell = bot.entity.position.floored();
+    const around = (r) => [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, -r], [r, -r], [-r, r]];
+    const awayFromBot = (x, z) => Math.abs(x - botCell.x) > 1 || Math.abs(z - botCell.z) > 1;
+    const placeAt = around(2).map(([dx, dz2]) => [zCell.x + dx, zCell.z + dz2]).find(([x, z]) => floorFree(x, z) && awayFromBot(x, z)) ?? null;
+    const ability = (type, x, y, z, label) => dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "hold", ability: { type, x, y, z }, label }], despawn: [] });
+    let tempSeen = false;
+    if (placeAt) {
+      await ability("place", placeAt[0], -60, placeAt[1], "husk · мост");
+      tempSeen = !!(await withFrames(() => blockName(placeAt[0], -60, placeAt[1]) === "cobblestone", 4000));
+    }
+    check("director ability place: моб поставил временный булыжник (бот видит его)", tempSeen, { placeAt, husk: zCell, bot: botCell });
+    // блок мира (трава под мобом) — не постройка стримера: отказ not_streamer_block, блок на месте
+    await ability("break", zCell.x, -61, zCell.z, "husk · ломает");
+    await withFrames(() => false, 1500);
+    const worldKept = blockName(zCell.x, -61, zCell.z) === "grass_block";
+    check("director ability break: блок мира моб не ломает (бот видит его на месте)", worldKept, { cell: [zCell.x, -61, zCell.z], now: blockName(zCell.x, -61, zCell.z) });
+    // блок, поставленный стримером во время шоу, моб ломает
+    server.command(`give ${BOT} minecraft:dirt 2`);
+    const dirt = await until(() => bot.inventory.items().find((i) => i.name === "dirt"), 3000);
+    const zNow = dz && bot.entities[dz.id] ? bot.entities[dz.id].position : zPos;
+    const placeBy = around(1)
+      .map(([dx, dz2]) => [botCell.x + dx, botCell.z + dz2])
+      .find(([x, z]) => floorFree(x, z) && !(placeAt && x === placeAt[0] && z === placeAt[1]) && Math.hypot(x + 0.5 - zNow.x, z + 0.5 - zNow.z) > 1.1 && Math.hypot(x + 0.5 - zNow.x, z + 0.5 - zNow.z) <= 4);
+    let botBlock = false;
+    let botBlockGone = false;
+    if (dirt && placeBy) {
+      try {
+        await bot.equip(dirt, "hand");
+        await bot.placeBlock(bot.blockAt(new Vec3(placeBy[0], -61, placeBy[1])), new Vec3(0, 1, 0));
+      } catch {
+        // проверка ниже — по тому, что бот видит
+      }
+      botBlock = !!(await until(() => blockName(placeBy[0], -60, placeBy[1]) === "dirt", 3000));
+      if (botBlock) {
+        await ability("break", placeBy[0], -60, placeBy[1], "husk · ломает");
+        botBlockGone = !!(await withFrames(() => blockName(placeBy[0], -60, placeBy[1]) === "air", 4000));
+      }
+    }
+    check("director ability break: блок, поставленный стримером в шоу, моб ломает (бот видит, что его нет)", botBlock && botBlockGone, { placeBy, dirt: !!dirt, botBlock, botBlockGone });
+    // телепорт — только эндермен, в 32 блоках, не ближе 2 блоков к стримеру, раз в 2 с
+    const fr5 = await dctl({ op: "frame", labels: true, spawn: [{ did: 5, kind: "enderman", x: -12.5, y: -60, z: 0.5 }], orders: [], despawn: [] });
+    const de = fr5.data?.spawned?.[0];
+    const eSeen = await until(() => de && bot.entities[de.id], 3000);
+    const tp = { x: botCell.x - 6, z: botCell.z + 6 };
+    const enderAt = (pt) => {
+      const e = de && bot.entities[de.id];
+      return !!e && hdist(e.position, { x: pt.x + 0.5, z: pt.z + 0.5 }) <= 1;
+    };
+    let tpDone = false;
+    let tpKept = false;
+    if (eSeen) {
+      await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: de.id, mode: "hold", ability: { type: "teleport", x: tp.x, y: -60, z: tp.z }, label: "enderman · телепорт" }], despawn: [] });
+      tpDone = !!(await withFrames(() => enderAt(tp), 3000));
+      await withFrames(() => false, 2500); // перезарядка телепорта — 40 тиков
+      const bc = bot.entity.position.floored();
+      await dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: de.id, mode: "hold", ability: { type: "teleport", x: bc.x, y: -60, z: bc.z } }], despawn: [] });
+      await withFrames(() => false, 800);
+      tpKept = enderAt(tp);
+    }
+    check("director ability teleport: эндермен Директора переместился в точку приказа (бот видит)", tpDone, { spawned: de, tp, pos: de && bot.entities[de.id]?.position });
+    check("director ability teleport: к стримеру ближе 2 блоков — отказ, эндермен на месте", tpDone && tpKept, { tp, pos: de && bot.entities[de.id]?.position });
     const cl = await dctl({ op: "clear" });
-    const zGone = await until(() => dz && !bot.entities[dz.id], 3000);
-    check("director clear: моб убран, бот видит, как он исчез", cl.ok && cl.data.removed === 1 && zGone, cl);
+    const zGone = await until(() => dz && !bot.entities[dz.id] && !(de && bot.entities[de.id]), 3000);
+    check("director clear: мобы убраны, бот видит, как они исчезли", cl.ok && cl.data.removed === 2 && zGone, cl);
+    const tempGone = placeAt && tempSeen && (await until(() => blockName(placeAt[0], -60, placeAt[1]) === "air", 3000));
+    check("director clear: временный булыжник моба убран (бот видит воздух)", !!tempGone, { placeAt, now: placeAt && blockName(placeAt[0], -60, placeAt[1]) });
     const fr3 = await dctl({ op: "frame", labels: true, spawn: [{ did: 2, kind: "vindicator", x: -10.5, y: -60, z: 0.5 }], orders: [], despawn: [] });
     const ds = fr3.data?.spawned?.[0];
     const sSeen = await until(() => ds && bot.entities[ds.id], 3000);
@@ -804,7 +933,14 @@ async function main() {
     const ps = await server.query("bridge", /(\{.*"director":\{.*\})\s*$/, 5000);
     const pst = ps ? JSON.parse(ps.m[1]).director : null;
     metrics.directorPlugin = pst;
-    check("director: в /bridge счётчики Директора, ошибок нет", pst && pst.spawned >= 3 && pst.errors === 0 && pst.orphaned >= 1, pst);
+    check(
+      "director: в /bridge счётчики Директора (честный удар, способности), ошибок нет",
+      pst && pst.spawned >= 3 && pst.errors === 0 && pst.orphaned >= 1 && pst.strikes?.windups >= 1 && pst.strikes?.allowed >= 1 &&
+        pst.abilities?.done?.place >= 1 && pst.abilities?.done?.break >= 1 && (pst.abilities?.refused?.["break:not_streamer_block"] ?? 0) >= 1 &&
+        pst.abilities?.done?.teleport >= 1 && (pst.abilities?.refused?.["teleport:streamer"] ?? 0) >= 1 &&
+        pst.abilities?.tempBlocks === 0 && pst.abilities?.reverted >= 1,
+      pst,
+    );
     const showAgain = await app.control("control.mode", { mode: "show" });
     check("director: обратно в show", showAgain.ok, showAgain);
 

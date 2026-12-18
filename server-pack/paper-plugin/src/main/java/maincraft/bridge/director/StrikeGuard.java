@@ -8,7 +8,8 @@ package maincraft.bridge.director;
  *
  * Кадры Директора идут с частотой 10 Гц, поэтому рывок, пришедший раньше MIN_WINDUP тиков предупреждения, не
  * отменяется, а откладывается: моб стоит и рычит, пока предупреждение не наберёт минимум. Чистая логика без Bukkit
- * (JUnit: StrikeGuardTest).
+ * (JUnit: HonestyTest). Длина предупреждения перед последним разрешённым ударом уходит в событие bot_hurt (живая
+ * проверка: server-pack/scripts/director-alien.mjs).
  */
 public final class StrikeGuard {
     /** Минимум предупреждения, тиков (0.5 с). */
@@ -22,6 +23,7 @@ public final class StrikeGuard {
     private boolean struck;
     private int refused;
     private int allowed;
+    private long lastHitWindup = -1;
 
     /**
      * Приказ «предупреждать». Возвращает true, если предупреждение только началось (звук и частицы — один раз).
@@ -75,10 +77,16 @@ public final class StrikeGuard {
         if (active(now)) {
             struck = true;
             allowed++;
+            lastHitWindup = now - windupSince;
             return true;
         }
         refused++;
         return false;
+    }
+
+    /** Сколько тиков от начала предупреждения прошло к последнему разрешённому удару (−1 — ударов не было). */
+    public long lastHitWindup() {
+        return lastHitWindup;
     }
 
     public int refused() {

@@ -51,6 +51,7 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.projectiles.ProjectileSource;
+import org.bukkit.util.BoundingBox;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -83,9 +84,11 @@ import java.util.function.Supplier;
  * своё предупреждение: натянутая тетива, шипение); move — цель снята, моб идёт к точке настоящим поиском пути сервера
  * (Pathfinder), путь перестраивается не чаще раза в 5 тиков на моба и только если точка сдвинулась больше чем на 1.5
  * блока или моб встал; hold — стоять (можно смотреть на точку look); windup — стоять, смотреть на точку и рычать
- * (звук и частицы в начале); lunge — рывок: на окно StrikeGuard.LUNGE_WINDOW тиков моб нацелен на стримера, один
- * удар. Ванильные цели выбора жертвы (TARGET) и случайные прогулки у мобов Директора сняты: кого и когда атаковать,
- * решает Директор. Новый моб до первого приказа стоит (hold): он не знает, где стример.
+ * (звук и частицы в начале); lunge — рывок: на окно StrikeGuard.LUNGE_WINDOW тиков моб сам бежит к стримеру (путь
+ * каждые 4 тика, скорость LUNGE_SPEED) и бьёт, как только дотянулся (досягаемость ванильная, inMeleeReach), один удар.
+ * Ванильную цель рывок не ставит: MeleeAttackGoal проверяет цель не чаще раза в 20 тиков — столько же длится окно, и
+ * моб часто не успевал даже побежать. Ванильные цели выбора жертвы (TARGET) и случайные прогулки у мобов Директора
+ * сняты: кого и когда атаковать, решает Директор. Новый моб до первого приказа стоит (hold): он не знает, где стример.
  *
  * Честность (M16): удар ближнего боя моба Директора по стримеру проходит, только если моб стоял и предупреждал
  * (windup) не меньше 10 тиков, в окне рывка, один раз за рывок и при линии видимости (StrikeGuard); иначе удар
@@ -102,8 +105,9 @@ import java.util.function.Supplier;
  * должен оставаться рядом (до 4.5 блока).
  *
  * События для Директора копятся между кадрами и уходят в ack кадра: mob_hurt, mob_died (мобы Директора), bot_hurt,
- * bot_died (стример), блоки в области среза поменялись — dirty. Кадров нет дольше orphanSeconds (сервис упал или
- * связь пропала) — мобы Директора убираются: без мозга они не должны стоять в мире.
+ * bot_died, bot_placed (стример — и когда мобов на сцене нет: охотники бывают в тени), блоки в области среза
+ * поменялись — dirty. Кадров нет дольше orphanSeconds (сервис упал или связь пропала) — мобы Директора убираются:
+ * без мозга они не должны стоять в мире.
  *
  * В clean команды отклоняет хаб (clean_mode); здесь — второй рубеж, а переход в clean убирает всех мобов (endAll).
  * Только главный поток сервера (кроме расчёта среза).
@@ -127,6 +131,13 @@ public final class DirectorHost implements Listener {
     static final int MAX_EVENTS = 512;
     static final int MAX_EVENTS_PER_ACK = 256;
     static final int REPATH_EVERY = 5;
+    /** Досягаемость удара ближнего боя, как у ванильного моба (Mob.isWithinMeleeAttackRange): рамка шире на √2.04 − 0.6. */
+    static final double MELEE_REACH = Math.sqrt(2.04) - 0.6;
+    /** Рывок чуть быстрее шага (множитель скорости Pathfinder). */
+    static final double LUNGE_SPEED = 1.2;
+    /** В рывке путь к стримеру — каждые столько тиков, замах при досягаемости — не чаще. */
+    static final int LUNGE_REPATH = 4;
+    static final int SWING_EVERY = 4;
     static final int MAX_LABEL = 40;
 
     public record Config(int maxAlive, double maxSpawnDistance, int orphanSeconds, int chunksPerTick, double maxTerrainDistance, int tempBlockSeconds) {
@@ -158,6 +169,8 @@ public final class DirectorHost implements Listener {
         double px = Double.NaN;
         double py;
         double pz;
+        long lungePathAt;
+        long swingAt;
         String label;
 
         Ctl(Mob mob, int did, String kind) {
@@ -603,7 +616,10 @@ public final class DirectorHost implements Listener {
         if (job != null) capture();
         long n0 = tick.getAsLong();
         if (n0 % 20 == 0 && blocks.tempCount() > 0) revertDue(n0);
-        if (mobs.isEmpty()) return;
+        if (mobs.isEmpty()) {
+            if (!events.isEmpty() && !directing()) events.clear(); // Директор пропал: события о стримере некому отдать
+            return;
+        }
         long t0 = System.nanoTime();
         if (clock.getAsLong() - lastFrameAt > cfg.orphanSeconds() * 1000L) {
             orphaned += clear();
@@ -625,12 +641,12 @@ public final class DirectorHost implements Listener {
                 }
                 case 3 -> stand(c, p);
                 case 4 -> {
-                    if (c.guard.active(n) && p != null && p.getWorld() == m.getWorld()) {
-                        if (m.getTarget() != p) m.setTarget(p);
-                    } else stand(c, p);
+                    if (c.guard.active(n) && p != null && p.getWorld() == m.getWorld()) lunge(c, p, n);
+                    else stand(c, p);
                 }
                 case 1 -> {
                     if (m.getTarget() != null) m.setTarget(null);
+                    if (m.isAggressive()) m.setAggressive(false);
                     if ((n + m.getEntityId()) % REPATH_EVERY != 0) break;
                     Pathfinder pf = m.getPathfinder();
                     Location l = m.getLocation();
@@ -656,9 +672,39 @@ public final class DirectorHost implements Listener {
     private void stand(Ctl c, Player p) {
         Mob m = c.mob;
         if (m.getTarget() != null) m.setTarget(null);
+        if (m.isAggressive()) m.setAggressive(false);
         if (m.getPathfinder().hasPath()) m.getPathfinder().stopPathfinding();
         c.px = Double.NaN;
+        c.lungePathAt = 0;
         if (c.look) m.lookAt(c.lx, c.ly, c.lz);
+    }
+
+    /**
+     * Рывок (окно StrikeGuard открыто): моб сам бежит к стримеру и бьёт, как только дотянулся. Засчитать ли удар,
+     * решает onStrike (окно, один удар, линия видимости); игрок в кадрах неуязвимости удар не принимает — замах
+     * повторится через SWING_EVERY тиков, пока окно открыто.
+     */
+    private void lunge(Ctl c, Player p, long n) {
+        Mob m = c.mob;
+        if (m.getTarget() != null) m.setTarget(null);
+        if (!m.isAggressive()) m.setAggressive(true); // зомби поднимает руки: рывок виден
+        m.lookAt(p);
+        c.px = Double.NaN;
+        if (n >= c.swingAt && inMeleeReach(m.getBoundingBox(), p.getBoundingBox()) && m.hasLineOfSight(p)) {
+            c.swingAt = n + SWING_EVERY;
+            m.swingMainHand();
+            m.attack(p);
+            return;
+        }
+        if (n >= c.lungePathAt || !m.getPathfinder().hasPath()) {
+            c.lungePathAt = n + LUNGE_REPATH;
+            if (m.getPathfinder().moveTo(p, LUNGE_SPEED)) paths++;
+        }
+    }
+
+    /** Досягает ли моб цели ударом: рамка моба шире на MELEE_REACH по горизонтали пересекает рамку цели. */
+    static boolean inMeleeReach(BoundingBox mob, BoundingBox target) {
+        return mob.clone().expand(MELEE_REACH, 0, MELEE_REACH).overlaps(target);
     }
 
     /** Начало предупреждения: рык (звук вида) и частицы над головой — зритель и стример видят замах. */
@@ -910,6 +956,15 @@ public final class DirectorHost implements Listener {
 
     // ------------------------------------------------------------------ события мира
 
+    /**
+     * Директор на связи: шоу идёт и кадры приходят (последний — не дольше orphanSeconds назад). События о стримере
+     * (поставил блок, ранен, умер) нужны Директору и без мобов на сцене: в режиме «Чужой» все охотники бывают в тени,
+     * а привычку «ставит стены» Директор копит и тогда.
+     */
+    private boolean directing() {
+        return frames > 0 && show.getAsBoolean() && clock.getAsLong() - lastFrameAt <= cfg.orphanSeconds() * 1000L;
+    }
+
     private void push(JsonObject e) {
         if (events.size() >= MAX_EVENTS) {
             events.removeFirst();
@@ -1033,7 +1088,7 @@ public final class DirectorHost implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent e) {
-        if (mobs.isEmpty()) return;
+        if (mobs.isEmpty() && !directing()) return;
         Entity victim = e.getEntity();
         Player p = streamer.get();
         if (ours(victim)) {
@@ -1044,13 +1099,17 @@ public final class DirectorHost implements Listener {
             o.addProperty("byBot", p != null && source(e) == p);
             o.addProperty("via", via(e));
             push(o);
-        } else if (p != null && victim == p) {
+        } else if (p != null && victim == p && directing()) {
             Entity src = source(e);
             JsonObject o = new JsonObject();
             o.addProperty("type", "bot_hurt");
             o.addProperty("by", ours(src) ? src.getEntityId() : null);
             o.add("amount", Json.num(TickStats.round3(e.getFinalDamage())));
-            o.addProperty("via", via(e));
+            String how = via(e);
+            o.addProperty("via", how);
+            // удар ближнего боя прошёл onStrike: сколько тиков моб предупреждал перед ним (живая проверка честности)
+            Ctl c = ours(src) && how.equals("melee") ? mobs.get(src.getEntityId()) : null;
+            if (c != null && c.guard.lastHitWindup() >= 0) o.addProperty("windup", c.guard.lastHitWindup());
             push(o);
         }
     }
@@ -1070,7 +1129,7 @@ public final class DirectorHost implements Listener {
             o.add("z", Json.num(Math.round(l.getZ() * 100) / 100.0));
             push(o);
             mobs.remove(le.getEntityId());
-        } else if (p != null && le == p && !mobs.isEmpty()) {
+        } else if (p != null && le == p && directing()) {
             EntityDamageEvent last = le.getLastDamageCause();
             Entity src = last == null ? null : source(last);
             JsonObject o = new JsonObject();
@@ -1102,7 +1161,7 @@ public final class DirectorHost implements Listener {
             o.addProperty("x", b.getX());
             o.addProperty("y", b.getY());
             o.addProperty("z", b.getZ());
-            if (!mobs.isEmpty()) push(o);
+            if (directing()) push(o);
         }
     }
 
