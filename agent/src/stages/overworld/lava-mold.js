@@ -978,6 +978,11 @@ function moldSourceKind(block) {
   return null;
 }
 
+function moldLiquidCell(block) {
+  const name = normalizeName(block?.name);
+  return name === "lava" || name === "water";
+}
+
 // A bucket click picks the first fluid source along its ray, not the cell the
 // engine happened to aim at. The real lake has adjacent sources, so an
 // occlusion check must use the same fluid hit order as the click.
@@ -995,7 +1000,7 @@ function moldFluidRayReaches(bot, eye, cell, distance, aimY = Number(cell.y) + 0
     if (`${px},${py},${pz}` === target) return true;
     const b = blockAt(bot, px, py, pz);
     if (!b) return false;
-    if (moldSourceKind(b)) return false;
+    if (moldSourceKind(b) || moldLiquidCell(b)) return false;
   }
   return false;
 }
@@ -3624,7 +3629,7 @@ function moldPoolKeyFor(pool, sources) {
 
 // The pool key drifts as sources are scooped, so consecutive no-site failures
 // must be tracked by the lake centroid anchor instead of the current key.
-function moldLakeAnchorKey(sources) {
+export function moldLakeAnchorKey(sources) {
   const list = Array.isArray(sources) ? sources.map(posOf).filter(Boolean) : [];
   if (!list.length) return null;
   const cx = list.reduce((sum, s) => sum + s.x, 0), cz = list.reduce((sum, s) => sum + s.z, 0);

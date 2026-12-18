@@ -15,6 +15,7 @@ import {
   findAccessibleLavaPools,
   installMoldScaffoldGuard,
   LAVA_LAKE_MIN_SOURCES,
+  moldLakeAnchorKey,
   moldPadOrigins,
   moldPadPlan,
   moldPortalInsideFrame,
@@ -1214,7 +1215,17 @@ function lavaPoolNear(bot, state, maxDistance = 48, { minSources = LAVA_LAKE_MIN
   const now = Date.now();
   const pools = findAccessibleLavaPools(bot, { maxDistance, minSources });
   for (const pool of pools) {
-    if (!ignoreBans && Number(bans[pool.key]) > now) continue;
+    const anchorKey = pool.anchorKey || moldLakeAnchorKey(pool.sources);
+    const banned = Number(bans[pool.key]) > now
+      || (pool.anchorKey != null && Number(bans[pool.anchorKey]) > now)
+      || (anchorKey != null && Number(bans[anchorKey]) > now);
+    if (!ignoreBans && banned) {
+      const choice = state?._portalPoolChoice;
+      if (choice && choice.x === pool.pos.x && choice.y === pool.pos.y && choice.z === pool.pos.z) {
+        delete state._portalPoolChoice;
+      }
+      continue;
+    }
     if (!ignoreBans && !shoreUnderSky(bot, pool.shore || pool.pos) && !poolMirrorUnderSky(bot, pool)) continue;
     if (state && typeof state === "object") {
       state._portalPoolChoice = {
