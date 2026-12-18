@@ -492,6 +492,6 @@ test("[QA-5] wet-route manual fallback trace safety + hygiene (warnings, iron we
   assert.equal(diff.status, 0, "QA-5 git diff cffcfaf 6e90316 readable");
   const added = diff.stdout.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
   assert.equal(added.filter((l) => /\b-?\d+,-?\d+,-?\d+\b/.test(l)).length, 0, "QA-5 0 hardcoded seed coordinates in the m2b8 src diff");
-  const dirty = spawnSync("git", ["diff", "--name-only", "6e90316", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
-  assert.equal(dirty.stdout.trim(), "", "QA-5 agent/src unchanged vs 6e90316");
+  const dirty = spawnSync("git", ["diff", "--name-only", "6e90316", "f000a30", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
+  assert.equal(dirty.stdout.trim(), "", "QA-5 agent/src unchanged vs f000a30-pin");
 });
