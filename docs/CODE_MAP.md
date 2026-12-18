@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 331 · функций: 3394 · рёбер вызова: 3818
+Файлов: 330 · функций: 3355 · рёбер вызова: 3751
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1122,15 +1122,15 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `arenaFor` | 13–18 | 2 |  |
-| `makeArena` | 25–124 | 3 | `free` |
+| `arenaFor` | 13–18 | 1 |  |
+| `makeArena` | 25–124 | 2 | `free` |
 | `free` | 36–36 | 1 |  |
 
 ## modules/ai-director/sim/bot.js · 444 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `visibleMobs` | 27–40 | 8 |  |
+| `visibleMobs` | 27–40 | 7 |  |
 | `aimArrow` | 46–66 | 1 | `ballistics.js:solvePitch` |
 | `face` | 68–70 | 7 |  |
 | `dirTo` | 72–77 | 6 |  |
@@ -1158,7 +1158,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `cheeseEfficiency` | 27–27 | 1 |  |
-| `HunterSession.constructor` | 43–95 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy`, `director-alien-sim.mjs:policy` |
+| `HunterSession.constructor` | 43–95 |  | `HunterSession.spawn`, `arenas.js:arenaFor`, `arenas.js:makeArena`, `bot.js:makePolicy` |
 | `HunterSession.spawn` | 98–108 | 1 |  |
 | `HunterSession.personaKey` | 111–113 |  |  |
 | `HunterSession.step` | 120–180 | 1 |  |
@@ -4377,51 +4377,6 @@ _нет функций_
 | `offline` | 63–160 |  | `arg`, `scenario` |
 | `live` | 162–210 |  | `arg` |
 
-## scripts/bench/director-alien-sim.mjs · 748 строк
-
-| Функция | Строки | ← | Вызывает |
-|---|---|---|---|
-| `signTest` | 76–88 | 3 |  |
-| `sha` | 90–90 | 2 |  |
-| `round` | 91–91 | 10 |  |
-| `sum` | 92–92 | 4 |  |
-| `mean` | 93–93 | 8 | `sum` |
-| `median` | 94–99 | 2 |  |
-| `workerMain` | 103–331 |  | `fixProfile`, `hide`, `hideSpot`, `scenario`, `tension`, `water` |
-| `confirmer` | 111–119 | 3 |  |
-| `scenario` | 122–173 | 1 | `confirmer`, `round`, `sha` |
-| `tension` | 176–182 | 1 |  |
-| `hideSpot` | 185–206 | 2 |  |
-| `hidePolicy` | 209–219 | 1 | `act` |
-| `act` | 210–218 | 2 |  |
-| `fixProfile` | 221–223 | 3 |  |
-| `hide` | 226–246 | 1 | `arenas.js:arenaFor`, `arenas.js:makeArena`, `confirmer`, `fixProfile`, `hidePolicy`, `hideSpot` |
-| `water` | 249–319 | 1 | `confirmer`, `fixProfile` |
-| `policy` | 253–296 | 1 | `act` |
-| `act` | 254–295 | 2 | `bot.js:visibleMobs`, `go` |
-| `go` | 263–269 | 1 |  |
-| `Pool.constructor` | 336–363 |  | `Pool.pump` |
-| `Pool.run` | 365–373 | 1 | `Pool.pump` |
-| `Pool.pump` | 375–383 | 2 |  |
-| `Pool.close` | 385–387 | 1 |  |
-| `entropy` | 393–400 | 1 | `sum` |
-| `jaccard` | 402–408 | 1 |  |
-| `resultant` | 411–416 | 1 | `sum` |
-| `sessionReward` | 418–418 |  | `mean` |
-| `learning` | 420–466 | 1 | `arm`, `mean`, `round`, `signTest` |
-| `arm` | 428–447 | 1 | `mean`, `round` |
-| `predictability` | 468–494 | 1 | `entropy`, `jaccard`, `mean`, `quant`, `resultant`, `round` |
-| `quant` | 496–500 | 2 |  |
-| `tensionSummary` | 502–542 | 1 | `round`, `summarize` |
-| `summarize` | 532–540 | 1 | `mean`, `median`, `quant`, `round` |
-| `hideSummary` | 544–582 | 1 | `round`, `s`, `signTest` |
-| `s` | 580–580 | 1 | `mean`, `median`, `round` |
-| `waterSummary` | 584–616 | 1 | `mean`, `round`, `signTest`, `sum` |
-| `args` | 620–636 | 1 |  |
-| `get` | 622–625 |  |  |
-| `main` | 638–744 |  | `Pool.close`, `Pool.run`, `args`, `hideSummary`, `learning`, `mean`, `predictability`, `progress`, `round`, `sha` +2 |
-| `progress` | 643–646 | 1 |  |
-
 ## scripts/bench/director-hunter.mjs · 785 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4651,29 +4606,30 @@ _нет функций_
 | `serverModeShown` | 201–207 | 3 |  |
 | `finish` | 210–228 |  | `check` |
 
-## scripts/gen-code-map.mjs · 495 строк
+## scripts/gen-code-map.mjs · 523 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `maskSource` | 35–121 | 1 | `blank`, `scanRegex` |
-| `blank` | 38–40 | 1 |  |
-| `scanRegex` | 123–140 | 1 |  |
-| `lineStarts` | 142–146 | 1 |  |
-| `lineOf` | 148–157 | 2 |  |
-| `matchClose` | 159–170 | 1 |  |
-| `expressionEnd` | 173–184 | 1 |  |
-| `skipSpaces` | 186–189 | 2 |  |
-| `bodyAfterParams` | 192–212 | 1 | `skipSpaces` |
-| `parseImports` | 214–238 | 1 |  |
-| `analyzeFile` | 241–346 | 1 | `add`, `bodyAfterParams`, `expressionEnd`, `lineOf`, `lineStarts`, `maskSource`, `matchClose`, `ownerAt`, `parseImports`, `skipSpaces` |
-| `add` | 247–261 | 1 | `lineOf` |
-| `ownerAt` | 269–273 | 1 |  |
-| `walk` | 348–357 | 1 |  |
-| `resolveSpec` | 359–365 | 1 |  |
-| `buildMap` | 367–428 | 1 | `analyzeFile`, `rel`, `resolveSpec`, `walk` |
-| `rel` | 386–386 | 1 |  |
-| `renderMarkdown` | 430–460 | 1 |  |
-| `main` | 462–490 |  | `buildMap`, `renderMarkdown` |
+| `maskSource` | 36–122 | 1 | `blank`, `scanRegex` |
+| `blank` | 39–41 | 1 |  |
+| `scanRegex` | 124–141 | 1 |  |
+| `lineStarts` | 143–147 | 1 |  |
+| `lineOf` | 149–158 | 2 |  |
+| `matchClose` | 160–171 | 1 |  |
+| `expressionEnd` | 174–185 | 1 |  |
+| `skipSpaces` | 187–190 | 2 |  |
+| `bodyAfterParams` | 193–213 | 1 | `skipSpaces` |
+| `parseImports` | 215–239 | 1 |  |
+| `analyzeFile` | 242–347 | 1 | `add`, `bodyAfterParams`, `expressionEnd`, `lineOf`, `lineStarts`, `maskSource`, `matchClose`, `ownerAt`, `parseImports`, `skipSpaces` |
+| `add` | 248–262 | 1 | `lineOf` |
+| `ownerAt` | 270–274 | 1 |  |
+| `gitFiles` | 353–371 | 1 |  |
+| `walk` | 373–382 | 1 |  |
+| `resolveSpec` | 384–390 | 1 |  |
+| `buildMap` | 392–456 | 1 | `analyzeFile`, `gitFiles`, `rel`, `resolveSpec`, `walk` |
+| `rel` | 414–414 | 1 |  |
+| `renderMarkdown` | 458–488 | 1 |  |
+| `main` | 490–518 |  | `buildMap`, `renderMarkdown` |
 
 ## scripts/pack-warden-tactic.mjs · 187 строк
 

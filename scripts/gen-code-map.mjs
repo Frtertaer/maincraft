@@ -15,6 +15,7 @@
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, relative, extname, resolve, dirname, basename, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_DIRS = ["agent/src", "app/src", "modules", "scripts", "server-pack"];
@@ -345,6 +346,30 @@ export function analyzeFile(src, { jsx = false } = {}) {
   return { fns, classes, imports: parseImports(masked, src), lines: starts.length };
 }
 
+/**
+ * Файлы карты в git-репозитории — только из индекса (git ls-files): то, что уйдёт в коммит и что увидит CI.
+ * Неотслеживаемые черновики в рабочей копии карту не меняют. Вне git (архив исходников) — обход каталогов.
+ */
+function gitFiles(dirs, root) {
+  let out;
+  try {
+    out = execFileSync("git", ["ls-files", "-z", "--", ...dirs], { cwd: root, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 << 20 }).toString("utf8");
+  } catch {
+    return null;
+  }
+  const files = [];
+  for (const rel of out.split("\0")) {
+    if (!rel) continue;
+    const parts = rel.split("/");
+    if (parts.some((p) => SKIP_DIRS.has(p) || p.startsWith("."))) continue;
+    const name = parts.at(-1);
+    if (!EXTS.has(extname(name)) || name.endsWith(".d.ts")) continue;
+    const full = resolve(root, rel);
+    if (existsSync(full)) files.push(full);
+  }
+  return files;
+}
+
 function walk(dir, files) {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir)) {
@@ -365,8 +390,11 @@ function resolveSpec(fromFile, spec, known) {
 }
 
 export function buildMap(dirs = DEFAULT_DIRS, root = ROOT) {
-  const files = [];
-  for (const d of dirs) walk(resolve(root, d), files);
+  let files = existsSync(join(root, ".git")) ? gitFiles(dirs, root) : null;
+  if (!files) {
+    files = [];
+    for (const d of dirs) walk(resolve(root, d), files);
+  }
   files.sort();
   const known = new Set(files);
   const parsed = new Map();
