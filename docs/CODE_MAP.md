@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 330 · функций: 3342 · рёбер вызова: 3736
+Файлов: 335 · функций: 3420 · рёбер вызова: 3869
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -759,7 +759,7 @@ _нет функций_
 |---|---|---|---|
 | `init` | 78–138 | 1 | `SpeechQueue.enqueue` |
 | `go` | 140–142 |  |  |
-| `toast` | 144–148 | 5 | `dismiss` |
+| `toast` | 144–148 | 1 | `dismiss` |
 | `dismiss` | 150–152 | 2 |  |
 | `updateSettings` | 154–158 | 6 |  |
 | `reloadCharacters` | 160–163 | 1 |  |
@@ -912,7 +912,7 @@ _нет функций_
 | `toggle` | 104–108 |  | `store.ts:attempt` |
 | `CharacterEditor` | 189–492 |  | `setTrait`, `store.ts:isBotActive` |
 | `setTrait` | 207–207 | 1 |  |
-| `save` | 216–231 |  | `store.ts:attempt`, `store.ts:toast` |
+| `save` | 216–231 |  | `store.ts:attempt` |
 | `preview` | 233–238 |  | `store.ts:attempt` |
 | `remove` | 240–245 |  | `store.ts:attempt` |
 | `randomLook` | 247–250 |  |  |
@@ -929,7 +929,7 @@ _нет функций_
 | `insert` | 127–137 | 1 |  |
 | `updateStep` | 139–139 | 1 |  |
 | `moveStep` | 140–145 | 1 |  |
-| `save` | 147–154 |  | `store.ts:attempt`, `store.ts:toast` |
+| `save` | 147–154 |  | `store.ts:attempt` |
 | `remove` | 156–161 |  | `store.ts:attempt` |
 | `test` | 163–166 |  | `store.ts:attempt` |
 | `NewCommand` | 306–340 |  | `create` |
@@ -978,7 +978,7 @@ _нет функций_
 |---|---|---|---|
 | `SettingsPage` | 8–138 |  | `store.ts:attempt`, `store.ts:updateSettings` |
 | `changeVolume` | 19–23 |  | `store.ts:updateSettings` |
-| `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings` |
+| `saveAi` | 38–51 |  | `store.ts:attempt`, `store.ts:updateSettings` |
 
 ## app/src/renderer/src/pages/Stream.tsx · 636 строк
 
@@ -1024,7 +1024,7 @@ _нет функций_
 |---|---|---|---|
 | `useServerLogs` | 9–11 | 1 | `frame-batch.ts:useFrameBatchedLog` |
 | `InstallPanel` | 20–63 |  | `format.ts:formatBytes`, `store.ts:attempt` |
-| `WorldPage` | 65–278 |  | `act`, `send`, `store.ts:attempt`, `store.ts:toast`, `store.ts:updateSettings`, `useServerLogs` |
+| `WorldPage` | 65–278 |  | `act`, `send`, `store.ts:attempt`, `store.ts:updateSettings`, `useServerLogs` |
 | `act` | 88–92 | 1 | `store.ts:attempt` |
 | `send` | 94–99 | 1 | `store.ts:attempt` |
 
@@ -1767,7 +1767,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startBridgeServer` | 20–39 | 4 | `token.js:verifyToken` |
+| `startBridgeServer` | 20–39 | 5 | `token.js:verifyToken` |
 
 ## modules/bridge/src/token.js · 100 строк
 
@@ -2155,7 +2155,7 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 128–131 |  |  |
 | `ytItem` | 195–195 |  |  |
-| `fetch` | 226–230 | 15 |  |
+| `fetch` | 226–230 | 19 |  |
 
 ## modules/chaos-director/test/director.test.mjs · 478 строк
 
@@ -2387,7 +2387,7 @@ _нет функций_
 |---|---|---|---|
 | `fakeTime` | 8–29 |  |  |
 | `flush` | 31–31 |  |  |
-| `input` | 32–32 | 1 |  |
+| `input` | 32–32 |  |  |
 
 ## modules/character-engine/test/state.test.mjs · 89 строк
 
@@ -3294,7 +3294,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startShowService` | 47–265 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` |
+| `startShowService` | 47–265 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` |
 | `verify` | 59–63 |  | `token.js:verifyToken` |
 | `flushSoon` | 92–96 | 2 |  |
 | `flush` | 97–105 | 1 |  |
@@ -4303,6 +4303,108 @@ _нет функций_
 | `flatArena` | 16–18 |  | `flatWorld` |
 | `land` | 74–80 |  | `ballistics.js:traceShot`, `projectiles.js:lookVector` |
 
+## modules/web-panel/lib.js · 431 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `b64urlDecode` | 16–22 | 1 |  |
+| `decodeToken` | 29–42 | 1 | `b64urlDecode` |
+| `capsForRole` | 45–48 | 1 |  |
+| `normalizeBase` | 55–67 | 2 |  |
+| `reasonText` | 113–116 | 10 |  |
+| `modeLabel` | 120–122 | 4 |  |
+| `fmtDuration` | 135–145 | 1 |  |
+| `fmtTime` | 148–156 | 5 | `pad` |
+| `pad` | 152–152 | 1 |  |
+| `fmtMoney` | 158–164 | 2 |  |
+| `fmtNum` | 166–169 | 2 |  |
+| `eventSummary` | 218–253 | 1 | `fmtMoney`, `modeLabel`, `reasonText` |
+| `donationRows` | 256–276 | 1 | `reasonText` |
+| `buildChaosBody` | 292–327 | 1 | `str` |
+| `str` | 296–296 | 1 |  |
+| `overlayUrl` | 330–333 | 1 |  |
+| `clip` | 336–339 | 5 |  |
+| `directorInfo` | 359–364 | 1 |  |
+| `directorRows` | 367–398 | 1 | `clip`, `fmtNum` |
+| `directorRecent` | 401–407 | 1 | `clip` |
+| `directorPatch` | 415–430 | 1 |  |
+
+## modules/web-panel/panel.js · 780 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `$` | 34–34 |  |  |
+| `loadSaved` | 56–66 | 1 |  |
+| `save` | 68–71 | 1 | `forget` |
+| `forget` | 73–76 | 3 |  |
+| `scrubUrl` | 79–86 | 1 |  |
+| `api` | 90–105 | 10 | `adapters.test.mjs:fetch` |
+| `login` | 109–132 | 2 | `api`, `lib.js:capsForRole`, `lib.js:decodeToken`, `lib.js:reasonText`, `save` |
+| `logout` | 134–148 | 2 | `forget`, `stop` |
+| `every` | 155–169 | 1 | `run` |
+| `run` | 159–167 | 1 |  |
+| `stop` | 171–175 | 1 |  |
+| `unauthorized` | 177–183 | 9 | `lib.js:reasonText`, `logout` |
+| `pollHealth` | 185–193 |  | `adapters.test.mjs:fetch`, `renderStatus`, `renderTop` |
+| `pollState` | 195–206 | 1 | `api`, `renderChaos`, `renderDirector`, `renderDonations`, `renderMode`, `renderStatus`, `unauthorized` |
+| `pollDirector` | 209–215 | 1 | `api`, `renderDirector`, `unauthorized` |
+| `pollEvents` | 217–234 |  | `api`, `renderDonations`, `renderEvents`, `unauthorized` |
+| `pollKeys` | 236–241 | 2 | `api`, `renderKeys`, `unauthorized` |
+| `start` | 243–254 | 2 | `every`, `renderEvents`, `renderFilters`, `renderWho` |
+| `toast` | 259–266 | 7 |  |
+| `el` | 268–273 | 6 |  |
+| `kv` | 275–280 | 3 | `el` |
+| `currentMode` | 282–284 | 3 |  |
+| `renderWho` | 286–293 | 1 | `lib.js:fmtTime` |
+| `renderTop` | 295–312 | 2 | `currentMode`, `lib.js:modeLabel` |
+| `renderMode` | 314–336 | 2 | `lib.js:fmtTime`, `lib.js:modeLabel`, `renderTop` |
+| `renderStatus` | 338–377 | 2 | `kv`, `lib.js:clip`, `lib.js:fmtDuration`, `lib.js:fmtNum` |
+| `renderDonations` | 379–432 | 2 | `el`, `kv`, `lib.js:clip`, `lib.js:donationRows`, `lib.js:fmtMoney`, `lib.js:fmtTime` |
+| `renderFilters` | 434–450 | 1 | `el`, `renderEvents` |
+| `renderEvents` | 452–465 | 3 | `el`, `lib.js:clip`, `lib.js:eventSummary`, `lib.js:fmtTime` |
+| `renderChaos` | 467–474 | 3 | `currentMode` |
+| `renderKeys` | 476–509 | 1 | `el`, `lib.js:reasonText`, `revokeKey` |
+| `renderDirector` | 514–562 | 4 | `el`, `kv`, `lib.js:directorInfo`, `lib.js:directorRecent`, `lib.js:directorRows`, `lib.js:fmtTime` |
+| `dirForm` | 564–568 | 1 |  |
+| `sendDirector` | 570–584 | 2 | `api`, `lib.js:reasonText`, `pollDirector`, `renderDirector`, `toast`, `unauthorized` |
+| `applyDirector` | 586–596 |  | `dirForm`, `lib.js:directorPatch`, `sendDirector`, `toast` |
+| `confirmClick` | 599–619 | 1 | `renderDirector` |
+| `switchMode` | 623–636 | 1 | `api`, `lib.js:modeLabel`, `lib.js:reasonText`, `pollState`, `renderMode`, `toast`, `unauthorized` |
+| `sendChaos` | 638–651 |  | `api`, `lib.js:buildChaosBody`, `lib.js:reasonText`, `renderChaos`, `toast`, `unauthorized`, `v` |
+| `v` | 640–640 | 1 |  |
+| `createKey` | 653–664 |  | `api`, `lib.js:overlayUrl`, `lib.js:reasonText`, `pollKeys`, `toast`, `unauthorized` |
+| `revokeKey` | 666–686 | 1 | `api`, `lib.js:reasonText`, `pollKeys`, `toast`, `unauthorized` |
+| `copyUrl` | 688–697 |  | `toast` |
+| `wire` | 701–761 | 1 | `confirmClick`, `currentMode`, `lib.js:normalizeBase`, `login`, `logout`, `sendDirector`, `start`, `switchMode` |
+| `boot` | 763–777 |  | `forget`, `lib.js:normalizeBase`, `loadSaved`, `login`, `renderChaos`, `scrubUrl`, `start`, `wire` |
+
+## modules/web-panel/test/lib.test.mjs · 128 строк
+
+_нет функций_
+
+## modules/web-panel/test/panel.browser.mjs · 117 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 26–26 |  |  |
+| `exp` | 27–27 |  |  |
+
+## modules/web-panel/test/panel.e2e.mjs · 452 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 33–33 | 1 |  |
+| `exp` | 34–34 |  |  |
+| `until` | 36–44 | 1 | `sleep` |
+| `fakePlugin` | 46–73 |  | `server.js:startBridgeServer` |
+| `openPanel` | 80–120 |  | `login` |
+| `$` | 96–96 |  |  |
+| `text` | 97–97 | 1 |  |
+| `login` | 104–112 | 1 | `text`, `until` |
+| `get` | 143–143 |  | `adapters.test.mjs:fetch` |
+| `post` | 316–316 |  | `adapters.test.mjs:fetch` |
+| `input` | 364–367 |  |  |
+
 ## scripts/bench/app-mock.js · 236 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4557,7 +4659,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `main` | 91–315 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `profile-tuner.test.mjs:input`, `stats.js:summarize` |
+| `main` | 91–315 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `stats.js:summarize` |
 | `loop` | 127–137 |  |  |
 
 ## scripts/e2e/app-paper.mjs · 250 строк
@@ -4838,7 +4940,7 @@ _нет функций_
 | `opt` | 58–61 | 1 |  |
 | `check` | 71–74 | 1 |  |
 | `lat` | 76–76 | 2 |  |
-| `api` | 178–183 | 3 | `adapters.test.mjs:fetch` |
+| `api` | 178–183 | 2 | `adapters.test.mjs:fetch` |
 | `state` | 184–184 | 1 | `api` |
 | `waitFeed` | 185–185 | 3 | `paper-it.mjs:until` |
 | `donationEv` | 186–186 | 2 | `waitFeed` |
