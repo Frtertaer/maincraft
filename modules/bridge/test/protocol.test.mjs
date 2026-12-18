@@ -13,6 +13,7 @@ import {
   utf8Length,
   grantedChannels,
   canWrite,
+  isRole,
   channelOf,
   WorldTracker,
   WorldState,
@@ -72,6 +73,13 @@ test("роли: overlay только читает и без telemetry; app пи�
   assert.ok(!grantedChannels("tool").includes("control"));
   assert.ok(grantedChannels("tool").includes("telemetry"));
   assert.deepEqual(grantedChannels("hacker"), []);
+  // ключи прототипа — не роли (раньше ROLES["toString"] находился через прототип объекта)
+  for (const r of ["toString", "__proto__", "constructor"]) {
+    assert.deepEqual(grantedChannels(r), [], r);
+    assert.equal(canWrite(r, "control.chaos"), false, r);
+    assert.equal(isRole(r), false, r);
+  }
+  assert.equal(isRole("moderator"), true);
   assert.equal(canWrite("overlay", "control.chaos"), false);
   assert.equal(canWrite("tool", "control.chaos"), false);
   assert.equal(canWrite("app", "control.chaos"), true);

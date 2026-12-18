@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 323 · функций: 3271 · рёбер вызова: 3667
+Файлов: 325 · функций: 3290 · рёбер вызова: 3687
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1720,37 +1720,38 @@ _нет функций_
 | `BridgeHub.summary` | 539–548 |  |  |
 | `normalizeResult` | 551–556 | 2 |  |
 
-## modules/bridge/src/index.js · 37 строк
+## modules/bridge/src/index.js · 38 строк
 
 _нет функций_
 
-## modules/bridge/src/protocol.js · 327 строк
+## modules/bridge/src/protocol.js · 335 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `modeLabel` | 51–53 | 1 |  |
-| `ProtocolError.constructor` | 92–95 |  |  |
-| `channelOf` | 101–103 | 1 |  |
-| `grantedChannels` | 106–117 | 1 |  |
-| `canWrite` | 119–121 | 1 |  |
-| `envelope` | 124–126 | 3 |  |
-| `encode` | 128–130 | 3 |  |
-| `encodeBatch` | 133–135 | 1 |  |
-| `utf8Length` | 138–150 | 5 |  |
-| `decode` | 156–172 | 5 |  |
-| `unpack` | 175–177 | 3 |  |
-| `q2` | 187–187 | 1 |  |
-| `q1` | 188–188 | 1 |  |
-| `quantizeEntity` | 191–203 | 1 | `q1`, `q2` |
-| `entityDelta` | 206–216 | 1 |  |
-| `WorldTracker.constructor` | 223–225 |  |  |
-| `WorldTracker.update` | 228–245 |  | `entityDelta`, `quantizeEntity` |
-| `WorldTracker.list` | 247–249 |  |  |
-| `splitKeyframe` | 256–274 | 1 | `utf8Length` |
-| `WorldState.constructor` | 281–288 |  |  |
-| `WorldState.applyKeyframe` | 290–308 |  |  |
-| `WorldState.applyDelta` | 310–321 |  |  |
-| `WorldState.list` | 323–325 |  |  |
+| `isRole` | 95–97 | 5 |  |
+| `ProtocolError.constructor` | 100–103 |  |  |
+| `channelOf` | 109–111 | 1 |  |
+| `grantedChannels` | 114–125 | 1 | `isRole` |
+| `canWrite` | 127–129 | 1 | `isRole` |
+| `envelope` | 132–134 | 3 |  |
+| `encode` | 136–138 | 3 |  |
+| `encodeBatch` | 141–143 | 1 |  |
+| `utf8Length` | 146–158 | 5 |  |
+| `decode` | 164–180 | 5 |  |
+| `unpack` | 183–185 | 3 |  |
+| `q2` | 195–195 | 1 |  |
+| `q1` | 196–196 | 1 |  |
+| `quantizeEntity` | 199–211 | 1 | `q1`, `q2` |
+| `entityDelta` | 214–224 | 1 |  |
+| `WorldTracker.constructor` | 231–233 |  |  |
+| `WorldTracker.update` | 236–253 |  | `entityDelta`, `quantizeEntity` |
+| `WorldTracker.list` | 255–257 |  |  |
+| `splitKeyframe` | 264–282 | 1 | `utf8Length` |
+| `WorldState.constructor` | 289–296 |  |  |
+| `WorldState.applyKeyframe` | 298–316 |  |  |
+| `WorldState.applyDelta` | 318–329 |  |  |
+| `WorldState.list` | 331–333 |  |  |
 
 ## modules/bridge/src/server.js · 44 строк
 
@@ -1765,8 +1766,8 @@ _нет функций_
 | `isTokenId` | 25–25 | 4 |  |
 | `checkSecret` | 27–31 | 2 |  |
 | `sign` | 33–35 | 2 |  |
-| `issueToken` | 43–59 | 11 | `checkSecret`, `isTokenId`, `sign` |
-| `verifyToken` | 71–99 | 2 | `checkSecret`, `isTokenId`, `sign` |
+| `issueToken` | 43–59 | 11 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
+| `verifyToken` | 71–99 | 2 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 367 строк
 
@@ -1845,14 +1846,14 @@ _нет функций_
 | `acks` | 464–464 |  | `FakeConn.take` |
 | `v` | 498–502 |  |  |
 
-## modules/bridge/test/protocol.test.mjs · 194 строк
+## modules/bridge/test/protocol.test.mjs · 202 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `code` | 27–35 |  | `protocol.js:decode` |
-| `randomWorld` | 98–120 |  |  |
+| `code` | 28–36 |  | `protocol.js:decode` |
+| `randomWorld` | 106–128 |  |  |
 
-## modules/bridge/test/token.test.mjs · 122 строк
+## modules/bridge/test/token.test.mjs · 128 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2313,7 +2314,7 @@ _нет функций_
 | `pct` | 173–173 | 1 | `clamp01` |
 | `toAppCharacterFields` | 179–194 | 1 | `pct` |
 | `fromAppTraits` | 197–214 |  | `clamp01`, `r` |
-| `r` | 203–203 | 4 | `clamp01` |
+| `r` | 203–203 | 5 | `clamp01` |
 
 ## modules/character-engine/src/profile-tuner.js · 119 строк
 
@@ -3262,7 +3263,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `tokenRole` | 14–21 | 1 |  |
+| `tokenRole` | 14–21 | 1 | `protocol.js:isRole` |
 | `Upstream.constructor` | 38–70 |  | `Upstream.mint`, `tokenRole` |
 | `Upstream.mint` | 73–78 | 2 | `token.js:issueToken` |
 | `Upstream.start` | 80–91 |  |  |
@@ -4556,6 +4557,26 @@ _нет функций_
 | `main` | 164–184 |  | `opt`, `pack` |
 | `opt` | 166–169 | 1 |  |
 
+## scripts/rust-parity/hub-driver.mjs · 336 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `HubHarness.constructor` | 31–85 |  | `later` |
+| `verify` | 38–44 |  |  |
+| `later` | 45–45 | 1 |  |
+| `HubHarness.apply` | 87–175 | 2 | `HubHarness.close`, `HubHarness.send`, `conn`, `persona.js:r` |
+| `conn` | 90–90 | 1 |  |
+| `HubHarness.send` | 98–102 | 1 |  |
+| `HubHarness.close` | 103–107 | 1 |  |
+| `runHubJs` | 179–185 |  | `HubHarness.apply` |
+| `junk` | 192–213 | 1 |  |
+| `genHubTrace` | 220–335 |  | `env`, `hello`, `junk`, `live`, `push`, `ready` |
+| `live` | 235–235 | 3 |  |
+| `ready` | 236–236 | 1 | `live` |
+| `hello` | 237–237 | 1 | `live` |
+| `push` | 238–241 | 1 | `HubHarness.apply` |
+| `env` | 242–242 | 1 |  |
+
 ## scripts/serve-overlay.mjs · 30 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4640,6 +4661,14 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `run` | 53–53 |  |  |
+
+## scripts/test/rust-parity.test.mjs · 200 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `rust` | 28–36 |  |  |
+| `hex` | 38–42 |  |  |
+| `junk` | 76–86 |  |  |
 
 ## server-pack/scripts/demo-director.mjs · 217 строк
 

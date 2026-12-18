@@ -14,7 +14,7 @@
  * Только Node (node:crypto). Браузер токены не выпускает и не проверяет: клиент передаёт строку как есть.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { LIMITS, ROLES } from "./protocol.js";
+import { LIMITS, isRole } from "./protocol.js";
 
 export const MIN_SECRET_BYTES = 32;
 const SKEW_SEC = 60; // допуск расхождения часов при проверке «срок не больше 24 ч»
@@ -42,7 +42,7 @@ function sign(secret, payload) {
  */
 export function issueToken(secret, { role, exp, sub, jti }, nowSec = Math.floor(Date.now() / 1000), { maxTtlSec = LIMITS.tokenMaxTtlSec } = {}) {
   checkSecret(secret);
-  if (!ROLES[role]) throw new RangeError(`неизвестная роль ${role}`);
+  if (!isRole(role)) throw new RangeError(`неизвестная роль ${role}`);
   if (!Number.isInteger(exp) || exp <= nowSec) throw new RangeError("exp должен быть целым и в будущем");
   if (jti !== undefined && !isTokenId(jti)) throw new RangeError("jti: 8–64 символа A–Z, a–z, 0–9, _ и -");
   const ttl = exp - nowSec;
@@ -87,7 +87,7 @@ export function verifyToken(secret, token, nowSec = Math.floor(Date.now() / 1000
   }
   if (!claims || typeof claims !== "object" || !Number.isInteger(claims.exp)) return { ok: false, reason: "malformed" };
   if (claims.jti !== undefined && !isTokenId(claims.jti)) return { ok: false, reason: "malformed" };
-  if (!ROLES[claims.role]) return { ok: false, reason: "bad_role" };
+  if (!isRole(claims.role)) return { ok: false, reason: "bad_role" };
   if (claims.exp <= nowSec) return { ok: false, reason: "expired" };
   const ttl = claims.exp - nowSec;
   if (ttl > LIMITS.tokenMaxTtlSec + SKEW_SEC) {

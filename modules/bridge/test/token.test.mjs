@@ -98,6 +98,12 @@ test("отказы: чужой секрет, подмена роли, истёк
   assert.equal(verifyToken(SECRET, `${longPayload}.${longSig}`, NOW).reason, "too_long");
   const badRole = Buffer.from(JSON.stringify({ role: "admin", exp: NOW + 60 })).toString("base64url");
   assert.equal(verifyToken(SECRET, `${badRole}.${createHmac("sha256", SECRET).update(badRole).digest("base64url")}`, NOW).reason, "bad_role");
+  // ключи прототипа объекта — не роли: ни выпустить, ни принять (так же мост на Rust и плагин)
+  for (const role of ["toString", "__proto__", "constructor", "hasOwnProperty"]) {
+    assert.throws(() => issueToken(SECRET, { role, exp: NOW + 60 }, NOW), /неизвестная роль/, role);
+    const p = Buffer.from(JSON.stringify({ role, exp: NOW + 60 })).toString("base64url");
+    assert.equal(verifyToken(SECRET, `${p}.${createHmac("sha256", SECRET).update(p).digest("base64url")}`, NOW).reason, "bad_role", role);
+  }
   for (const junk of [undefined, 42, "", ".", "a.", ".b", "a.b.c", "a b.c", "x".repeat(2000), "e30.!!"]) {
     assert.equal(verifyToken(SECRET, junk, NOW).ok, false, String(junk).slice(0, 20));
   }

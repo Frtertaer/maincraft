@@ -3,6 +3,8 @@
 export declare const PROTO: string
 export declare const VERSION: number
 export declare const CHANNELS: readonly string[]
+/** Роль протокола (только собственные роли, не ключи прототипа объекта). */
+export declare function isRole(role: unknown): boolean
 export declare const LIMITS: Readonly<Record<string, number>>
 export declare const CLOSE: Readonly<{ normal: number; goingAway: number; protocol: number; unauthorized: number; timeout: number }>
 /** Флаги сущности: near 1, chaos 2, nemesis 4, hunting 8, director 16. */

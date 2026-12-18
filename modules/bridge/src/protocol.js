@@ -88,6 +88,14 @@ export const ROLES = Object.freeze({
   moderator: Object.freeze({ read: Object.freeze(["mode", "donation"]), write: Object.freeze([]) }),
 });
 
+/**
+ * Роль протокола? Только собственные ключи ROLES: «toString» и «__proto__» есть у любого объекта через прототип, но
+ * ролями не являются (так же проверяют мост на Rust и плагин).
+ */
+export function isRole(role) {
+  return typeof role === "string" && Object.hasOwn(ROLES, role);
+}
+
 export class ProtocolError extends Error {
   constructor(code, message) {
     super(message ?? code);
@@ -104,8 +112,8 @@ export function channelOf(t) {
 
 /** Каналы, которые клиент получит: пересечение want с правом роли (control.ack — только тем, кто пишет). */
 export function grantedChannels(role, want) {
+  if (!isRole(role)) return [];
   const r = ROLES[role];
-  if (!r) return [];
   const asked = Array.isArray(want) && want.length ? want : r.read;
   const out = [];
   for (const ch of CHANNELS) {
@@ -117,7 +125,7 @@ export function grantedChannels(role, want) {
 }
 
 export function canWrite(role, t) {
-  return Boolean(ROLES[role]?.write.includes(t));
+  return isRole(role) && ROLES[role].write.includes(t);
 }
 
 /** Конверт сообщения сервера. */

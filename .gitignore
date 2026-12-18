@@ -22,3 +22,6 @@ opus4.8api.txt
 server-pack/.cache/
 server-pack/paper-plugin/build/
 server-pack/paper-plugin/.gradle/
+
+# Rust (M17): сборка
+rust/target/

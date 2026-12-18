@@ -61,6 +61,54 @@ jobs:
       - name: Scripts — tests (real mineflayer/prismarine libraries)
         run: node --test scripts/test/*.test.mjs
 
+  # Порт на Rust (M17): формат, clippy без предупреждений, юнит-тесты и дифференциальный паритет с модулями на JS —
+  # одни и те же входы через JS (эталон) и Rust, итоги сравниваются побайтно.
+  rust:
+    name: Rust — fmt, clippy, tests, parity with JS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Toolchain 1.97.0 (rustfmt, clippy)
+        working-directory: rust
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
+          rustup override set 1.97.0
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-1.97.0-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Format
+        working-directory: rust
+        run: cargo fmt --all --check
+
+      - name: Clippy (warnings are errors)
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Unit tests
+        working-directory: rust
+        run: cargo test --workspace --locked
+
+      - name: Parity with the JS modules (numbers, JSON, tokens, 200 hub scenarios)
+        env:
+          REQUIRE_RUST_PARITY: '1'
+          RUST_PARITY_TRACES: '200'
+        run: |
+          cargo build --manifest-path rust/Cargo.toml -p maincraft-parity --locked
+          node --test scripts/test/rust-parity.test.mjs
+
   app:
     name: App — typecheck, unit tests, build
     runs-on: ubuntu-24.04

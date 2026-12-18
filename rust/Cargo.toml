@@ -1,0 +1,23 @@
+# Rust-часть maincraft (M17): мост и show-сервис, донаты, переносимая тактика Вардена.
+# Плагин Paper остаётся на Java (Paper работает только на JVM); протокол и поведение — те же, что у модулей на JS,
+# паритет проверяют scripts/test/rust-parity*.test.mjs (одни и те же входы через JS и через Rust).
+[workspace]
+resolver = "2"
+members = ["crates/bridge", "crates/parity"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+indexmap = "2"
+hmac = "0.12"
+sha2 = "0.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

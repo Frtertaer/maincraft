@@ -1,0 +1,16 @@
+[package]
+name = "maincraft-parity"
+version = "0.1.0"
+description = "Проверка паритета Rust ↔ JS: одни и те же входы через модули на Rust (stdin JSON Lines → stdout)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "maincraft-parity"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+maincraft-bridge = { path = "../bridge" }

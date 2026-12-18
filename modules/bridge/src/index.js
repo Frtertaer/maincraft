@@ -20,6 +20,7 @@ export {
   channelOf,
   grantedChannels,
   canWrite,
+  isRole,
   envelope,
   encode,
   encodeBatch,
