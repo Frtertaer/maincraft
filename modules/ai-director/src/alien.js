@@ -442,7 +442,7 @@ export class AlienLayer {
     const cell = g.cellAt(truth.x, truth.z);
     const inWater = cell >= 0 && g.liquid[cell] === WATER;
     if (inWater && this.branches().has("wait_exit")) {
-      const exit = this.shoreNear(truth.x, truth.z, m);
+      const exit = d.waterExit(truth.x, truth.z, truth.vx ?? 0, truth.vz ?? 0, m.x, m.z);
       if (exit) return { type: "ambush", x: exit.x, z: exit.z, lookX: truth.x, lookZ: truth.z, at: now, until: now + ALIEN.ambushSec * 20, why: "wait_exit" };
     }
     const v = Math.hypot(truth.vx ?? 0, truth.vz ?? 0);
@@ -460,38 +460,6 @@ export class AlienLayer {
       const cz = Math.floor(j / g.w) + 0.5;
       if (this.inNoLook(cx, cz) || g.los(truth.x, (truth.y ?? 0) + PLAYER_EYE, truth.z, cx, 1.6, cz)) continue;
       return { type: "ambush", x: cx, z: cz, lookX: truth.x, lookZ: truth.z, at: now, until: now + ALIEN.ambushSec * 20, why: "ahead" };
-    }
-    return null;
-  }
-
-  /** Сухая клетка у воды рядом с игроком (выход), ближе к мобу. */
-  shoreNear(x, z, m) {
-    const g = this.dir.grid;
-    let best = null;
-    let bv = Infinity;
-    for (let r = 1; r <= 10; r++) {
-      for (let ox = -r; ox <= r; ox++) {
-        for (let oz = -r; oz <= r; oz++) {
-          if (Math.max(Math.abs(ox), Math.abs(oz)) !== r) continue;
-          const j = g.cellAt(x + ox, z + oz);
-          if (!this.dir.standable(j) || g.liquid[j]) continue;
-          const cx = (j % g.w) + 0.5;
-          const cz = Math.floor(j / g.w) + 0.5;
-          if (this.inNoLook(cx, cz)) continue;
-          let wet = false;
-          for (const [a, c] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            const n = g.cellAt(cx + a, cz + c);
-            if (n >= 0 && g.liquid[n] === WATER) wet = true;
-          }
-          if (!wet) continue;
-          const v = r * 2 + Math.hypot(cx - m.x, cz - m.z) * 0.1;
-          if (v < bv) {
-            bv = v;
-            best = { x: cx, z: cz };
-          }
-        }
-      }
-      if (best) return best;
     }
     return null;
   }
@@ -586,6 +554,10 @@ export class AlienLayer {
     if (this.habits.hide) {
       this.habits.hide.x += dx;
       this.habits.hide.z += dz;
+    }
+    for (const p of this.habits.spots) {
+      p.x += dx;
+      p.z += dz;
     }
   }
 

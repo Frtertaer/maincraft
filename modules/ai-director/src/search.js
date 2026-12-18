@@ -11,7 +11,10 @@
  * радиус × 0.7 (не меньше 4 блоков), новый круг; после 4 кругов поиск начинается заново от новой зацепки или района.
  * Точка, до которой моб не дошёл за 6 с (застрял, нет пути), пропускается — ветка на случай ошибок навигации.
  *
- * Ветка «проверять укрытия» (открывается привычкой игрока прятаться) удваивает вес укрытий и время осмотра.
+ * Ветка «проверять укрытия» (открывается привычкой игрока прятаться): места, где игрок уже прятался (эпизоды
+ * привычки hide_spot, habits.js) и которые лежат в круге, осматриваются первыми — каждое раз за поиск; укрытия среди
+ * случайных клеток весят в 2.4 раза больше, замкнутые места (стены в 6 блоках по большинству направлений) — ещё
+ * выше, и укрытия обходятся раньше остальных точек; осмотр укрытия вдвое дольше. Порядок по-прежнему неидеальный.
  */
 import { RUNNING } from "./bt.js";
 import { SENSE } from "./memory.js";
@@ -51,9 +54,32 @@ export function hideScore(g, j) {
   return 0.65 * (walls / 8) + 0.35 * ((15 - g.light[j]) / 15);
 }
 
+const DIRS8 = Object.freeze([[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]]);
+
+/**
+ * Насколько клетка внутри замкнутого места (хижина, пещера, двор): доля из 8 направлений, где в пределах 6 блоков
+ * стена или край карты. Клетка у наружной стены — около 3/8, в хижине — 7/8 и больше. 0..1.
+ */
+export function enclosure(g, j) {
+  const cx = j % g.w;
+  const cz = (j - cx) / g.w;
+  let n = 0;
+  for (const [dx, dz] of DIRS8) {
+    for (let k = 1; k <= 6; k++) {
+      const x = cx + dx * k;
+      const z = cz + dz * k;
+      if (!g.inside(x, z) || g.h[g.idx(x, z)] >= 2) {
+        n++;
+        break;
+      }
+    }
+  }
+  return n / 8;
+}
+
 /** Новый план вокруг (x, z) радиуса r. */
 export function newPlan(c, x, z, r, source, clueTick) {
-  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, done: false, visits: 0, backtracks: 0 };
+  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, done: false, visits: 0, backtracks: 0, spotsDone: [] };
   // по свежей своей зацепке сначала — сама точка: вдруг он ещё там
   if (source === "memory") p.pois.push({ x, z, kind: "clue" });
   planRound(c, p, p.pois.length > 0);
@@ -66,6 +92,20 @@ export function planRound(c, p, append = false) {
   const g = d.grid;
   const rng = c.b.rng;
   const hideW = c.b.branches?.has("check_hideouts") ? 2.4 : 1;
+  // ветка «проверять укрытия»: места, где игрок уже прятался, если они в круге, — первыми (раз за поиск)
+  const known = [];
+  if (hideW > 1) {
+    for (const s of d.hideSpots?.() ?? []) {
+      if (Math.hypot(s.x - p.cx, s.z - p.cz) > p.r + 2) continue;
+      const j = g.cellAt(s.x, s.z);
+      if (!d.standable(j) || p.spotsDone.includes(j)) continue;
+      const px = (j % g.w) + 0.5;
+      const pz = Math.floor(j / g.w) + 0.5;
+      if (d.noLook(px, pz)) continue;
+      p.spotsDone.push(j);
+      known.push({ j, x: px, z: pz, kind: "hideout" });
+    }
+  }
   const cand = [];
   for (let k = 0; k < SEARCH.candidates; k++) {
     const a = rng.range(0, 2 * Math.PI);
@@ -77,34 +117,39 @@ export function planRound(c, p, append = false) {
     const px = (j % g.w) + 0.5;
     const pz = Math.floor(j / g.w) + 0.5;
     if (d.noLook(px, pz)) continue;
-    if (cand.some((q) => q.j === j)) continue;
+    if (cand.some((q) => q.j === j) || known.some((q) => q.j === j)) continue;
     const hide = hideScore(g, j);
     const heat = Math.min(1, d.map.heatAt(px, pz));
     const danger = Math.min(1, d.map.dangerAt(px, pz));
     const mid = 1 - Math.abs(rr / Math.max(1, p.r) - 0.5);
-    const score = hideW * hide + 0.6 * heat + 0.3 * mid - 0.8 * danger + rng.range(0, 0.35);
-    cand.push({ j, x: px, z: pz, score, kind: hide > 0.45 ? "hideout" : "spot" });
+    // с веткой — ещё и замкнутость: внутрь хижины, а не к её наружной стене
+    const encl = hideW > 1 ? enclosure(g, j) : 0;
+    const score = hideW * hide + 1.2 * encl + 0.6 * heat + 0.3 * mid - 0.8 * danger + rng.range(0, 0.35);
+    cand.push({ j, x: px, z: pz, score, kind: hide > 0.45 || encl >= 0.75 ? "hideout" : "spot" });
   }
   cand.sort((a, b) => b.score - a.score);
-  const picked = cand.slice(0, SEARCH.pois);
-  // порядок: ближайшая следующая от моба...
+  const picked = cand.slice(0, Math.max(2, SEARCH.pois - known.length));
+  // порядок: с веткой — известные места, потом укрытия, потом остальное; внутри — ближайшая следующая от моба...
+  const groups = hideW > 1 ? [known, picked.filter((q) => q.kind === "hideout"), picked.filter((q) => q.kind !== "hideout")] : [picked];
   const order = [];
   let fx = c.m.x;
   let fz = c.m.z;
-  while (picked.length) {
-    let bi = 0;
-    let bd = Infinity;
-    for (let i = 0; i < picked.length; i++) {
-      const dd = Math.hypot(picked[i].x - fx, picked[i].z - fz);
-      if (dd < bd) {
-        bd = dd;
-        bi = i;
+  for (const group of groups) {
+    while (group.length) {
+      let bi = 0;
+      let bd = Infinity;
+      for (let i = 0; i < group.length; i++) {
+        const dd = Math.hypot(group[i].x - fx, group[i].z - fz);
+        if (dd < bd) {
+          bd = dd;
+          bi = i;
+        }
       }
+      const q = group.splice(bi, 1)[0];
+      order.push({ x: q.x, z: q.z, kind: q.kind });
+      fx = q.x;
+      fz = q.z;
     }
-    const q = picked.splice(bi, 1)[0];
-    order.push({ x: q.x, z: q.z, kind: q.kind });
-    fx = q.x;
-    fz = q.z;
   }
   // ...но неидеально: соседние меняются местами, иногда возврат к осмотренной
   for (let i = 0; i + 1 < order.length; i++) {

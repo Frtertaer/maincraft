@@ -11,7 +11,9 @@
  *
  * Эпизоды считает Директор (он знает, где игрок): входы — только поведение игрока. Смерти игрока здесь нет
  * вообще — ни как входа, ни как условия: ветка за смерть не открывается (правило Брэя). Счётчики и ветки
- * переходят из сессии в сессию (toJSON/fromJSON), как матрица контрмер.
+ * переходят из сессии в сессию (toJSON/fromJSON), как матрица контрмер, вместе с местами, где игрок прятался
+ * (ветка «проверять укрытия» ищет там первым делом; координаты — карты Директора, живой Директор хранит их в
+ * координатах мира между сессиями).
  */
 import { BRANCHES } from "./profile.js";
 
@@ -38,6 +40,8 @@ export const HABIT = Object.freeze({
   cheeseSec: 20,
   /** Ветку, открытую профилем (LLM), держит привычка с таким счётчиком. */
   minEvidence: 2,
+  /** Мест, где игрок прятался, помнится не больше стольких (старые забываются). */
+  spotsMax: 6,
 });
 
 export class HabitTracker {
@@ -52,6 +56,23 @@ export class HabitTracker {
     this.wallsArmedAt = 0;
     this.fireAt = -1e9;
     this.cheese = {}; // привычка сыра → {on: узнаётся сейчас, run: секунд подряд, last: время эпизода}
+    this.spots = []; // где игрок прятался (эпизоды hide_spot): {x, z}, последние spotsMax
+  }
+
+  /**
+   * Эпизод «прятался» закончился (игрока нашли или он ушёл с места): место — в память. Пока игрок там, место
+   * мобам не известно: иначе Директор подсказал бы им точку игрока.
+   */
+  closeHide() {
+    if (this.hide?.counted) this.rememberSpot(this.hide.x, this.hide.z);
+  }
+
+  /** Запомнить место эпизода «прятался»: то же место (в hideRadius) освежается, старые забываются. */
+  rememberSpot(x, z) {
+    const i = this.spots.findIndex((p) => Math.hypot(p.x - x, p.z - z) <= HABIT.hideRadius);
+    if (i >= 0) this.spots.splice(i, 1);
+    this.spots.push({ x: +x.toFixed(2), z: +z.toFixed(2) });
+    if (this.spots.length > HABIT.spotsMax) this.spots.shift();
   }
 
   /**
@@ -97,12 +118,17 @@ export class HabitTracker {
     if (player) {
       const h = this.hide;
       if (sinceConfirmed >= 1 && searching) {
-        if (!h || Math.hypot(player.x - h.x, player.z - h.z) > HABIT.hideRadius) this.hide = { x: player.x, z: player.z, since: t, counted: false };
-        else if (!h.counted && t - h.since >= HABIT.hideSec) {
+        if (!h || Math.hypot(player.x - h.x, player.z - h.z) > HABIT.hideRadius) {
+          this.closeHide();
+          this.hide = { x: player.x, z: player.z, since: t, counted: false };
+        } else if (!h.counted && t - h.since >= HABIT.hideSec) {
           h.counted = true;
           add("hide_spot");
         }
-      } else if (sinceConfirmed < 1) this.hide = null;
+      } else if (sinceConfirmed < 1) {
+        this.closeHide();
+        this.hide = null;
+      }
     }
     // убегал по воде
     if (inWater) {
@@ -155,8 +181,17 @@ export class HabitTracker {
     return true;
   }
 
+  /** Для следующей сессии: незакрытый засчитанный эпизод «прятался» тоже уходит в места (сессия кончилась). */
   toJSON() {
-    return { counts: { ...this.counts }, unlocked: [...this.unlocked].sort() };
+    const spots = this.spots.map((p) => ({ ...p }));
+    const h = this.hide;
+    if (h?.counted) {
+      const i = spots.findIndex((p) => Math.hypot(p.x - h.x, p.z - h.z) <= HABIT.hideRadius);
+      if (i >= 0) spots.splice(i, 1);
+      spots.push({ x: +h.x.toFixed(2), z: +h.z.toFixed(2) });
+      if (spots.length > HABIT.spotsMax) spots.shift();
+    }
+    return { counts: { ...this.counts }, unlocked: [...this.unlocked].sort(), spots };
   }
 
   static fromJSON(j) {
@@ -166,6 +201,10 @@ export class HabitTracker {
       for (const b of Array.isArray(j.unlocked) ? j.unlocked : []) {
         // ветка из сохранения остаётся открытой, только если её привычка доказана
         if (Object.hasOwn(BRANCHES, b) && h.counts[BRANCHES[b].habit] >= HABIT.minEvidence) h.unlocked.add(b);
+      }
+      // годные места по порядку; rememberSpot оставит последние spotsMax
+      for (const p of Array.isArray(j.spots) ? j.spots.slice(-64) : []) {
+        if (Number.isFinite(p?.x) && Number.isFinite(p?.z)) h.rememberSpot(p.x, p.z);
       }
     }
     return h;

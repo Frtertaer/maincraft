@@ -204,7 +204,7 @@ export class LiveDirector {
       personaOf: this.engine ? (id) => this.personaState(id) : null,
       maxAlive: Math.max(this.maxAlive, this.stressMobs),
       style: this.stressMobs > 0 ? "horde" : this.style,
-      habits: this.habits,
+      habits: this.habits ? { ...this.habits, spots: (this.habits.spots ?? []).map((p) => ({ x: p.x - t.x0, z: p.z - t.z0 })) } : null,
       profile: this.profile,
       noLook: this.noLook.map((z) => ({ x: z.x - t.x0, z: z.z - t.z0, r: z.r })),
       timeBudgetMs: this.timeBudgetMs,
@@ -759,6 +759,7 @@ export class LiveDirector {
     const a = d.alien.state();
     const t = this.terrain;
     if (a.area && t) a.area = { x: +(a.area.x + t.x0).toFixed(1), z: +(a.area.z + t.z0).toFixed(1), r: a.area.r };
+    if (t) a.habits.spots = a.habits.spots.map((p) => ({ x: +(p.x + t.x0).toFixed(1), z: +(p.z + t.z0).toFixed(1) }));
     return a;
   }
 
@@ -766,7 +767,9 @@ export class LiveDirector {
   reset() {
     if (this.dir) {
       const end = this.dir.endSession();
-      this.habits = end.habits;
+      // места, где стример прятался, — в координатах мира: следующая сессия начнётся на другом срезе
+      const t = this.terrain;
+      this.habits = end.habits && t ? { ...end.habits, spots: (end.habits.spots ?? []).map((p) => ({ x: +(p.x + t.x0).toFixed(2), z: +(p.z + t.z0).toFixed(2) })) } : end.habits;
       this.profile = end.profile;
     }
     this.savedPersonas.clear();

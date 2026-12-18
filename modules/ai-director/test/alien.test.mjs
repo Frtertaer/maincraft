@@ -216,6 +216,36 @@ test("«Чужой» против сыра: столб и кайт ранят с
   assert.ok(kite.taken.slice(2).reduce((a, b) => a + b, 0) >= 10, `кайт: урон ${kite.taken.map((x) => x.toFixed(1))}`);
 });
 
+test("Контрмеры столба (башня, слом) не бьют между блоками: удар — только рывком после предупреждения", () => {
+  // раунд 1 критика, бенч «Чужого»: 15 ударов без предупреждения — tower и breach приказывали attack вместе со
+  // способностью; мир их отклонял, урона не было. Случаи из бенча: столб alien23 и смесь alien1, контроль, сессия 10
+  let withAbility = 0;
+  let bare = 0;
+  let unarmed = 0;
+  let armed = 0;
+  for (const [strategy, seed] of [["pillar", "alien23"], ["mixed", "alien1"]]) {
+    let carry = { matrix: null, nemesis: null, habits: null, profile: null, personas: {} };
+    for (let k = 1; k <= 10; k++) {
+      const s = new HunterSession({ strategy, seed, session: k, learn: false, style: "alien", ...carry });
+      for (let t = 1; t <= s.ticks && s.step(); t++) {
+        for (const [id, o] of s.dir.out.orders) {
+          const b = s.dir.brains.get(id);
+          if (o.ability && (o.ability.type === "tower" || o.ability.type === "break") && (b?.counter === "tower" || b?.counter === "breach_blocks")) withAbility++;
+          if (o.attack && !o.lunge) bare++;
+        }
+      }
+      const r = s.finish({});
+      unarmed += r.honesty.unarmedRefused;
+      armed += r.honesty.armedHits;
+      carry = { matrix: r.matrix, nemesis: r.nemesis, habits: r.habits, profile: r.profile, personas: r.personas };
+    }
+  }
+  assert.ok(withAbility > 100, `башня и слом работали: ${withAbility} приказов`);
+  assert.equal(bare, 0, "приказ удара без рывка");
+  assert.equal(unarmed, 0, "мир отклонил удары без предупреждения");
+  assert.ok(armed > 0, `удары после предупреждения были: ${armed}`);
+});
+
 test("Эпизод сыра: новое узнавание (не чаще раза в 20 с) и каждые 20 с без перерыва; ветка counter_* — на третьем", () => {
   const h = new HabitTracker();
   const opened = [];

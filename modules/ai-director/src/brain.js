@@ -20,6 +20,7 @@ import { SensoryMemory, SENSE } from "./memory.js";
 import { UtilityReasoner, utilityAction, consideration, CURVES } from "./utility.js";
 import { SUCCESS, RUNNING, seq, sel, cond, act, sw } from "./bt.js";
 import { searchStep } from "./search.js";
+import { WATER } from "./grid.js";
 
 export const STRIKE = Object.freeze({
   windupMin: 10,
@@ -367,8 +368,7 @@ function tower(c) {
   const near = Math.max(Math.abs(c.m.x - (Math.floor(mem.x) + 0.5)), Math.abs(c.m.z - (Math.floor(mem.z) + 0.5))) <= 1.3;
   if (mem.y - c.m.y >= 1.5 && near && g.cellAt(c.m.x, c.m.z) !== tc) {
     c.o.ability = c.b.abilityBuf("tower", -1);
-    c.o.attack = true;
-    return RUNNING;
+    return RUNNING; // бьёт, когда дотянется: strike() с предупреждением, а не удар между блоками
   }
   return approach(c, 1);
 }
@@ -386,8 +386,7 @@ function breach(c) {
     const level = g.h[tc] - 1;
     if (level > c.m.y + 2) c.o.ability = c.b.abilityBuf("tower", -1);
     else c.o.ability = c.b.abilityBuf("break", tc);
-    c.o.attack = true;
-    return RUNNING;
+    return RUNNING; // ломает, не бьёт: удар — только через strike() с предупреждением
   }
   if (!c.f.pathless && !c.f.enclosed) return engageTick(c);
   const w = c.d.wallToBreach(c.b, c.m, tc);
@@ -530,6 +529,25 @@ const BACKSTAGE = act("в тень", (c) => {
     t.arrived = true;
     t.arrivedAt = c.now;
   }
+  return RUNNING;
+});
+
+/**
+ * Ветка «ждать у выхода» (привычка игрока уходить в воду): моб видит цель в воде — не плывёт за ней (ходок в воде
+ * вчетверо медленнее), а идёт по берегу туда, где она выплывет (по своей памяти: точка и скорость цели), и ждёт,
+ * глядя на неё. Цель вышла на сушу — обычный бой с предупреждением.
+ */
+const EXIT_WAIT = act("ждать у выхода", (c) => {
+  const bb = c.b.bb;
+  const mem = c.b.mem;
+  let e = bb.exit;
+  if (!e || c.now >= e.until || Math.hypot(e.tx - mem.x, e.tz - mem.z) > 2) {
+    const p = c.d.waterExit(mem.x, mem.z, mem.vx, mem.vz, c.m.x, c.m.z);
+    e = bb.exit = { x: p?.x, z: p?.z, none: !p, tx: mem.x, tz: mem.z, until: c.now + 20 };
+  }
+  if (e.none) return engageTick(c);
+  if (Math.hypot(e.x - c.m.x, e.z - c.m.z) > 1.2) c.d.steerTo(c.m, c.b.profile, e.x, e.z, c.o, 1);
+  lookAtMem(c);
   return RUNNING;
 });
 
@@ -732,6 +750,16 @@ export class MobBrain {
     return next;
   }
 
+  /**
+   * Ждать у выхода из воды вместо погони вплавь: ветка wait_exit открыта, моб — ходок ближнего боя вне испытания
+   * контрмеры, цель подтверждена и (по памяти) в воде.
+   */
+  waitsExit(d, spec, now) {
+    if (!this.branches?.has("wait_exit") || !spec.melee || spec.swimmer || this.counter || !this.mem.confirmed(now)) return false;
+    const j = d.grid.cellAt(this.mem.x, this.mem.z);
+    return j >= 0 && d.grid.liquid[j] === WATER;
+  }
+
   /** Тик действия: дерево поведения заполняет приказ. */
   act(d, mob, now) {
     const o = this.order;
@@ -764,6 +792,7 @@ export class MobBrain {
     const task = this.task;
     if (task && task.type === "backstage") BACKSTAGE.tick(ctx);
     else if (task && task.type === "ambush" && !mem.confirmed(now)) TASK_AMBUSH.tick(ctx);
+    else if (this.waitsExit(d, spec, now)) EXIT_WAIT.tick(ctx);
     else TREES[this.action].tick(ctx);
     if (this.atk.phase !== "idle" && !o.telegraph && !o.lunge && this.atk.phase !== "recover") this.atk.phase = "idle"; // бой прерван
     if (this.f.relief) {

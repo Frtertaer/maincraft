@@ -24,7 +24,7 @@
  */
 import { Rng } from "../../core/src/rng.js";
 import { MOBS } from "./mobs.js";
-import { LazyField, MAX_EDGE, stepAlong, PROFILES, UNREACHABLE, moveCost } from "./grid.js";
+import { LazyField, MAX_EDGE, stepAlong, PROFILES, UNREACHABLE, moveCost, WATER } from "./grid.js";
 import { MemoryMap, SensoryMemory, sense, SENSE } from "./memory.js";
 import { SquadManager } from "./squad.js";
 import { CheeseDetector, AntiCheeseMatrix, COUNTERS, counterCost, TACTIC_COUNTERS } from "./cheese.js";
@@ -204,6 +204,64 @@ export class AIDirector {
   /** Зона без взгляда: туда не ведут поиск, засады и возвращения. */
   noLook(x, z) {
     return this.alien.inNoLook(x, z);
+  }
+
+  /** Места, где игрок уже прятался (привычка hide_spot): ветка «проверять укрытия» ищет там первым делом. */
+  hideSpots() {
+    return this.alien.habits.spots;
+  }
+
+  /**
+   * Где пловец выйдет из воды. Плывёт — первый берег по ходу (луч до 24 блоков): сухая стоячая клетка у воды.
+   * Стоит в воде или луч берега не нашёл — сухая клетка у воды, ближайшая к точке, куда он доплывёт за 2 с; при
+   * равенстве — ближе к мобу (fromX, fromZ). Зоны без взгляда исключены. null — берега в 10 блоках нет.
+   */
+  waterExit(x, z, vx = 0, vz = 0, fromX = x, fromZ = z) {
+    const g = this.grid;
+    const v = Math.hypot(vx, vz);
+    const shore = (j) => {
+      if (!this.standable(j) || g.liquid[j]) return null;
+      const cx = (j % g.w) + 0.5;
+      const cz = Math.floor(j / g.w) + 0.5;
+      if (this.noLook(cx, cz)) return null;
+      for (const [a, c] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const n = g.cellAt(cx + a, cz + c);
+        if (n >= 0 && g.liquid[n] === WATER) return { x: cx, z: cz };
+      }
+      return null;
+    };
+    if (v > 0.02) {
+      const ux = vx / v;
+      const uz = vz / v;
+      for (let k = 1; k <= 48; k++) {
+        const j = g.cellAt(x + ux * k * 0.5, z + uz * k * 0.5);
+        if (j < 0) break;
+        if (g.liquid[j] === WATER) continue;
+        const hit = shore(j);
+        if (hit) return hit;
+        break; // суша без берега (стена, обрыв): дальше луч не смотрит
+      }
+    }
+    const px = x + vx * 40;
+    const pz = z + vz * 40;
+    let best = null;
+    let bv = Infinity;
+    for (let r = 0; r <= 10; r++) {
+      for (let ox = -r; ox <= r; ox++) {
+        for (let oz = -r; oz <= r; oz++) {
+          if (Math.max(Math.abs(ox), Math.abs(oz)) !== r) continue;
+          const hit = shore(g.cellAt(px + ox, pz + oz));
+          if (!hit) continue;
+          const val = Math.hypot(hit.x - px, hit.z - pz) + Math.hypot(hit.x - fromX, hit.z - fromZ) * 0.1;
+          if (val < bv) {
+            bv = val;
+            best = hit;
+          }
+        }
+      }
+      if (best) return best;
+    }
+    return null;
   }
 
   /** Профиль охотников от Системы A (LLM): проверен по границам; правила без LLM больше его не трогают. */

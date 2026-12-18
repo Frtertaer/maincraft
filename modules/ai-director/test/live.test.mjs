@@ -381,6 +381,29 @@ test("стример ушёл: новая карта, Директор пере�
   assert.ok(live.alive() >= 10);
 });
 
+test("Места, где стример прятался: при переезде среза — та же точка мира; в следующую сессию — в координатах мира", () => {
+  const r = rig({ stressMobs: 4 });
+  r.run(40);
+  const { live, paper } = r;
+  const wx = live.terrain.x0 + 20;
+  const wz = live.terrain.z0 + 30;
+  live.dir.alien.habits.rememberSpot(20, 30);
+  for (let k = 0; k < 80 && live.stats.reanchors === 0; k++) {
+    paper.streamer.x += 0.5;
+    r.run(1);
+  }
+  assert.equal(live.stats.reanchors, 1, "срез переехал");
+  const sp = live.dir.alien.habits.spots[0];
+  assert.ok(Math.abs(sp.x + live.terrain.x0 - wx) < 1e-6 && Math.abs(sp.z + live.terrain.z0 - wz) < 1e-6, "та же точка мира");
+  assert.deepEqual(live.alienState(live.dir).habits.spots, [{ x: wx, z: wz }], "в состоянии для оверлея — координаты мира");
+  live.reset();
+  assert.deepEqual(live.habits.spots, [{ x: wx, z: wz }], "между сессиями — координаты мира");
+  // следующая сессия начинается на другом срезе: место — снова в координатах её карты
+  const next = new LiveDirector({ seed: "next", now: () => 0, stressMobs: 4, habits: live.habits });
+  next.setTerrain(slice({ x0: wx - 50, z0: wz - 40 }));
+  assert.deepEqual(next.dir.alien.habits.spots, [{ x: 50, z: 40 }]);
+});
+
 test("Система A: личности мобов, карточки с id сущности мира, подписи можно выключить", () => {
   let ms = 0;
   const engine = new CharacterEngine({ seed: "live-personas", now: () => ms, idleSec: 2 });
