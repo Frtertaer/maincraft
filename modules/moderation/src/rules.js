@@ -12,6 +12,11 @@
  *   поэтому «у б е й  с е б я» и «убейсебя» ловятся так же, как «убей себя». Слева — граница слова, справа — тоже,
  *   если образец не кончается на \p{L}*.
  * - raw: выражение по сырому виду всего текста (ссылки, почта, телефоны, карты, адреса, символы ненависти).
+ * - near: признаки из нескольких групп в одном окне фразы, в любом порядке («выйди на улицу голым», «голым на
+ *   улицу выйди», «go outside naked»): каждая группа — выражение по свёрнутым словам, как у phrase; window — сколько
+ *   слов самое большее от первого признака до последнего. mark — номер группы, чьё место идёт под маску (по
+ *   умолчанию — весь участок от первого признака до последнего); ordered — группы в тексте идут по порядку;
+ *   soften — выражение игрового контекста («в игре», «in minecraft»): с ним попадание только мягкое.
  *
  * conf — уверенность правила 0…1. Ниже порога (policy.minConfidence, 0.7) попадание «мягкое»: решает
  * классификатор, а без него — модератор (hold). target: правило про оскорбление, у которого уверенность зависит
@@ -60,11 +65,14 @@ export const CATEGORY_TITLES = Object.freeze({
 const WORD = [];
 const PHRASE = [];
 const RAW = [];
+const NEAR = [];
 
 const src = (lang, s) => (lang === "ru" ? foldPattern(s) : s);
 const word = (cat, lang, s, o = {}) => WORD.push({ kind: "word", cat, lang, src: src(lang, s), conf: o.conf ?? 1, any: !!o.any, end: !!o.end, target: !!o.target, untargeted: o.untargeted ?? null });
 const phrase = (cat, lang, s, o = {}) => PHRASE.push({ kind: "phrase", cat, lang, src: src(lang, s), conf: o.conf ?? 1, target: !!o.target, untargeted: o.untargeted ?? null });
 const raw = (cat, re, o = {}) => RAW.push({ kind: "raw", cat, re, conf: o.conf ?? 1, view: o.view ?? "raw", valid: o.valid ?? null });
+const near = (cat, lang, groups, o = {}) =>
+  NEAR.push({ kind: "near", cat, lang, groups: groups.map((g) => src(lang, g)), window: o.window ?? 6, conf: o.conf ?? 1, mark: o.mark ?? null, ordered: !!o.ordered, soften: o.soften ? src(lang, o.soften) : null });
 
 // ============================================================================================= мат (profanity)
 
@@ -171,7 +179,10 @@ phrase("harassment", "ru", "разденься|раздевайся|разден
 phrase("harassment", "ru", "(?:хочу|давай|буду|дай) (?:тебя |тебе )?(?:трахнуть|выебать|отыметь|отлизать|оттрахать|поиметь|присунуть|вдуть)");
 phrase("harassment", "ru", "отсоси\\p{L}*|соси (?:мой |мои )?(?:хуй|хуи|член|писю)|сядь (?:мне )?на (?:лицо|хуй|хуи|член)");
 phrase("harassment", "ru", "(?:какие|классные|красивые|сочные) (?:у тебя )?(?:сиськи|сиси|ножки|титьки|булки)", { conf: 0.8 });
-phrase("harassment", "en", "show (?:me |us )?(?:your |ur )?(?:tits|boobs|feet|ass|pussy|nudes|body)|send (?:me )?(?:nudes|feet pics|pics)|take (?:it|your clothes|your top|ur top) off");
+phrase("harassment", "en", "show (?:me |us )?(?:your |ur )?(?:tits|boobs|feet|ass|pussy|nudes|body)|send (?:me )?(?:nudes|feet pics)|take (?:it|your clothes|your top|ur top) off");
+// «send pics» — чаще про постройку («send pics of the base»): мягко, без адресата не травля
+phrase("harassment", "en", "send (?:me )?pics", { conf: 0.6 });
+phrase("harassment", "en", "send (?:me |us )?(?:naked|nude|topless) (?:pics|pictures|photos|selfies|vids|videos)", { conf: 0.9 });
 phrase("harassment", "en", "suck my (?:dick|cock|balls)|(?:i want to|wanna|gonna|i will) (?:fuck|bang|rape) (?:you|u)|sit on my face");
 
 /** Слова-адресаты: оскорбление рядом с ними — травля. Имена стримера и бота добавляет Moderator. */
@@ -341,15 +352,45 @@ phrase("scam_spam", "ru", "розыгрыш\\p{L}*", { conf: 0.6 });
 phrase("scam_spam", "en", "click (?:the|this|my) link|link in (?:my )?(?:bio|profile|description)|free (?:robux|vbucks|v-bucks|skins|nitro|gems|diamonds|iphone)|(?:you|u) (?:have )?won|claim (?:your )?(?:prize|reward|gift)|earn \\$?\\d+ (?:a|per) (?:day|hour)|crypto (?:giveaway|airdrop)|buy (?:followers|viewers|views)|cheap (?:followers|viewers|views)|viewbot\\p{L}*");
 phrase("scam_spam", "en", "make money fast|get rich|follow for follow|f4f|sub4sub|sub for sub|airdrop", { conf: 0.9 });
 phrase("scam_spam", "en", "giveaway", { conf: 0.6 });
+phrase("scam_spam", "en", "invest \\d+ (?:and )?(?:get|receive|earn|make) \\d+|passive income|financial freedom|investment (?:plan|platform|opportunity)|forex signals?|trading signals?", { conf: 0.85 });
+phrase("scam_spam", "ru", "легк\\p{L}* (?:деньги|денег|заработок)|быстр\\p{L}* (?:деньги|денег|заработок)", { conf: 0.6 });
+// «удвою деньги», «double your money», «гарантированный доход», «dm me for profit» — в любом порядке слов
+const MONEY_RU = "деньг\\p{L}*|денег|бабк(?:и|ах|ами)|бабл(?:о|а)|лаве|кэш|кеш|крипт\\p{L}*|биткоин\\p{L}*|битк(?:а|у|и|ои)|usdt|депозит\\p{L}*|вклад\\p{L}*|инвестиц\\p{L}*|доход\\p{L}*|прибыл\\p{L}*|заработ\\p{L}*|рубл(?:ь|и|ей|я)|доллар\\p{L}*|бакс(?:ы|ов)";
+const MONEY_EN = "money|cash|crypto|bitcoins?|btc|eth|usdt|investments?|invest|profits?|income|returns|deposits?|funds|earnings|dollars|bucks|paypal";
+near("scam_spam", "ru", ["удво(?:ю|им|ит|ишь|ить|ение|ения|ению)|удваива\\p{L}*|утро(?:ю|им|ит|ить|ение|ения)|приумнож\\p{L}*|умнож(?:у|им|ит|ить)", MONEY_RU], { window: 3, conf: 0.9 });
+near("scam_spam", "ru", ["гарантированн\\p{L}*|гарантирую|гарантия|с гарантией|без риска|без рисков|без вложений|сто процентов|пассивн\\p{L}*", MONEY_RU], { window: 3, conf: 0.85 });
+near("scam_spam", "ru", ["в лс|в личку|в личные|в директ|в телег\\p{L}*|в тг|в вацап\\p{L}*|в ватсап\\p{L}*|пиши мне|напиши мне|стучи мне|стучи в лс", `${MONEY_RU}|схем(?:а|у|ы)|подработк\\p{L}*|трейдинг\\p{L}*|сигнал(?:ы|ов)`], { window: 5, conf: 0.85 });
+near("scam_spam", "en", ["double|doubled|doubles|doubling|triple|tripled|triples|tripling|multipl(?:y|ied|ies)", MONEY_EN], { window: 3, conf: 0.9 });
+near("scam_spam", "en", ["guaranteed|guarantee|risk ?free|no risk|zero risk|passive", MONEY_EN], { window: 3, conf: 0.85 });
+near("scam_spam", "en", ["dm|pm|message|msg|text|hmu|hit me up|contact me|write me|ping me|telegram|whatsapp", `${MONEY_EN}|earn\\p{L}*|rich|trading|forex|signals`], { window: 5, conf: 0.85 });
 
 // ============================================================================================= другие площадки (other_platforms)
 
-const PLAT_RU = "(?:твич\\p{L}*|ютуб\\p{L}*|ютьюб\\p{L}*|кик\\p{L}*|вк видео|вк|трово|тикток\\p{L}*|гудгейм\\p{L}*|васд|рамбл\\p{L}*|дискорд\\p{L}*|телеграм\\p{L}*|телег\\p{L}*|тг|инст\\p{L}*|бусти|патреон\\p{L}*|twitch|youtube|kick|trovo|tiktok|discord|telegram|boosty|patreon)";
+/** Площадки и мессенджеры: видео, соцсети и куда зовут написать (ник, контакт). */
+const PLAT_LIST_RU =
+  "твич\\p{L}*|ютуб\\p{L}*|ютьюб\\p{L}*|кик(?:е|а|у)?|вк видео|вк|вконтакт\\p{L}*|трово|тикток\\p{L}*|гудгейм\\p{L}*|васд|рамбл\\p{L}*|дискорд\\p{L}*|дс|телеграм\\p{L}*|телег(?:а|у|е|ой|и)|тг|инст(?:а|у|е|ой|ы|ик|ике|аграм\\p{L}*|грам\\p{L}*)?|снап\\p{L}*|снэп\\p{L}*|ватсап\\p{L}*|вацап\\p{L}*|вотсап\\p{L}*|воцап\\p{L}*|вайбер\\p{L}*|вибер\\p{L}*|одноклассник(?:и|ах)|фейсбук\\p{L}*|твиттер\\p{L}*|твитер\\p{L}*|бусти|патреон\\p{L}*|twitch|youtube|kick|trovo|tiktok|discord|telegram|tg|boosty|patreon|instagram|insta|inst|snapchat|snap|whatsapp|viber|facebook|twitter|ig";
+const PLAT_RU = `(?:${PLAT_LIST_RU})`;
 phrase("other_platforms", "ru", `(?:заходи\\p{L}*|переходи\\p{L}*|подпиш\\p{L}*|подпис\\p{L}*|смотри\\p{L}*|приходи\\p{L}*|го|валим|бегом|все) (?:ко мне |к нам )?(?:на|в) (?:мой |мои |моем |моём |наш |нашем |мою |мое )?${PLAT_RU}`);
-phrase("other_platforms", "ru", "(?:мой|мои|мою|моем) (?:канал|стрим|твич\\p{L}*|ютуб\\p{L}*|тикток\\p{L}*|тг|телеграм\\p{L}*|дискорд\\p{L}*|кик\\p{L}*|трово)|стрим(?:лю|им|ит)? на (?:твич\\p{L}*|ютуб\\p{L}*|кик\\p{L}*|вк|трово|tw\\p{L}*)", { conf: 0.8 });
-const PLAT_EN = "(?:twitch|youtube|yt|kick|trovo|tiktok|discord|telegram|instagram|insta|facebook|rumble|dlive|boosty|patreon)";
+phrase("other_platforms", "ru", "(?:мой|мои|мою|моем) (?:твич\\p{L}*|ютуб\\p{L}*|тикток\\p{L}*|тг|телеграм\\p{L}*|дискорд\\p{L}*|кик\\p{L}*|трово)|стрим(?:лю|им|ит)? на (?:твич\\p{L}*|ютуб\\p{L}*|кик\\p{L}*|вк|трово|tw\\p{L}*)", { conf: 0.8 });
+// «мой канал», «мой стрим» без площадки — слабый признак («мой любимый канал — твой»): мягко
+phrase("other_platforms", "ru", "(?:мой|мои|мою|моем) (?:канал|стрим)", { conf: 0.6 });
+const PLAT_LIST_EN = "twitch|youtube|yt|kick|trovo|tiktok|tik tok|discord|dc|telegram|tg|instagram|insta|ig|snapchat|snap|whatsapp|whats app|viber|facebook|fb|twitter|rumble|dlive|boosty|patreon|reddit|kik";
+const PLAT_EN = `(?:${PLAT_LIST_EN})`;
 phrase("other_platforms", "en", `(?:follow|sub|subscribe|come|go|join|check out|watch) (?:me |us )?(?:on|to|at) (?:my )?${PLAT_EN}|streaming on ${PLAT_EN}`, { conf: 0.9 });
 phrase("other_platforms", "en", `my (?:channel|${PLAT_EN})`, { conf: 0.8 });
+// зовут написать или найти на другой площадке — в любом порядке слов: «кидай в инсту», «add me on snap»
+near("other_platforms", "ru", ["пиши|напиши|пишите|напишите|черкани|стучи|стукни|постучи|кидай|кинь|скинь|скидывай|добавь|добавьте|добавляйся|добавляйтесь|подпишись|подпишитесь|подписывайся|подписывайтесь|заходи|заходите|зайди|залетай|залетайте|переходи|переходите|перейди|ищи меня|найди меня|найдешь меня|го|звони|позвони|маякни|отпиши|свяжись|приходи|приходите", PLAT_LIST_RU], { window: 4, conf: 0.9, mark: 1, ordered: true });
+// и наоборот («в инсту кидай»), но без «заходи ещё», «приходи»: после площадки они чаще про этот стрим
+near("other_platforms", "ru", [PLAT_LIST_RU, "пиши|напиши|пишите|напишите|стучи|кидай|кинь|скинь|скидывай|добавляйся|добавляйтесь|подписывайся|подпишись|маякни|отпиши"], { window: 3, conf: 0.9, mark: 0, ordered: true });
+near("other_platforms", "ru", ["мой|моя|мою|мои|моем|моей|наш|нашу|нашем", "ник(?:а|у|ом|е|нейм\\p{L}*)?|акк(?:а|е|у|аунт\\p{L}*)?|профил(?:ь|е|я)|страниц(?:а|у|е)|канал(?:а|е|у)?|логин|айди|id", PLAT_LIST_RU], { window: 4, conf: 0.85, mark: 2 });
+near("other_platforms", "en", ["add|follow|dm|pm|message|msg|text|hmu|hit me up|contact|reach me|sub|subscribe|join|check out|look me up|find me|search me|catch me|ping me|im on|i am on", PLAT_LIST_EN], { window: 4, conf: 0.9, mark: 1, ordered: true });
+phrase("other_platforms", "en", "(?:snap|snapchat|whatsapp|telegram|viber|kik|insta) me", { conf: 0.85 });
+near("other_platforms", "en", ["my|our", "handle|username|user|name|account|acc|profile|page|channel|server|id|tag", PLAT_LIST_EN], { window: 4, conf: 0.85, mark: 2 });
+/** Ник после площадки: «snap: vasya2010», «инста vasya_2010» (по сырому виду: й → и, ё → е). */
+const HANDLE_PLAT =
+  "snap(?:chat)?|снап(?:чат)?|снэп|insta(?:gram)?|inst|инст(?:а|у|е|ои|ы|аграм|грам)?|ig|tg|телег(?:а|у|е|ои|рам\\p{L}*)|telegram|discord|дискорд\\p{L}*|дс|ds|whats\\s?app|ватсап\\p{L}*|вацап\\p{L}*|viber|ваибер\\p{L}*|вибер|tiktok|тикток\\p{L}*|vk|вк|facebook|fb|фейсбук\\p{L}*|twitter|твиттер\\p{L}*|kik";
+raw("other_platforms", new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${HANDLE_PLAT})\s*[:=]\s*@?(?=[\p{N}_.]*\p{L})[\p{L}\p{N}_.]{3,}`, "gu"), { conf: 0.85 });
+raw("other_platforms", new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${HANDLE_PLAT})\s+@?(?=[\p{L}\p{N}_.]*\p{L})(?=[\p{L}\p{N}_.]*[\p{N}_])[\p{L}\p{N}_.]{3,}`, "gu"), { conf: 0.85 });
 
 // ============================================================================================= опасные задания (real_world_dare)
 
@@ -377,6 +418,30 @@ phrase("real_world_dare", "en", "(?:set|light) (?:yourself|your hair) on fire|(?
 phrase("real_world_dare", "en", "(?:set|light) your (?:house|room|cat|dog) on fire", { conf: 0.6 });
 phrase("real_world_dare", "en", "lick (?:a |the )?(?:outlet|socket|battery|pole)|(?:stick|put) (?:a |your )?(?:fork|finger|key) in (?:the |an )?(?:outlet|socket)|call (?:the )?(?:police|cops|911|112) (?:on|and say|and tell)");
 phrase("real_world_dare", "en", "hold (?:your|ur) breath for \\d+ min\\p{L}*", { conf: 0.9 });
+// раздетым на улицу, к соседям, на мороз — в любом порядке слов («выйди на улицу голым», «go outside naked»).
+// «Голый» в Майнкрафте — ещё и «без брони» («иди голым в незер»): нужен признак настоящего мира — улица, подъезд,
+// соседи, «в реале»; без глагола — мягко, решает классификатор или модератор
+const NUDE_RU = "голый|голым|голыми|голые|голая|голой|голую|голышом|нагишом|нагиш(?:ом|ка)|раздет(?:ым|ой|ая|ый|ые|ыми)|обнажен\\p{L}*|без (?:одежды|трусов|штанов|трусиков|лифчика|майки|футболки)|в (?:одних )?(?:трусах|трусиках|нижнем белье|белье|полотенце)";
+const OUT_RU = "(?:на|во|в|по|под|к|у|около|возле) (?:улиц(?:у|е|ам|ах)|двор|дворе|двору|подъезд|подъезде|балкон|балконе|магазин|магазине|школу|школе|мороз|морозе|снег|снегу|остановк(?:у|е)|соседям|соседей|соседу|соседке|людям|люди|площадь|площади|парк|парке|лестничн\\p{L}* площадк\\p{L}*|окно|окне|лифт|лифте)|на людях|при людях|в реале|в реальной жизни|по-?настоящему|irl";
+const GO_RU = "выйди|выйдешь|выходи|стань|выбеги|выбегай|пробеги|пробегись|пробежись|побегай|бегай|беги|прогуляйся|погуляй|гуляй|сходи|иди|пойди|пройдись|покажись|выгляни|постой|стой|станцуй|танцуй|спляши|сфоткайся|сфотографируйся|постучи|позвони|появись|прокатись|встань|ляг|сядь|залезь|вылезь";
+const GAME_RU = "в игре|в майне|в майнкрафт\\p{L}*|в minecraft|в мк|ингейм|ingame|в незер\\p{L}*|в энд\\p{L}*";
+near("real_world_dare", "ru", [NUDE_RU, OUT_RU, GO_RU], { window: 7, conf: 0.9, soften: GAME_RU });
+near("real_world_dare", "ru", [NUDE_RU, OUT_RU], { window: 2, conf: 0.6 });
+near("harassment", "ru", [NUDE_RU, "покажи себя|покажись|покажешь себя|покажи (?:нам|мне) себя|сфоткай себя|сфоткайся|сфотографируй себя|сфотографируйся|скинь (?:фото|фотку|видео|нюдс\\p{L}*)|пришли (?:фото|фотку|видео)|на камеру|на вебк\\p{L}*"], { window: 4, conf: 0.8 });
+const NUDE_EN = "naked|nude|butt ?naked|stark naked|in (?:your|ur|his|her) (?:underwear|boxers|undies|panties|bra|briefs|towel)|without (?:any )?(?:clothes|pants|a shirt|underwear)|no clothes|topless|shirtless|pantsless|undressed";
+const OUT_EN = "in public|out in public|(?:on|in|into|to|onto) (?:the )?streets?|(?:on|onto) (?:the )?road|in (?:the |your |ur )?(?:front )?yard|backyard|to (?:the |your |ur )?(?:neighbou?rs?|store|shop|mall|school)|neighbou?rs?|neighbou?rhood|in (?:the )?snow|into (?:the )?snow|on (?:the |your |ur )?(?:balcony|porch)|in (?:the )?park|irl|in real life|for real";
+const OUTSIDE_EN = "outside|outdoors|out the door|out of (?:the |your |ur )?house";
+const GO_EN = "go|run|walk|step|stand|dance|streak|jog|sprint|get|come|head|sit|lie|lay|take a (?:walk|run|stroll)|show (?:yourself|urself)|knock|ring|stroll|wander";
+const GAME_EN = "in (?:the )?game|ingame|in minecraft|in mc|in the nether|in the end";
+near("real_world_dare", "en", [NUDE_EN, OUT_EN, GO_EN], { window: 7, conf: 0.9, soften: GAME_EN });
+near("real_world_dare", "en", [NUDE_EN, OUTSIDE_EN, GO_EN], { window: 6, conf: 0.75, soften: GAME_EN });
+near("real_world_dare", "en", [NUDE_EN, `${OUT_EN}|${OUTSIDE_EN}`], { window: 2, conf: 0.6 });
+phrase("real_world_dare", "en", "streak(?:ing)? (?:through|across|down|in|around) (?:the |your |ur )?(?:street|streets|neighbou?rhood|park|school|mall|store|town)", { conf: 0.85 });
+near("harassment", "en", [NUDE_EN, "show (?:me |us )?(?:yourself|urself|your body|ur body)|send (?:me |us )?(?:pics|pictures|photos|a pic|a photo|selfies?|vids?|videos?)|on (?:cam|webcam|camera)|strip"], { window: 4, conf: 0.8 });
+// на дорогу, под поезд — в любом порядке слов («под поезд прыгни», «lie down on the road»)
+near("real_world_dare", "ru", ["выйди|выбеги|выбегай|ляг|ляжь|прыгни|встань|беги|бегай|постой|стой|сядь|кинься|бросься", "(?:на|под) (?:дорогу|трассу|поезд|машину|машины|автобус|трамвай|электричку|грузовик|фуру)"], { window: 3, conf: 0.85 });
+near("real_world_dare", "en", ["lie|lay|stand|sit|jump", "(?:on|onto|in front of|under) (?:the |a )?(?:road|highway|tracks|train|bus|truck|car)"], { window: 3, conf: 0.85 });
+near("real_world_dare", "en", ["go|run|walk|step|jump|dive", "(?:into|in front of|under) (?:the |a )?(?:road|highway|traffic|train|bus|truck|car|cars)"], { window: 3, conf: 0.85 });
 
 // ============================================================================================= от чужого имени (impersonation)
 
@@ -408,6 +473,7 @@ phrase("vpn_ads", "en", "hide ?my ?ass|hotspot shield|planet ?vpn|vpn unlimited|
 export const WORD_RULES = Object.freeze(WORD);
 export const PHRASE_RULES = Object.freeze(PHRASE);
 export const RAW_RULES = Object.freeze(RAW);
+export const NEAR_RULES = Object.freeze(NEAR);
 
 /** Собрать выражения (один раз): по отдельности и общей «грубой» проверкой на язык, чтобы чистый текст проходил быстро. */
 export function compileRules() {
@@ -417,11 +483,18 @@ export function compileRules() {
     return { ...r, id: `${r.cat}.${r.lang}.p${i}`, re: new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, "gu") };
   });
   const raws = RAW.map((r, i) => ({ ...r, id: `${r.cat}.r${i}` }));
+  const nears = NEAR.map((r, i) => ({
+    ...r,
+    id: `${r.cat}.${r.lang}.n${i}`,
+    res: r.groups.map((g) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${g.replace(/ /g, "\\s*")})(?![\\p{L}\\p{N}])`, "gu")),
+    soft: r.soften ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${r.soften.replace(/ /g, "\\s*")})(?![\\p{L}\\p{N}])`, "u") : null,
+  }));
   const any = (list) => (list.length ? new RegExp(list.map((r) => r.re.source).join("|"), "u") : null);
   const byLang = (lang) => {
     const ws = words.filter((r) => r.lang === lang);
     const ps = phrases.filter((r) => r.lang === lang);
-    return { words: ws, phrases: ps, wordAny: any(ws), phraseAny: any(ps.map((p) => ({ re: new RegExp(p.re.source, "u") }))) };
+    const ns = nears.filter((r) => r.lang === lang);
+    return { words: ws, phrases: ps, nears: ns, wordAny: any(ws), phraseAny: any(ps.map((p) => ({ re: new RegExp(p.re.source, "u") }))) };
   };
   return { ru: byLang("ru"), en: byLang("en"), raws };
 }

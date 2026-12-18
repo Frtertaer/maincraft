@@ -342,9 +342,14 @@ test("статика сервиса: /overlay сохраняет токен и �
     assert.equal(loc.searchParams.get("source"), "live");
     assert.equal(loc.searchParams.get("token"), "abc.def");
     assert.equal(loc.searchParams.get("stats"), "1");
+    // токен в адресе: ни кеша, ни заголовка Referer (раунд 1 критика)
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    assert.equal(r.headers.get("referrer-policy"), "no-referrer");
     const page = await fetch(base + loc.pathname + loc.search);
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-type"), /text\/html/);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.equal(page.headers.get("referrer-policy"), "no-referrer");
     assert.match(await page.text(), /overlay-main\.js/);
     for (const p of ["/m/stream-overlay/overlay-main.js", "/m/stream-overlay/src/live-worker.js", "/m/bridge/src/client.js", "/m/stream-overlay/src/bridge-feed.js"]) {
       const js = await fetch(base + p);

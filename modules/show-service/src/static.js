@@ -3,6 +3,8 @@
  *
  * Отдаются только файлы с безопасными расширениями, без тестов, скрытых файлов и выхода за корень. Это исходники
  * открытого репозитория, секретов в них нет; HTML и JS — без кеша, чтобы обновление сервиса сразу доходило до OBS.
+ * Токен оверлея приходит в адресе страницы (/overlay?token=…): страница не хранится в кеше (no-store), а
+ * Referrer-Policy: no-referrer не даёт адресу с токеном уйти в заголовке Referer.
  */
 import { readFile, stat } from "node:fs/promises";
 import { join, normalize, extname, sep } from "node:path";
@@ -49,7 +51,7 @@ export function staticHandler(root) {
     if (url.pathname === "/overlay" || url.pathname === "/overlay/") {
       const q = new URLSearchParams(url.search);
       if (!q.has("source")) q.set("source", "live");
-      res.writeHead(302, { location: `${OVERLAY_PAGE}?${q}`, "cache-control": "no-store" });
+      res.writeHead(302, { location: `${OVERLAY_PAGE}?${q}`, "cache-control": "no-store", "referrer-policy": "no-referrer" });
       res.end();
       return true;
     }
@@ -70,10 +72,13 @@ async function serve(file, req, res) {
     const st = await stat(file);
     if (!st.isFile()) throw Object.assign(new Error("not a file"), { code: "ENOENT" });
     const body = await readFile(file);
+    const type = MIME[extname(file).toLowerCase()];
     res.writeHead(200, {
-      "content-type": MIME[extname(file).toLowerCase()],
+      "content-type": type,
       "content-length": body.length,
-      "cache-control": "no-cache",
+      // страница — с токеном в адресе: не хранить; модули — перепроверять при каждой загрузке
+      "cache-control": type.startsWith("text/html") ? "no-store" : "no-cache",
+      "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
     });
     res.end(req.method === "HEAD" ? undefined : body);

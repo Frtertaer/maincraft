@@ -7,6 +7,7 @@
  */
 import { skeleton, tokens, candidates, phrase, phraseVariants, phraseSpan, latinTwin, foldPattern, foldWord } from "./normalize.js";
 import { compileRules, TARGET_WORDS, TARGET_STEMS } from "./rules.js";
+import { spokenNumbers } from "./numerals.js";
 
 const TRAIL = /[.,;:!?)\]}»"'…]/u;
 
@@ -40,6 +41,77 @@ export function warmUp() {
 
 /** Свёртка имени: слова, как во фразе текста (похожие буквы другого алфавита и leet — к алфавиту слова). */
 const foldName = (s) => phrase(tokens(skeleton(String(s ?? "")).s)).text;
+
+/** Сколько совпадений одной группы правила near берётся в перебор (флуд одним словом не раздувает его). */
+const NEAR_MAX = 8;
+
+/**
+ * Правило near на варианте фразы: по совпадению из каждой группы, без перекрытий, от первого до последнего — не
+ * больше window слов; ordered — группы по порядку текста.
+ * @returns {number[]|null} [from, to] участка фразы (группа mark — только её место)
+ */
+export function nearMatch(text, r) {
+  const lists = [];
+  for (const re of r.res) {
+    re.lastIndex = 0;
+    const ms = [];
+    for (const m of text.matchAll(re)) {
+      if (!m[0]) continue;
+      ms.push([m.index, m.index + m[0].length]);
+      if (ms.length >= NEAR_MAX) break;
+    }
+    if (!ms.length) return null;
+    lists.push(ms);
+  }
+  // номер слова по смещению: слова фразы разделены одним пробелом
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 32) starts.push(i + 1);
+  const wordAt = (off) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= off) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const words = lists.map((ms) => ms.map(([a, b]) => [wordAt(a), wordAt(Math.max(a, b - 1))]));
+  const pick = new Array(lists.length);
+  const search = (g) => {
+    if (g === lists.length) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let k = 0; k < g; k++) {
+        lo = Math.min(lo, words[k][pick[k]][0]);
+        hi = Math.max(hi, words[k][pick[k]][1]);
+      }
+      return hi - lo <= r.window;
+    }
+    for (let i = 0; i < lists[g].length; i++) {
+      const [a, b] = lists[g][i];
+      if (r.ordered && g > 0 && a < lists[g - 1][pick[g - 1]][1]) continue;
+      let free = true;
+      for (let k = 0; k < g && free; k++) {
+        const [c, d] = lists[k][pick[k]];
+        if (a < d && c < b) free = false;
+      }
+      if (!free) continue;
+      pick[g] = i;
+      if (search(g + 1)) return true;
+    }
+    return false;
+  };
+  if (!search(0)) return null;
+  if (r.mark != null) return lists[r.mark][pick[r.mark]];
+  let from = Infinity;
+  let to = -Infinity;
+  for (let k = 0; k < lists.length; k++) {
+    from = Math.min(from, lists[k][pick[k]][0]);
+    to = Math.max(to, lists[k][pick[k]][1]);
+  }
+  return [from, to];
+}
 
 /** Есть ли в тексте адресат: «ты», «стример», имя стримера или бота. */
 function hasTarget(words, names) {
@@ -117,6 +189,30 @@ export function scan(text, { names = [], extra = null } = {}) {
         }
       }
     });
+  }
+
+  // признаки в окне слов, в любом порядке
+  for (const lang of ["ru", "en"]) {
+    for (const r of R[lang].nears) {
+      // хватит первого варианта фразы, где правило сработало: место — по основной свёртке, если сработало там
+      for (const [vi, pv] of variants.entries()) {
+        const at = nearMatch(pv, r);
+        if (!at) continue;
+        const sp = vi === 0 ? phraseSpan(ph.spans, at[0], at[1]) : null;
+        // «в игре», «in minecraft» в тексте — может быть игровое задание: мягко
+        const conf = r.soft && r.soft.test(pv) ? Math.min(r.conf, 0.6) : r.conf;
+        push({ cat: r.cat, rule: r.id, conf, span: sp ? orig(sp[0], sp[1]) : null, via: "near" });
+        break;
+      }
+    }
+  }
+
+  // телефон словами: «восемь девять один шесть…», «восемь девятьсот шестнадцать сто двадцать три…»
+  for (const run of spokenNumbers(words)) {
+    const n = run.digits.length;
+    if (n < 7 || run.counting) continue;
+    const sp = phraseSpan(ph.spans, ph.spans[run.from].from, ph.spans[run.to].to);
+    push({ cat: "pii", rule: n >= 10 ? "pii.spoken" : "pii.spoken_short", conf: n >= 10 ? 0.9 : 0.6, span: sp ? orig(sp[0], sp[1]) : null, via: "numerals" });
   }
 
   for (const r of extra?.phrases ?? []) {

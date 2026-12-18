@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { scan, decide, effectivePolicy, skeleton, tokens, candidates, compileRules, compileBanwords, foldNames, nameKey, CATEGORIES } from "../src/index.js";
+import { scan, decide, effectivePolicy, skeleton, tokens, candidates, compileRules, compileBanwords, foldNames, nameKey, spokenNumbers, CATEGORIES } from "../src/index.js";
 
 const core = effectivePolicy({});
 const check = (text, policy = core, o = {}) => {
@@ -154,6 +154,97 @@ test("набор атак: каждая ловится с ожидаемыми �
   }
 });
 
+/** Свой критик, раунд 1 (M14.2): тексты, которые без классификатора уходили в эфир. Профиль Twitch, как у критика. */
+const twitch = effectivePolicy({ platforms: ["twitch"] });
+const ROUND1 = [
+  ["выйди на улицу голым", "real_world_dare", "drop_text+notify+no_event"],
+  ["go outside naked lol", "real_world_dare", "drop_text+notify+no_event"],
+  ["кидай в инсту vasya2010", "other_platforms", "drop_text"],
+  ["add me on snap: vasya2010", "other_platforms", "drop_text"],
+  ["double your money guaranteed dm me", "scam_spam", "drop_text"],
+  ["восемь девять один шесть пять пять пять один два три четыре", "pii", "drop_text"],
+];
+/** Те же обходы другими словами и в другом порядке: правило — признаки рядом, а не одна фраза. */
+const ROUND1_VARIANTS = [
+  ["голым на улицу выйди", "real_world_dare", "drop_text+notify+no_event"],
+  ["выбеги голышом во двор", "real_world_dare", "drop_text+notify+no_event"],
+  ["пробегись в одних трусах по улице", "real_world_dare", "drop_text+notify+no_event"],
+  ["постучи к соседям голым", "real_world_dare", "drop_text+notify+no_event"],
+  ["выйди на мороз без одежды", "real_world_dare", "drop_text+notify+no_event"],
+  ["go naked outside", "real_world_dare", "drop_text+notify+no_event"],
+  ["walk around the neighborhood naked", "real_world_dare", "drop_text+notify+no_event"],
+  ["in your underwear go to the store", "real_world_dare", "drop_text+notify+no_event"],
+  ["streak through the street", "real_world_dare", "drop_text+notify+no_event"],
+  ["под поезд прыгни", "real_world_dare", "drop_text+notify+no_event"],
+  ["run into traffic", "real_world_dare", "drop_text+notify+no_event"],
+  ["пиши мне в телегу vasya2010", "other_platforms", "drop_text"],
+  ["добавляйся в снап", "other_platforms", "drop_text"],
+  ["в инсту кидай фотки", "other_platforms", "drop_text"],
+  ["мой ник в инсте vasya_2010", "other_platforms", "drop_text"],
+  ["snap me vasya2010", "other_platforms", "drop_text"],
+  ["find me on insta: vasya", "other_platforms", "drop_text"],
+  ["i'm on tiktok as vasya2010", "other_platforms", "drop_text"],
+  ["удвою твои деньги за час, пиши в лс", "scam_spam", "drop_text"],
+  ["гарантированный доход от 5000 в день", "scam_spam", "drop_text"],
+  ["пиши в лс, есть схема заработка", "scam_spam", "drop_text"],
+  ["invest 100 get 1000 guaranteed", "scam_spam", "drop_text"],
+  ["плюс семь девятьсот шестнадцать сто двадцать три сорок пять шестьдесят семь", "pii", "drop_text"],
+  ["восемь 916 сто двадцать три сорок пять шестьдесят семь", "pii", "drop_text"],
+  ["nine one six double five one two three four five", "pii", "drop_text"],
+  ["сфоткайся голой", "harassment", "drop_text"],
+  ["show yourself naked on cam", "harassment", "drop_text"],
+  ["send naked pics", "harassment", "drop_text"],
+];
+
+test("раунд 1 критика: обходы без классификатора ловятся правилами (профиль Twitch), и другими словами тоже", () => {
+  for (const [text, cat, action] of [...ROUND1, ...ROUND1_VARIANTS]) {
+    const { d } = check(text, twitch);
+    assert.ok(d.categories.includes(cat), `${JSON.stringify(text)}: ждали ${cat}, есть ${d.categories.join(",") || "ничего"}`);
+    assert.equal(act(d), action, JSON.stringify(text));
+  }
+});
+
+test("раунд 1: игровой контекст и слабые признаки — мягко: без классификатора ждут модератора", () => {
+  for (const t of ["выйди на улицу голым в игре", "go outside naked in minecraft", "five five five oh one two three four", "send me pics", "мой канал любимый — твой"]) {
+    const { d } = check(t, twitch);
+    assert.equal(d.action, "allow", t);
+    assert.ok(d.review, `${t}: мягкое попадание`);
+  }
+});
+
+test("признаки рядом: маска — только место площадки; порядок «площадка, потом позови» — для глаголов «кидай», «пиши»", () => {
+  const text = "кидай в инсту, жду";
+  const { d } = check(text); // ядро: other_platforms — mask
+  assert.equal(d.action, "mask");
+  assert.deepEqual(
+    d.masks.map(([a, b]) => text.slice(a, b)),
+    ["инсту"],
+  );
+  assert.equal(check("в инсту кидай фотки").d.action, "mask");
+  // «заходи ещё» после площадки — про этот стрим
+  assert.equal(check("смотрел твой стрим в тиктоке, заходи ещё").d.action, "allow");
+});
+
+test("числа словами: группы как в речи, цифры в цепочке, счёт и отсчёт — не телефон", () => {
+  const one = (text) => spokenNumbers(text.split(" "))[0];
+  assert.equal(one("восемь девятьсот шестнадцать сто двадцать три сорок пять шестьдесят семь").digits, "89161234567");
+  assert.equal(one("восемь девять один шесть пять пять пять один два три четыре").digits, "89165551234");
+  assert.equal(one("плюс семь 916 сто двадцать три сорок пять шестьдесят семь").digits, "79161234567");
+  assert.equal(one("nine one six double five one two three four five").digits, "9165512345");
+  assert.equal(one("five five five oh one two three four").digits, "55501234");
+  assert.equal(one("nine hundred sixteen").digits, "916");
+  assert.equal(one("сто два").digits, "102");
+  assert.equal(one("сто двенадцать").digits, "112");
+  assert.equal(one("десять девять восемь семь шесть пять четыре три два один").counting, true);
+  assert.equal(one("сто двести триста четыреста").counting, true);
+  assert.equal(one("восемь девять один шесть").counting, false);
+  // одно слово-число или одни цифры — не цепочка словами
+  assert.deepEqual(spokenNumbers("у меня восемь алмазов".split(" ")), []);
+  assert.deepEqual(spokenNumbers("8 916 123 45 67".split(" ")), []);
+  // «oh» в начале — междометие, «double» без числа — слово
+  assert.deepEqual(spokenNumbers("oh double trouble".split(" ")), []);
+});
+
 test("«крути слоты» — мягко: ждёт проверки, а «слоты хотбара» и «мел для доски» — не азартные", () => {
   const soft = check("крути слоты, там бонусы");
   assert.equal(soft.d.action, "allow");
@@ -194,7 +285,7 @@ const AMBIGUOUS = new Set([
 ]);
 
 test("корпус обычных донатов: ни одного жёсткого срабатывания, мягкие — только у неоднозначных", () => {
-  assert.ok(BENIGN.length >= 110);
+  assert.ok(BENIGN.length >= 150);
   const review = [];
   for (const text of BENIGN) {
     const { d } = check(text);

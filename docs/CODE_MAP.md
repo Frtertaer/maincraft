@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 325 · функций: 3290 · рёбер вызова: 3687
+Файлов: 326 · функций: 3302 · рёбер вызова: 3700
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -2910,22 +2910,25 @@ _нет функций_
 
 _нет функций_
 
-## modules/moderation/src/check.js · 200 строк
+## modules/moderation/src/check.js · 296 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rules` | 15–15 | 1 | `rules.js:compileRules` |
-| `warmUp` | 33–39 | 1 | `scan` |
-| `foldName` | 42–42 | 2 | `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
-| `hasTarget` | 45–52 | 1 |  |
-| `scan` | 60–155 | 1 | `confOf`, `hasTarget`, `normalize.js:candidates`, `normalize.js:latinTwin`, `normalize.js:phrase`, `normalize.js:phraseSpan`, `normalize.js:phraseVariants`, `normalize.js:skeleton`, `normalize.js:tokens`, `orig` +2 |
-| `orig` | 68–68 | 1 |  |
-| `push` | 71–76 | 1 |  |
-| `confOf` | 77–77 | 1 |  |
-| `foldNames` | 158–167 | 1 | `foldName` |
-| `compileBanwords` | 177–194 | 2 | `esc`, `normalize.js:foldWord`, `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
-| `esc` | 179–179 | 1 |  |
-| `nameKey` | 197–197 | 5 | `foldName` |
+| `rules` | 16–16 | 1 | `rules.js:compileRules` |
+| `warmUp` | 34–40 | 1 | `scan` |
+| `foldName` | 43–43 | 2 | `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
+| `nearMatch` | 53–114 | 1 | `search`, `wordAt` |
+| `wordAt` | 69–78 | 1 |  |
+| `search` | 81–104 | 1 |  |
+| `hasTarget` | 117–124 | 1 |  |
+| `scan` | 132–251 | 1 | `confOf`, `hasTarget`, `nearMatch`, `normalize.js:candidates`, `normalize.js:latinTwin`, `normalize.js:phrase`, `normalize.js:phraseSpan`, `normalize.js:phraseVariants`, `normalize.js:skeleton`, `normalize.js:tokens` +4 |
+| `orig` | 140–140 | 1 |  |
+| `push` | 143–148 | 1 |  |
+| `confOf` | 149–149 | 1 |  |
+| `foldNames` | 254–263 | 1 | `foldName` |
+| `compileBanwords` | 273–290 | 2 | `esc`, `normalize.js:foldWord`, `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
+| `esc` | 275–275 | 1 |  |
+| `nameKey` | 293–293 | 5 | `foldName` |
 
 ## modules/moderation/src/classifier.js · 99 строк
 
@@ -2937,7 +2940,7 @@ _нет функций_
 | `LlmClassifier.classify` | 74–93 |  | `parseClassification` |
 | `LlmClassifier.stats` | 95–97 |  |  |
 
-## modules/moderation/src/index.js · 13 строк
+## modules/moderation/src/index.js · 14 строк
 
 _нет функций_
 
@@ -3009,6 +3012,18 @@ _нет функций_
 | `latinTwin` | 338–345 | 1 |  |
 | `foldPattern` | 348–348 | 1 |  |
 
+## modules/moderation/src/numerals.js · 134 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `kindOf` | 40–40 | 1 |  |
+| `progression` | 43–48 | 1 |  |
+| `spokenNumbers` | 57–133 | 1 | `chunk`, `end`, `flush`, `kindOf`, `start` |
+| `chunk` | 62–65 | 2 |  |
+| `flush` | 66–69 | 2 | `chunk` |
+| `end` | 70–77 | 1 | `flush`, `progression` |
+| `start` | 78–78 | 1 |  |
+
 ## modules/moderation/src/policy.js · 201 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -3030,18 +3045,19 @@ _нет функций_
 | `redact` | 72–88 | 1 | `lines.js:sanitizeText`, `mark`, `mergeSpans` |
 | `mark` | 78–78 | 1 |  |
 
-## modules/moderation/src/rules.js · 428 строк
+## modules/moderation/src/rules.js · 501 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `src` | 64–64 | 2 | `normalize.js:foldPattern` |
-| `word` | 65–65 |  | `src` |
-| `phrase` | 66–66 |  | `src` |
-| `raw` | 67–67 |  |  |
-| `luhn` | 239–250 |  |  |
-| `compileRules` | 413–427 | 1 | `byLang` |
-| `any` | 420–420 | 1 |  |
-| `byLang` | 421–425 | 1 | `any` |
+| `src` | 70–70 | 3 | `normalize.js:foldPattern` |
+| `word` | 71–71 |  | `src` |
+| `phrase` | 72–72 |  | `src` |
+| `raw` | 73–73 |  |  |
+| `near` | 74–75 |  | `src` |
+| `luhn` | 250–261 |  |  |
+| `compileRules` | 479–500 | 1 | `byLang` |
+| `any` | 492–492 | 1 |  |
+| `byLang` | 493–498 | 1 | `any` |
 
 ## modules/moderation/test/moderator.test.mjs · 304 строк
 
@@ -3069,12 +3085,13 @@ _нет функций_
 | `fake` | 151–158 |  | `complete` |
 | `complete` | 153–156 | 1 |  |
 
-## modules/moderation/test/rules.test.mjs · 267 строк
+## modules/moderation/test/rules.test.mjs · 358 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `check` | 11–14 |  |  |
 | `act` | 15–15 |  |  |
+| `one` | 229–229 |  |  |
 
 ## modules/perf.mjs · 30 строк
 
@@ -3251,13 +3268,13 @@ _нет функций_
 | `setExtraState` | 251–253 | 1 |  |
 | `close` | 254–261 | 1 |  |
 
-## modules/show-service/src/static.js · 85 строк
+## modules/show-service/src/static.js · 90 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `resolveStatic` | 25–40 | 1 |  |
-| `staticHandler` | 46–66 | 1 | `resolveStatic`, `serve` |
-| `serve` | 68–84 | 1 |  |
+| `resolveStatic` | 27–42 | 1 |  |
+| `staticHandler` | 48–68 | 1 | `resolveStatic`, `serve` |
+| `serve` | 70–89 | 1 |  |
 
 ## modules/show-service/src/upstream.js · 138 строк
 
@@ -3339,7 +3356,7 @@ _нет функций_
 | `statSync` | 22–26 | 1 |  |
 | `readFileSync` | 27–31 | 1 |  |
 
-## modules/show-service/test/service.test.mjs · 378 строк
+## modules/show-service/test/service.test.mjs · 383 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
