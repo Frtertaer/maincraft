@@ -26,6 +26,7 @@ import { apiHandler } from "./api.js";
 import { DirectorHost } from "./director-host.js";
 import { DonationHost } from "./donation-host.js";
 import { ModerationStore } from "./moderation-store.js";
+import { DonationLedger } from "./donation-ledger.js";
 import { LlmClassifier } from "../../moderation/src/classifier.js";
 import { BRIDGE_PATH, SERVICE_NAME } from "./config.js";
 import { chaosForUpstream } from "./chaos-source.js";
@@ -167,7 +168,8 @@ export async function startShowService(cfg, { log = () => {}, now = () => Date.n
     const m = cfg.donations.moderation ?? {};
     const store = new ModerationStore({ blocklistFile: m.blocklistFile ?? null, journalFile: m.journalFile ?? null, log });
     const classifier = m.llm ? new LlmClassifier({ llm: m.llm }) : null;
-    donations = new DonationHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.donations, last, log, now, classifier, store, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
+    const ledger = cfg.donations.ledgerFile ? new DonationLedger({ file: cfg.donations.ledgerFile, now, log }) : null;
+    donations = new DonationHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.donations, last, log, now, classifier, store, ledger, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
   }
   const api = apiHandler({
     cfg,

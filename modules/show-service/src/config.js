@@ -55,6 +55,8 @@
  * | SHOW_MODERATION_DONOR_TEXTS_PER_MIN | 3 | текстов от одного донатера в минуту |
  * | SHOW_MODERATION_BLOCKLIST_FILE | — | стоп-лист донатеров (JSON); без файла — только до перезапуска |
  * | SHOW_MODERATION_JOURNAL_FILE | — | журнал решений (JSON Lines, без сырых текстов) |
+ * | SHOW_DONATIONS_LEDGER_FILE | — | журнал донатов (JSON Lines, 0600): ключи повторов и незакрытые донаты переживают перезапуск |
+ * | SHOW_DONATIONS_RECOVER_SEC | 300 | донат, не закрытый до перезапуска, проводится заново, если принят не раньше (0–3600; 0 — никогда) |
  * | SHOW_DONATIONS_RATES | — | курсы к рублю поверх стандартных: USD=92,EUR=99 |
  * | SHOW_DONATIONS_SEED | donations | сид режиссёра донатов |
  * | SHOW_DONATIONS_BOT_NAME | MAINCRAFT_STREAMER или «бот» | имя бота в текстах воздействий |
@@ -265,6 +267,8 @@ function donationsFromEnv(env, apiSecret, bridgeSecret) {
     },
     banwords: banwordsFromEnv(env.SHOW_DONATIONS_BANWORDS),
     rates: ratesFromEnv(env.SHOW_DONATIONS_RATES),
+    ledgerFile: filePath(env, "SHOW_DONATIONS_LEDGER_FILE"),
+    recoverSec: int(env, "SHOW_DONATIONS_RECOVER_SEC", 300, 0, 3600),
     moderation: moderationFromEnv(env),
   };
 }

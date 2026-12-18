@@ -757,7 +757,10 @@ node server-pack/scripts/director-stress.mjs --accept-eula --json docs/bench/m10
   - наружу: `donation.event` (ровно раз на донат) и путь заказа в `chaos.event` с постоянным `id`;
   - REST: `POST /api/v1/donations/webhook`, `…/webhook/boosty`, `…/emulate` (роль `app`); состояние в
     `/api/v1/state` → `donations`;
-  - шаг очереди сразу при приёме доната: насмешка уходит в игру за тик, а не на следующем шаге цикла 4 Гц.
+  - шаг очереди сразу при приёме доната: насмешка уходит в игру за тик, а не на следующем шаге цикла 4 Гц;
+  - журнал донатов на диске (`SHOW_DONATIONS_LEDGER_FILE`, добавлен по раунду 1 критика): после перезапуска повтор
+    вебхука — `duplicate`, незакрытый донат проводится заново, а заказ, ушедший в плагин без ответа, — только
+    оверлей с причиной `restart_unconfirmed` (`docs/WEB_API.md` §9.9).
 - Плагин 0.6.0, `DonationPolicy`:
   - `donations.triggerGameplay` выключен — воздействия от зрителей (`donation`, `chat`, `vote`) получают отказ
     `donations_off`;

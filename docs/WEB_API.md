@@ -668,7 +668,9 @@ x264 88 % и 60 к/с, MSPT p99 не выше 7.39 мс. Нынешний пор
 
 Обновление (повторный запуск) сохраняет мир и секреты, а в `/opt/show-staging/show.env` и
 `/opt/show-staging/paper.env` — строки, которые владелец дописал сам: скрипт управляет только своими ключами
-(секреты, адреса и порты). Донаты на staging включаются так:
+(секреты, адреса и порты). Состояние сервиса между перезапусками скрипт кладёт в `/opt/show-staging/state`: журнал
+донатов (раздел 9.9), стоп-лист и журнал модерации. Свой путь владельца в `show.env` (или пустое значение —
+«только в памяти») обновление сохраняет. Донаты на staging включаются так:
 - `show.env`: `SHOW_DONATIONS=1`, `SHOW_DONATIONS_TRIGGER_GAMEPLAY=1`, `SHOW_DONATIONS_WEBHOOK_SECRET=…`;
 - `paper.env`: `MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY=1` — переменная окружения сильнее `config.yml`, который
   обновление перезаписывает поставочным.
@@ -720,6 +722,7 @@ DonationAlerts ────────┼─► шина (дубли) ─► а
 | `below_min` | меньше `SHOW_DONATIONS_MIN_RUB` |
 | `queue_full` | в очереди `SHOW_DONATIONS_QUEUE_MAX` живых заказов |
 | `rate_viewer`, `rate_global` | больше `SHOW_DONATIONS_PER_VIEWER_PER_MIN` от зрителя или `SHOW_DONATIONS_PER_MIN` от всех за минуту |
+| `restart`, `restart_unconfirmed` | донат не закрыт до перезапуска сервиса: принят давно или заказ ушёл в плагин без ответа (раздел 9.9) |
 
 Переход в CLEAN RUN (или выключение донатов в плагине) отменяет всё живое в очереди:
 - заказы в ожидании, в предупреждении и в работе получают `chaos.event` со статусом `cancelled` и причиной;
@@ -889,6 +892,9 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
   "pools": { "boss_mutation": { "value": 100, "price": 300, "contributors": 1 } },
   "audit": { "received": 21, "final": 20, "inFlight": 1, "lost": 0, "byState": { "executed": 9, "tribute": 6, "overlay_only": 5 }, "value": 5120 },
   "overlayOnly": { "count": 5, "value": 900, "byReason": { "clean_mode": 4, "rate_viewer": 1 } },
+  "ledger": { "file": true, "keys": 340, "pending": 1, "bytes": 18210, "loadedKeys": 318, "loadedPending": 2, "corrupt": 0,
+              "written": 61, "compactions": 1, "errors": 0,
+              "recovery": { "found": 2, "recovered": 1, "restart": 0, "restart_unconfirmed": 1, "waiting": 0 } },
   "antispam": {}, "stats": {}, "recent": [],
   "moderation": { "platforms": ["twitch"], "adult": false, "minConfidence": 0.7, "labels": {}, "ttsDelaySec": 20,
                   "holdTtlSec": 300, "maxLen": 200, "donorTextsPerMin": 3, "banwords": 2,
@@ -901,6 +907,9 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
 (раздел 9.8).
 
 `audit.lost` — донаты, которые не дошли до конечного состояния и не в работе; должно быть 0.
+
+`ledger` — журнал донатов на диске (раздел 9.9); без `SHOW_DONATIONS_LEDGER_FILE` — `{ "file": false }`. Путь к
+файлу здесь не показывается.
 
 ### 9.7 Проверка
 
@@ -955,3 +964,34 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
 curl -s -X POST https://show.example.com/api/v1/moderation/remove -H "authorization: Bearer $SHOW_MOD_TOKEN" \
   -H "content-type: application/json" --data '{"id":"webhook:d-1002"}'
 ```
+
+### 9.9 Перезапуск сервиса
+
+Очередь заказов живёт в памяти процесса. Чтобы перезапуск (обновление, падение, `systemctl restart`) не терял донаты и
+не исполнял их дважды, сервис ведёт журнал донатов: `SHOW_DONATIONS_LEDGER_FILE`. Код —
+`modules/show-service/src/donation-ledger.js`. Staging-скрипт ставит `/opt/show-staging/state/donations-ledger.jsonl`.
+
+- Файл — JSON Lines с правами 0600: «принят» (событие целиком), «ушёл в плагин», «закрыт» (с состоянием).
+- При старте сервис читает файл и сжимает его: временный файл и `rename`, полузаписанного файла не бывает.
+- Строку, оборванную падением, сервис пропускает (счётчик `corrupt`). Нечитаемый файл — отказ старта с понятной
+  ошибкой: шоу, которое молча забыло ключи, может исполнить платный донат дважды.
+- Текст доната лежит на диске, только пока донат не закрыт (и до следующего сжатия). У закрытого остаётся ключ.
+
+После перезапуска:
+
+| Что | Как |
+|---|---|
+| Повтор вебхука (`source:id` уже принят) | `duplicates: 1`, второй раз не исполняется. Ключи помнятся сутки — с запасом к окну подписи 300 с и к повторам DonationAlerts после переподключения |
+| Донат не закрыт и моложе `SHOW_DONATIONS_RECOVER_SEC` (300 с) | проводится заново: фильтр, ворота, очередь. Сервис ждёт связи с плагином до 30 с: без неё режим сервера не известен |
+| Донат не закрыт и старше | `donation.event` со `status: "overlay_only"`, `reason: "restart"` |
+| Заказ ушёл в плагин, ответа не было | заново не отправляется: мог исполниться до падения. `overlay_only`, `reason: "restart_unconfirmed"` |
+
+У карточек `restart` и `restart_unconfirmed` текст скрыт (`textState: "hidden"`): он не прошёл фильтр в новом
+процессе. Стример видит такие донаты в `overlayOnly.byReason` и `ledger.recovery` в `/api/v1/state`.
+
+Тесты:
+- `modules/show-service/test/donation-ledger.test.mjs` — формат, права 0600, сжатие, оборванная строка, сутки
+  хранения, ошибки записи;
+- `donation-host.test.mjs`, тесты «журнал донатов» — все три исхода и ожидание связи;
+- там же «сквозь сервис: перезапуск» — настоящий сервис с вебхуком закрывается и запускается заново. Тот же
+  подписанный вебхук даёт `duplicate`, немезида из очереди исполняется плагином.

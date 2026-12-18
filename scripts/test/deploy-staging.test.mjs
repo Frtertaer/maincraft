@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,7 +114,25 @@ test("без systemd: start.sh запускает staging с nice 10, ionice bes
       if (spawnSync("sh", ["-c", "command -v ionice"]).status === 0) assert.match(l, /ionice -t -c 2 -n 7 nohup /, l);
     }
     assert.match(launches[0], /-Xms768M -Xmx768M /, "куча меньше 1 ГБ: -Xms равен -Xmx, JVM стартует");
+    // журнал донатов, стоп-лист и журнал модерации переживают перезапуск сервиса: по умолчанию — в каталоге state
+    const state = join(prefix, "state");
+    assert.ok(r.out.includes(`✓ состояние между перезапусками: журнал донатов ${join(state, "donations-ledger.jsonl")}, стоп-лист ${join(state, "moderation-blocklist.json")}, журнал модерации ${join(state, "moderation-journal.jsonl")}`), "пути состояния в плане");
+    assert.ok(r.out.includes(`[dry-run] mkdir -p `) && r.out.includes(` ${state}\n`), "каталог state создаётся");
     assert.equal(existsSync(prefix), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("обновление: свои пути состояния в show.env сохраняются, пустое значение — «только в памяти»", { skip: !LINUX && "только Linux" }, (t) => {
+  const { dir, prefix } = tempPrefix();
+  try {
+    mkdirSync(prefix, { recursive: true });
+    writeFileSync(join(prefix, ".show-staging"), "");
+    writeFileSync(join(prefix, "show.env"), "SHOW_DONATIONS_LEDGER_FILE=\nSHOW_MODERATION_BLOCKLIST_FILE=/srv/own/blocklist.json\n", { mode: 0o600 });
+    const r = staging(["--accept-eula", "--dry-run", "--no-systemd", "--prefix", prefix, ...PORTS, "--memory", "768M"]);
+    if (!planShown(t, r)) return;
+    assert.ok(r.out.includes(`✓ состояние между перезапусками: журнал донатов (только в памяти), стоп-лист /srv/own/blocklist.json, журнал модерации ${join(prefix, "state", "moderation-journal.jsonl")}`), r.out.split("\n").find((l) => l.includes("состояние")) ?? "нет строки состояния");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

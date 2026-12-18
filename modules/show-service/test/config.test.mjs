@@ -98,6 +98,14 @@ test(".env.example: все переменные из таблицы config.js, �
   assert.deepEqual(configFromEnv({ ...base, SHOW_REVOKED_TOKENS: "obs-main-0001, leaked_02-xyz" }).tokens.revoked, ["obs-main-0001", "leaked_02-xyz"]);
   assert.throws(() => configFromEnv({ ...base, SHOW_REVOKED_TOKENS: "obs-main-0001,short" }), (e) => /SHOW_REVOKED_TOKENS: 1 знач/.test(e.message) && !e.message.includes("obs-main"));
   assert.equal(configFromEnv({ ...base, SHOW_REVOKED_TOKENS_FILE: "/opt/show-staging/revoked-tokens" }).tokens.revokedFile, "/opt/show-staging/revoked-tokens");
+  // журнал донатов: без файла — только в памяти; повтор незакрытого — 300 с по умолчанию, 0–3600
+  assert.equal(filled.donations.ledgerFile, null);
+  assert.equal(filled.donations.recoverSec, 300);
+  const led = configFromEnv({ ...base, SHOW_DONATIONS_LEDGER_FILE: "/opt/show-staging/state/donations-ledger.jsonl", SHOW_DONATIONS_RECOVER_SEC: "0" }).donations;
+  assert.equal(led.ledgerFile, "/opt/show-staging/state/donations-ledger.jsonl");
+  assert.equal(led.recoverSec, 0);
+  assert.throws(() => configFromEnv({ ...base, SHOW_DONATIONS_RECOVER_SEC: "7200" }), /SHOW_DONATIONS_RECOVER_SEC: целое от 0 до 3600/);
+  assert.throws(() => configFromEnv({ ...base, SHOW_DONATIONS_LEDGER_FILE: "/tmp/a\nb" }), /SHOW_DONATIONS_LEDGER_FILE: путь к файлу/);
 });
 
 test("статика: только файлы оверлея из modules/, без выхода за корень, тестов, скрытых файлов и чужих расширений", () => {

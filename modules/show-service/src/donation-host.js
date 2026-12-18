@@ -33,6 +33,13 @@
  *     каждого запуска сервиса, чтобы оверлей не принял новый заказ за уже закрытый.
  * chaos.event, которые плагин публикует на эти команды (их requestId начинается с tag), вниз не пересылаются:
  * сервис публикует свою версию с id заказа и подробностями из ack.
+ *
+ * Перезапуск (журнал донатов, donation-ledger.js, SHOW_DONATIONS_LEDGER_FILE): ключи source:id принятых донатов
+ * поднимаются в шину — повтор вебхука после перезапуска даёт duplicate. Донат, не закрытый до перезапуска,
+ * проводится заново (фильтр, ворота, очередь), если принят не раньше SHOW_DONATIONS_RECOVER_SEC назад; старше —
+ * overlay_only с причиной restart. Заказ, ушедший в плагин без ответа, заново не отправляется (мог исполниться):
+ * overlay_only с причиной restart_unconfirmed — стример видит его в журнале и на оверлее. Проведение ждёт связи с
+ * плагином до DONATION_HOST.recoverWaitMs: без неё донат стал бы «только оверлей» из-за upstream_down.
  */
 import { randomBytes } from "node:crypto";
 import { ViewerBus } from "../../chaos-director/src/bus.js";
@@ -46,7 +53,10 @@ import { isSafeText } from "../../character-engine/src/lines.js";
 import { Moderator } from "../../moderation/src/moderator.js";
 import { MASK } from "../../moderation/src/render.js";
 
-export const DONATION_HOST = Object.freeze({ hz: 4, recent: 50, controlTimeoutMs: 8000, displayKeep: 2000 });
+export const DONATION_HOST = Object.freeze({ hz: 4, recent: 50, controlTimeoutMs: 8000, displayKeep: 2000, recoverWaitMs: 30_000 });
+
+/** Состояния записи режиссёра, после которых донат закрыт (ChaosDirector.finalize). */
+const CLOSED = new Set(["executed", "tribute", "voted", "cancelled"]);
 
 /** Каталог очереди сервиса: без голосования (голосам нужны чат и виджет голосования, у сервиса их нет). */
 export const SERVICE_CATALOG = Object.freeze(Object.fromEntries(Object.entries(CATALOG).filter(([k]) => k !== "vote_torture")));
@@ -65,6 +75,8 @@ export const REASON_TITLES = Object.freeze({
   rate_viewer: "лимит зрителя",
   rate_global: "лимит донатов",
   moderation: "отменено модерацией",
+  restart: "перезапуск сервиса",
+  restart_unconfirmed: "перезапуск: исполнение не подтверждено",
 });
 
 /** Имя зрителя, которое нельзя показать (фильтр, стоп-лист). */
@@ -164,8 +176,10 @@ export class DonationHost {
    * @param {{enabled: boolean, classify: Function}|null} [o.classifier] классификатор текстов (LlmClassifier)
    * @param {{loadBlocked: Function, saveBlocked: Function, journal: Function, status?: Function}|null} [o.store]
    *   стоп-лист и журнал модерации на диске (moderation-store.js)
+   * @param {import("./donation-ledger.js").DonationLedger|null} [o.ledger] журнал донатов на диске: дедупликация и
+   *   незакрытые донаты после перезапуска
    */
-  constructor({ upstream, mode, publish, cfg, last = {}, log = () => {}, now = () => Date.now(), timers = globalThis, WebSocketImpl, fetchImpl, classifier = null, store = null }) {
+  constructor({ upstream, mode, publish, cfg, last = {}, log = () => {}, now = () => Date.now(), timers = globalThis, WebSocketImpl, fetchImpl, classifier = null, store = null, ledger = null }) {
     this.upstream = upstream;
     this.mode = mode;
     this.publish = publish;
@@ -173,7 +187,7 @@ export class DonationHost {
     this.log = log;
     this.now = now;
     this.timers = timers;
-    this.cfg = { seed: "donations", botName: "бот", triggerGameplay: false, showTextInWorld: false, webhookSecret: null, emulator: false, da: null, antispam: {}, banwords: [], rates: undefined, moderation: {}, ...cfg };
+    this.cfg = { seed: "donations", botName: "бот", triggerGameplay: false, showTextInWorld: false, webhookSecret: null, emulator: false, da: null, antispam: {}, banwords: [], rates: undefined, moderation: {}, recoverSec: 300, ...cfg };
     this.tag = `d${randomBytes(3).toString("hex")}`;
     this.t0 = now();
     this.bus = new ViewerBus({ rates: this.cfg.rates });
@@ -191,6 +205,13 @@ export class DonationHost {
     this.intake = { webhook: intake(), boosty: intake(), emulator: intake(), donationalerts: intake() };
     this.stats = { received: 0, duplicates: 0, invalid: 0, chat: 0, gameplay: 0, sent: 0, executed: 0, failed: {}, cancelled: 0, hiddenText: {}, waitedForClassifier: 0, waitedForText: 0, notices: 0, published: { donation: 0, chaos: 0, text: 0 }, swallowed: 0 };
     this.timer = null;
+    // журнал донатов: ключи до перезапуска — в шину, незакрытые донаты — на проведение (recover)
+    this.ledger = ledger;
+    this.open = new Set(); // ключи донатов у режиссёра, ещё не закрытые (для отметки done в журнале)
+    const before = ledger ? ledger.load() : null;
+    if (before) this.bus.remember(before.seen);
+    this.recovering = before?.pending ?? [];
+    this.recovery = { found: this.recovering.length, recovered: 0, restart: 0, restart_unconfirmed: 0 };
     this.da = this.cfg.da?.token
       ? new DonationAlertsLive({
           token: this.cfg.da.token,
@@ -303,7 +324,9 @@ export class DonationHost {
   drainBus() {
     const t = this.time();
     for (const ev of this.bus.drain()) {
-      if (!isPaid(ev)) this.stats.chat++;
+      const paid = isPaid(ev);
+      this.ledger?.accepted(`${ev.source}:${ev.id}`, paid ? ev : null);
+      if (!paid) this.stats.chat++;
       else this.paid(ev, t);
     }
     this.flushEvents();
@@ -353,6 +376,7 @@ export class DonationHost {
       this.overlayOnly.count++;
       this.overlayOnly.value = +(this.overlayOnly.value + ev.value).toFixed(2);
       bump(this.overlayOnly.byReason, reason);
+      this.ledger?.done(key, "overlay_only");
       this.publishDonation({
         id: key,
         viewer,
@@ -381,6 +405,62 @@ export class DonationHost {
     if (textWait) this.stats.waitedForText++;
     const text = v?.state === "released" && v.checked ? worldText(v.checked) : commandOnly(ev.message);
     this.director.ingest({ ...ev, user: viewer, message: text, ...(textWait ? { textWait: true } : {}) }, t);
+    if (this.ledger) this.open.add(key);
+  }
+
+  /** Донаты, закрытые режиссёром (исполнен, дань, голос, отменён), — в журнал донатов. */
+  settle() {
+    for (const key of this.open) {
+      const e = this.director.ledger.get(key);
+      if (e && !CLOSED.has(e.state)) continue;
+      this.open.delete(key);
+      this.ledger.done(key, e?.state ?? "lost");
+    }
+  }
+
+  /**
+   * Донаты, не закрытые до перезапуска: заново (свежий донат — фильтр, ворота, очередь), «только оверлей» с
+   * причиной restart (давно) или restart_unconfirmed (заказ ушёл в плагин без ответа). Ждёт связи с плагином до
+   * recoverWaitMs.
+   */
+  recover() {
+    // до связи режим сервера ещё не известен (хаб — clean по умолчанию): ждать welcome, а не проводить как CLEAN RUN
+    if (!this.upstream.open && this.now() - this.t0 < DONATION_HOST.recoverWaitMs) return;
+    const list = this.recovering;
+    this.recovering = [];
+    const t = this.time();
+    for (const p of list) {
+      const ev = { ...p.ev };
+      const ageSec = (this.now() - p.at) / 1000;
+      const why = p.sent ? "restart_unconfirmed" : ageSec > this.cfg.recoverSec ? "restart" : null;
+      if (!why) {
+        this.recovery.recovered++;
+        this.paid(ev, t);
+        continue;
+      }
+      this.recovery[why]++;
+      this.overlayOnly.count++;
+      this.overlayOnly.value = +(this.overlayOnly.value + (Number(ev.value) || 0)).toFixed(2);
+      bump(this.overlayOnly.byReason, why);
+      this.ledger?.done(p.key, "overlay_only");
+      this.publishDonation({
+        id: p.key,
+        viewer: this.moderator.name(ev.user) ?? ANONYMOUS,
+        amount: ev.amount ?? null,
+        currency: ev.currency ?? null,
+        value: Number(ev.value) || 0,
+        title: `поддержка стрима · ${REASON_TITLES[why]}`,
+        effect: null,
+        message: "",
+        textState: typeof ev.message === "string" && ev.message.trim() ? "hidden" : "none",
+        status: "overlay_only",
+        reason: why,
+        source: ev.source ?? null,
+        type: ev.type ?? null,
+      });
+    }
+    if (list.length) this.log(`донаты после перезапуска: заново ${this.recovery.recovered}, давно — ${this.recovery.restart}, без подтверждения — ${this.recovery.restart_unconfirmed}`);
+    this.flushEvents();
   }
 
   /** События фильтра: решение классификатора, выход текста в эфир, уведомления модератору. */
@@ -428,6 +508,7 @@ export class DonationHost {
   // ------------------------------------------------------------------ цикл
 
   loop() {
+    if (this.recovering.length) this.recover();
     this.moderator.tick(); // тексты, дождавшиеся задержки; истёкшие ожидания; зависшие у классификатора
     const gate = this.gate();
     if ((gate === "clean_mode" || gate === "gameplay_off" || gate === "donations_off") && this.live()) this.cancelAll(gate);
@@ -488,6 +569,7 @@ export class DonationHost {
     const n = (this.attempts.get(a.id) ?? 0) + 1;
     this.attempts.set(a.id, n);
     this.stats.sent++;
+    if (this.ledger) for (const e of this.director.orders.get(a.id)?.entries ?? []) this.ledger.sent(e.key);
     const d = { effect: a.effect, params: this.worldParams(a.args), source: "donation", amount: a.value };
     this.upstream
       .control("control.chaos", d, { requestId: `${this.tag}-${a.id}-${n}`, timeoutMs: DONATION_HOST.controlTimeoutMs })
@@ -524,6 +606,7 @@ export class DonationHost {
       if (e.t === "donation") this.publishDonation(this.donationEvent(e));
       else if (e.t === "chaos") this.publishChaos(e);
     }
+    if (this.open.size) this.settle();
   }
 
   donationEvent(e) {
@@ -658,6 +741,7 @@ export class DonationHost {
       overlayOnly: this.overlayOnly,
       antispam: { ...this.antispam.stats },
       moderation: { ...this.moderator.status(), waitingForClassifier: this.waiting.size, store: this.store?.status?.() ?? null },
+      ledger: this.ledger ? { ...this.ledger.status(), recovery: { ...this.recovery, waiting: this.recovering.length } } : { file: false },
       stats: this.stats,
       recent: this.recent.slice(-20),
     };

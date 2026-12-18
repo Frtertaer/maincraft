@@ -373,7 +373,7 @@ if [ "$STAGING_RUNNING" = 1 ]; then
     run "$PREFIX/stop.sh"
   fi
 fi
-run mkdir -p "$PREFIX/paper/plugins/MaincraftBridge" "$PREFIX/paper/plugins/bStats" "$PREFIX/show" "$PREFIX/logs" "$PREFIX/run"
+run mkdir -p "$PREFIX/paper/plugins/MaincraftBridge" "$PREFIX/paper/plugins/bStats" "$PREFIX/show" "$PREFIX/logs" "$PREFIX/run" "$PREFIX/state"
 put "$PREFIX/$MARKER" 644 <<EOF
 # каталог staging шоу-стека (scripts/deploy-staging-linux.sh); боевой сервер — отдельно, порт $PROD_PORT
 installed=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -458,15 +458,24 @@ API_SECRET=$(old_secret SHOW_API_SECRET)
 # своими ключами. Значения в вывод не попадают.
 keep_lines() { # keep_lines FILE 'KEY1|KEY2' — строки файла без управляемых ключей и заголовков скрипта
   [ -f "$1" ] || return 0
-  grep -vE "^($2)=|^# (show-сервис staging|Paper staging)|^# — свои настройки" "$1" || true
+  grep -vE "^($2)=|^# (show-сервис staging|Paper staging|состояние между перезапусками)|^# — свои настройки" "$1" || true
 }
+# Состояние show-сервиса между перезапусками: журнал донатов (ключи повторов вебхука, незакрытые донаты), стоп-лист и
+# журнал модерации. По умолчанию — в $PREFIX/state; путь владельца (и пустое значение — «только в памяти») сохраняется.
+old_or() { # old_or KEY DEFAULT
+  if [ -f "$PREFIX/show.env" ] && grep -qE "^$1=" "$PREFIX/show.env"; then old_secret "$1"; else printf '%s' "$2"; fi
+}
+LEDGER_FILE=$(old_or SHOW_DONATIONS_LEDGER_FILE "$PREFIX/state/donations-ledger.jsonl")
+BLOCKLIST_FILE=$(old_or SHOW_MODERATION_BLOCKLIST_FILE "$PREFIX/state/moderation-blocklist.json")
+MOD_JOURNAL_FILE=$(old_or SHOW_MODERATION_JOURNAL_FILE "$PREFIX/state/moderation-journal.jsonl")
+ok "состояние между перезапусками: журнал донатов ${LEDGER_FILE:-(только в памяти)}, стоп-лист ${BLOCKLIST_FILE:-(только в памяти)}, журнал модерации ${MOD_JOURNAL_FILE:-(нет)}"
 kept() { # kept ИМЯ_ФАЙЛА "строки"
   local n
   n=$(printf '%s\n' "$2" | grep -cE '^[A-Z_][A-Z0-9_]*=' || true)
   if [ "${n:-0}" -gt 0 ]; then note "$1: свои ключи сохранены ($n)"; fi
 }
 PAPER_KEEP=$(keep_lines "$PREFIX/paper.env" 'MAINCRAFT_BRIDGE_SECRET')
-SHOW_KEEP=$(keep_lines "$PREFIX/show.env" 'SHOW_API_SECRET|MAINCRAFT_BRIDGE_SECRET|SHOW_BRIDGE_URL|SHOW_HTTP_HOST|SHOW_HTTP_PORT|SHOW_REVOKED_TOKENS_FILE')
+SHOW_KEEP=$(keep_lines "$PREFIX/show.env" 'SHOW_API_SECRET|MAINCRAFT_BRIDGE_SECRET|SHOW_BRIDGE_URL|SHOW_HTTP_HOST|SHOW_HTTP_PORT|SHOW_REVOKED_TOKENS_FILE|SHOW_DONATIONS_LEDGER_FILE|SHOW_MODERATION_BLOCKLIST_FILE|SHOW_MODERATION_JOURNAL_FILE')
 kept paper.env "$PAPER_KEEP"
 kept show.env "$SHOW_KEEP"
 put_secret "$PREFIX/paper.env" <<EOF
@@ -483,10 +492,14 @@ SHOW_BRIDGE_URL=ws://127.0.0.1:$BRIDGE_PORT/bridge
 SHOW_HTTP_HOST=$HTTP_HOST
 SHOW_HTTP_PORT=$HTTP_PORT
 SHOW_REVOKED_TOKENS_FILE=$PREFIX/revoked-tokens
+# состояние между перезапусками (свой путь здесь или пусто — «только в памяти» — обновление сохраняет)
+SHOW_DONATIONS_LEDGER_FILE=$LEDGER_FILE
+SHOW_MODERATION_BLOCKLIST_FILE=$BLOCKLIST_FILE
+SHOW_MODERATION_JOURNAL_FILE=$MOD_JOURNAL_FILE
 # — свои настройки (донаты, DonationAlerts, Директор) ниже: обновление их не трогает
 $SHOW_KEEP
 EOF
-unset BRIDGE_SECRET API_SECRET SHOW_KEEP PAPER_KEEP
+unset BRIDGE_SECRET API_SECRET SHOW_KEEP PAPER_KEEP LEDGER_FILE BLOCKLIST_FILE MOD_JOURNAL_FILE
 # файл отзыва токенов: создаётся один раз, обновление его не трогает
 if [ ! -f "$PREFIX/revoked-tokens" ]; then
   put "$PREFIX/revoked-tokens" 644 <<EOF

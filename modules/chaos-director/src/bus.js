@@ -68,6 +68,14 @@ export class ViewerBus {
     return this.paid.length + this.chat.length;
   }
 
+  /** Ключи source:id, принятые до перезапуска (журнал донатов): их повтор — duplicate. */
+  remember(keys) {
+    for (const key of keys) {
+      this.seen.add(key);
+      if (this.seen.size > this.dedupeKeys) this.seen.delete(this.seen.values().next().value);
+    }
+  }
+
   /** События в порядке прихода (не больше limit). */
   drain(limit = Infinity) {
     const out = [];

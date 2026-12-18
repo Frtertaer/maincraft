@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DonationHost, botRisk, SERVICE_CATALOG, commandOnly, textStateOf, worldText, ANONYMOUS } from "../src/donation-host.js";
 import { ModerationStore } from "../src/moderation-store.js";
+import { DonationLedger } from "../src/donation-ledger.js";
 import { ConfigError } from "../src/config.js";
 import { normalize } from "../../chaos-director/src/events.js";
 import { startBridgeServer, issueToken } from "../../bridge/src/server.js";
@@ -35,10 +36,12 @@ function fakeUpstream() {
 }
 
 // задержка текста перед эфиром в старых тестах — 0 (текст сразу в карточке); задержку проверяют отдельные тесты
-function makeHost(cfg = {}, { mode = "show", classifier = null, store = null } = {}) {
-  let clock = 1_000_000;
+// ledger — фабрика (now) => DonationLedger: журнал донатов живёт на часах хоста; t0 — часы при старте хоста
+function makeHost(cfg = {}, { mode = "show", classifier = null, store = null, ledger = null, t0 = 1_000_000, open = true } = {}) {
+  let clock = t0;
   const out = [];
   const up = fakeUpstream();
+  up.open = open;
   const state = { mode };
   const last = {};
   const host = new DonationHost({
@@ -50,6 +53,7 @@ function makeHost(cfg = {}, { mode = "show", classifier = null, store = null } =
     now: () => clock,
     classifier,
     store,
+    ledger: ledger ? ledger(() => clock) : null,
   });
   const step = async (sec = 0.25) => {
     clock += sec * 1000;
@@ -60,7 +64,7 @@ function makeHost(cfg = {}, { mode = "show", classifier = null, store = null } =
   const run = async (sec) => {
     for (let t = 0; t < sec; t += 0.25) await step(0.25);
   };
-  return { host, up, out, state, last, step, run, donations: () => out.filter((m) => m.t === "donation.event").map((m) => m.d), chaos: () => out.filter((m) => m.t === "chaos.event").map((m) => m.d), texts: () => out.filter((m) => m.t === "donation.text").map((m) => m.d) };
+  return { host, up, out, state, last, step, run, now: () => clock, donations: () => out.filter((m) => m.t === "donation.event").map((m) => m.d), chaos: () => out.filter((m) => m.t === "chaos.event").map((m) => m.d), texts: () => out.filter((m) => m.t === "donation.text").map((m) => m.d) };
 }
 
 /** Классификатор, ответы которого задаёт тест. */
@@ -463,6 +467,124 @@ test("дубликат доната (повтор вебхука или пере
   assert.equal(h.host.status().adapters.webhook.duplicates, 1);
 });
 
+test("журнал донатов: после перезапуска повтор вебхука — duplicate; незакрытый донат проводится заново; ушедший в плагин без ответа — только оверлей с причиной", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "maincraft-ledger-"));
+  const file = join(dir, "state", "donations-ledger.jsonl");
+  const ledger = (now) => new DonationLedger({ file, now });
+  try {
+    const h1 = makeHost({}, { ledger });
+    const taunt = don("!насмешка привет", 100, "Оля");
+    const tribute = don("удачи на стриме", 40, "Петя");
+    h1.host.accept([taunt, tribute], "webhook");
+    await h1.step();
+    assert.ok(h1.chaos().some((c) => c.effect === "taunt" && c.status === "executed"), "насмешка исполнена до перезапуска");
+    const lost = don("!угроза", 300, "Гена"); // команда ушла в плагин, ответа нет: процесс упал
+    h1.up.setReply(() => new Promise(() => {}));
+    h1.host.accept([lost], "webhook");
+    await h1.run(10); // ворота риска и предупреждение
+    assert.equal(h1.up.sent.at(-1).d.effect, "menace_surge", "угроза ушла в плагин");
+    const queued = don("!немезида Гриша", 600, "Вася"); // в очереди, в плагин ещё не ушла
+    h1.host.accept([queued], "webhook");
+    await h1.run(1);
+    assert.equal(h1.up.sent.at(-1).d.effect, "menace_surge");
+    assert.deepEqual(h1.host.status().ledger.pending, 2, "незакрыты: угроза и немезида");
+    h1.host.stop(); // процесс «упал»: очередь в памяти пропала
+
+    // перезапуск через 5 с: ключи с диска — повтор вебхука в окне подписи даёт duplicate
+    const h2 = makeHost({}, { ledger, t0: h1.now() + 5000 });
+    assert.deepEqual(h2.host.status().ledger.recovery, { found: 2, recovered: 0, restart: 0, restart_unconfirmed: 0, waiting: 2 });
+    for (const e of [taunt, tribute, lost, queued]) assert.deepEqual(h2.host.accept([e], "webhook"), { accepted: 0, duplicates: 1, invalid: 0 }, `${e.id} — повтор`);
+    await h2.step();
+    const ds = h2.donations();
+    const lostCard = ds.find((d) => d.id === `webhook:${lost.id}`);
+    assert.equal(lostCard.status, "overlay_only", "угроза без подтверждения заново не исполняется: могла исполниться до падения");
+    assert.equal(lostCard.reason, "restart_unconfirmed");
+    assert.equal(lostCard.title, "поддержка стрима · перезапуск: исполнение не подтверждено");
+    assert.equal(lostCard.viewer, "Гена");
+    assert.equal(lostCard.message, "", "текст без проверки фильтром на оверлей не идёт");
+    const again = ds.find((d) => d.id === `webhook:${queued.id}`);
+    assert.equal(again.status, "queued", "немезида снова в очереди");
+    await h2.run(12);
+    const nem = h2.up.sent.find((c) => c.d.effect === "nemesis");
+    assert.ok(nem, "немезида ушла в плагин после перезапуска");
+    assert.equal(nem.d.params.name, "Гриша");
+    assert.ok(h2.chaos().some((c) => c.effect === "nemesis" && c.status === "executed"));
+    assert.ok(!h2.up.sent.some((c) => c.d.effect === "menace_surge"), "угроза второй раз не ушла");
+    const st = h2.host.status();
+    assert.deepEqual(st.ledger.recovery, { found: 2, recovered: 1, restart: 0, restart_unconfirmed: 1, waiting: 0 });
+    assert.equal(st.ledger.pending, 0, "всё закрыто");
+    assert.equal(st.overlayOnly.byReason.restart_unconfirmed, 1);
+    assert.equal(st.audit.lost, 0);
+    assert.equal(st.stats.duplicates, 4);
+    h2.host.stop();
+
+    // третий запуск: закрытые донаты не возвращаются, ключи помнятся
+    const h3 = makeHost({}, { ledger, t0: h2.now() + 1000 });
+    assert.equal(h3.host.status().ledger.recovery.found, 0);
+    assert.deepEqual(h3.host.accept([taunt, tribute, lost, queued], "webhook"), { accepted: 0, duplicates: 4, invalid: 0 });
+    const fresh = don("!насмешка снова", 100, "Оля");
+    assert.deepEqual(h3.host.accept([fresh], "webhook"), { accepted: 1, duplicates: 0, invalid: 0 }, "новый донат проходит");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("журнал донатов: давний незакрытый донат — только оверлей (restart); проведение ждёт связи с плагином до 30 с", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "maincraft-ledger-"));
+  const file = join(dir, "donations-ledger.jsonl");
+  const ledger = (now) => new DonationLedger({ file, now });
+  try {
+    const h1 = makeHost({}, { ledger });
+    const old = don("!немезида Гриша", 600, "Вася");
+    h1.host.accept([old], "webhook");
+    h1.host.stop();
+    // через 10 минут (больше SHOW_DONATIONS_RECOVER_SEC = 300 с): заказ устарел — карточка с причиной
+    const h2 = makeHost({}, { ledger, t0: h1.now() + 600_000 });
+    await h2.step();
+    const [card] = h2.donations();
+    assert.equal(card.id, `webhook:${old.id}`);
+    assert.equal(card.status, "overlay_only");
+    assert.equal(card.reason, "restart");
+    assert.equal(card.title, "поддержка стрима · перезапуск сервиса");
+    await h2.run(12);
+    assert.equal(h2.up.sent.length, 0, "устаревший заказ в игру не идёт");
+    assert.equal(h2.host.status().ledger.pending, 0);
+
+    // свежий донат, плагин недоступен: проведение ждёт связи, а не уходит в «только оверлей» upstream_down
+    const h3 = makeHost({}, { ledger, t0: h2.now() + 1000 });
+    const fresh = don("!немезида Оля", 600, "Петя");
+    h3.host.accept([fresh], "webhook");
+    h3.host.stop();
+    const h4 = makeHost({}, { ledger, t0: h3.now() + 2000, open: false });
+    h4.state.mode = "clean"; // до welcome режим хаба — clean по умолчанию
+    await h4.run(5);
+    assert.equal(h4.donations().length, 0, "без связи донат ждёт");
+    assert.equal(h4.host.status().ledger.recovery.waiting, 1);
+    h4.up.open = true;
+    h4.state.mode = "show"; // welcome: режим сервера наверху
+    await h4.step();
+    assert.equal(h4.donations()[0].status, "queued");
+    await h4.run(12);
+    assert.ok(h4.up.sent.some((c) => c.d.effect === "nemesis" && c.d.params.name === "Оля"));
+
+    // связи нет дольше 30 с: донат проводится, ворота честно говорят upstream_down
+    const h5 = makeHost({}, { ledger, t0: h4.now() + 1000 });
+    const late = don("!немезида Коля", 600, "Лена");
+    h5.host.accept([late], "webhook");
+    h5.host.stop();
+    const h6 = makeHost({}, { ledger, t0: h5.now() + 1000, open: false });
+    await h6.run(29);
+    assert.equal(h6.donations().length, 0);
+    await h6.run(2);
+    const [down] = h6.donations();
+    assert.equal(down.status, "overlay_only");
+    assert.equal(down.reason, "upstream_down");
+    assert.equal(h6.host.status().ledger.pending, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("отказ сервера: окончательный (donations_off) — отмена; временный (no_spot) — повтор с новым requestId", async () => {
   const h = makeHost();
   h.up.setReply((d, o) => (o.requestId.endsWith("-1") ? { ok: false, reason: "no_spot" } : { ok: true, target: "squad", data: { spawned: 2 } }));
@@ -721,6 +843,61 @@ test("сквозь сервис: подписанный вебхук → оче�
     modWs.stop();
     await service.close();
     await plugin.close();
+  }
+});
+
+test("сквозь сервис: перезапуск с SHOW_DONATIONS_LEDGER_FILE — тот же подписанный вебхук даёт duplicate, донат из очереди исполняется после перезапуска", async () => {
+  const plugin = await fakePlugin();
+  const dir = mkdtempSync(join(tmpdir(), "maincraft-ledger-"));
+  const env = {
+    SHOW_API_SECRET: API_SECRET,
+    SHOW_BRIDGE_URL: plugin.srv.url,
+    MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET,
+    SHOW_HTTP_PORT: "0",
+    SHOW_DONATIONS: "1",
+    SHOW_DONATIONS_TRIGGER_GAMEPLAY: "1",
+    SHOW_DONATIONS_SHOW_TEXT_IN_WORLD: "1", // ник зрителя в команде плагину: по нему тест узнаёт донат
+    SHOW_DONATIONS_WEBHOOK_SECRET: HOOK_SECRET,
+    SHOW_DONATIONS_LEDGER_FILE: join(dir, "state", "donations-ledger.jsonl"),
+    SHOW_MODERATION_TTS_DELAY_SEC: "0",
+  };
+  const operator = issueToken(API_SECRET, { role: "operator", exp: Math.floor(Date.now() / 1000) + 600, sub: "owner-console" });
+  const state = async (service) => (await fetch(`${service.httpUrl}/api/v1/state`, { headers: { authorization: `Bearer ${operator}` } })).json();
+  let service = await startShowService(configFromEnv(env));
+  try {
+    assert.ok(await until(() => service.upstream.open));
+    const mode = await fetch(`${service.httpUrl}/api/v1/mode`, { method: "POST", headers: { authorization: `Bearer ${operator}`, "content-type": "application/json" }, body: JSON.stringify({ mode: "show" }) });
+    assert.equal(mode.status, 200);
+    assert.ok(await until(() => service.hub.mode === "show"));
+    let hook = `${service.httpUrl}/api/v1/donations/webhook`;
+    const r1 = await sendWebhook(hook, HOOK_SECRET, { id: "r-1", user: "Вася", amount: 100, message: "!насмешка до перезапуска" });
+    assert.deepEqual(r1.body, { ok: true, accepted: 1, duplicates: 0, invalid: 0, errors: [] });
+    assert.ok(await until(() => plugin.executed.some((d) => d.effect === "taunt" && d.params?.donor === "Вася")));
+    // немезида: ворота риска и предупреждение — сервис «падает» раньше, чем заказ уходит в плагин
+    const r2 = await sendWebhook(hook, HOOK_SECRET, { id: "r-2", user: "Оля", amount: 600, message: "!немезида Гриша" });
+    assert.equal(r2.body.accepted, 1);
+    assert.equal((await state(service)).donations.ledger.pending, 1);
+    await service.close();
+
+    service = await startShowService(configFromEnv(env));
+    hook = `${service.httpUrl}/api/v1/donations/webhook`;
+    // посредник повторяет доставку (новая подпись, тот же id) — после перезапуска это повтор, не второй донат
+    const again = await sendWebhook(hook, HOOK_SECRET, { id: "r-1", user: "Вася", amount: 100, message: "!насмешка до перезапуска" });
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body, { ok: true, accepted: 0, duplicates: 1, invalid: 0, errors: [] });
+    assert.equal((await sendWebhook(hook, HOOK_SECRET, { id: "r-2", user: "Оля", amount: 600, message: "!немезида Гриша" })).body.duplicates, 1);
+    assert.ok(await until(() => plugin.executed.some((d) => d.effect === "nemesis" && d.params?.donor === "Оля"), 20_000), "немезида из очереди исполнена после перезапуска");
+    assert.equal(plugin.executed.filter((d) => d.effect === "taunt" && d.params?.donor === "Вася").length, 1, "насмешка — один раз");
+    assert.ok(await until(async () => (await state(service)).donations.ledger.pending === 0));
+    const st = (await state(service)).donations;
+    assert.equal(st.ledger.file, true);
+    assert.equal(st.ledger.recovery.recovered, 1);
+    assert.equal(st.adapters.webhook.duplicates, 2);
+    assert.ok(!JSON.stringify(st.ledger).includes(dir), "путь журнала в /state не виден");
+  } finally {
+    await service.close();
+    await plugin.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
