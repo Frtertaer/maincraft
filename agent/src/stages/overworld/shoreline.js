@@ -89,10 +89,15 @@ export function shoreDescentHop(bot, me, beacon, opts = {}) {
   if (!Number.isFinite(span) || span <= 1) return null;
   const base = Math.atan2(dz, dx);
   const banned = typeof opts.banned === "function" ? opts.banned : () => false;
+  // m2b12: a refused descent hop must ban its absolute beam, not just the cell.
+  // The caller shares one TTL registry, so no fallback branch may re-pick it.
+  const rayBanned = typeof opts.rayBanned === "function" ? opts.rayBanned : null;
   const hint = Math.max(fy, 64);
+  const bearing = (angle) => Math.round(((angle * 180) / Math.PI % 360 + 360) % 360);
   let best = null;
   const probe = (deg, angle, step) => {
     if (step > span + 4) return;
+    if (rayBanned && rayBanned(bearing(angle))) return;
     const x = Math.round(Number(from.x) + Math.cos(angle) * step);
     const z = Math.round(Number(from.z) + Math.sin(angle) * step);
     if (banned(x, z)) return;
@@ -101,7 +106,7 @@ export function shoreDescentHop(bot, me, beacon, opts = {}) {
     const score = dist(cell, goal) + (deg === 0 ? 0 : 1.5) + Math.abs(step - 8) * 0.05;
     if (best && score >= best.score) return;
     if (!dryDescentLine(bot, from, cell)) return;
-    best = { x: cell.x, y: cell.y, z: cell.z, step, deg, score, descent: true, hill: true };
+    best = { x: cell.x, y: cell.y, z: cell.z, step, deg, bearing: bearing(angle), score, descent: true, hill: true };
   };
   for (const deg of SHORELINE_DESCENT_DEG) {
     const angle = base + (deg * Math.PI) / 180;

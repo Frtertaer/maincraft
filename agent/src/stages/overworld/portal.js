@@ -3696,13 +3696,25 @@ function noteSurfaceAnchor(state, feet) {
   const p = state && typeof state === "object" && feet ? posOf(feet) : null;
   if (p) state._lastSurfaceAnchor = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), at: Date.now() };
 }
+// m2b12: a beach point that refused 3 descent hops is closed for the TTL.
+function shorePointBanned(state, cell, now = Date.now()) {
+  const bans = state?._portalShoreBans;
+  if (!bans || !cell) return false;
+  return Object.entries(bans).some(([key, until]) => {
+    const [x, z] = String(key).split(",").map(Number);
+    return Number(until) > now && Math.hypot(x - Number(cell.x), z - Number(cell.z)) <= BEACON_HOP_BAN_RADIUS;
+  });
+}
 function shoreLakeWithin80(bot, state, at) {
+  const now = Date.now();
+  const banned = (lake) => !!lake && (Number(state?._portalLavaBeaconBans?.[lake.key]) > now || shorePointBanned(state, lake, now));
   const cached = state?._portalShoreLake;
-  if (cached && Number(cached.until) > Date.now() && dist(at, cached) <= 80) return cached;
+  if (cached && Number(cached.until) > now && !banned(cached) && dist(at, cached) <= 80) return cached;
   let pools = []; try { pools = findAccessibleLavaPools(bot, { maxDistance: 80, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
   const pool = pools.filter((p) => p && dist(at, p.pos || p) <= 80).sort((a, b) => dist(at, a.pos || a) - dist(at, b.pos || b))[0];
   if (!pool) return null;
-  const lake = { key: `shore:${pool.key}`, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.count || 0, shoreOnly: true, until: Date.now() + 60000 };
+  const lake = { key: `shore:${pool.key}`, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.count || 0, shoreOnly: true, until: now + 60000 };
+  if (banned(lake)) return null;
   if (state && typeof state === "object") state._portalShoreLake = lake;
   return lake;
 }
@@ -3872,6 +3884,7 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
   } finally {
     clearTimeout(timer);
     try { bot?.pathfinder?.setGoal?.(null); } catch { /* ignore */ }
+    try { bot?.clearControlStates?.(); } catch { /* ignore */ }
   }
 }
 // A sector is explored only after the bot actually stood there. Reserving it
@@ -4315,7 +4328,7 @@ function hopAreaBanned(course, x, y, z, now = Date.now()) {
     if (!(Number(area?.until) > now)) continue;
     if (Math.abs(Number(x) - Number(area.x)) > Number(area.radius)) continue;
     if (Math.abs(Number(z) - Number(area.z)) > Number(area.radius)) continue;
-    if (Math.abs(Number(y) - Number(area.y)) > 1) continue;
+    if (Math.abs(Number(y) - Number(area.y)) > 3) continue;
     return true;
   }
   return false;
@@ -4365,6 +4378,20 @@ function beaconRayBanned(course, me, deg, beaconKey = null, now = Date.now()) {
     if (Math.abs(Number(deg) - Number(ban.deg)) < BEACON_RAY_BAN_DEG) return true;
   }
   return false;
+}
+// m2b12: descent probes are absolute bearings, so their refusals keep an
+// absolute-beam TTL registry; no descent fallback may re-pick a banned beam.
+function descentRayBanned(course, me, deg, key = null, now = Date.now()) {
+  const d = ((Number(deg) || 0) % 360 + 360) % 360;
+  course.descentRays = (course.descentRays || []).filter((r) => Number(r?.until) > now);
+  return course.descentRays.some((r) => (r.key == null || String(r.key) === String(key ?? ""))
+    && Math.hypot(me.x - r.x, me.z - r.z) <= BEACON_RAY_BAN_RANGE
+    && Math.abs(((d - r.deg) % 360 + 540) % 360 - 180) < BEACON_RAY_BAN_DEG);
+}
+function noteDescentRayBan(course, me, deg, key = null, now = Date.now()) {
+  course.descentRays = (course.descentRays || []).filter((r) => Number(r?.until) > now);
+  course.descentRays.push({ x: Math.round(me.x), z: Math.round(me.z), deg: ((Number(deg) || 0) % 360 + 360) % 360, key: key ?? null, until: now + BEACON_RAY_TTL_MS });
+  if (course.descentRays.length > 16) course.descentRays.shift();
 }
 function shortScoutHop(bot, me, target, course) {
   const dx = Number(target.x) - Number(me.x);
@@ -6350,8 +6377,11 @@ function noteBeaconFails(state, beacon) {
   if (beacon.fails < FAR_LAVA_FAIL_LIMIT) return { fails: beacon.fails, ban: false };
   state._portalLavaBeaconBans = state._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {};
   if (beacon.key) state._portalLavaBeaconBans[beacon.key] = Date.now() + FAR_LAVA_BAN_MS;
+  state._portalShoreBans = state._portalShoreBans || {};
+  state._portalShoreBans[`${Math.round(beacon.x)},${Math.round(beacon.z)}`] = Date.now() + FAR_LAVA_BAN_MS;
   state._portalLavaBeacon = null;
-  return { fails: beacon.fails, ban: true };
+  beacon.fails = 0;
+  return { fails: FAR_LAVA_FAIL_LIMIT, ban: true };
 }
 function sweepKey(ring, bearing) {
   return `${ring}:${bearing}`;
@@ -6730,7 +6760,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         waterMode = true;
         const water = waterState(course, beacon.key);
         if (beacon.shoreOnly === true || course.shoreHandoff === beacon.key || (shoreHandoff && !ray.blocked)) {
-          hop = shoreDescentHop(bot, at, beacon, { banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z) });
+          hop = shoreDescentHop(bot, at, beacon, {
+            banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z),
+            rayBanned: (deg) => descentRayBanned(course, at, deg, beacon.key),
+          });
           if (hop) ctx.log?.(`[scout] no path x2 -> shoreline descent ${hop.x},${hop.y},${hop.z} deg=${hop.deg} step=${hop.step} toward ${beacon.x},${beacon.z}`);
         }
         if (!hop) hop = shorelineFlankHop(bot, course, at, beacon, {
@@ -6961,12 +6994,20 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         beacon.lateralStreak = 0;
         noteScoutHopArea(course, hop);
         noteBeaconRayBan(course, at, hop.deg, beacon.key);
+        if (hop.descent === true) noteDescentRayBan(course, at, hop.bearing ?? hop.deg, beacon.key);
         const failure = noteBeaconFails(state, beacon);
         ctx.log?.(`[pool] far beacon ${beacon.key} hop ${hop.x},${hop.y},${hop.z} failed (${result?.message || "no route"}) ${failure.fails}/${FAR_LAVA_FAIL_LIMIT}${failure.ban ? " — banned" : " — flanking"}`);
         lastMessage = `lava beacon hop ${hop.x},${hop.y},${hop.z} blocked: ${result?.message || "no route"}`;
+        if (failure.ban && (beacon.shoreOnly === true || course.shoreHandoff === beacon.key)) {
+          course.shoreHandoff = null; course.scoutNoPath = 0; state._portalShoreLake = null;
+          ctx.log?.(`[pool] far beacon ${beacon.key} shore point banned after ${FAR_LAVA_FAIL_LIMIT} refuses — rotating shore/frontier`);
+        }
         continue;
       }
-      if (shoreHandoff) return waiting(`lava beacon ${beacon.key} shoreline handoff — no dry descent/flank/bridge`, { reason: "seek-lava-pool", expectedWait: true });
+      if (shoreHandoff) {
+        if (!(Number(beacon.fails) > 0 || shorePointBanned(state, beacon))) return waiting(`lava beacon ${beacon.key} shoreline handoff — no dry descent/flank/bridge`, { reason: "seek-lava-pool", expectedWait: true });
+        course.shoreHandoff = null; course.scoutNoPath = 0; state._portalShoreLake = null;
+      }
     }
     // m2j10: a confirmed, non-banned far beacon owns the beat. It never falls
     // through to the ring sweep/boomerang: run #18P let the boomerang drag the
@@ -6975,7 +7016,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     const beaconOwned = !!(beacon && state._portalLavaBeacon);
     let goal = beaconOwned ? null : shortScoutHop(bot, at, target, course);
     if (!beaconOwned && wetReroute) {
-      const descent = shoreDescentHop(bot, at, target, { banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z) });
+      const descent = shoreDescentHop(bot, at, target, {
+        banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z),
+        rayBanned: (deg) => descentRayBanned(course, at, deg),
+      });
       if (descent) { goal = { ...descent, hop: true }; wetReroute = false; }
     }
     if (goal?.hop) noteScoutHop(course, goal);
