@@ -2,10 +2,10 @@ name: Linux CI
 
 # Полная проверка шоу-стека на Linux (M13): модули и инварианты, приложение, плагин (JUnit), живые прогоны на
 # изолированном Paper 1.21.1-133 — paper-it, app-paper (Electron), донаты, стресс Директора, охотники M16,
-# установка staging — и оверлей 60 FPS в headless Chromium.
+# staging (установка, обновление, откат, удаление; без systemd и под systemd) — и оверлей 60 FPS в headless Chromium.
 #
-# Сервер Minecraft запускается только во временных каталогах, на 127.0.0.1 и случайных портах (staging — 25566);
-# порт 25565 и чужие миры не трогаются. Флаг --accept-eula передаёт серверу -Dcom.mojang.eula.agree=true:
+# Сервер Minecraft запускается только во временных каталогах, на 127.0.0.1 и случайных портах (staging — 25566,
+# под systemd — 25576 в /opt/show-staging-ci на одноразовой машине CI); порт 25565 и чужие миры не трогаются. Флаг --accept-eula передаёт серверу -Dcom.mojang.eula.agree=true:
 # владелец репозитория согласен с Minecraft EULA (https://aka.ms/MinecraftEULA). Секреты моста, API и вебхука
 # тесты генерируют сами; секретов репозитория workflow не использует.
 
@@ -514,10 +514,10 @@ jobs:
           retention-days: 14
 
   staging:
-    name: Staging install (no systemd) next to a stand-in for the production server
+    name: Staging install, update, rollback and uninstall (no systemd and systemd) next to a stand-in for production
     needs: plugin
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -536,15 +536,24 @@ jobs:
           name: maincraft-bridge-jar
           path: server-pack/paper-plugin/build/libs
 
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Paper 1.21.1-133 (for --paper-jar in the release tests)
+        run: node server-pack/scripts/fetch-paper.mjs
+
       - name: Stand-in for the production server on 25565
         run: |
-          mkdir -p "$RUNNER_TEMP/prod-standin"
+          mkdir -p "$RUNNER_TEMP/prod-standin" "$RUNNER_TEMP/staging-logs"
           cd "$RUNNER_TEMP/prod-standin"
           nohup node -e 'require("node:net").createServer((s) => s.end()).listen(25565, "127.0.0.1")' > prod-standin.log 2>&1 &
           echo $! > "$RUNNER_TEMP/prod-standin.pid"
           for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/25565) 2>/dev/null && break; sleep 0.1; done
 
-      - name: Staging script checks (input, low-memory refusal, priorities, systemd units via systemd-analyze)
+      - name: Staging script checks (input, low-memory refusal, priorities, units via systemd-analyze, release cycle on files)
         env:
           MAINCRAFT_STAGING_UNITS: "1"
         run: node --test scripts/test/deploy-staging.test.mjs
@@ -563,14 +572,84 @@ jobs:
             ni=$(awk '{ sub(/^.*\) /, ""); print $17 }' "/proc/$pid/stat")
             adj=$(cat "/proc/$pid/oom_score_adj")
             echo "$name: PID $pid, nice $ni, oom_score_adj $adj"
-            [ "$ni" = 10 ] && [ "$adj" = 500 ]
+            if [ "$ni" != 10 ] || [ "$adj" != 500 ]; then echo "$name: ожидалось nice 10 и oom_score_adj 500"; exit 1; fi
           done
           kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
 
-      - name: Stop staging
+      - name: Update to a rebuilt plugin jar, roll back and forward (staging restarts, chain up after each)
+        run: |
+          P="$RUNNER_TEMP/show-staging"
+          A=$(ls server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar)
+          J=$(basename "$A")
+          # B — тот же плагин с лишним файлом внутри: другой SHA-256, то же имя, как у пересобранного jar
+          mkdir -p "$RUNNER_TEMP/jar-b"
+          cp "$A" "$RUNNER_TEMP/jar-b/$J"
+          echo "staging update check" > "$RUNNER_TEMP/jar-b/maincraft-ci.txt"
+          (cd "$RUNNER_TEMP/jar-b" && jar uf "$J" maincraft-ci.txt)
+          B="$RUNNER_TEMP/jar-b/$J"
+          sha() { sha256sum "$1" | cut -d' ' -f1; }
+          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$P" --memory 1G --plugin-jar "$B"
+          test "$(sha "$P/paper/plugins/$J")" = "$(sha "$B")"
+          scripts/deploy-staging-linux.sh --releases --prefix "$P"
+          scripts/deploy-staging-linux.sh --rollback --prefix "$P"
+          test "$(sha "$P/paper/plugins/$J")" = "$(sha "$A")"
+          scripts/deploy-staging-linux.sh --rollback --prefix "$P"
+          test "$(sha "$P/paper/plugins/$J")" = "$(sha "$B")"
+          cat "$P/releases/HISTORY"
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: Uninstall keeps the world and secrets, purge removes the directory
+        run: |
+          P="$RUNNER_TEMP/show-staging"
+          scripts/deploy-staging-linux.sh --uninstall --prefix "$P"
+          test -d "$P/paper/world-staging"
+          test -f "$P/show.env"
+          test -f "$P/paper.env"
+          test -d "$P/state"
+          test ! -e "$P/releases"
+          test ! -e "$P/current"
+          test ! -e "$P/start.sh"
+          if ls "$P"/paper/plugins/MaincraftBridge-*.jar > /dev/null 2>&1; then echo "jar плагина остался"; exit 1; fi
+          cp -r "$P/logs" "$RUNNER_TEMP/staging-logs/no-systemd"
+          scripts/deploy-staging-linux.sh --uninstall --purge --prefix "$P"
+          test ! -e "$P"
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: systemd as root — install and start, update, roll back, uninstall with purge (user and units removed)
+        run: |
+          SP=/opt/show-staging-ci
+          D=(sudo env "PATH=$PATH" scripts/deploy-staging-linux.sh)
+          PORTS=(--mc-port 25576 --bridge-port 8777 --http-port 8778 --memory 1G)
+          A=$(ls server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar)
+          J=$(basename "$A")
+          B="$RUNNER_TEMP/jar-b/$J"
+          sha() { sudo sha256sum "$1" | cut -d' ' -f1; }
+          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$A"
+          systemctl is-active show-staging-paper show-staging-show
+          systemctl show show-staging-paper -p User -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust
+          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$B"
+          test "$(sha "$SP/paper/plugins/$J")" = "$(sha "$B")"
+          "${D[@]}" --rollback --prefix "$SP"
+          test "$(sha "$SP/paper/plugins/$J")" = "$(sha "$A")"
+          systemctl is-active show-staging-paper show-staging-show
+          "${D[@]}" --releases --prefix "$SP"
+          sudo journalctl -u show-staging-paper -u show-staging-show --no-pager 2>&1 | tee "$RUNNER_TEMP/staging-logs/systemd-journal.log" > /dev/null || true
+          "${D[@]}" --uninstall --purge --prefix "$SP"
+          test ! -e "$SP"
+          test ! -e /etc/systemd/system/show-staging-paper.service
+          test ! -e /etc/systemd/system/show-staging-show.service
+          if id show-staging > /dev/null 2>&1; then echo "пользователь show-staging остался"; exit 1; fi
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: Stop staging and collect logs
         if: always()
         run: |
           [ -x "$RUNNER_TEMP/show-staging/stop.sh" ] && "$RUNNER_TEMP/show-staging/stop.sh" || true
+          [ -d "$RUNNER_TEMP/show-staging/logs" ] && cp -r "$RUNNER_TEMP/show-staging/logs" "$RUNNER_TEMP/staging-logs/no-systemd-left" || true
+          if systemctl list-unit-files show-staging-paper.service > /dev/null 2>&1; then
+            sudo journalctl -u show-staging-paper -u show-staging-show --no-pager 2>&1 | tee "$RUNNER_TEMP/staging-logs/systemd-journal-end.log" > /dev/null || true
+            sudo systemctl stop show-staging-show show-staging-paper || true
+          fi
           kill "$(cat "$RUNNER_TEMP/prod-standin.pid")" 2>/dev/null || true
 
       - name: Upload staging logs
@@ -578,6 +657,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: staging-logs
-          path: ${{ runner.temp }}/show-staging/logs/
+          path: ${{ runner.temp }}/staging-logs/
           if-no-files-found: ignore
           retention-days: 14

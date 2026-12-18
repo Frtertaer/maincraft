@@ -1,15 +1,18 @@
 // scripts/deploy-staging-linux.sh: staging уступает боевому серверу — проверки входа, отказ при нехватке памяти,
-// приоритеты без systemd и лимиты в юнитах systemd (их же проверяет systemd-analyze verify). Только --dry-run:
-// ничего не ставится и не запускается, каталог установки не создаётся.
+// приоритеты без systemd и лимиты в юнитах systemd (их же проверяет systemd-analyze verify) — по --dry-run, ничего
+// не ставится. Выпуски — настоящей установкой файлами во временный каталог, без запуска сервера: установка, тот же код,
+// обновление, откат туда и обратно, --keep, удаление с миром и без, повторная установка, перенос старой установки.
 //
-// Части с планом установки требуют Java 21+ и собранного плагина, юниты — ещё и systemd; без них эти части
-// пропускаются. В CI (задача staging) MAINCRAFT_STAGING_UNITS=1: там всё есть, и пропуск — ошибка.
+// Части с планом установки требуют Java 21+ и собранного плагина, выпуски — Java 21+ и Paper из кеша
+// fetch-paper.mjs, юниты — ещё и systemd; без них эти части пропускаются. В CI (задача staging)
+// MAINCRAFT_STAGING_UNITS=1: там всё есть, и пропуск — ошибка.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync, readlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -18,6 +21,8 @@ const LINUX = process.platform === "linux";
 const REQUIRED = process.env.MAINCRAFT_STAGING_UNITS === "1";
 // свои порты: не мешают ни боевому серверу, ни staging, запущенному рядом в той же задаче CI
 const PORTS = ["--mc-port", "25596", "--bridge-port", "8797", "--http-port", "8798"];
+
+const PAPER_JAR = join(ROOT, "server-pack/.cache/paper-1.21.1-133/paper-1.21.1-133.jar");
 
 function staging(args) {
   const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", timeout: 120_000 });
@@ -164,6 +169,8 @@ test("systemd: в юнитах потолки памяти и CPU, полови�
       assert.equal(s.get(k), v, `show: ${k}`);
     }
     assert.match(p.get("ExecStart"), / -Xms1024M -Xmx2G /);
+    assert.equal(s.get("WorkingDirectory"), join(prefix, "current/show"), "код show-сервиса — из действующего выпуска");
+    assert.ok(s.get("ExecStart").includes(` ${join(prefix, "current/show/scripts/show-service.mjs")} --env ${join(prefix, "show.env")}`), s.get("ExecStart"));
 
     // systemd-analyze verify: неизвестный ключ или кривое значение — замечание в выводе
     const units = join(dir, "units");
@@ -174,6 +181,206 @@ test("systemd: в юнитах потолки памяти и CPU, полови�
     const said = `${v.stdout}${v.stderr}`.trim();
     assert.equal(v.status, 0, said);
     assert.equal(said, "", "systemd-analyze verify без замечаний");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- выпуски: настоящая установка файлами, без запуска
+
+/** Для установки файлами нужны Java 21+ и Paper из кеша; иначе пропуск, в CI — ошибка. */
+function canInstall(t) {
+  const why = [];
+  if (!existsSync(PAPER_JAR)) why.push(`нет ${PAPER_JAR} (node server-pack/scripts/fetch-paper.mjs)`);
+  const j = spawnSync("java", ["-version"], { encoding: "utf8" });
+  const major = Number(/version "(\d+)/.exec(`${j.stderr ?? ""}${j.stdout ?? ""}`)?.[1] ?? 0);
+  if (major < 21) why.push("нужна Java 21+");
+  if (!why.length) return true;
+  if (REQUIRED) assert.fail(why.join("; "));
+  t.skip(why.join("; "));
+  return false;
+}
+
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+const kv = (file) =>
+  Object.fromEntries(
+    readFileSync(file, "utf8")
+      .split("\n")
+      .filter((l) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(l))
+      .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+  );
+const current = (prefix) => basename(readlinkSync(join(prefix, "current")));
+const releases = (prefix) => readdirSync(join(prefix, "releases")).filter((d) => existsSync(join(prefix, "releases", d, "RELEASE"))).sort();
+const pluginJars = (prefix) => readdirSync(join(prefix, "paper/plugins")).filter((f) => /^MaincraftBridge-.*\.jar$/.test(f)).sort();
+const gone = (path) => {
+  try {
+    lstatSync(path);
+    return false;
+  } catch {
+    return true;
+  }
+};
+function must(args, code = 0) {
+  const r = staging(args);
+  assert.equal(r.code, code, `${args.join(" ")} → ${r.code}\n${r.out}\n${r.err}`);
+  return r;
+}
+/** Поддельные jar плагина: скрипт их только раскладывает, сервер здесь не запускается. */
+function jars(dir) {
+  const make = (sub, name, body) => {
+    mkdirSync(join(dir, sub), { recursive: true });
+    writeFileSync(join(dir, sub, name), body);
+    return join(dir, sub, name);
+  };
+  // A и B — одно имя файла, разное содержимое (пересобранный плагин той же версии); C — другая версия
+  return { A: make("a", "MaincraftBridge-9.9.1.jar", "plugin A"), B: make("b", "MaincraftBridge-9.9.1.jar", "plugin B"), C: make("c", "MaincraftBridge-9.9.2.jar", "plugin C") };
+}
+const installArgs = (prefix) => ["--accept-eula", "--no-systemd", "--prefix", prefix, ...PORTS, "--memory", "768M", "--paper-jar", PAPER_JAR];
+
+test("выпуски: установка, тот же код, обновление, откат туда и обратно, --keep, удаление, повторная установка, --purge", { skip: !LINUX && "только Linux" }, (t) => {
+  if (!canInstall(t)) return;
+  const { dir, prefix } = tempPrefix();
+  try {
+    const { A, B, C } = jars(dir);
+    const base = installArgs(prefix);
+    const plugin = (name = "MaincraftBridge-9.9.1.jar") => readFileSync(join(prefix, "paper/plugins", name), "utf8");
+
+    must([...base, "--plugin-jar", A]);
+    const [a] = releases(prefix);
+    assert.equal(current(prefix), a);
+    assert.equal(plugin(), "plugin A");
+    const rel = kv(join(prefix, "releases", a, "RELEASE"));
+    assert.equal(rel.id, a);
+    assert.equal(rel.plugin, "MaincraftBridge-9.9.1.jar");
+    assert.equal(rel.plugin_sha256, sha256("plugin A"));
+    assert.match(rel.show_sha256, /^[0-9a-f]{64}$/);
+    assert.ok(a.endsWith(`-${rel.content}`), "имя выпуска — время и хеш содержимого");
+    assert.ok(existsSync(join(prefix, "releases", a, "show/modules/show-service/src/index.js")));
+    assert.ok(existsSync(join(prefix, "releases", a, "show/scripts/show-service.mjs")));
+    assert.ok(existsSync(join(prefix, "releases", a, "show/scripts/bridge-token.mjs")));
+    assert.ok(gone(join(prefix, "releases", a, "show/modules/show-service/test")), "без тестов");
+    assert.match(readFileSync(join(prefix, "paper/plugins/MaincraftBridge/config.yml"), "utf8"), /^ {2}port: 8797$/m, "порт моста staging");
+    const marker = kv(join(prefix, ".show-staging"));
+    assert.equal(marker.systemd, "0");
+    assert.equal(marker.bridge_port, "8797");
+    assert.match(readFileSync(join(prefix, "start.sh"), "utf8"), /cd "\$P\/current\/show"/, "код show-сервиса — из действующего выпуска");
+
+    // своё у владельца: мир и ключ в show.env; секреты общие у всех выпусков
+    mkdirSync(join(prefix, "paper/world-staging"), { recursive: true });
+    writeFileSync(join(prefix, "paper/world-staging/level.dat"), "world");
+    const env0 = kv(join(prefix, "show.env"));
+    writeFileSync(join(prefix, "show.env"), `${readFileSync(join(prefix, "show.env"), "utf8")}OWNER_KEY=kept\n`);
+
+    assert.match(must([...base, "--plugin-jar", A]).out, /код тот же, что в текущем выпуске/);
+    assert.deepEqual(releases(prefix), [a], "тот же код — без нового выпуска");
+
+    must([...base, "--plugin-jar", B]);
+    const b = releases(prefix).find((x) => x !== a);
+    assert.ok(b && b > a, "новый выпуск позже прежнего");
+    assert.equal(current(prefix), b);
+    assert.equal(plugin(), "plugin B");
+
+    const list = must(["--releases", "--prefix", prefix]).out;
+    assert.match(list, new RegExp(`\\* ${b} `), list);
+    assert.match(list, new RegExp(`--rollback вернёт ${a}`), list);
+
+    const plan = must(["--rollback", "--dry-run", "--prefix", prefix]).out;
+    assert.match(plan, /\[dry-run\] плагин MaincraftBridge-9\.9\.1\.jar и его config\.yml из выпуска/);
+    assert.equal(current(prefix), b, "--dry-run ничего не меняет");
+
+    assert.match(must(["--rollback", "--prefix", prefix]).out, new RegExp(`повторный --rollback вернёт ${b}`));
+    assert.equal(current(prefix), a);
+    assert.equal(plugin(), "plugin A");
+    must(["--rollback", "--prefix", prefix]);
+    assert.equal(current(prefix), b);
+    assert.equal(plugin(), "plugin B");
+
+    // --keep 2: хранятся два последних, текущий и прежний — всегда; A уходит
+    must([...base, "--plugin-jar", C, "--keep", "2"]);
+    const c = current(prefix);
+    assert.deepEqual(releases(prefix), [b, c]);
+    assert.deepEqual(pluginJars(prefix), ["MaincraftBridge-9.9.2.jar"], "jar прежней версии убран");
+    const history = readFileSync(join(prefix, "releases/HISTORY"), "utf8").trim().split("\n").map((l) => l.split(" ").slice(1).join(" "));
+    assert.deepEqual(history, [`install ${a}`, `reinstall ${a}`, `update ${b}`, `rollback ${a}`, `rollback ${b}`, `update ${c}`]);
+
+    const env1 = kv(join(prefix, "show.env"));
+    assert.ok(env1.SHOW_API_SECRET === env0.SHOW_API_SECRET && env1.MAINCRAFT_BRIDGE_SECRET === env0.MAINCRAFT_BRIDGE_SECRET, "секреты те же");
+    assert.equal(env1.OWNER_KEY, "kept");
+    assert.equal(readFileSync(join(prefix, "paper/world-staging/level.dat"), "utf8"), "world");
+
+    // удаление: код уходит, мир, настройки, секреты и состояние остаются
+    must(["--uninstall", "--prefix", prefix]);
+    for (const p of ["releases", "current", "start.sh", "stop.sh", "run", "paper/paper-1.21.1-133.jar", "paper/plugins/MaincraftBridge-9.9.2.jar"]) assert.ok(gone(join(prefix, p)), `${p} убран`);
+    for (const p of ["paper/world-staging/level.dat", "paper/server.properties", "show.env", "paper.env", "revoked-tokens", "state", ".show-staging"]) assert.ok(existsSync(join(prefix, p)), `${p} остался`);
+    assert.match(readFileSync(join(prefix, ".show-staging"), "utf8"), /^uninstalled=/m);
+    assert.match(must(["--rollback", "--prefix", prefix], 1).out, /вернуть некуда/);
+
+    // повторная установка подхватывает секреты и мир
+    must([...base, "--plugin-jar", A]);
+    assert.equal(releases(prefix).length, 1);
+    assert.equal(kv(join(prefix, "show.env")).SHOW_API_SECRET, env0.SHOW_API_SECRET);
+    assert.equal(readFileSync(join(prefix, "paper/world-staging/level.dat"), "utf8"), "world");
+
+    must(["--uninstall", "--purge", "--prefix", prefix]);
+    assert.ok(gone(prefix), "--purge удаляет каталог целиком");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("выпуски: установка прежней версией скрипта (код в show/) становится выпуском, --rollback возвращает её", { skip: !LINUX && "только Linux" }, (t) => {
+  if (!canInstall(t)) return;
+  const { dir, prefix } = tempPrefix();
+  try {
+    const { A } = jars(dir);
+    const file = (rel, body) => {
+      mkdirSync(dirname(join(prefix, rel)), { recursive: true });
+      writeFileSync(join(prefix, rel), body);
+    };
+    file(".show-staging", "# старая метка\ninstalled=2026-01-02T03:04:05Z\nmc_port=25596\nbridge_port=8797\nhttp_port=8798\neula=accepted-by-owner\n");
+    file("show/modules/show-service/src/index.js", "// old show-service\n");
+    file("show/scripts/show-service.mjs", "// old entry\n");
+    file("paper/plugins/MaincraftBridge-0.5.0.jar", "plugin old");
+    file("paper/plugins/MaincraftBridge/config.yml", "bridge:\n  host: 127.0.0.1\n  port: 8797\nmode: clean\n");
+
+    const out = must([...installArgs(prefix), "--plugin-jar", A]).out;
+    const legacy = "20260102T030405Z-legacy";
+    assert.match(out, new RegExp(`сохранена как выпуск ${legacy}`));
+    assert.ok(releases(prefix).includes(legacy));
+    assert.ok(gone(join(prefix, "show")), "старый код перенесён в выпуск");
+    assert.equal(readFileSync(join(prefix, "releases", legacy, "show/modules/show-service/src/index.js"), "utf8"), "// old show-service\n");
+    assert.deepEqual(pluginJars(prefix), ["MaincraftBridge-9.9.1.jar"]);
+
+    must(["--rollback", "--prefix", prefix]);
+    assert.equal(current(prefix), legacy);
+    assert.deepEqual(pluginJars(prefix), ["MaincraftBridge-0.5.0.jar"]);
+    assert.equal(readFileSync(join(prefix, "paper/plugins/MaincraftBridge-0.5.0.jar"), "utf8"), "plugin old");
+    assert.match(readFileSync(join(prefix, "paper/plugins/MaincraftBridge/config.yml"), "utf8"), /^ {2}port: 8797$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("откат, удаление и список без staging — отказ, чужой каталог не тронут; неверные сочетания — код 2", { skip: !LINUX && "только Linux" }, () => {
+  const { dir, prefix } = tempPrefix();
+  try {
+    assert.match(must(["--rollback", "--no-systemd", "--prefix", prefix], 1).out, /нет staging/);
+    assert.match(must(["--uninstall", "--no-systemd", "--prefix", prefix], 1).out, /нет staging/);
+    assert.match(must(["--releases", "--prefix", prefix]).out, /выпусков нет/);
+    mkdirSync(prefix);
+    writeFileSync(join(prefix, "keep.txt"), "чужое");
+    assert.match(must(["--uninstall", "--purge", "--no-systemd", "--prefix", prefix], 1).out, /нет staging/);
+    assert.equal(readFileSync(join(prefix, "keep.txt"), "utf8"), "чужое");
+    for (const [args, msg] of [
+      [["--purge"], /--purge — только вместе с --uninstall/],
+      [["--rollback", "--uninstall"], /--uninstall вместе с --rollback нельзя/],
+      [["--keep", "1"], /--keep: от 2 до 50/],
+      [["--keep", "x"], /--keep: от 2 до 50/],
+    ]) {
+      const r = staging(["--no-systemd", "--prefix", prefix, ...args]);
+      assert.equal(r.code, 2, `${args.join(" ")}: ${r.out}${r.err}`);
+      assert.match(r.err, msg, args.join(" "));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 332 · функций: 3439 · рёбер вызова: 3882
+Файлов: 332 · функций: 3452 · рёбер вызова: 3884
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4764,15 +4764,28 @@ _нет функций_
 | `report` | 14–30 |  | `controller.js:WardenController.score` |
 | `run` | 93–97 |  |  |
 
-## scripts/test/deploy-staging.test.mjs · 181 строк
+## scripts/test/deploy-staging.test.mjs · 388 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `staging` | 22–25 |  |  |
-| `tempPrefix` | 27–30 |  |  |
-| `planShown` | 33–39 |  |  |
-| `plannedFiles` | 42–56 |  |  |
-| `keys` | 157–157 |  |  |
+| `staging` | 27–30 | 1 |  |
+| `tempPrefix` | 32–35 |  |  |
+| `planShown` | 38–44 |  |  |
+| `plannedFiles` | 47–61 |  |  |
+| `keys` | 162–162 |  |  |
+| `canInstall` | 192–202 |  |  |
+| `sha256` | 204–204 |  |  |
+| `kv` | 205–211 |  |  |
+| `current` | 212–212 |  |  |
+| `releases` | 213–213 |  |  |
+| `pluginJars` | 214–214 |  |  |
+| `gone` | 215–222 |  |  |
+| `must` | 223–227 |  | `staging` |
+| `jars` | 229–237 |  | `make` |
+| `make` | 230–234 | 1 |  |
+| `installArgs` | 238–238 |  |  |
+| `plugin` | 246–246 |  |  |
+| `file` | 336–339 |  |  |
 
 ## scripts/test/dig-fix-real.test.mjs · 124 строк
 
