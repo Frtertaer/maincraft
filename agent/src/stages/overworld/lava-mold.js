@@ -1720,7 +1720,7 @@ function moldStairEntry(bot, mold) {
   return mold.entry;
 }
 
-function moldLocalDestSafe(bot, stance) {
+function moldLocalFootingSafe(bot, stance) {
   const tx = Math.floor(Number(stance?.x));
   const ty = Math.floor(Number(stance?.y));
   const tz = Math.floor(Number(stance?.z));
@@ -1735,6 +1735,22 @@ function moldLocalDestSafe(bot, stance) {
   if (moldHot(foot) || moldFluid(foot) || moldHot(head) || moldFluid(head)) return false;
   return true;
 }
+function moldLocalDestSafe(bot, stance) { return moldLocalFootingSafe(bot, stance); }
+const MOLD_LAVA_EDGE_RE = /^(lava|flowing_lava)$/; export const MOLD_LAVA_EDGE_BAN_MS = 65 * 1000;
+function moldLavaEdgeUnsafe(bot, x, y, z) { const bx = Math.floor(Number(x)), by = Math.floor(Number(y)), bz = Math.floor(Number(z));
+  if (![bx, by, bz].every(Number.isFinite)) return true;
+  const lavaAt = (dx, dy, dz) => { const b = blockAt(bot, bx + dx, by + dy, bz + dz); return !!b && MOLD_LAVA_EDGE_RE.test(normalizeName(b.name)); };
+  for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) {
+    if (!dx && !dz) continue;
+    if (lavaAt(dx, 0, dz) || lavaAt(dx, 1, dz)) return true;
+    let open = 0;
+    for (let drop = 0; drop <= 4; drop += 1) { const b = blockAt(bot, bx + dx, by - 1 - drop, bz + dz); if (!b || moldCellIsSolid(b)) break; if (MOLD_LAVA_EDGE_RE.test(normalizeName(b.name))) { if (open > 0) return true; break; } open += 1; }
+  }
+  return false; }
+function moldInLavaContact(bot) { const f = moldFeet(bot); return bot?.entity?.isInLava === true || (!!f && [0, 1, -1].some((dy) => MOLD_LAVA_EDGE_RE.test(normalizeName(blockAt(bot, f.x, f.y + dy, f.z)?.name)))); }
+function moldStopLavaGoal(bot) { try { bot?.pathfinder?.setGoal?.(null); } catch { /* no pathfinder */ } try { bot?.setControlState?.("forward", false); bot?.setControlState?.("jump", false); } catch { /* no controls */ } }
+function moldBanEdgeStand(state, stance, srcKey = null) { if (!state || !stance) return; if (stance.shoreKey) moldBanLavaScoop(state, srcKey || stance.srcKey || null, stance.shoreKey, { standToo: true, ttl: MOLD_LAVA_EDGE_BAN_MS }); else moldBanWorkStand(state, stance, MOLD_LAVA_EDGE_BAN_MS); }
+function moldEvacCellSafe(bot, x, y, z) { return safeSurfaceScoutCell(bot, x, y, z) && !moldLavaEdgeUnsafe(bot, x, y, z); }
 
 function moldStepCellBad(block, floor) {
   if (!block || block.waterlogged) return true;
@@ -1743,7 +1759,7 @@ function moldStepCellBad(block, floor) {
   return floor ? !moldCellIsSolid(block) : moldCellIsSolid(block);
 }
 
-function moldLocalPathSafe(bot, stance) {
+function moldLocalPathSafe(bot, stance, { edgeGuard = true, relaxStart = false } = {}) {
   const p = bot?.entity?.position;
   const tx = Number(stance?.x), ty = Math.floor(Number(stance?.y)), tz = Number(stance?.z);
   if (!p || ![tx, Number(stance?.y), tz].every(Number.isFinite)) return false;
@@ -1764,15 +1780,17 @@ function moldLocalPathSafe(bot, stance) {
   for (let i = 1; i <= steps; i += 1) {
     const cx = Math.floor(sx + (dx * i) / steps), cz = Math.floor(sz + (dz * i) / steps);
     const last = i === steps;
+    if (relaxStart && cx === Math.floor(sx) && cz === Math.floor(sz)) { prev = [cx, cz]; continue; }
     if (prev && cx !== prev[0] && cz !== prev[1] && (!check(cx, prev[1]) || !check(prev[0], cz))) return false;
     if (!check(cx, cz, last ? ty : undefined)) return false;
+    if (edgeGuard && moldLavaEdgeUnsafe(bot, cx, curY, cz)) return false;
     prev = [cx, cz];
   }
   return true;
 }
 
-async function moldManualLocalStep(bot, ctx, stance) {
-  if (!moldLocalDestSafe(bot, stance) || !moldLocalPathSafe(bot, stance)) return { ok: false, why: "local step unsafe" };
+async function moldManualLocalStep(bot, ctx, stance, opts = {}) {
+  if (!moldLocalDestSafe(bot, stance) || moldLavaEdgeUnsafe(bot, stance?.x, stance?.y, stance?.z) || !moldLocalPathSafe(bot, stance, opts)) return { ok: false, why: "local step unsafe" };
   const p0 = bot?.entity?.position;
   if (!p0) return { ok: false, why: "no position" };
   const start = { x: Number(p0.x), y: Number(p0.y), z: Number(p0.z) };
@@ -1863,6 +1881,7 @@ async function moldGoto(bot, ctx, stance, move) {
   // m2b3: a wet stance is not a footing. Refuse the walk before the body can
   // enter deep water; the site survives and the next selection stays dry.
   const workStand = !target.shoreKey && target.kind !== "shore" && !moldShoreishStance(ctx?.state, target);
+  if ((target.shoreKey || target.kind === "shore" || target.kind === "evac") && moldLavaEdgeUnsafe(bot, target.x, target.y, target.z)) { moldBanEdgeStand(ctx?.state, target); return { ok: false, deferred: true, reason: "lava-edge", why: "destination stance is at a lava edge" }; }
   if (!moldLocalDestSafe(bot, { x: Math.floor(Number(target.x)), y: Math.floor(Number(target.y)), z: Math.floor(Number(target.z)) })) {
     moldBanWetStance(ctx?.state, target);
     return { ok: false, deferred: true, reason: "wet-stance", why: "destination stance is not dry" };
@@ -1870,7 +1889,11 @@ async function moldGoto(bot, ctx, stance, move) {
   const result = await action(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
   if (result && result.ok === false) {
     const why = result.message || "goto refused";
-    const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
+    const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why); const posNow = bot?.entity?.position;
+    if ((timedOut || /goal superseded|no path|no route/i.test(why)) && (moldInLavaContact(bot) || (posNow && moldLavaEdgeUnsafe(bot, posNow.x, posNow.y, posNow.z)) || moldLavaEdgeUnsafe(bot, target.x, target.y, target.z))) {
+      moldStopLavaGoal(bot); moldBanEdgeStand(ctx?.state, target);
+      return { ok: false, deferred: true, reason: "lava-edge", why: `${why} at a lava edge`, timeout: timedOut };
+    }
     if (/deep water|wet|shallow/i.test(why)) {
       if (local || (workStand && flat <= 4 && dy <= 1)) {
         const manual = await moldManualLocalStep(bot, ctx, target);
@@ -1923,7 +1946,7 @@ function moldLiveLavaSources(bot, mold) {
   return out;
 }
 
-function moldDryShoreStands(bot, poolSources) {
+function moldDryShoreStands(bot, poolSources, state = null) {
   const seen = new Set();
   const out = [];
   for (const s of poolSources) {
@@ -1935,7 +1958,8 @@ function moldDryShoreStands(bot, poolSources) {
           const key = `${x},${y},${z}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          if (!moldLocalDestSafe(bot, { x, y, z })) continue;
+          if (!moldLocalFootingSafe(bot, { x, y, z })) continue;
+          if (moldLavaEdgeUnsafe(bot, x, y, z)) { const f = moldFeet(bot); if (state && f && f.x === x && f.y === y && f.z === z) moldBanLavaScoop(state, null, key, { standToo: true, ttl: MOLD_LAVA_EDGE_BAN_MS }); continue; }
           out.push({ x, y, z, key, eye: new Vec3(x + 0.5, y + MOLD_EYE_HEIGHT, z + 0.5) });
         }
       }
@@ -2107,12 +2131,12 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
     if (res.noItem) {
       moldBanLavaScoop(state, cand.src.key, null, { sourceToo: true });
     } else if (moldNoteScoopFail(mold, `direct:${cand.src.key}`) >= 2) {
-      const stands = moldDryShoreStands(bot, poolSources);
+      const stands = moldDryShoreStands(bot, poolSources, state);
       moldBanLavaScoop(state, cand.src.key, null, { sourceToo: !moldSourceHasStand(state, cand.src, stands) });
     }
     moldCommit(ctx, mold);
   }
-  const stands = moldDryShoreStands(bot, poolSources);
+  const stands = moldDryShoreStands(bot, poolSources, state);
   for (let tries = 0; tries < 6; tries += 1) {
     const prev = mold.scoopRepos;
     const minFrom = prev && Number(prev.n) >= 1 ? { x: prev.x, z: prev.z, dist: 1.5 } : null;
@@ -3803,6 +3827,22 @@ export function createMoldState(site, pool) {
   };
 }
 
+async function moldLavaEvacuate(bot, ctx, move) {
+  const f = moldFeet(bot); if (!f) return null;
+  const cells = [];
+  for (let dx = -5; dx <= 5; dx += 1) for (let dz = -5; dz <= 5; dz += 1) for (const dy of [0, -1, 1]) { const flat = Math.hypot(dx, dz), x = f.x + dx, y = f.y + dy, z = f.z + dz; if (flat >= 0.5 && moldEvacCellSafe(bot, x, y, z)) cells.push({ x, y, z, flat, ady: Math.abs(dy), d: flat + Math.abs(dy) * 1.5 }); }
+  cells.sort((a, b) => a.d - b.d); const p = cells[0]; if (!p) return { ok: false, deferred: true, reason: "lava-contact", why: "lava contact — no safe dry stance nearby" };
+  const had = !!bot._toolLock;
+  try {
+    bot._toolLock = true; moldStopLavaGoal(bot);
+    const stance = { x: p.x + 0.5, y: p.y, z: p.z + 0.5, tol: 0.7 };
+    let moved = p.flat <= 4 && p.ady <= 1 && !!(await moldManualLocalStep(bot, ctx, stance, { edgeGuard: false, relaxStart: true })).ok;
+    if (!moved && moldSpendGoto(ctx)) { const exec = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction; moved = (await exec(bot, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 2500 }, ctx?.mcData).catch(() => ({ ok: false })))?.ok !== false; }
+    if (!moved) return { ok: false, deferred: true, reason: "lava-contact", why: "lava contact — dry stance unreachable" };
+    move.moved = true; return { ok: true, deferred: true, message: `lava mold: evacuated to dry stance ${p.x},${p.y},${p.z}` };
+  } finally { bot._toolLock = had; }
+}
+
 export function reconstructLavaMold(bot, mold) {
   if (!mold || mold.v !== 2) return mold;
   const geom = moldGeometry(mold);
@@ -3918,6 +3958,9 @@ function moldDryApproachCell(bot, pool, sources) {
 export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : {};
   const move = { moved: false };
+  const hpStart = Number(bot?.health ?? 20);
+  const urgentLava = () => moldInLavaContact(bot) || Number(bot?.health ?? 20) <= 14 || Number(bot?.health ?? 20) <= hpStart - 4;
+  if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return evac; }
   const startPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
   let mold = state._lavaMold;
   if (mold && mold.v !== 2) {
@@ -4081,6 +4124,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     result = { ok: false, fail: err?.message || String(err) };
   }
   if (!result) result = { ok: false, fail: "step produced no result" };
+  if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
   noteProgress();
   if (result.ok === false && result.needsWater) {
     moldCommit(ctx, mold);
@@ -4135,6 +4179,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     return refusal;
   }
   if (result.ok === false && result.deferred) {
+    if (result.reason === "lava-edge" || result.reason === "lava-contact") { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
     const detail = String(result.why || "lava mold repositioning");
     const nowPos = bot?.entity?.position;
     const drift = startPos && nowPos ? Math.hypot(Number(nowPos.x) - startPos.x, Number(nowPos.z) - startPos.z) : 0;
