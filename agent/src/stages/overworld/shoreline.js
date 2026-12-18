@@ -118,6 +118,28 @@ export function shoreDescentHop(bot, me, beacon, opts = {}) {
   if (!best) return null;
   return { ...best, side: best.deg >= 0 ? 1 : -1 };
 }
+export function waterlineExitHop(bot, me, opts = {}) {
+  const from = posOf(me);
+  if (!from) return null;
+  const fy = Math.floor(Number(from.y));
+  if (!Number.isFinite(fy) || fy < 60 || fy > 64) return null;
+  const banned = typeof opts.banned === "function" ? opts.banned : () => false;
+  const radius = Math.max(1, Math.min(16, Number(opts.radius) || 16));
+  const anchor = Math.max(62, Math.min(fy, 64));
+  const ys = [anchor, anchor + 1, anchor - 1, anchor + 2, anchor - 2];
+  for (let r = 1; r <= radius; r += 1) {
+    for (let dx = -r; dx <= r; dx += 1) for (let dz = -r; dz <= r; dz += 1) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+      const x = Math.floor(from.x) + dx, z = Math.floor(from.z) + dz;
+      if (banned(x, z)) continue;
+      for (const y of ys) {
+        if (!dryStandAt(bot, x, y, z) || fluidName(blockAt(bot, x, y + 2, z)?.name)) continue;
+        return { x, y, z, dist: Math.hypot(dx, dz) };
+      }
+    }
+  }
+  return null;
+}
 export const SHORELINE_FLANK_STEPS = [18, 16, 14, 12, 10];
 // m2j10: on a clean, level, dry ray the dry scout takes one confident 20-26m
 // leg instead of a chain of 7-14m micro-steps. The full leg is still verified

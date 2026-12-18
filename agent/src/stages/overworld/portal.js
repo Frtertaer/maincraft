@@ -39,7 +39,7 @@ import {
   shoreDescentHop,
   sectorWaterCovered,
   SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
-  terrainScore, waterState,
+  terrainScore, waterlineExitHop, waterState,
 } from "./shoreline.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
@@ -74,6 +74,8 @@ const ASCENT_TUNNEL_MAX = 20;
 const ASCENT_DIRECT_TUNNEL_MIN = 8;
 const ASCENT_TUNNEL_RADIUS = 24;
 const ASCENT_TUNNEL_BAN_MS = 60000;
+const WATER_CEILING_BAND = [60, 64];
+const WATER_CEILING_BAN_MS = 60000;
 const ASCENT_TRAJECTORY_DISTANCES = [8, 16, 24, 32, 40];
 const ASCENT_TRAJECTORY_MIN_Y = 58;
 const ASCENT_TRAJECTORY_MAX_Y = 85;
@@ -2940,6 +2942,39 @@ async function walkColumnBase(bot, ctx, feet, column, guard, within, budget = nu
     message: `approached the exit column ${Math.round(remaining)}m`,
   };
 }
+async function ascentWaterCeilingEscape(bot, ctx, feet, guard, within, budget) {
+  const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z);
+  if (fy < WATER_CEILING_BAND[0] || fy > WATER_CEILING_BAND[1]) return null;
+  const read = ascentRead(bot);
+  if (!isAscentFluid(read(fx, fy, fz).name) && !isAscentFluid(read(fx, fy + 1, fz).name)) return null;
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
+  const now = Date.now();
+  const bans = state._portalWaterCeilingBans && typeof state._portalWaterCeilingBans === "object"
+    ? state._portalWaterCeilingBans : (state._portalWaterCeilingBans = Object.create(null));
+  const colKey = `${fx},${fz}`;
+  bans[colKey] = now + WATER_CEILING_BAN_MS;
+  const target = waterlineExitHop(bot, feet, { banned: (x, z) => Number(bans[`${x},${z}`]) > now });
+  if (!target) return { moved: false, message: `water-ceiling dead-end: column ${colKey} banned, no dry shore stand in reach` };
+  if (!within() || !spendGotoBudget(budget)) return { moved: false, message: `water-ceiling dry shore ${target.x},${target.y},${target.z} ready — budget spent; column ${colKey} banned` };
+  guard();
+  const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, {
+    type: "goto", x: target.x + 0.5, y: target.y, z: target.z + 0.5, range: 0.9, timeoutMs: ASCENT_MOVE_MS,
+  }));
+  const after = posOf(bot?.entity?.position);
+  const reached = after && Math.abs(after.y - target.y) <= 1.3 && Math.hypot(after.x - target.x - 0.5, after.z - target.z - 0.5) <= 1.3;
+  if (walked?.ok === false || !reached) { bans[`${target.x},${target.z}`] = now + WATER_CEILING_BAN_MS; return { moved: false, message: `water-ceiling dry shore ${target.x},${target.y},${target.z} blocked; column ${colKey} banned` }; }
+  noteAscentVisited(state, target.x, target.y, target.z);
+  noteConfirmedY(state, after);
+  const dx = target.x - fx, dz = target.z - fz;
+  const dir = Math.abs(dx) >= Math.abs(dz) && dx !== 0 ? (dx > 0 ? 0 : 2) : (dz > 0 ? 1 : 3);
+  state._portalAscentDir = dir;
+  delete state._portalAscentColumn;
+  delete state._portalAscentTunnel;
+  noteAscentLadder(state, after, dir);
+  const distM = Math.max(1, Math.round(target.dist || Math.hypot(dx, dz)));
+  ctx.log?.(`[ascent] water-ceiling dry exit ${target.x},${target.y},${target.z} from flooded ${colKey} (${distM}m) — column banned`);
+  return { moved: true, escaped: distM, cleared: 0, dir, message: `ascent water-ceiling dry exit to ${target.x},${target.y},${target.z} (${distM}m)` };
+}
 export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = {}) {
   const t0 = Date.now();
   const start = posOf(bot?.entity?.position);
@@ -3061,6 +3096,16 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       last = tunnel.message || last;
       if (tunnel.moved) continue;
       if (tunnel.budgetSpent) break;
+    }
+    const wetExit = await ascentWaterCeilingEscape(bot, ctx, feet, guard, within, gotoBudget);
+    if (wetExit) {
+      if (!wetExit.moved) { last = wetExit.message; blockedBy = "water"; maneuversExhausted = true; break; }
+      escaped += wetExit.escaped || 0;
+      cleared += wetExit.cleared || 0;
+      last = wetExit.message;
+      if (wetExit.dir != null) dir = wetExit.dir;
+      if (ctx.state) ctx.state._portalAscentDir = dir % 4;
+      continue;
     }
     // Two blocked beats inside the same 4m cell escalate without another stair
     // attempt: the tunnel must take a new orthogonal course.
@@ -6597,6 +6642,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         return waiting(`no pick and no wood/cobble — holding the open route at y=${before}: ${up.message}`, {
           reason: "surface-ascent-tool-shortage",
         });
+      }
+      if (up.blockedBy === "water" && ctx.state && typeof ctx.state === "object") {
+        ctx.state._portalAscentDir = ((Number(ctx.state._portalAscentDir) || 0) + 1) % 4;
+        ctx.log?.(`[pool] far beacon deferred — water-ceiling dead-end at y=${before}; rotating dry vector dir=${ctx.state._portalAscentDir} (${up.message})`);
       }
       return blocked(`surface ascent exhausted at y=${before}: ${up.message}`, {
         reason: "surface-ascent-blocked",
