@@ -981,13 +981,13 @@ function moldSourceKind(block) {
 // A bucket click picks the first fluid source along its ray, not the cell the
 // engine happened to aim at. The real lake has adjacent sources, so an
 // occlusion check must use the same fluid hit order as the click.
-function moldFluidRayReaches(bot, eye, cell, distance) {
+function moldFluidRayReaches(bot, eye, cell, distance, aimY = Number(cell.y) + 0.5) {
   const target = cellKey(cell);
   const steps = Math.max(2, Math.ceil(distance * 8));
   for (let i = 1; i <= steps; i += 1) {
     const t = i / steps;
     const x = Number(eye.x) + (Number(cell.x) + 0.5 - Number(eye.x)) * t;
-    const y = Number(eye.y) + (Number(cell.y) + 0.5 - Number(eye.y)) * t;
+    const y = Number(eye.y) + (aimY - Number(eye.y)) * t;
     const z = Number(eye.z) + (Number(cell.z) + 0.5 - Number(eye.z)) * t;
     const px = Math.floor(x);
     const py = Math.floor(y);
@@ -1003,27 +1003,31 @@ function moldFluidRayReaches(bot, eye, cell, distance) {
 async function moldAimFluidSource(bot, cell, options = {}) {
   const eye = moldEye(bot);
   if (!eye) return { ok: false, why: "no eye" };
-  const center = moldCenter(cell);
-  const delta = center.clone().subtract(eye);
-  const distance = delta.norm();
   const reach = Number(options.reach) || MOLD_SCOOP_REACH;
-  if (!(distance <= reach + 0.001)) return { ok: false, why: `source ${distance.toFixed(2)}m out of reach` };
-  const dir = delta.scale(1 / distance);
-  const blockHit = await moldWorldRaycast(bot, eye, dir, Math.max(0.05, distance - 0.05));
-  if (blockHit && moldCellIsSolid(blockHit)) {
-    return { ok: false, why: "source ray blocked", hit: moldOwnerCell(blockHit) };
-  }
-  if (!moldFluidRayReaches(bot, eye, cell, distance)) {
-    return { ok: false, why: "another fluid source blocks the scoop ray" };
-  }
-  if (options.aim !== false) {
-    try {
-      await bot.lookAt(center, true);
-    } catch {
-      return { ok: false, why: "lookAt failed" };
+  const centerDistance = moldCenter(cell).distanceTo(eye);
+  if (!(centerDistance <= reach + 0.001)) return { ok: false, why: `source ${centerDistance.toFixed(2)}m out of reach` };
+  let lastWhy = "source ray blocked";
+  for (const aimY of [Number(cell.y) + 0.5, Number(cell.y) + 0.9]) {
+    const point = new Vec3(Number(cell.x) + 0.5, aimY, Number(cell.z) + 0.5);
+    const delta = point.clone().subtract(eye);
+    const distance = delta.norm();
+    const dir = delta.scale(1 / distance);
+    const blockHit = await moldWorldRaycast(bot, eye, dir, Math.max(0.05, distance - 0.05));
+    if (blockHit && moldCellIsSolid(blockHit)) continue;
+    if (!moldFluidRayReaches(bot, eye, cell, distance, aimY)) {
+      lastWhy = "another fluid source blocks the scoop ray";
+      continue;
     }
+    if (options.aim !== false) {
+      try {
+        await bot.lookAt(point, true);
+      } catch {
+        return { ok: false, why: "lookAt failed" };
+      }
+    }
+    return { ok: true, cell, distance, aimY };
   }
-  return { ok: true, cell, distance };
+  return { ok: false, why: lastWhy };
 }
 
 async function moldActivate(bot) {
@@ -1968,8 +1972,8 @@ function moldDryShoreStands(bot, poolSources, state = null) {
   return out;
 }
 
-function moldLavaRayBlocked(bot, eye, src) {
-  const dx = src.x + 0.5 - eye.x, dy = src.y + 0.5 - eye.y, dz = src.z + 0.5 - eye.z;
+function moldLavaRayBlocked(bot, eye, src, aimY = Number(src.y) + 0.5) {
+  const dx = src.x + 0.5 - eye.x, dy = Number(aimY) - eye.y, dz = src.z + 0.5 - eye.z;
   const len = Math.hypot(dx, dy, dz);
   if (!(len > 0.05)) return true;
   const steps = Math.max(4, Math.ceil(len * 10));
@@ -1983,15 +1987,27 @@ function moldLavaRayBlocked(bot, eye, src) {
   return false;
 }
 
+async function moldLavaVisibleFrom(bot, eye, src, maxDist) {
+  if (!(moldCenter(src).distanceTo(eye) <= maxDist + 0.001)) return { ok: false };
+  for (const aimY of [Number(src.y) + 0.5, Number(src.y) + 0.9]) {
+    const delta = new Vec3(Number(src.x) + 0.5, aimY, Number(src.z) + 0.5).subtract(eye);
+    const distance = delta.norm();
+    if (moldLavaRayBlocked(bot, eye, src, aimY)) continue;
+    const hit = await moldWorldRaycast(bot, eye, delta.scale(1 / distance), Math.max(0.05, distance - 0.05));
+    if (hit && moldCellIsSolid(hit)) continue;
+    if (!moldFluidRayReaches(bot, eye, src, distance, aimY)) continue;
+    return { ok: true, distance, aimY };
+  }
+  return { ok: false };
+}
+
 async function moldLavaAimOk(bot, eye, src, maxDist) {
-  const center = moldCenter(src);
-  const distance = center.distanceTo(eye);
-  if (!(distance <= maxDist + 0.001)) return { ok: false, distance };
-  if (moldLavaRayBlocked(bot, eye, src)) return { ok: false, distance, why: "brow" };
-  const hit = await moldWorldRaycast(bot, eye, center.clone().subtract(eye).scale(1 / distance), Math.max(0.05, distance - 0.05));
-  if (hit && moldCellIsSolid(hit)) return { ok: false, distance, why: "solid ray" };
-  if (!moldFluidRayReaches(bot, eye, src, distance)) return { ok: false, distance, why: "fluid order" };
-  return { ok: true, distance };
+  const vis = await moldLavaVisibleFrom(bot, eye, src, maxDist);
+  if (!vis.ok) {
+    const distance = moldCenter(src).distanceTo(eye);
+    return { ok: false, distance, why: distance > maxDist + 0.001 ? "out of reach" : "brow" };
+  }
+  return { ok: true, distance: vis.distance, aimY: vis.aimY };
 }
 
 function moldSourceHasStand(state, src, stands) {
@@ -3024,6 +3040,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
         }
       }
       mold.sub = 0;
+      if (ctx?.state?._moldNoSiteFails) delete ctx.state._moldNoSiteFails[moldLakeAnchorKey(mold.pool?.sources)];
       return { ok: true, done: true, message: `obsidian at ${ring.x},${ring.y},${ring.z}; water recovered` };
     }
     return { ok: false, fail: "lava did not turn to obsidian under the water cap" };
@@ -3296,14 +3313,14 @@ function moldShoreStances(bot, pool) {
   for (const source of sources) {
     for (let dx = -SHORE_SEARCH_RADIUS; dx <= SHORE_SEARCH_RADIUS; dx += 1) {
       for (let dz = -SHORE_SEARCH_RADIUS; dz <= SHORE_SEARCH_RADIUS; dz += 1) {
-        if (Math.hypot(dx, dz) > SHORE_SEARCH_RADIUS) continue;
-        for (const dy of [1, 0, 2, -1]) {
+        if (Math.hypot(dx, dz) > SHORE_SEARCH_RADIUS + 0.2) continue;
+        for (const dy of [1, 0, 2, 3, -1]) {
           const cell = { x: source.x + dx, y: source.y + dy, z: source.z + dz };
           const key = cellKey(cell);
           if (seen.has(key)) continue;
           seen.add(key);
-          if (!surfaceStandable(bot, cell.x, cell.y, cell.z)) continue;
-          if (!surfaceCliffFree(bot, cell.x, cell.y, cell.z)) continue;
+          if (!moldLocalFootingSafe(bot, cell)) continue;
+          if (moldLavaEdgeUnsafe(bot, cell.x, cell.y, cell.z)) continue;
           out.push({ ...cell, d: Math.hypot(dx, dz) + Math.abs(dy) });
         }
       }
@@ -3334,10 +3351,7 @@ async function moldShorePlan(bot, pool, options = {}) {
     let visible = 0;
     for (const source of sources) {
       if (!isLavaSource(blockAt(bot, source.x, source.y, source.z))) continue;
-      const d = moldCenter(source).distanceTo(eye);
-      if (!(d <= MOLD_SHORE_SCOOP_REACH + 0.001)) continue;
-      if (!(await moldRayClearToCell(bot, eye, source))) continue;
-      if (!moldFluidRayReaches(bot, eye, source, d)) continue;
+      if (!(await moldLavaVisibleFrom(bot, eye, source, MOLD_SHORE_SCOOP_REACH)).ok) continue;
       visible += 1;
       if (visible >= wanted) break;
     }
@@ -3608,6 +3622,15 @@ function moldPoolKeyFor(pool, sources) {
   return p ? `${Math.round(p.x / 8)},${Math.round(p.z / 8)}` : "unknown";
 }
 
+// The pool key drifts as sources are scooped, so consecutive no-site failures
+// must be tracked by the lake centroid anchor instead of the current key.
+function moldLakeAnchorKey(sources) {
+  const list = Array.isArray(sources) ? sources.map(posOf).filter(Boolean) : [];
+  if (!list.length) return null;
+  const cx = list.reduce((sum, s) => sum + s.x, 0), cz = list.reduce((sum, s) => sum + s.z, 0);
+  return `${Math.round(cx / list.length / 8)},${Math.round(cz / list.length / 8)}`;
+}
+
 function moldReasonKey(why) {
   return String(why || "unknown")
     .replace(/ at -?\d+,-?\d+,-?\d+$/, "")
@@ -3765,6 +3788,8 @@ export async function chooseLavaMoldSite(bot, ctx, pool, options = {}) {
   }
   candidates.sort((a, b) => (Number(a.maxDrop) >= 2 ? 1 : 0) - (Number(b.maxDrop) >= 2 ? 1 : 0) || b.score - a.score || a.ox - b.ox || a.oz - b.oz);
   const best = candidates[0] || null;
+  const siteLakeKey = best ? moldLakeAnchorKey(sources) : null;
+  if (siteLakeKey && state._moldNoSiteFails) delete state._moldNoSiteFails[siteLakeKey];
   if (!best) logNoSite();
   else if (diagnostics) {
     diagnostics.tested = tested;
@@ -3988,11 +4013,29 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
         pit: 0,
       };
     }
+    const failBook = state._moldNoSiteFails && typeof state._moldNoSiteFails === "object" ? state._moldNoSiteFails : (state._moldNoSiteFails = {});
+    const lakeKey = moldLakeAnchorKey(sources) || poolKey;
+    if ((Number(failBook[lakeKey]) || 0) >= MOLD_NO_SITE_LIMIT) {
+      if (Number(state._portalPoolBans?.[lakeKey]) > Date.now()) {
+        moldBanPool(state, poolKey);
+        return {
+          ok: true,
+          declined: true,
+          banned: true,
+          banMs: MOLD_POOL_BAN_MS,
+          message: `lava mold: lake ${poolKey} is banned — scouting another shore (anchor ${lakeKey})`,
+          i: 0,
+          wet: 0,
+          pit: 0,
+        };
+      }
+      delete failBook[lakeKey];
+    }
     const diagnostics = {};
     let site = await chooseLavaMoldSite(bot, ctx, pool, { ...options, diagnostics });
     let noSite = null;
     if (!site) {
-      noSite = moldNoSiteState(state, poolKey);
+      noSite = moldNoSiteState(state, lakeKey);
       if (noSite && !noSite.approach) {
         noSite.approach = true;
         const target = moldDryApproachCell(bot, pool, sources);
@@ -4016,7 +4059,8 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
         }
       }
       if (!site) {
-        const fails = (Number(noSite?.fails) || 0) + 1;
+        const fails = (Number(failBook[lakeKey]) || 0) + 1;
+        failBook[lakeKey] = fails;
         if (noSite) noSite.fails = fails;
         const summary = `tested=${diagnostics.tested || 0} reasons=${JSON.stringify(diagnostics.reasons || {})}`;
         state._lavaMoldLastNoSite = {
@@ -4028,6 +4072,9 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
         };
         if (fails >= MOLD_NO_SITE_LIMIT) {
           moldBanPool(state, poolKey);
+          if (lakeKey !== poolKey) moldBanPool(state, lakeKey);
+          delete state._lavaMold;
+          delete state._lavaMoldIdle;
           delete state._lavaMoldNoSite;
           return {
             ok: true,
@@ -4051,6 +4098,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
       }
     }
     if (noSite) delete state._lavaMoldNoSite;
+    delete failBook[lakeKey];
     mold = createMoldState(site, pool || site.pool);
     moldCommit(ctx, mold);
     moldResetIdle(ctx);
