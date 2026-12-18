@@ -358,6 +358,21 @@ async function main() {
     connLostReject = null;
   };
 
+  function formatKickReason(reason) {
+    if (reason == null) return "unknown";
+    if (typeof reason === "string") return reason.slice(0, 200);
+    if (reason instanceof Error) return [reason.message || reason.name, reason.code != null ? `code=${reason.code}` : "", reason.stack ? String(reason.stack).split("\n").slice(0, 3).join(" | ") : ""].filter(Boolean).join(" | ").slice(0, 300);
+    const parts = [];
+    for (const key of ["reason", "message", "text", "translate", "code", "status", "name", "stack"]) {
+      const value = reason[key];
+      if (value == null || value === "") continue;
+      if (typeof value === "string") parts.push(`${key}=${value.slice(0, 160)}`);
+      else if (value instanceof Error) parts.push(`${key}=${value.message}${value.code != null ? ` code=${value.code}` : ""}`);
+      else { try { parts.push(`${key}=${JSON.stringify(value).slice(0, 160)}`); } catch { parts.push(`${key}=${String(value).slice(0, 160)}`); } }
+    }
+    if (parts.length) return parts.join(" | ").slice(0, 300);
+    try { return JSON.stringify(reason).slice(0, 300); } catch { return String(reason).slice(0, 200); }
+  }
   async function connect() {
     const nb = mineflayer.createBot({
       host: cfg.minecraft.host,
@@ -424,7 +439,7 @@ async function main() {
     nb.on("kicked", (reason) => {
       nb._connDead = true;
       if (nb !== bot) {
-        log(`stale bot kicked: ${String(reason).slice(0, 160)}`);
+        log(`stale bot kicked: ${formatKickReason(reason)}`);
         return;
       }
       connectionDead = true;
@@ -436,7 +451,7 @@ async function main() {
         /* ignore */
       }
       harness?.disconnect();
-      log(`kicked: ${String(reason).slice(0, 160)}`);
+      log(`kicked: ${formatKickReason(reason)}`);
     });
     // a spawn on a live socket clears the parked flag if a disconnect ever
     // raced ahead of the reconnect loop (no-op while connected)

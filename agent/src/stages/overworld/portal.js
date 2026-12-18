@@ -6,6 +6,7 @@ import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalFoodSoftBypass, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
 import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
+import { hasLosTo } from "../../insurance.js";
 import { isHostileMobName } from "../../world.js";
 import { ASCENT_DIRS, ascentClass, ascentDigNeedsPick, ascentLateralFluid, ascentPickUses, isAscentFluid, pillarPlan, scanEscapeRun, surfaceColumnPlan, waterRouteAbove } from "./ascent.js";
 import {
@@ -201,6 +202,7 @@ const BEACON_RAY_TTL_MS = 90000;
 // A lateral hop that really moved the body is not a refusal: only a streak of
 // four useless flanks (no approach, no way out) counts as one beacon fail.
 const BEACON_LATERAL_FAIL_LIMIT = 4;
+const SCOUT_FLANK_SECTOR_LIMIT = 3;
 // m2j10: re-walking covered ground is not exploration. A sweep sector that
 // boomerangs more than once is closed (water_blocked) instead of being
 // re-selected, so the scout cannot orbit a bay edge nine times (run #18P).
@@ -3676,6 +3678,7 @@ function portalCourse(state, me) {
   course.sweepWater = course.sweepWater && typeof course.sweepWater === "object" ? course.sweepWater : Object.create(null);
   course.sweepWaterFails = course.sweepWaterFails && typeof course.sweepWaterFails === "object" ? course.sweepWaterFails : Object.create(null);
   course.boomerangs = course.boomerangs && typeof course.boomerangs === "object" ? course.boomerangs : Object.create(null);
+  course.flankTries = course.flankTries && typeof course.flankTries === "object" ? course.flankTries : Object.create(null);
   course.terrainBlocked = course.terrainBlocked && typeof course.terrainBlocked === "object" ? course.terrainBlocked : Object.create(null);
   course.terrainFails = course.terrainFails && typeof course.terrainFails === "object" ? course.terrainFails : Object.create(null);
   course.scoutDone = course.scoutDone && typeof course.scoutDone === "object" ? course.scoutDone : Object.create(null);
@@ -3695,6 +3698,7 @@ function portalCourse(state, me) {
     course.sweepWater = Object.create(null);
     course.sweepWaterFails = Object.create(null);
     course.boomerangs = Object.create(null);
+    course.flankTries = Object.create(null);
     course.terrainBlocked = Object.create(null);
     course.terrainFails = Object.create(null);
     course.scoutDone = Object.create(null);
@@ -3969,6 +3973,16 @@ export function scoutThreatNeedsRetreat(bot, threat) {
   }
   if (threat.unreachable) return true;
   return threat.inWater || Math.abs(threat.dy) > 3;
+}
+function scoutDistantRangedPassive(bot, threat) {
+  if (!threat || threat.ranged !== true || !(Number(threat.d) > 8)) return false;
+  if (!/^(skeleton|stray|bogged)$/.test(String(threat.name || ""))) return false;
+  if (tridentDrownedNear(bot, 14) || nearestScoutThreat(bot, 8)) return false;
+  try {
+    return !hasLosTo(bot, new Vec3(Number(threat.position.x), Number(threat.position.y), Number(threat.position.z)));
+  } catch {
+    return false;
+  }
 }
 function scoutBearingTowards(from, to) {
   const angle = Math.atan2(Number(to.z) - Number(from.z), Number(to.x) - Number(from.x));
@@ -4427,6 +4441,10 @@ export async function handleScoutDefense(bot, ctx, target, { aborted = false, ba
     }
     // Reachable melee / safely killable ranged: the reflex owns the body and
     // the compass keeps its bearings.
+    if (scoutDistantRangedPassive(bot, threat)) {
+      state._portalScout = { ...(state._portalScout || {}), at: Date.now(), phase: "moving", threat: label, until: Date.now() + NIGHT_WORK_MS };
+      return waiting(`lava scout continuing march past distant ${label} (no LoS) — no bearing ban`, { reason: "seek-lava-pool-defense", expectedWait: true });
+    }
     state._portalScout = { ...(state._portalScout || {}), at: Date.now(), phase: "hot", threat: label, until: Date.now() + NIGHT_WORK_MS };
     if (threat.name === "phantom") return waiting(`lava scout continuing march under shield: ${label} — no bearing ban`, { reason: "seek-lava-pool-defense", expectedWait: true });
     return waiting(`lava scout holding for melee defense: ${label} — no bearing ban`, {
@@ -6186,11 +6204,17 @@ export function farLavaBeacon(bot, state, me, log = null) {
     slices += 1;
   }
   // A budget-cut scan is not evidence of absence: keep it retryable.
+  const scanDiag = found.complete ? lavaScanDiagnostics(bot) : null;
   state._portalLavaScan = { at: found.complete ? now : 0, pos: { x: me.x, y: me.y, z: me.z } };
   // m2j3: an active beacon survives an incomplete scan even when the cursor has
   // not reached its chunk yet (run #17 lost a 47.01m mirror exactly here). A
   // partial cursor is not a verdict; only a complete pass may clear it.
   if (!found.complete) {
+    if (!(Number(state._portalLavaScanNoteAt) > now - 30000)) {
+      state._portalLavaScanNoteAt = now;
+      const d = lavaScanDiagnostics(bot);
+      note(`[pool] far beacon scan in progress — phase=${d?.phase || "?"} loaded=${d?.touched ?? 0} sources=${d?.count ?? 0} at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
+    }
     if (beacon) {
       const same = found.candidates.find((candidate) => candidate.key === beacon.key);
       if (same) {
@@ -6232,6 +6256,8 @@ export function farLavaBeacon(bot, state, me, log = null) {
       // filtered silently by the 20m arrive window, a ban or a pool opt-out.
       // Surface that suppression so the next forensic has the exact reason.
       note(`[pool] far beacon suppressed (${found.candidates.length} candidate(s) filtered by arrive-window/ban/pool) at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
+    } else if (found.complete) {
+      note(`[pool] far beacon none — complete scan loaded=${scanDiag?.touched ?? 0} chunks sources=${scanDiag?.count ?? 0} clusters=${scanDiag?.big ?? 0} at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
     }
     state._portalLavaBeacon = null;
     return null;
@@ -6610,7 +6636,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       if (scoutThreatZoneSafeToBan(state, threat)) noteScoutThreatZone(course, bot, threat);
       return await scoutDisengageStep(bot, ctx, threat, { budget: gotoBudget });
     }
-    if (!phantomOnlyThreat(bot)) {
+    if (!phantomOnlyThreat(bot) && !scoutDistantRangedPassive(bot, threat)) {
       return waiting("lava scout holding for ranged defense", {
         reason: "seek-lava-pool-defense",
         expectedWait: true,
@@ -6770,11 +6796,13 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           result = await scoutGoto(bot, ctx, { x: hop.x, y: hop.y, z: hop.z, range: hopHill ? SCOUT_GOTO_RANGE_HILL : SCOUT_GOTO_RANGE_FLAT, timeoutMs: SCOUT_TIMEOUT_MS });
         } catch (err) {
           if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
-            noteScoutHopArea(course, hop);
-            noteBeaconRayBan(course, at, hop.deg, beacon.key);
-            return await handleScoutDefense(bot, ctx, beaconRouteTarget(at, beacon), { aborted: true, banBearing: false, budget: gotoBudget, hop });
-          }
-          throw err;
+            if (!scoutDistantRangedPassive(bot, nearestScoutThreat(bot))) {
+              noteScoutHopArea(course, hop);
+              noteBeaconRayBan(course, at, hop.deg, beacon.key);
+              return await handleScoutDefense(bot, ctx, beaconRouteTarget(at, beacon), { aborted: true, banBearing: false, budget: gotoBudget, hop });
+            }
+            result = { ok: false, message: "distant ranged threat non-blocking — continuing march" };
+          } else throw err;
         }
         if (wetReject(result)) {
           noteScoutHopArea(course, hop);
@@ -6788,7 +6816,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           continue;
         }
         if (result?.reason === "pathfinder_timeout") course.terrainTimeoutAt = Date.now();
-        if (scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) {
+        if ((scoutRouteHot(bot, 5000) || Number(bot.health) < hpStart - 0.5) && !scoutDistantRangedPassive(bot, nearestScoutThreat(bot))) {
           noteScoutHopArea(course, hop);
           noteBeaconRayBan(course, at, hop.deg, beacon.key);
           return await handleScoutDefense(bot, ctx, beaconRouteTarget(at, beacon), { banBearing: false, budget: gotoBudget, hop });
@@ -6954,10 +6982,29 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       }
     }
     if (!goal) {
-      const flank = fanHop(bot, course, at, target, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
-      if (flank) {
-        goal = flank;
-        ctx.log?.(`[scout] no dry ${SCOUT_STEP_MIN}-${SCOUT_STEP_MAX}m hop toward bearing=${target.bearing} — flanking ${flank.deg}° at ${Math.round(flank.step)}m`);
+      const flankKey = `${Number(target.ring) || 0}:${((Number(target.bearing) % 8) + 8) % 8}`;
+      course.flankTries = course.flankTries && typeof course.flankTries === "object" ? course.flankTries : Object.create(null);
+      const tries = (Number(course.flankTries[flankKey]) || 0) + 1;
+      if (tries > SCOUT_FLANK_SECTOR_LIMIT) {
+        delete course.flankTries[flankKey];
+        noteScoutFailure(course, target);
+        course.ring = Math.min(SCOUT_RING_RADII.length - 1, Math.max(Number(course.ring) || 0, (Number(target.ring) || 0) + 1));
+        const shore = shoreDescentHop(bot, at, target, { banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z) });
+        if (shore) {
+          goal = { ...shore, hop: true };
+          ctx.log?.(`[scout] flank limit ${SCOUT_FLANK_SECTOR_LIMIT} on bearing=${target.bearing} ring=${target.ring} — sector banned, shoreline descent ${shore.x},${shore.y},${shore.z}`);
+        } else {
+          ctx.log?.(`[scout] flank limit ${SCOUT_FLANK_SECTOR_LIMIT} on bearing=${target.bearing} ring=${target.ring} — sector banned, ring shifted to ${course.ring}`);
+          const retry = attempt + 1 < maxAttempts ? nextScoutTarget(bot, state) : null;
+          if (retry) { retryTarget = retry; continue; }
+        }
+      } else {
+        const flank = fanHop(bot, course, at, target, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
+        if (flank) {
+          course.flankTries[flankKey] = tries;
+          goal = flank;
+          ctx.log?.(`[scout] no dry ${SCOUT_STEP_MIN}-${SCOUT_STEP_MAX}m hop toward bearing=${target.bearing} — flanking ${flank.deg}° at ${Math.round(flank.step)}m (${tries}/${SCOUT_FLANK_SECTOR_LIMIT})`);
+        }
       }
     }
     // Every attempted endpoint joins the short hop memory, fan/sweep included:
@@ -6989,17 +7036,17 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         // The combat reflex cancelled the step for a trident volley. Ban only
         // the live threat's sector and disengage away from it.
         const hotNow = scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5;
-        if (hotNow && !phantomOnlyThreat(bot)) {
+        if (hotNow && !phantomOnlyThreat(bot) && !scoutDistantRangedPassive(bot, nearestScoutThreat(bot))) {
           return await handleScoutDefense(bot, ctx, target, { aborted: true, budget: gotoBudget });
         }
-        if (hotNow) result = { ok: false, message: "phantom shield handled by combat reflex" };
+        if (hotNow) result = { ok: false, message: scoutDistantRangedPassive(bot, nearestScoutThreat(bot)) ? "distant ranged threat non-blocking — continuing march" : "phantom shield handled by combat reflex" };
         else throw err;
       }
     }
     // A hit landed (or a thrower appeared) during the walk: the bearing is a
     // water ambush, not a scout route. Ban its sector and let the shield finish
     // first; a dry disengage replaces standing inside the mob's trigger bubble.
-    if ((scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5) && !phantomOnlyThreat(bot)) {
+    if ((scoutRouteHot(bot, 5000) || Number(bot.health) < hpBefore - 0.5) && !phantomOnlyThreat(bot) && !scoutDistantRangedPassive(bot, nearestScoutThreat(bot))) {
       return await handleScoutDefense(bot, ctx, target, { budget: gotoBudget });
     }
     const afterScout = posOf(bot?.entity?.position);
@@ -7032,6 +7079,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     if (reached) {
       resetTerrainFailure(course, terrainSector, terrainSweep);
       noteScoutReached(course, goal);
+      if (course.flankTries) delete course.flankTries[`${Number(target.ring) || 0}:${((Number(target.bearing) % 8) + 8) % 8}`];
       noteCover(course, afterScout.x, afterScout.z);
       const sweepClosed = noteSweepArrived(course, afterScout, bot);
       state._portalScoutStuck = 0;
