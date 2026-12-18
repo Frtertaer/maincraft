@@ -1500,6 +1500,13 @@ function moldFrameBottom(bot, mold) {
   return true;
 }
 
+function moldActiveProgress(bot, mold) {
+  const geom = moldGeometry(mold); if (!geom) return false;
+  if (moldRingObsidianCount(bot, mold) >= 1) return true;
+  for (let v = 0; v <= 4; v += 1) for (let u = 0; u <= 3; u += 1) { const c = moldCellAt(geom, u, v, -1); if (!moldCellIsSolid(blockAt(bot, c.x, c.y, c.z))) return false; }
+  return true;
+}
+
 function moldStanceCandidates(mold, { planned = false, bot = null } = {}) {
   const geom = moldGeometry(mold);
   if (!geom) return [];
@@ -3349,14 +3356,16 @@ async function moldShorePlan(bot, pool, options = {}) {
     (a, b) => Math.hypot(a.x - center.x, a.z - center.z) - Math.hypot(b.x - center.x, b.z - center.z)
   );
   const probeLimit = Math.max(12, Math.min(64, Number(options.shoreProbeLimit) || 64));
+  const live = [...new Map(sources.filter((s) => isLavaSource(blockAt(bot, s.x, s.y, s.z))).map((s) => [cellKey(s), s])).values()];
+  const reached = new Set();
   let best = 0;
   let stance = null;
   for (const shore of ordered.slice(0, probeLimit)) {
     const eye = new Vec3(shore.x + 0.5, shore.y + MOLD_EYE_HEIGHT, shore.z + 0.5);
     let visible = 0;
-    for (const source of sources) {
-      if (!isLavaSource(blockAt(bot, source.x, source.y, source.z))) continue;
+    for (const source of live) {
       if (!(await moldLavaVisibleFrom(bot, eye, source, MOLD_SHORE_SCOOP_REACH)).ok) continue;
+      reached.add(cellKey(source));
       visible += 1;
       if (visible >= wanted) break;
     }
@@ -3366,7 +3375,8 @@ async function moldShorePlan(bot, pool, options = {}) {
     }
     if (best >= wanted) break;
   }
-  return { ok: best >= wanted, reachable: best, wanted, stance, stances };
+  const reachable = reached.size;
+  return { ok: reachable >= wanted, reachable, wanted, stance: stance || ordered[0] || null, stances };
 }
 
 // The old site check: how many live lake sources the planned frame stances can
@@ -3985,6 +3995,35 @@ function moldDryApproachCell(bot, pool, sources) {
   return cells[0] || null;
 }
 
+async function moldRecoverDryFooting(bot, ctx, mold, options, move) {
+  const feet = moldFeet(bot); if (!feet || moldLocalFootingSafe(bot, feet)) return { ok: true, moved: false };
+  const geom = moldGeometry(mold), seen = new Set(), picks = [];
+  const add = (cell, bias = 0) => { const k = cellKey(cell); if (seen.has(k) || !moldLocalFootingSafe(bot, cell) || moldLavaEdgeUnsafe(bot, cell.x, cell.y, cell.z) || (geom && moldProtectedAuxCell(geom, cell)) || !moldLocalPathSafe(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, { edgeGuard: true, relaxStart: true })) return; seen.add(k); picks.push({ x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, d: Math.hypot(cell.x - feet.x, cell.z - feet.z) + Math.abs(cell.y - feet.y) * 1.5 + bias }); };
+  if (mold) { const e = moldStairEntry(bot, mold); if (e) add({ x: Math.floor(e.x), y: Math.floor(e.y), z: Math.floor(e.z) }, -1); for (const s of moldStanceCandidates(mold, { planned: false, bot })) if (s.kind !== "frame") add({ x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) }); }
+  for (let dx = -4; dx <= 4; dx += 1) for (let dz = -4; dz <= 4; dz += 1) if (Math.hypot(dx, dz) <= 4.2) for (const dy of [0, 1, -1, 2]) add({ x: feet.x + dx, y: feet.y + dy, z: feet.z + dz });
+  picks.sort((a, b) => a.d - b.d); const had = !!bot._toolLock;
+  try {
+    bot._toolLock = true;
+    for (const p of picks.slice(0, 6)) {
+      let moved = Math.hypot(p.x - feet.fx, p.z - feet.fz) <= 3.2 && Math.abs(p.y - feet.fy) <= 1.2 && !!(await moldManualLocalStep(bot, ctx, p, { edgeGuard: true, relaxStart: true })).ok;
+      if (!moved && moldSpendGoto(ctx)) { const action = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction; moved = (await action(bot, { type: "goto", x: p.x, y: p.y, z: p.z, range: 0.7, timeoutMs: 2500 }, ctx?.mcData).catch(() => ({ ok: false })))?.ok !== false; }
+      const now = moldFeet(bot); if (moved && now && moldLocalFootingSafe(bot, now) && !moldLavaEdgeUnsafe(bot, now.x, now.y, now.z)) { move.moved = true; return { ok: true, moved: true, message: `lava mold: recovered dry footing to ${now.x},${now.y},${now.z}` }; }
+    }
+    const item = moldScaffoldItem(bot);
+    if (item) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [-1, 0]) {
+      const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz }, uv = geom ? moldFrameUV(geom, cell) : null; if (geom && (!uv || WATER_CHANNEL.has(`${uv.u},${uv.v}`))) continue;
+      const at = blockAt(bot, cell.x, cell.y, cell.z), st = { x: cell.x, y: cell.y + 1, z: cell.z }, f = blockAt(bot, st.x, st.y, st.z), h = blockAt(bot, st.x, st.y + 1, st.z);
+      if (!at || !(moldAir(at) || moldSoft(at)) || moldFluid(at) || moldHot(at) || !f || !h || !(moldAir(f) || moldSoft(f)) || !(moldAir(h) || moldSoft(h)) || moldFluid(f) || moldHot(f) || moldFluid(h) || moldHot(h)) continue;
+      if (moldLavaEdgeUnsafe(bot, cell.x, cell.y, cell.z) || moldLavaEdgeUnsafe(bot, st.x, st.y, st.z)) continue;
+      if (!(await moldPlaceSolid(bot, cell, item, ctx, options, move)).ok) continue;
+      await moldManualLocalStep(bot, ctx, { x: st.x + 0.5, y: st.y, z: st.z + 0.5 }, { edgeGuard: true, relaxStart: true });
+      const now = moldFeet(bot); if (!now || !moldLocalFootingSafe(bot, now) || moldLavaEdgeUnsafe(bot, now.x, now.y, now.z)) continue;
+      move.moved = true; return { ok: true, moved: true, message: `lava mold: placed dry footing at ${cell.x},${cell.y},${cell.z}` };
+    }
+  } finally { bot._toolLock = had; }
+  return { ok: false, moved: false };
+}
+
 export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : {};
   const move = { moved: false };
@@ -3994,6 +4033,8 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   delete state._lavaMoldHpStart;
   const urgentLava = () => moldInLavaContact(bot) || Number(bot?.health ?? 20) <= 14 || Number(bot?.health ?? 20) <= hpStart - 4;
   if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return evac; }
+  const preFeet = moldFeet(bot);
+  if (preFeet && !moldLocalFootingSafe(bot, preFeet)) { const rec = await moldRecoverDryFooting(bot, ctx, state._lavaMold || null, options, move); if (rec.moved) return { ok: true, deferred: true, message: rec.message, i: Number(state._lavaMold?.i) || 0, wet: Number(state._lavaMold?.wet) || 0, pit: Number(state._lavaMold?.pit) || 0 }; }
   const startPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
   let mold = state._lavaMold;
   if (mold && mold.v !== 2) {
@@ -4240,6 +4281,9 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   }
   if (result.ok === false && result.deferred) {
     if (result.reason === "lava-edge" || result.reason === "lava-contact") { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
+    const dfeet = moldFeet(bot);
+    if (dfeet && !moldLocalFootingSafe(bot, dfeet)) { const rec = await moldRecoverDryFooting(bot, ctx, mold, options, move); if (rec.moved) { moldResetIdle(ctx); return { ok: true, message: rec.message, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0, deferred: true }; } }
+    const activeProgress = moldActiveProgress(bot, mold);
     const detail = String(result.why || "lava mold repositioning");
     const nowPos = bot?.entity?.position;
     const drift = startPos && nowPos ? Math.hypot(Number(nowPos.x) - startPos.x, Number(nowPos.z) - startPos.z) : 0;
@@ -4259,8 +4303,9 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     const wet = result.reason === "wet-stance" || /wet goal rejected|not dry/i.test(detail);
     if (wet || /deep water|wet goal rejected|not dry|shallow/i.test(detail)) {
       const key = moldSiteKey(mold) || "site";
+      const wetLimit = activeProgress ? MOLD_IDLE_ESCALATE + 1 : 3;
       const n = !wet ? 0 : state._lavaMoldWet?.key === key ? (Number(state._lavaMoldWet.n) || 0) + 1 : 1;
-      if (n < 3) {
+      if (n < wetLimit) {
         if (wet) state._lavaMoldWet = { key, n };
         moldResetIdle(ctx);
         return { ok: true, message: `lava mold: ${detail} — site preserved, dry reroute next beat`, i: Number(mold.i) || 0, wet: mold.wet, pit: mold.pit, deferred: true };
@@ -4286,7 +4331,8 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     } catch {
       /* diagnostics must never break the cast */
     }
-    if ((state._moldRepos?.key === (moldSiteKey(mold) || "site") && Number(state._moldRepos?.n) >= 5) || idle.n >= (/pathfinder|timeout|blocked|refused/i.test(detail) ? 2 : MOLD_IDLE_ESCALATE)) {
+    const strikeLimit = /pathfinder|timeout|blocked|refused/i.test(detail) ? (activeProgress ? MOLD_IDLE_ESCALATE : 2) : MOLD_IDLE_ESCALATE;
+    if ((state._moldRepos?.key === (moldSiteKey(mold) || "site") && Number(state._moldRepos?.n) >= 5) || idle.n >= strikeLimit) {
       // Same spot, same refusal, three beats: the pad is dead. Ban it and move
       // to another valid dry site at the same lake (never ban the whole lake).
       const key = banMoldSite(state, mold);
