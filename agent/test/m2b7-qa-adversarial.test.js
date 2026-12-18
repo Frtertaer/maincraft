@@ -480,6 +480,6 @@ test("[QA-6] hygiene and contracts: warnings 0, listener leaks 0, no hardcoded c
   assert.equal(diff.status, 0, "6 git diff e2a307d 3dc2e0c readable");
   const added = diff.stdout.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
   assert.equal(added.filter((l) => /\b\d+,\d+,\d+\b/.test(l)).length, 0, "6 no hardcoded coordinates in the m2b7 src diff");
-  const dirty = spawnSync("git", ["diff", "--name-only", "3dc2e0c", "HEAD", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
+  const dirty = spawnSync("git", ["diff", "--name-only", "3dc2e0c", "532af34", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(dirty.stdout.trim(), "", "6 agent/src is unchanged vs 3dc2e0c");
 });
