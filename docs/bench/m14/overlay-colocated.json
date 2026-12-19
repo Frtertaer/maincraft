@@ -1,0 +1,396 @@
+{
+  "generatedAt": "2026-12-13T06:49:45.135Z",
+  "paper": "1.21.1-133",
+  "host": {
+    "cpus": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memGb": 16,
+    "node": "v22.23.5",
+    "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers"
+  },
+  "opts": {
+    "seconds": 30,
+    "mobs": 24,
+    "seed": 20261212,
+    "x264": true,
+    "x264Preset": "veryfast",
+    "x264Strict": false
+  },
+  "thresholds": {
+    "tps": 19.5,
+    "msptP99": 35,
+    "fps": 58,
+    "frameWorkP99": 16.67,
+    "x264Fps": 59
+  },
+  "phases": [
+    {
+      "name": "paper",
+      "windowS": 30.1,
+      "tps": 20,
+      "mspt": {
+        "p50": 2.35,
+        "p99": 6.1,
+        "max": 8.35,
+        "n": 600
+      },
+      "directorAlive": 24,
+      "processes": {
+        "node": {
+          "cpuPct": {
+            "mean": 5.8,
+            "p95": 8.5,
+            "max": 10,
+            "n": 30
+          },
+          "rssMb": 166,
+          "pssMb": 164,
+          "procs": 1
+        },
+        "paper": {
+          "cpuPct": {
+            "mean": 25,
+            "p95": 38.2,
+            "max": 54.2,
+            "n": 30
+          },
+          "rssMb": 1656,
+          "pssMb": 1643,
+          "procs": 1
+        }
+      }
+    },
+    {
+      "name": "paper+overlay",
+      "windowS": 30.2,
+      "tps": 20,
+      "mspt": {
+        "p50": 2.03,
+        "p99": 4.69,
+        "max": 5.69,
+        "n": 600
+      },
+      "directorAlive": 24,
+      "processes": {
+        "node": {
+          "cpuPct": {
+            "mean": 6.9,
+            "p95": 10,
+            "max": 19.9,
+            "n": 30
+          },
+          "rssMb": 206,
+          "pssMb": 203,
+          "procs": 1
+        },
+        "paper": {
+          "cpuPct": {
+            "mean": 20.5,
+            "p95": 29.7,
+            "max": 40,
+            "n": 30
+          },
+          "rssMb": 1666,
+          "pssMb": 1653,
+          "procs": 1
+        },
+        "chromium": {
+          "cpuPct": {
+            "mean": 40.5,
+            "p95": 50.9,
+            "max": 52.7,
+            "n": 30
+          },
+          "rssMb": 524,
+          "pssMb": 266,
+          "procs": 6
+        }
+      },
+      "overlay": {
+        "fps": 60,
+        "frames": 1800,
+        "workMs": {
+          "p50": 0.2,
+          "p95": 0.6,
+          "p99": 1,
+          "max": 1.9,
+          "mean": 0.21
+        },
+        "intervalMs": {
+          "p50": 16.7,
+          "p95": 16.7,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "overBudget": 0,
+        "freezes": 0,
+        "dropped": 0,
+        "longTasks": 0,
+        "entities": 25,
+        "link": "open",
+        "problems": []
+      }
+    },
+    {
+      "name": "paper+overlay+x264",
+      "windowS": 30.3,
+      "tps": 20,
+      "mspt": {
+        "p50": 1.93,
+        "p99": 4.01,
+        "max": 5,
+        "n": 600
+      },
+      "directorAlive": 24,
+      "processes": {
+        "node": {
+          "cpuPct": {
+            "mean": 6.2,
+            "p95": 7.8,
+            "max": 16.9,
+            "n": 30
+          },
+          "rssMb": 210,
+          "pssMb": 208,
+          "procs": 1
+        },
+        "paper": {
+          "cpuPct": {
+            "mean": 16.6,
+            "p95": 20.8,
+            "max": 21.9,
+            "n": 30
+          },
+          "rssMb": 1670,
+          "pssMb": 1655,
+          "procs": 1
+        },
+        "ffmpeg": {
+          "cpuPct": {
+            "mean": 90.2,
+            "p95": 99.8,
+            "max": 101.7,
+            "n": 30
+          },
+          "rssMb": 108,
+          "pssMb": 101,
+          "procs": 1
+        },
+        "chromium": {
+          "cpuPct": {
+            "mean": 44.2,
+            "p95": 51.9,
+            "max": 52.8,
+            "n": 30
+          },
+          "rssMb": 524,
+          "pssMb": 264,
+          "procs": 6
+        }
+      },
+      "x264": {
+        "fps": 60,
+        "frames": 1830,
+        "preset": "veryfast",
+        "errors": []
+      },
+      "overlay": {
+        "fps": 60,
+        "frames": 1800,
+        "workMs": {
+          "p50": 0.2,
+          "p95": 0.8,
+          "p99": 1.6,
+          "max": 3.2,
+          "mean": 0.27
+        },
+        "intervalMs": {
+          "p50": 16.7,
+          "p95": 16.7,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "overBudget": 0,
+        "freezes": 0,
+        "dropped": 0,
+        "longTasks": 0,
+        "entities": 25,
+        "link": "open",
+        "problems": []
+      }
+    }
+  ],
+  "plugin": "MaincraftBridge-0.6.0.jar",
+  "place": {
+    "kind": "forest",
+    "biome": "minecraft:forest",
+    "x": 1,
+    "y": 67,
+    "z": 1,
+    "area": 2500,
+    "locateDist": 0,
+    "attempts": [
+      {
+        "biome": "minecraft:forest",
+        "shift": null,
+        "at": [
+          0,
+          0
+        ],
+        "area": 2500
+      }
+    ]
+  },
+  "settle": {
+    "s": 10,
+    "p99": 11.98,
+    "tps": 20
+  },
+  "chromium": "158.0.8127.88",
+  "consoleErrors": [],
+  "donationsSent": 542,
+  "taunts": 57,
+  "warnings": [],
+  "checks": [
+    {
+      "name": "SHOW MODE через show-сервис (роль operator)",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxlheycx-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797144468111,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "alive": 24
+      }
+    },
+    {
+      "name": "paper: TPS ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20
+      }
+    },
+    {
+      "name": "paper: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.35,
+        "p99": 6.1,
+        "max": 8.35,
+        "n": 600
+      }
+    },
+    {
+      "name": "paper+overlay: TPS ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20
+      }
+    },
+    {
+      "name": "paper+overlay: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.03,
+        "p99": 4.69,
+        "max": 5.69,
+        "n": 600
+      }
+    },
+    {
+      "name": "paper+overlay: оверлей ≥ 58 FPS, P99 работы кадра ≤ 16.67 мс, без long tasks",
+      "ok": true,
+      "detail": {
+        "fps": 60,
+        "frames": 1800,
+        "workMs": {
+          "p50": 0.2,
+          "p95": 0.6,
+          "p99": 1,
+          "max": 1.9,
+          "mean": 0.21
+        },
+        "intervalMs": {
+          "p50": 16.7,
+          "p95": 16.7,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "overBudget": 0,
+        "freezes": 0,
+        "dropped": 0,
+        "longTasks": 0,
+        "entities": 25,
+        "link": "open",
+        "problems": []
+      }
+    },
+    {
+      "name": "paper+overlay+x264: TPS ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20
+      }
+    },
+    {
+      "name": "paper+overlay+x264: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.93,
+        "p99": 4.01,
+        "max": 5,
+        "n": 600
+      }
+    },
+    {
+      "name": "paper+overlay+x264: оверлей ≥ 58 FPS, P99 работы кадра ≤ 16.67 мс, без long tasks",
+      "ok": true,
+      "detail": {
+        "fps": 60,
+        "frames": 1800,
+        "workMs": {
+          "p50": 0.2,
+          "p95": 0.8,
+          "p99": 1.6,
+          "max": 3.2,
+          "mean": 0.27
+        },
+        "intervalMs": {
+          "p50": 16.7,
+          "p95": 16.7,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "overBudget": 0,
+        "freezes": 0,
+        "dropped": 0,
+        "longTasks": 0,
+        "entities": 25,
+        "link": "open",
+        "problems": []
+      }
+    },
+    {
+      "name": "консоль оверлея без ошибок",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "pass": true
+}

@@ -1,0 +1,601 @@
+/* Стрим, Директор, Варден (M5): те же панели, секции и цвета, что у остальных страниц. */
+
+/* ---------- сетки страниц ---------- */
+.live-grid,
+.warden-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(360px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.live-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.live-side .section:first-child {
+  padding: 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+}
+
+.director-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 28px;
+  align-items: start;
+}
+
+.director-grid > .section:nth-child(2) {
+  border-top: 0;
+}
+
+.director-grid > .section:last-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1280px) {
+  .live-grid,
+  .warden-grid,
+  .director-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .director-grid > .section:nth-child(2) {
+    border-top: 1px solid var(--line);
+  }
+}
+
+/* ---------- управление источником ---------- */
+.live-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+}
+
+.live-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.inline-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-field > .input,
+.inline-field > input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- радар ---------- */
+.radar {
+  display: block;
+  width: 100%;
+  height: 340px;
+  background: #121314;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 10px 16px;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.legend-dot.is-ring {
+  border: 2px solid;
+  background: transparent;
+}
+
+/* ---------- HUD ---------- */
+.hud-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.panel > .hud-strip {
+  padding: 12px 16px;
+}
+
+.hud-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  font-size: 12.5px;
+}
+
+.panel .hud-cell {
+  background: var(--panel-2);
+}
+
+.hud-items {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.meter {
+  height: 8px;
+  overflow: hidden;
+  background: var(--panel-3);
+  border-radius: 2px;
+}
+
+.meter-thin {
+  height: 4px;
+}
+
+.meter-fill {
+  height: 100%;
+  background: var(--emerald);
+  transition: width 120ms linear;
+}
+
+.meter-fill.is-bad {
+  background: var(--redstone);
+}
+
+.meter-fill.is-menace {
+  background: var(--torch);
+}
+
+.meter-fill.phase-scout {
+  background: var(--lapis);
+}
+
+.meter-fill.phase-peak {
+  background: var(--redstone);
+}
+
+.meter-fill.phase-relief {
+  background: var(--emerald);
+}
+
+.meter-fill.is-warden {
+  background: #1fb7a8;
+}
+
+/* ---------- плашка кадра ---------- */
+.page-actions:has(.frame-hud) {
+  flex: none;
+  align-items: center;
+}
+
+.page-actions .segmented {
+  flex-wrap: nowrap;
+}
+
+.frame-hud {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.frame-hud-fps {
+  min-width: 22px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  text-align: right;
+}
+
+.frame-hud.is-good .frame-hud-fps {
+  color: var(--emerald);
+}
+
+.frame-hud.is-warn .frame-hud-fps {
+  color: var(--torch);
+}
+
+.frame-hud.is-bad .frame-hud-fps {
+  color: var(--redstone);
+}
+
+.frame-hud-unit {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.frame-hud-detail {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.frame-hud-graph {
+  display: block;
+  width: 120px;
+  height: 28px;
+}
+
+/* ---------- ленты ---------- */
+.orders,
+.donations,
+.log-list,
+.vote,
+.pools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.orders,
+.donations,
+.log-list {
+  max-height: 320px;
+  overflow: auto;
+}
+
+.log-list.compact {
+  max-height: 200px;
+}
+
+.panel > .log-list {
+  padding: 0 16px 14px;
+}
+
+.order {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.order-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.order-text strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.order-beat {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.danger {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+}
+
+.danger-1 {
+  background: var(--lapis);
+}
+
+.danger-2 {
+  background: var(--torch);
+}
+
+.danger-3 {
+  background: var(--redstone);
+}
+
+.donations li {
+  font-size: 13px;
+}
+
+.donation-msg {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.log-list li {
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.tone-good {
+  color: var(--emerald) !important;
+}
+
+.tone-warn {
+  color: var(--torch) !important;
+}
+
+.tone-bad {
+  color: var(--redstone) !important;
+}
+
+.vote li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 120px auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.vote li.is-winner {
+  color: var(--torch);
+}
+
+.pools li {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+/* ---------- донат и команды ---------- */
+.donate {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.presets button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.presets button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--torch-lo);
+}
+
+.presets button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---------- Директор ---------- */
+.menace-big {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+
+.menace-big > .mono {
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text);
+}
+
+.menace-chart {
+  display: block;
+  width: 100%;
+  height: 96px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+
+.menace-chart.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.menace-line {
+  fill: none;
+  stroke: var(--torch);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.menace-peak-line {
+  stroke: rgba(236, 80, 64, 0.45);
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.persona-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.persona {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+
+.persona.is-focus {
+  border-color: var(--torch-lo);
+  box-shadow: 0 0 0 1px var(--torch-wash);
+}
+
+.persona header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.persona header strong {
+  font-size: 14px;
+}
+
+.persona-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.persona-emotion {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.persona-thought {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-3);
+  color: var(--text);
+  font-size: 13.5px;
+  font-style: italic;
+}
+
+.persona-likes {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.persona-likes dt {
+  color: var(--text-3);
+}
+
+.persona-likes dd {
+  margin: 0;
+  color: var(--text-2);
+}
+
+/* ---------- Варден ---------- */
+.warden-arena {
+  display: block;
+  width: 100%;
+  height: 380px;
+  background: #121314;
+  border-top: 1px solid var(--line);
+}
+
+.panel > p.muted,
+.panel > p.is-error {
+  margin: 12px 16px;
+}
+
+.train-chart {
+  display: block;
+  width: calc(100% - 32px);
+  height: 110px;
+  margin: 4px 16px;
+}
+
+.train-mean {
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.5;
+}
+
+.train-best {
+  fill: none;
+  stroke: var(--torch);
+  stroke-width: 2;
+}
+
+.train-dot {
+  fill: var(--torch);
+}
+
+.train-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.train-best-line {
+  margin: 8px 16px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.val-table {
+  width: calc(100% - 32px);
+  margin: 8px 16px 12px;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.val-table th {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-2);
+  color: var(--text-3);
+  font-weight: 500;
+  text-align: left;
+}
+
+.val-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+}
+
+.panel > .button-stack {
+  margin: 4px 16px 16px;
+}

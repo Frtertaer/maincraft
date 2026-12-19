@@ -1,0 +1,7 @@
+# контекст сборки образа — server-pack/: только исходники плагина и entrypoint
+.cache/
+scripts/
+paper-plugin/build/
+paper-plugin/.gradle/
+docker/.env
+docker/*.env

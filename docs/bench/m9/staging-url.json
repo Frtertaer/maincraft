@@ -1,0 +1,139 @@
+{
+  "generatedAt": "2026-12-12T05:25:47.429Z",
+  "node": "v22.23.5",
+  "pass": true,
+  "runs": [
+    {
+      "source": "live",
+      "seconds": 10,
+      "mobs": null,
+      "donationsPerSec": null,
+      "speed": 1,
+      "skipped": {
+        "skipped": 0,
+        "skipMs": 0
+      },
+      "frame": {
+        "frames": 600,
+        "elapsedMs": 9983,
+        "fps": 60.00200340578984,
+        "gaps": 0,
+        "interval": {
+          "p50": 16.7,
+          "p95": 16.8,
+          "p99": 16.8,
+          "max": 16.8,
+          "mean": 16.67
+        },
+        "work": {
+          "p50": 0,
+          "p95": 0.1,
+          "p99": 0.2,
+          "max": 0.2,
+          "mean": 0.05
+        },
+        "overBudget": 0,
+        "overFreeze": 0,
+        "dropped": 0,
+        "freezes": 0,
+        "worstIntervalMs": 16.8,
+        "worstWorkMs": 0.2
+      },
+      "problems": [],
+      "eventLoopLagMs": {
+        "samples": 198,
+        "p50": 0.25,
+        "p95": 2.02,
+        "p99": 2.81,
+        "max": 5.5
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0
+      },
+      "simTicks": 200,
+      "simEvents": 0,
+      "simTickMsMax": 0.1,
+      "entities": 0,
+      "feed": {
+        "messages": 2,
+        "donations": 0,
+        "chaos": 0
+      },
+      "donations": {
+        "pushed": 0,
+        "accounted": 0,
+        "pending": 0,
+        "cards": 0,
+        "summaries": 0,
+        "lost": 0
+      },
+      "chaos": {
+        "seen": 0,
+        "finished": 0,
+        "active": 0,
+        "lost": 0,
+        "duplicates": 0,
+        "seenInWindow": 0,
+        "finishedInWindow": 0,
+        "votesInWindow": 0
+      },
+      "pipeline": {
+        "donations": {
+          "sent": 0,
+          "received": 0,
+          "pushed": 0
+        },
+        "chaos": {
+          "sent": 0,
+          "received": 0,
+          "applied": 0
+        }
+      },
+      "panels": {
+        "taunts": 0,
+        "cards": 0,
+        "threats": 0,
+        "scenes": 0
+      },
+      "layerRedraws": {
+        "hud": 1,
+        "menaceLabel": 1,
+        "threat": 0,
+        "board": 0,
+        "vote": 0,
+        "taunt": 0,
+        "card": 0,
+        "log": 0,
+        "counter": 2,
+        "radarBg": 1
+      },
+      "link": {
+        "state": "open",
+        "changes": [
+          {
+            "state": "connecting",
+            "code": null,
+            "at": 149
+          },
+          {
+            "state": "open",
+            "code": null,
+            "at": 153
+          }
+        ]
+      },
+      "mainThreadMsPerSec": {
+        "task": 102.68,
+        "script": 6.68,
+        "layout": 0,
+        "style": 0
+      },
+      "scenario": "url",
+      "url": "http://127.0.0.1:8791/overlay?token=***",
+      "chromium": "158.0.8127.88",
+      "consoleErrors": [],
+      "pass": true
+    }
+  ]
+}

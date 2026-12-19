@@ -1,0 +1,5 @@
+# Бот на Mineflayer (Node.js 22, VPS). Флаги передаются через NODE_OPTIONS или прямо в node:
+#   node --max-semi-space-size=64 --max-old-space-size=2048 agent/src/index.js
+# --max-semi-space-size=64   молодое поколение V8 больше: короткие сборки мусора реже (меньше микрофризов тика)
+# --max-old-space-size=2048  потолок кучи; на VPS с 4 ГБ оставьте место для Paper и ОС
+--max-semi-space-size=64 --max-old-space-size=2048

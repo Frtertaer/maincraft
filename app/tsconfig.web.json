@@ -15,6 +15,7 @@
     "baseUrl": ".",
     "paths": {
       "@shared/*": ["src/shared/*"],
+      "@modules/*": ["../modules/*"],
       "@/*": ["src/renderer/src/*"]
     }
   },

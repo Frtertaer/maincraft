@@ -1130,3 +1130,27 @@
   font-family: var(--font-ui);
   font-size: 13px;
 }
+
+/* Режим сервера: CLEAN RUN / SHOW MODE (панель моста) */
+.server-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--emerald-wash);
+}
+.server-mode.is-show {
+  border-color: var(--torch-wash, rgba(255, 170, 60, 0.18));
+}
+.server-mode-confirm {
+  display: inline-flex;
+  gap: 6px;
+}
+.server-mode-note {
+  margin: 6px 0;
+  color: var(--emerald);
+  font-size: 12px;
+}

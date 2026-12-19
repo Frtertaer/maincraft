@@ -1,0 +1,879 @@
+name: Linux CI
+
+# Полная проверка шоу-стека на Linux (M13): модули и инварианты, приложение, плагин (JUnit), живые прогоны на
+# изолированном Paper 1.21.1-133 — paper-it, app-paper (Electron), донаты, стресс Директора, охотники M16,
+# staging (установка, обновление, откат, удаление; без systemd и под systemd) — и оверлей 60 FPS в headless Chromium.
+#
+# Сервер Minecraft запускается только во временных каталогах, на 127.0.0.1 и случайных портах (staging — 25566,
+# под systemd — 25576 в /opt/show-staging-ci на одноразовой машине CI); порт 25565 и чужие миры не трогаются. Флаг --accept-eula передаёт серверу -Dcom.mojang.eula.agree=true:
+# владелец репозитория согласен с Minecraft EULA (https://aka.ms/MinecraftEULA). Секреты моста, API и вебхука
+# тесты генерируют сами; секретов репозитория workflow не использует.
+
+on:
+  push:
+    branches: ['feat/**']
+  pull_request:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLAYWRIGHT_VERSION: '1.63.0'
+
+jobs:
+  modules:
+    name: Modules, scripts, invariants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # check-invariants: merge-base с origin/claude/funny-archimedes-bxf7zv
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer for adapter tests)
+        working-directory: agent
+        run: npm ci
+
+      - name: Invariants I1–I8 (agent/ unchanged, System B purity, no secrets, code map)
+        run: node scripts/check-invariants.mjs
+
+      - name: Modules — unit tests
+        working-directory: modules
+        run: npm test
+
+      # пороги времени — отдельно и по одному файлу: в параллельном npm test у них запас ×10
+      - name: Modules — timing (sequential, strict thresholds)
+        working-directory: modules
+        run: npm run test:perf
+
+      - name: Scripts — tests (real mineflayer/prismarine libraries)
+        run: node --test scripts/test/*.test.mjs
+
+  # Порт на Rust (M17): формат, clippy без предупреждений, юнит-тесты и дифференциальный паритет с модулями на JS —
+  # одни и те же входы через JS (эталон) и Rust, итоги сравниваются побайтно.
+  rust:
+    name: Rust — fmt, clippy, tests, parity with JS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Toolchain 1.97.0 (rustfmt, clippy)
+        working-directory: rust
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
+          rustup override set 1.97.0
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-1.97.0-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Format
+        working-directory: rust
+        run: cargo fmt --all --check
+
+      - name: Clippy (warnings are errors)
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Unit tests
+        working-directory: rust
+        run: cargo test --workspace --locked
+
+      - name: Parity with the JS modules (numbers, JSON, tokens, 200 hub scenarios)
+        env:
+          REQUIRE_RUST_PARITY: '1'
+          RUST_PARITY_TRACES: '200'
+        run: |
+          cargo build --manifest-path rust/Cargo.toml -p maincraft-parity --locked
+          node --test scripts/test/rust-parity.test.mjs
+
+  app:
+    name: App — typecheck, unit tests, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        working-directory: app
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: app
+        run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: app
+        run: npm test
+
+      - name: Build
+        working-directory: app
+        run: npm run build
+
+  plugin:
+    name: Paper plugin — JUnit and jar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and test (paper-api 1.21.1 from repo.papermc.io)
+        working-directory: server-pack/paper-plugin
+        run: ./gradlew build --no-daemon
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: One-command build (scripts/build-plugin.sh, API from the Paper 1.21.1-133 bundle) gives the same jar from scratch
+        run: |
+          scripts/build-plugin.sh
+          J=$(scripts/build-plugin.sh --check)
+          first=$(sha256sum "$J" | cut -d' ' -f1)
+          rm -rf -- server-pack/paper-plugin/build
+          scripts/build-plugin.sh --skip-tests
+          second=$(sha256sum "$J" | cut -d' ' -f1)
+          echo "SHA-256: сборка $first, сборка с нуля $second"
+          test "$first" = "$second"
+          scripts/build-plugin.sh --check
+
+      - name: Upload plugin jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload JUnit reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-junit-reports
+          path: server-pack/paper-plugin/build/reports/tests/
+          retention-days: 14
+
+  paper-it:
+    name: Live Paper 1.21.1 — paper-it (both modes, Director, Warden fight)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: paper-it
+        run: node server-pack/scripts/paper-it.mjs --accept-eula --json "$RUNNER_TEMP/paper-it.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-it-report
+          path: ${{ runner.temp }}/paper-it.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  app-paper:
+    name: Live Paper 1.21.1 — app-paper (Electron app against the plugin)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            agent/package-lock.json
+            app/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: App — install and build
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Playwright (driver for Electron; no browser download)
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          command -v xvfb-run >/dev/null || { sudo apt-get update && sudo apt-get install -y xvfb; }
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: app-paper
+        run: xvfb-run -a node scripts/e2e/app-paper.mjs --accept-eula --json "$RUNNER_TEMP/app-paper.json" --shots "$RUNNER_TEMP/app-paper-shots"
+
+      - name: Upload report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-paper-report
+          path: |
+            ${{ runner.temp }}/app-paper.json
+            ${{ runner.temp }}/app-paper-shots/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  donations-e2e:
+    name: Live Paper 1.21.1 — donations webhook → queue → plugin → overlay
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Playwright with Chromium (overlay page)
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: donations-e2e
+        run: node server-pack/scripts/donations-e2e.mjs --accept-eula --json "$RUNNER_TEMP/donations-e2e.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: donations-e2e-report
+          path: ${{ runner.temp }}/donations-e2e.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  director-stress:
+    name: Live Paper 1.21.1 — Director stress (quick, SHOW MODE)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: director-stress --quick (TPS ≥ 19.5, P99 MSPT < 35 ms, 20–30 mobs, System B step p99 < 2 ms, hung LLM scene)
+        run: node server-pack/scripts/director-stress.mjs --accept-eula --quick --json "$RUNNER_TEMP/director-stress.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-stress-report
+          path: ${{ runner.temp }}/director-stress.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  director-alien:
+    name: Live Paper 1.21.1 — hunters (alien style, honest strikes, habit branches)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: director-alien (every hit after a warning of ≥ 10 ticks, ≤ 3 hunters, noises, backstage; habits phase with a fake LLM — branches open live and change search and chase)
+        run: node server-pack/scripts/director-alien.mjs --accept-eula --seeds 20261212 --json "$RUNNER_TEMP/director-alien.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-alien-report
+          path: ${{ runner.temp }}/director-alien.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  overlay-bench:
+    name: Overlay 60 FPS in headless Chromium (OBS Browser Source size)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Playwright with Chromium
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+
+      - name: bench-linux-overlay
+        run: scripts/bench-linux-overlay.sh --seconds 20 --json "$RUNNER_TEMP/linux-overlay.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-overlay-report
+          path: ${{ runner.temp }}/linux-overlay.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  overlay-colocated:
+    name: Live Paper 1.21.1 — overlay and x264 next to the server (CPU, memory, 60 FPS)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Playwright with Chromium (overlay page) and ffmpeg with libx264 (stream encoder)
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+          command -v ffmpeg >/dev/null || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+          ffmpeg -hide_banner -encoders | grep -q libx264
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: maincraft-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: overlay-colocated (TPS ≥ 19.5, P99 MSPT < 35 ms, overlay ≥ 58 FPS with x264 running)
+        run: node server-pack/scripts/overlay-colocated.mjs --accept-eula --seconds 20 --json "$RUNNER_TEMP/overlay-colocated.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: overlay-colocated-report
+          path: ${{ runner.temp }}/overlay-colocated.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  staging:
+    name: Staging install, update, rollback and uninstall (no systemd and systemd) next to a stand-in for production
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # jar плагина не скачивается: установка собирает его сама из исходников (scripts/build-plugin.sh)
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Paper 1.21.1-133 (for --paper-jar in the release tests)
+        run: node server-pack/scripts/fetch-paper.mjs
+
+      - name: Stand-in for the production server on 25565
+        run: |
+          mkdir -p "$RUNNER_TEMP/prod-standin" "$RUNNER_TEMP/staging-logs"
+          cd "$RUNNER_TEMP/prod-standin"
+          nohup node -e 'require("node:net").createServer((s) => s.end()).listen(25565, "127.0.0.1")' > prod-standin.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/prod-standin.pid"
+          for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/25565) 2>/dev/null && break; sleep 0.1; done
+
+      - name: Staging script checks (input, low-memory refusal, priorities, units via systemd-analyze, release cycle on files)
+        env:
+          MAINCRAFT_STAGING_UNITS: "1"
+        run: node --test scripts/test/deploy-staging.test.mjs
+
+      - name: Dry run (checks and plan only; no plugin jar yet, so the build is planned; --no-build refuses)
+        run: |
+          D=(scripts/deploy-staging-linux.sh --accept-eula --dry-run --no-systemd --prefix "$RUNNER_TEMP/show-staging" --memory 1G)
+          "${D[@]}" | tee "$RUNNER_TEMP/staging-logs/dry-run.log"
+          grep -q 'плагин будет собран' "$RUNNER_TEMP/staging-logs/dry-run.log"
+          if "${D[@]}" --no-build > "$RUNNER_TEMP/staging-logs/dry-run-no-build.log" 2>&1; then
+            cat "$RUNNER_TEMP/staging-logs/dry-run-no-build.log"
+            echo "--no-build без собранного плагина должен отказать"
+            exit 1
+          fi
+          grep -q 'соберите плагин' "$RUNNER_TEMP/staging-logs/dry-run-no-build.log"
+
+      - name: Install and start (the script builds the plugin from source; Paper on 25566, bridge, show service)
+        run: |
+          # вывод шага — ещё и в журнал: при провале его хвост станет аннотацией (журнал задания облачной сессии недоступен)
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-install.log") 2>&1
+          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+          J=$(scripts/build-plugin.sh --check)
+          test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sha256sum "$RUNNER_TEMP/show-staging/paper/plugins/$(basename "$J")" | cut -d' ' -f1)"
+
+      - name: Chain is up, staging yields to production, 25565 is the same process
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-chain.log") 2>&1
+          node -e 'fetch("http://127.0.0.1:8791/api/v1/health").then((r) => r.json()).then((j) => { console.log(j); process.exit(j.upstream === "open" ? 0 : 1); })'
+          for name in paper show; do
+            pid=$(cat "$RUNNER_TEMP/show-staging/run/$name.pid")
+            ni=$(awk '{ sub(/^.*\) /, ""); print $17 }' "/proc/$pid/stat")
+            adj=$(cat "/proc/$pid/oom_score_adj")
+            echo "$name: PID $pid, nice $ni, oom_score_adj $adj"
+            if [ "$ni" != 10 ] || [ "$adj" != 500 ]; then echo "$name: ожидалось nice 10 и oom_score_adj 500"; exit 1; fi
+          done
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: Update to a rebuilt plugin jar, roll back and forward (staging restarts, chain up after each)
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-update.log") 2>&1
+          P="$RUNNER_TEMP/show-staging"
+          A=$(ls server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar)
+          J=$(basename "$A")
+          # B — тот же плагин с лишним файлом внутри: другой SHA-256, то же имя, как у пересобранного jar
+          mkdir -p "$RUNNER_TEMP/jar-b"
+          cp "$A" "$RUNNER_TEMP/jar-b/$J"
+          echo "staging update check" > "$RUNNER_TEMP/jar-b/maincraft-ci.txt"
+          (cd "$RUNNER_TEMP/jar-b" && jar uf "$J" maincraft-ci.txt)
+          B="$RUNNER_TEMP/jar-b/$J"
+          sha() { sha256sum "$1" | cut -d' ' -f1; }
+          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$P" --memory 1G --plugin-jar "$B"
+          test "$(sha "$P/paper/plugins/$J")" = "$(sha "$B")"
+          scripts/deploy-staging-linux.sh --releases --prefix "$P"
+          scripts/deploy-staging-linux.sh --rollback --prefix "$P"
+          test "$(sha "$P/paper/plugins/$J")" = "$(sha "$A")"
+          scripts/deploy-staging-linux.sh --rollback --prefix "$P"
+          test "$(sha "$P/paper/plugins/$J")" = "$(sha "$B")"
+          cat "$P/releases/HISTORY"
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: Uninstall keeps the world and secrets, purge removes the directory
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-uninstall.log") 2>&1
+          P="$RUNNER_TEMP/show-staging"
+          scripts/deploy-staging-linux.sh --uninstall --prefix "$P"
+          test -d "$P/paper/world-staging"
+          test -f "$P/show.env"
+          test -f "$P/paper.env"
+          test -d "$P/state"
+          test ! -e "$P/releases"
+          test ! -e "$P/current"
+          test ! -e "$P/start.sh"
+          if ls "$P"/paper/plugins/MaincraftBridge-*.jar > /dev/null 2>&1; then echo "jar плагина остался"; exit 1; fi
+          cp -r "$P/logs" "$RUNNER_TEMP/staging-logs/no-systemd"
+          scripts/deploy-staging-linux.sh --uninstall --purge --prefix "$P"
+          test ! -e "$P"
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: systemd as root — install and start, update, roll back, uninstall with purge (user and units removed)
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-systemd.log") 2>&1
+          SP=/opt/show-staging-ci
+          D=(sudo env "PATH=$PATH" scripts/deploy-staging-linux.sh)
+          PORTS=(--mc-port 25576 --bridge-port 8777 --http-port 8778 --memory 1G)
+          A=$(ls server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar)
+          J=$(basename "$A")
+          B="$RUNNER_TEMP/jar-b/$J"
+          sha() { sudo sha256sum "$1" | cut -d' ' -f1; }
+          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$A"
+          systemctl is-active show-staging-paper show-staging-show
+          systemctl show show-staging-paper -p User -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust
+          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$B"
+          test "$(sha "$SP/paper/plugins/$J")" = "$(sha "$B")"
+          "${D[@]}" --rollback --prefix "$SP"
+          test "$(sha "$SP/paper/plugins/$J")" = "$(sha "$A")"
+          systemctl is-active show-staging-paper show-staging-show
+          "${D[@]}" --releases --prefix "$SP"
+          sudo journalctl -u show-staging-paper -u show-staging-show --no-pager 2>&1 | tee "$RUNNER_TEMP/staging-logs/systemd-journal.log" > /dev/null || true
+          "${D[@]}" --uninstall --purge --prefix "$SP"
+          test ! -e "$SP"
+          test ! -e /etc/systemd/system/show-staging-paper.service
+          test ! -e /etc/systemd/system/show-staging-show.service
+          if id show-staging > /dev/null 2>&1; then echo "пользователь show-staging остался"; exit 1; fi
+          kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
+
+      - name: Stop staging and collect logs
+        if: always()
+        run: |
+          [ -x "$RUNNER_TEMP/show-staging/stop.sh" ] && "$RUNNER_TEMP/show-staging/stop.sh" || true
+          [ -d "$RUNNER_TEMP/show-staging/logs" ] && cp -r "$RUNNER_TEMP/show-staging/logs" "$RUNNER_TEMP/staging-logs/no-systemd-left" || true
+          if systemctl list-unit-files show-staging-paper.service > /dev/null 2>&1; then
+            sudo journalctl -u show-staging-paper -u show-staging-show --no-pager 2>&1 | tee "$RUNNER_TEMP/staging-logs/systemd-journal-end.log" > /dev/null || true
+            sudo systemctl stop show-staging-show show-staging-paper || true
+          fi
+          kill "$(cat "$RUNNER_TEMP/prod-standin.pid")" 2>/dev/null || true
+
+      - name: Failure details as annotations (tails of the step, install, Paper and show logs)
+        if: failure()
+        run: node scripts/ci-log-tail.mjs --max 8 "$RUNNER_TEMP/staging-logs" || true
+
+      - name: Upload staging logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-logs
+          path: ${{ runner.temp }}/staging-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Установка на боевой сервер (R1.f, scripts/deploy-show-linux.sh). Роль боевого сервера играет настоящий Paper 1.21.1:
+  # служба systemd от своего пользователя, порт 25597 (25565 здесь не используется). Плагин установка собирает сама от
+  # владельца рабочей копии (runuser под sudo); секрет моста серверу — дополнением к его юниту (--prod-unit). Сервер
+  # перезапускает «владелец» (systemctl restart), а не скрипт: до перезапуска --check отказывает, после — проходит.
+  prod-install:
+    name: Production install next to a real Paper under systemd (--prod-unit, owner restart, --check, update, rollback, purge)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      PD: /srv/mc-prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Paper 1.21.1-133
+        run: node server-pack/scripts/fetch-paper.mjs
+
+      - name: Production stand-in — Paper under systemd as its own user (port 25597, bridge 8796), an older plugin build installed by hand
+        run: |
+          mkdir -p "$RUNNER_TEMP/prod-logs" "$RUNNER_TEMP/jar-old"
+          C=server-pack/.cache/paper-1.21.1-133
+          # «ручная установка» прежней сборки: другой jar под именем без версии. Затем build/ убирается — плагин для
+          # установки скрипт соберёт сам
+          scripts/build-plugin.sh --skip-tests
+          A=$(scripts/build-plugin.sh --check)
+          cp "$A" "$RUNNER_TEMP/jar-old/MaincraftBridge.jar"
+          echo "hand-installed older build" > "$RUNNER_TEMP/jar-old/maincraft-ci.txt"
+          (cd "$RUNNER_TEMP/jar-old" && jar uf MaincraftBridge.jar maincraft-ci.txt)
+          rm -rf -- server-pack/paper-plugin/build
+          sudo useradd --system --home-dir "$PD" --shell /usr/sbin/nologin mcprod
+          sudo mkdir -p "$PD/plugins/MaincraftBridge"
+          sudo cp "$C/paper-1.21.1-133.jar" "$PD/paper.jar"
+          sudo cp -r "$C/libraries" "$C/versions" "$C/cache" "$PD/"
+          printf 'server-port=25597\nserver-ip=127.0.0.1\nonline-mode=false\nlevel-type=minecraft\\:flat\nspawn-protection=0\nmax-players=2\nview-distance=4\nsimulation-distance=4\n' | sudo tee "$PD/server.properties" > /dev/null
+          sed 's/^  port: 8765$/  port: 8796/' server-pack/paper-plugin/src/main/resources/config.yml | sudo tee "$PD/plugins/MaincraftBridge/config.yml" > /dev/null
+          sudo grep -q '^  port: 8796$' "$PD/plugins/MaincraftBridge/config.yml"
+          sudo cp "$RUNNER_TEMP/jar-old/MaincraftBridge.jar" "$PD/plugins/MaincraftBridge.jar"
+          sudo chown -R mcprod:mcprod "$PD"
+          # EULA: владелец проекта с ней согласился (--accept-eula живых прогонов)
+          {
+            echo "[Unit]"
+            echo "Description=Paper 1.21.1, stand-in production server for CI"
+            echo "[Service]"
+            echo "User=mcprod"
+            echo "Group=mcprod"
+            echo "WorkingDirectory=$PD"
+            echo "ExecStart=$(command -v java) -Xms768M -Xmx768M -Dcom.mojang.eula.agree=true -Dstdout.encoding=UTF-8 -jar paper.jar --nogui"
+            echo "Restart=no"
+          } | sudo tee /etc/systemd/system/mc-prod.service > /dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start mc-prod
+          for _ in $(seq 1 360); do (exec 3<>/dev/tcp/127.0.0.1/25597) 2>/dev/null && break; sleep 0.5; done
+          (exec 3<>/dev/tcp/127.0.0.1/25597)
+          systemctl show -p MainPID --value mc-prod | tee "$RUNNER_TEMP/prod.pid"
+
+      - name: Install as root with --prod-unit (dry run first; the plugin is built from source as the checkout owner; the server keeps running)
+        run: |
+          # вывод шага — ещё и в журнал: при провале его хвост станет аннотацией (журнал задания облачной сессии недоступен)
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-install.log") 2>&1
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          L="$RUNNER_TEMP/prod-logs"
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer --dry-run | tee "$L/dry-run.log"
+          grep -q 'плагин будет собран' "$L/dry-run.log"
+          test ! -e /opt/maincraft-show
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer | tee "$L/install.log"
+          grep -q 'прежний MaincraftBridge.jar — копия' "$L/install.log"
+          test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
+          systemctl is-active maincraft-show
+          systemctl show maincraft-show -p User -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust
+          sudo cat /etc/systemd/system/mc-prod.service.d/maincraft-bridge.conf
+          J=$(scripts/build-plugin.sh --check)
+          test "$(stat -c %U "$J")" = "$(id -un)"
+          test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sudo sha256sum "$PD/plugins/$(basename "$J")" | cut -d' ' -f1)"
+          sudo test ! -e "$PD/plugins/MaincraftBridge.jar"
+          sudo ls -l "$PD/plugins" /opt/maincraft-show/backup
+
+      - name: --check fails before the owner restarts the server (older plugin, no secret) and passes after systemctl restart
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-check.log") 2>&1
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          L="$RUNNER_TEMP/prod-logs"
+          if "${D[@]}" --check > "$L/check-before.log" 2>&1; then
+            cat "$L/check-before.log"
+            echo "до перезапуска сервера --check должен отказать"
+            exit 1
+          fi
+          cat "$L/check-before.log"
+          grep -q 'сервер работает с прежним jar плагина' "$L/check-before.log"
+          grep -q 'запущен без MAINCRAFT_BRIDGE_SECRET' "$L/check-before.log"
+          # перезапуск — дело владельца; юнит сервера уже читает bridge.env (дополнение --prod-unit)
+          sudo systemctl restart mc-prod
+          for _ in $(seq 1 360); do (exec 3<>/dev/tcp/127.0.0.1/8796) 2>/dev/null && break; sleep 0.5; done
+          "${D[@]}" --check | tee "$L/check-after.log"
+          grep -q 'цепочка работает' "$L/check-after.log"
+          systemctl show -p MainPID --value mc-prod | tee "$RUNNER_TEMP/prod.pid"
+
+      - name: Update to another jar — --check sees the server still on the previous one; --rollback returns to it and --check passes
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-update.log") 2>&1
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          L="$RUNNER_TEMP/prod-logs"
+          A=$(scripts/build-plugin.sh --check)
+          J=$(basename "$A")
+          mkdir -p "$RUNNER_TEMP/jar-b"
+          cp "$A" "$RUNNER_TEMP/jar-b/$J"
+          echo "prod update check" > "$RUNNER_TEMP/jar-b/maincraft-ci.txt"
+          (cd "$RUNNER_TEMP/jar-b" && jar uf "$J" maincraft-ci.txt)
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --plugin-jar "$RUNNER_TEMP/jar-b/$J" | tee "$L/update.log"
+          if "${D[@]}" --check > "$L/check-update.log" 2>&1; then
+            cat "$L/check-update.log"
+            echo "после обновления без перезапуска сервера --check должен отказать"
+            exit 1
+          fi
+          cat "$L/check-update.log"
+          grep -q 'сервер работает с прежним jar плагина' "$L/check-update.log"
+          "${D[@]}" --rollback | tee "$L/rollback.log"
+          "${D[@]}" --check | tee "$L/check-rollback.log"
+          grep -q 'сервер работает с этим jar плагина' "$L/check-rollback.log"
+          "${D[@]}" --releases
+          test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
+
+      - name: Uninstall with purge — service, unit drop-in, service user and the plugin jar removed; the server keeps running
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-uninstall.log") 2>&1
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          "${D[@]}" --uninstall --purge | tee "$RUNNER_TEMP/prod-logs/purge.log"
+          test ! -e /opt/maincraft-show
+          test ! -e /etc/systemd/system/maincraft-show.service
+          test ! -e /etc/systemd/system/mc-prod.service.d/maincraft-bridge.conf
+          if id maincraft-show > /dev/null 2>&1; then echo "пользователь службы maincraft-show остался"; exit 1; fi
+          if sudo find "$PD/plugins" -maxdepth 1 -name '*.jar' | grep -q .; then echo "jar плагина остался в plugins/"; exit 1; fi
+          test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
+          systemctl is-active mc-prod
+
+      - name: Stop the stand-in and collect logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/prod-logs"
+          sudo journalctl -u mc-prod -u maincraft-show --no-pager 2>&1 | tee "$RUNNER_TEMP/prod-logs/journal.log" > /dev/null || true
+          sudo cp "$PD/logs/latest.log" "$RUNNER_TEMP/prod-logs/paper-latest.log" 2> /dev/null || true
+          sudo chown -R "$(id -u)" "$RUNNER_TEMP/prod-logs" || true
+          sudo systemctl stop maincraft-show mc-prod 2> /dev/null || true
+
+      - name: Failure details as annotations (tails of the step, install, journal and Paper logs)
+        if: failure()
+        run: node scripts/ci-log-tail.mjs --max 8 "$RUNNER_TEMP/prod-logs" || true
+
+      - name: Upload production install logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-install-logs
+          path: ${{ runner.temp }}/prod-logs/
+          if-no-files-found: ignore
+          retention-days: 14

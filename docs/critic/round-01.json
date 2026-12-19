@@ -1,0 +1,296 @@
+{
+  "round": 1,
+  "commit": "f74acba9c2781078a96f78c613246cfc3b13b564",
+  "date": "2026-12-18",
+  "critic": "Claude Opus 5.5 (claude-opus-5-5), независимый агент-критик Claude Code, чистый контекст; журнал авторов и прежние отчёты критика не читались",
+  "summary": "Стек собран добросовестно: на f74acba все наборы зелёные локально и в CI (10/10 заданий Linux CI), а мои живые прогоны на Paper 1.21.1 повторили заявленное (paper-it 137/137, стресс --quick 11/11, охотники 18/18). Цифры отчёта, которые я проверил, сходятся с JSON замеров. До 9 не хватает четырёх вещей. Требование R3.4 (Rust) не начато. В режиме alien, который включён в шоу по умолчанию, выключены контрмеры и способности, поэтому охотники ничего не могут сделать против столба и кайта. Фильтр текстов пропускает простые обходы. Нет отката и входа «с нуля до стрима».",
+  "scores": [
+    {
+      "id": "reliability",
+      "score": 8,
+      "evidence": [
+        "cd modules && npm test → 471/471 pass, 29 с",
+        "node --test scripts/test/*.test.mjs → 29 pass, 1 skip (systemd в контейнере нет), 0 fail",
+        "node scripts/check-invariants.mjs → I1–I8 ok; git diff d4b390e HEAD -- agent/ → 0 строк",
+        "cd app && npm test → 37/37 (4 файла); npm run typecheck → 0 ошибок",
+        "JUnit плагина: копия f74acba (git archive во временный каталог), gradle build --offline -PpaperLibs=… → 55/55, 0 failures; свежий jar 0.6.0 (jar в server-pack/paper-plugin/build/libs репозитория старее DirectorHost.java из f74acba, поэтому собирал заново)",
+        "живой paper-it.mjs --accept-eula на этой копии → PASS 137/137 за 194.6 с, код 0 (оба режима, честный удар, сторож, способности 8b, 40 мобов, бой с Варденом val83: 912 тиков против 864 в симуляторе)",
+        "живой director-stress.mjs --accept-eula --quick → PASS 11/11; живой director-alien.mjs --seeds 8675309 → PASS 18/18",
+        "gh api …/runs/50213989570/jobs (Linux CI на f74acba) → 10/10 заданий success, включая paper-it, app-paper, donations-e2e, director-stress, director-alien, overlay-colocated, staging; Desktop app 50213996238 → success",
+        "история Linux CI ветки: 5 из 11 прогонов были красными на пуше (e411b28, ba3c6a2, caf0487, e804f41, 66ea4c6); по аннотациям и коммитам это настоящие ошибки, исправленные следующими коммитами, а не мигание",
+        "отказы с тестами: разрыв моста → переподключение с resume без повторного исполнения (modules/bridge/test/client.test.mjs:28, :76), перезапуск плагина → сервис переподключается (modules/show-service/test/service.test.mjs:299), повтор доната (donation-host.test.mjs:457), битый стоп-лист → ConfigError, висящий LLM — сцена forest-hung-llm в docs/bench/m13/director-stress.json (TPS 20, MSPT p99 7.46 мс)"
+      ],
+      "defects": [
+        {
+          "severity": "major",
+          "where": "modules/chaos-director/src/bus.js:18; modules/donations/src/webhook.js:29; modules/show-service/src/donation-host.js",
+          "what": "Очередь платных заказов и набор дедупликации (this.seen = new Set()) живут только в памяти show-сервиса. Если процесс упадёт или перезапустится, заказы из очереди пропадут без следа. Вебхук, который посредник доставит повторно в окне подписи (WEBHOOK_TOLERANCE_SEC = 300 с), пройдёт второй раз: платное воздействие сработает дважды. Тестов на перезапуск сервиса с донатами нет, в рисках отчёта (§9) этого тоже нет.",
+          "fix": "Хранить ключи source:id не меньше 300 с и незавершённые заказы в журнале на диске, по образцу moderation-store.js (0600, атомарная запись), и поднимать их при старте. Добавить тест: принять донат → перезапустить сервис → тот же вебхук даёт duplicate, а незавершённый заказ исполняется или помечается cancelled с причиной."
+        },
+        {
+          "severity": "minor",
+          "where": ".github/workflows/linux-ci.yml:325; server-pack/scripts/director-stress.mjs",
+          "what": "Сцена с висящим LLM в CI не идёт: там только --quick, один сид, лес, окно 20 с. Последний раз её прогоняли на коде M13 (docs/bench/m13/director-stress.json). После этого в M16 появились ProfileTuner и стиль alien, но живьём с висящим LLM они не проверялись.",
+          "fix": "Добавить в --quick сцену forest-hung-llm или завести ночное задание с полным стрессом. JSON прогона на текущем коде положить в docs/bench/m16/."
+        },
+        {
+          "severity": "minor",
+          "where": ".github/workflows/linux-ci.yml",
+          "what": "Каждый коммит прогоняется один раз. Живые задания длятся по 1–5 минут и зависят от тайминга, но частота мигания у них не измерялась.",
+          "fix": "Запускать живые задания по расписанию раз в сутки, по 3 повтора, и записывать долю провалов. Если она больше нуля, заводить задачу."
+        }
+      ],
+      "toReach9": "Хранить на диске очередь донатов и ключи дедупликации и покрыть тестом перезапуск show-сервиса. Прогнать сцену с висящим LLM на коде M16 и включить её в CI. Перезапуск show-сервиса с потерей очереди, если он останется, назвать в §9 рисков."
+    },
+    {
+      "id": "performance",
+      "score": 8,
+      "evidence": [
+        "мой живой director-stress --quick на f74acba: TPS 20 (Paper 20.02), MSPT p50/p99/max 2.43/5.95/6.6 мс, живых 24/24, бот видит 24, опоздание тика Директора p99 2 мс",
+        "docs/bench/m13/director-stress.json: 7 сцен, 2 сида (лес, пещера, вода, висящий LLM): TPS 20 везде, MSPT p99 3.32–7.46 мс, max 32.81 мс (висящий LLM); docs/bench/m10/director-stress-30.json: 30 мобов, MSPT p99 3.51–8.33 мс; запас до порога 35 мс — от 4 раз",
+        "docs/bench/m16/director-hunter.json: тик Директора в симуляторе при 30 мобах p99 0.87 мс (холодный) — порог 2 мс выполнен в симуляторе",
+        "docs/bench/m14/overlay-colocated.json: рядом с живым Paper и x264 — оверлей 60 FPS, работа кадра p99 1 мс, overBudget 0, freezes 0, longTasks 0; TPS 20, MSPT p99 4.01–6.10 мс",
+        "мой живой director-alien (сид 8675309): TPS 20, MSPT p99 3.45 мс; paper-it: p99 моста < 2 мс в трёх последних окнах по 10 с",
+        "CI 50213989570: задания Overlay 60 FPS, overlay-colocated и Director stress на f74acba — success"
+      ],
+      "defects": [
+        {
+          "severity": "major",
+          "where": "modules/show-service/src/director-host.js:165-182",
+          "what": "В живом шоу порог «тик Системы B P99 < 2 мс» не подтверждён. Цикл Директора меряется целиком (observe → step → сериализация и отправка кадра) через Date.now() с разрешением 1 мс. У меня на --quick шаг вышел p99 4 мс при max 12 мс, в docs/bench/m13/director-stress.json loopMs p99 3 мс. Сколько из этого занимает сам live.step() (Система B), неизвестно.",
+          "fix": "Мерить live.step() отдельно через performance.now() с долями миллисекунды, писать p99 в JSON стресса и проверять по порогу 2 мс (check в director-stress.mjs)."
+        },
+        {
+          "severity": "minor",
+          "where": "docs/CLOUD_DELIVERY_REPORT.md:1192; docs/bench/m16/",
+          "what": "Для цифры M16 «стресс --quick 11/11, MSPT p99 6.35 мс» в репозитории нет JSON: в docs/bench/m16 лежат только director-alien, director-hunter и paper-it.",
+          "fix": "Положить docs/bench/m16/director-stress.json и сослаться на него в отчёте."
+        },
+        {
+          "severity": "minor",
+          "where": "server-pack/scripts/director-stress.mjs",
+          "what": "Длительной работы никто не мерил: самое длинное окно — 180 с. Дрейф памяти, MSPT и времени шага за час шоу неизвестен.",
+          "fix": "Добавить режим --soak 3600 (оверлей, донаты, Директор alien) и писать в JSON дрейф RSS и MSPT p99 по 5-минутным окнам."
+        }
+      ],
+      "toReach9": "Сделать отдельный замер live.step() с долями миллисекунды против порога 2 мс в живом стрессе. Положить в репозиторий JSON стресса M16 и сцену с висящим LLM на текущем коде. После этого все пороги будут подтверждены и в CI, и локально."
+    },
+    {
+      "id": "mob_aliveness",
+      "score": 7,
+      "evidence": [
+        "код: мозг моба знает игрока только через SensoryMemory (modules/ai-director/src/brain.js:575-777 — ни одного обращения к view.bot), конус и накопление зрения, темнота, подкрадывание, слух сквозь стены (memory.js), удар только после стойки 10–20 тиков (brain.js STRIKE), район 16–24 со смещённым центром (alien.js:28-45), поиск с возвратами (search.js), 4 привычки → 4 ветки (habits.js)",
+        "тесты: alien.test.mjs (10), live.test.mjs, world.test.mjs, HonestyTest (JUnit) — зелёные в моём прогоне",
+        "мой живой director-alien.mjs --seeds 8675309 на f74acba: PASS 18/18; 11 рывков → 9 ударов, стойка 16–26 тиков, 919–1418 мс от приказа, отказано плагином 0; в тень 8, исчезли 5, вернулись 4; ветка check_hideouts открылась живьём на 153 с",
+        "docs/bench/m16/director-alien.json: 36/36 на 2 сидах, фазы угрозы scout/pressure/peak/relief есть в обоих",
+        "моя проба симулятора в режиме alien (runSession, 4 стратегии × 3 сида): 6–12 смен фазы за 3 мин, передышки есть, unarmedRefused 0, при разных сидах разный набор действий, один сид воспроизводим",
+        "та же проба: стратегии pillar и kite в alien — урон по боту 0.00 (4 сида), abilityUses {}, испытаний контрмер 0 при распознанном столбе (cheese.pillar 5); в horde на тех же сидах урон 23.6 и 12.4, teleport 55 и 14; runScenario на 10 сессий в alien (pillar, kite) — 0.0 урона в каждой из 10 сессий"
+      ],
+      "defects": [
+        {
+          "severity": "major",
+          "where": "modules/ai-director/src/director.js:570, :865, :867; modules/ai-director/src/brain.js:506, :569; modules/show-service/src/config.js:315",
+          "what": "Шоу по умолчанию идёт в стиле alien (directorStyle → \"alien\"). В этом стиле выключено главное обучение, то, что измерено бенчмарком: испытания контрмер (updateTrial только при style === \"horde\"), а вместе с ними возвращение немезид. Способности tower, break, bridge и teleport есть только в COUNTER_TREES, а туда мозг попадает только с контрмерой. Детектор узнаёт столб и кайт, но ничего не делает. Воспроизведение: runSession({strategy:\"pillar\"|\"kite\", seed:\"c1\"…\"c4\", style:\"alien\"}) даёт taken 0, abilityUses {}, trials 0. runScenario на 10 сессий тоже даёт 0 урона во всех. Стример на столбе или кайтом неуязвим для охотников, и за сессию это не меняется.",
+          "fix": "В alien давать охотнику контрмеру по матрице (не больше одной на сцену, после доказанной привычки) или открыть ветки привычек pillar и kite с tower/break/teleport. Добавить тест: alien + pillar за N сессий даёт урон > 0 и растущую награду обучения."
+        },
+        {
+          "severity": "major",
+          "where": "scripts/bench/director-hunter.mjs; docs/bench/m16/director-hunter.json",
+          "what": "Режим alien в симуляторе ничем не измерен. Бенчмарк M3.6 считается в horde. Для alien нет ни метрики предсказуемости (энтропия действий, совпадение маршрутов между сессиями), ни кривой напряжения (длительность фаз, пики и передышки за 10 минут), ни эффекта открытых веток: найден ли прячущийся быстрее с check_hideouts, ловят ли у выхода из воды с wait_exit.",
+          "fix": "Сделать scripts/bench/director-alien-sim.mjs (8 стратегий × 30 сидов, обучение против контроля) с этими метриками и порогами, JSON положить в docs/bench/m16 и сослаться на него в AI_DIRECTOR.md §13.9."
+        },
+        {
+          "severity": "minor",
+          "where": "server-pack/scripts/director-alien.mjs",
+          "what": "То, что ветки привычек открываются живьём, проверкой не утверждается и от прогона к прогону разное. В закоммиченном JSON (сид 8675309) branchesOpened [], а в моём прогоне на том же сиде check_hideouts открылась. Профиль от LLM живьём не запрашивался.",
+          "fix": "Добавить фазу бота, который 3 раза прячется или уходит в воду, проверку «ветка открылась и изменила поиск» и прогон с поддельным LLM, который возвращает профиль."
+        }
+      ],
+      "toReach9": "Дать охотникам alien ответ на сыр: контрмеры или способности по доказанной привычке, чтобы столб и кайт перестали быть неуязвимыми. Измерить alien в симуляторе: предсказуемость, напряжение, обучение и эффект веток, обучение против контроля. Подтвердить вживую открытие ветки и смену поведения после неё."
+    },
+    {
+      "id": "code_quality",
+      "score": 8,
+      "evidence": [
+        "12 модулей ESM без runtime-зависимостей (I4), у каждого test/ (I7), у файлов JSDoc-шапки с назначением и протоколом; Java собирается с -Xlint:all -Werror (server-pack/paper-plugin/build.gradle.kts), приложение — tsc в CI",
+        "граница A/B проверяется статически (I2, scripts/check-invariants.mjs:81-104); проглоченных ошибок в modules/*/src — 4 (fire-and-forget вызовы Mineflayer в адаптерах)",
+        "разбор AST (typescript из app/node_modules): 20 функций ≥ 80 строк, крупнейшие — warden-killer/src/arena.js:59 tryGenerate (258), show-service/src/api.js:123 apiHandler (248), show-service/src/service.js:46 startShowService (218); DirectorHost.java — 1252 строки",
+        "повторы: 11 определений clamp/clamp01 в modules/*/src; свои percentile в server-pack/scripts/paper-it.mjs:116, scripts/bench/linux-overlay.mjs:66, show-service/src/director-host.js:37 при общем modules/core/src/stats.js:7"
+      ],
+      "defects": [
+        {
+          "severity": "major",
+          "where": ".github/workflows/linux-ci.yml:31-62",
+          "what": "Для ~37 тыс. строк JS в modules и ~11 тыс. в scripts и server-pack/scripts в CI нет статического анализа: ни ESLint, ни tsc --checkJs. Опечатки в именах свойств, неиспользуемые переменные и неверные типы аргументов ловятся только тестами.",
+          "fix": "Добавить шаг tsc --noEmit --allowJs --checkJs по modules с имеющимися JSDoc-типами (начать с strict: false) или ESLint (no-undef, no-unused-vars, eqeqeq, no-shadow). Сделать шаг обязательным."
+        },
+        {
+          "severity": "minor",
+          "where": "modules/show-service/src/api.js:123; modules/show-service/src/service.js:46; modules/warden-killer/src/arena.js:59; server-pack/paper-plugin/src/main/java/maincraft/bridge/director/DirectorHost.java",
+          "what": "Функции и классы-«боги». Вся маршрутизация REST сидит в одной функции на 248 строк. DirectorHost (1252 строки) держит кадры, рывок, способности, временные блоки, шумы и события.",
+          "fix": "Перевести REST на таблицу маршрутов с обработчиком на маршрут. Вынести из DirectorHost StrikeController, AbilityController и NoiseListener. Разбить tryGenerate на шаги генерации арены."
+        },
+        {
+          "severity": "minor",
+          "where": "modules/moderation/src/moderator.js:31; modules/moderation/src/render.js:8; scripts/check-invariants.mjs:25-34",
+          "what": "moderation в отчёте названа Системой B, но импортирует sanitizeName и sanitizeText из character-engine (модуль Системы A). В SYSTEM_B_DIRS для I2 её нет, как нет donations и ai-director/sim, так что заявленную границу машина не проверяет.",
+          "fix": "Перенести санитайзеры текста в modules/core и добавить modules/moderation/src в SYSTEM_B_DIRS."
+        },
+        {
+          "severity": "nit",
+          "where": "modules/*/src (clamp), server-pack/scripts/paper-it.mjs:116, scripts/bench/linux-overlay.mjs:66",
+          "what": "Одни и те же помощники (clamp, percentile) определены во многих местах.",
+          "fix": "Брать clamp и percentile из modules/core/src."
+        }
+      ],
+      "toReach9": "Обязательный статический анализ JS в CI (checkJs или ESLint). Разбить apiHandler, startShowService и DirectorHost. Санитайзеры перенести в core и закрыть границу moderation проверкой I2."
+    },
+    {
+      "id": "turnkey",
+      "score": 7,
+      "evidence": [
+        "scripts/deploy-staging-linux.sh --accept-eula --dry-run --no-systemd --prefix <tmp> --memory 1G --paper-jar <кеш> → код 0, ничего не записано; проверки: Node 22, Java 21, EULA, порты 25566/8767/8791, диск, память (13168 МБ доступно, нужно ≈ 2048), SHA-256 Paper; 25565 читается из /proc/net/tcp, без подключения",
+        "CI 50213989570, задание Staging: установка без systemd рядом с подставным 25565, запуск, цепочка поднята, на 25565 тот же процесс — success на f74acba",
+        "node scripts/show-service.mjs --env <tmp.env> поднялся на 127.0.0.1, по умолчанию CLEAN RUN; без SHOW_BRIDGE_URL — понятная ошибка конфигурации и код 2",
+        "modules/show-service/.env.example покрывает все SHOW_* из config.js, кроме SHOW_REVOKED_POLL_MS; server-pack/docker/.env.example есть",
+        "безопасные значения по умолчанию: 127.0.0.1, CLEAN RUN, донаты и воздействия выключены, подписи над мобами выключены (config.js:19-34)"
+      ],
+      "defects": [
+        {
+          "severity": "major",
+          "where": "scripts/deploy-staging-linux.sh; docs/SERVER_PACK.md §6; docs/WEB_API.md §8",
+          "what": "Отката нет. Повторный запуск скрипта перезаписывает плагин и сервис на месте, предыдущая версия нигде не хранится. В Docker обновление — git pull и docker compose up -d --build, а как откатиться, не написано. Нет и --uninstall. Владелец не вернёт рабочую версию после неудачного обновления без автора.",
+          "fix": "Хранить релизы в <prefix>/releases/<sha> с символьной ссылкой current. Добавить --rollback (на предыдущий) и --uninstall (останов, удаление юнитов, мир по желанию). Описать оба в SERVER_PACK §6 и проверить в задании CI staging: установка → обновление → откат."
+        },
+        {
+          "severity": "major",
+          "where": "README.md",
+          "what": "README на ветке не менялся и про шоу-стек не говорит ничего: ни staging, ни show-service, ни OBS, ни ссылок на SERVER_PACK и WEB_API. Документа «с нуля до стрима» одним маршрутом нет. Шаги разбросаны по SERVER_PACK §3–§6, WEB_API §1–§9 и STREAM_60FPS_SETUP.",
+          "fix": "Раздел README «Шоу-стек на Linux»: сборка или скачивание плагина, deploy-staging --dry-run, затем --start, выпуск токенов operator и overlay, URL для OBS, включение донатов и модерации, проверка /api/v1/health. Из него — ссылки на подробности."
+        },
+        {
+          "severity": "minor",
+          "where": "scripts/deploy-staging-linux.sh (--plugin-jar); docs/SERVER_PACK.md §3",
+          "what": "Перед установкой jar плагина нужно собрать руками (gradle, Java). Готового релиза или подстановки артефакта CI нет. Кроме того, jar в рабочем дереве легко устаревает: в этом контейнере он старше DirectorHost.java на коммите.",
+          "fix": "Публиковать jar как релиз и скачивать его по SHA-256, если --plugin-jar не задан. Если jar старше исходников, предупреждать."
+        },
+        {
+          "severity": "minor",
+          "where": "docs/SERVER_PACK.md §4; docs/WEB_API.md §1",
+          "what": "Путь на боевой сервер владельца (25565) ручной: положить jar, передать секрет в окружение старта, запускать show-service руками. Юнита systemd для боевого show-service нет, он есть только у staging.",
+          "fix": "Сделать deploy-show-linux.sh --prod-dir: ставит плагин с резервной копией прежнего jar и юнит show-service, с теми же проверками и --dry-run."
+        },
+        {
+          "severity": "nit",
+          "where": "scripts/bridge-token.mjs; scripts/show-service.mjs",
+          "what": "Справки нет. bridge-token.mjs --help печатает «нужен MAINCRAFT_BRIDGE_SECRET», show-service.mjs --help — ошибку конфигурации.",
+          "fix": "Печатать справку по --help и выходить с кодом 0."
+        }
+      ],
+      "toReach9": "Добавить --rollback и --uninstall с хранением релизов и проверить «установка → обновление → откат» в задании CI staging. Сделать раздел README «с нуля до стрима». Сделать установку плагина без ручной сборки (релиз со сверкой SHA-256)."
+    },
+    {
+      "id": "safety_compliance",
+      "score": 8,
+      "evidence": [
+        "modules/bridge/src/token.js: HMAC-SHA256, timingSafeEqual, секрет ≥ 32 байт, срок ≤ 24 ч; дольше живёт только overlay с jti и отзывом; плагин долгие токены не принимает (too_long)",
+        "smoke show-service (мой запуск): без токена /state и /mode → 401; токен app на POST /mode → 403 forbidden; operator → 503 upstream_down (плагина нет); тело 20 КБ → 413 too_big; в логе токен оверлея скрыт («token=…»)",
+        "вебхук: подпись t=…,v1=HMAC по байтам тела, окно 300 с, дедупликация source+id (modules/donations/src/webhook.js:58-72); лимиты: управление 2/с на токен, модерация 10/с, вебхук 20/с с запасом 40 (api.js:28-41)",
+        "CLEAN RUN — жёсткий no-op в два рубежа: BridgeHub.java:634 (clean_mode до обработчиков), ChaosHost.java:137, DirectorHost.java:314; переход в clean убирает всё (MaincraftBridgePlugin.java:254-255); paper-it 137/137 и director-alien («CLEAN RUN: охотники убраны, временных блоков нет») — мои прогоны",
+        "изоляция от 25565: paper-it.mjs prepareServer бросает исключение на 25565; deploy-staging запрещает 25565 и сверяет PID до и после; I6 — секретов в изменениях ветки нет",
+        "фильтр: modules/moderation — ядро и профили Twitch/YouTube/Kick/VK (policy.js:83-127), только ужесточение; моя проба: 14 из 18 своих атак RU/EN поймано (ссылки с пробелами, t . me, PII, 1хбет, «к а з и н о», опасные задания)"
+      ],
+      "defects": [
+        {
+          "severity": "major",
+          "where": "modules/moderation/src/rules.js:348, :350, :365",
+          "what": "Без классификатора (а это значение по умолчанию, когда LLM не задан) правила пропускают простые обходы. Проверено через scan() → decide() с профилем twitch, везде вышло allow: «выйди на улицу голым» и «go outside naked lol» (правило :365 ловит только порядок «выйди голым на улицу»); «кидай в инсту vasya2010» и «add me on snap: vasya2010» (в :348 нет глаголов кидай/пиши/добавляйся, в :350 нет snap/snapchat), хотя на Twitch other_platforms — drop_text; «double your money guaranteed dm me» (scam); телефон словами «восемь девять один шесть…». При задержке по умолчанию 20 с и без модератора в окне такой текст уходит в эфир и озвучку.",
+          "fix": "Заменить фразы с жёстким порядком слов на правила совместной встречаемости: глагол действия и признак (наготa/улица, контакт/площадка) в окне N слов. Добавить snap/snapchat/whatsapp/viber/ok и глаголы контакта. Нормализовать числительные словами для PII. Внести эти строки в корпус атак (fixtures) с ожидаемым действием. Без классификатора мягкие попадания отправлять в hold, а не в эфир."
+        },
+        {
+          "severity": "minor",
+          "where": "modules/chaos-director/src/bus.js:18; modules/donations/src/webhook.js:29",
+          "what": "Защита от повтора держится на памяти процесса. После перезапуска show-сервиса подписанный вебхук возрастом до 300 с принимается повторно (подробно — в reliability).",
+          "fix": "Хранить ключи дедупликации на диске не меньше окна подписи."
+        },
+        {
+          "severity": "nit",
+          "where": "modules/show-service/src/static.js:72-78",
+          "what": "Долгий токен оверлея (до 90 суток) передаётся в query (/overlay?token=…), а у страниц оверлея нет Referrer-Policy.",
+          "fix": "Отдавать Referrer-Policy: no-referrer и Cache-Control: no-store на /overlay."
+        }
+      ],
+      "toReach9": "Закрыть найденные обходы фильтра правилами без зависимости от порядка слов и внести их в корпус тестов. Без классификатора мягкие попадания держать в hold. Хранить ключи дедупликации на диске."
+    },
+    {
+      "id": "docs_honesty",
+      "score": 8,
+      "evidence": [
+        "сверено с JSON: docs/bench/m16/paper-it.json (137 проверок, pass), docs/bench/m16/director-alien.json (36, TPS 20, MSPT p99 3.59/2.55, windups 4/15, allowed 3/5), docs/bench/m14/overlay-colocated.json (60 FPS, work p99 1 мс, процессы и PSS как в §12.1), docs/bench/m13/director-stress.json (MSPT p99 3.32–7.46, max 32.81), docs/bench/warden-validation.json (500/500, 0 падений), docs/bench/m10/director-stress-30.json",
+        "команды из SERVER_PACK, WEB_API и отчёта выполнены как написано: npm test, check-invariants, paper-it --accept-eula, director-stress --quick, director-alien --seeds, deploy-staging --dry-run, show-service --env — результаты совпали с заявленными",
+        "ограничения названы: CLOUD_DELIVERY_REPORT.md §7, §11 («Что этими прогонами не покрыто»), §12.2 и §12.3 «Границы»; MODERATION.md §14; M17 помечен «в работе»"
+      ],
+      "defects": [
+        {
+          "severity": "minor",
+          "where": "docs/CLOUD_DELIVERY_REPORT.md:1224, :1254",
+          "what": "Фраза «Способности охотникам с ботом не понадобились: бот не строит стен и столбов» читается так, будто охотники применили бы способности, если бы понадобилось. Но в стиле alien Директор способностей не назначает вовсе (COUNTER_TREES только через контрмеры, а испытания выключены, director.js:570). Слова «Решение «когда ломать» проверено симулятором и тестами live.test.mjs» относятся к horde, а тест live.test.mjs:541 проверяет только перевод координат в режиме стресса.",
+          "fix": "Прямо написать, что в alien нет контрмер, способностей и немезид, и назвать это в «Границах», пока не исправлено."
+        },
+        {
+          "severity": "minor",
+          "where": "docs/CLOUD_DELIVERY_REPORT.md:285, :289",
+          "what": "В §7 «Что не проверено» устаревшие утверждения: «обычная сборка плагина с repo.papermc.io не запускалась» и «CI гоняет только agent и app, тесты modules и инварианты в CI не входят». С M13 Linux CI делает и то и другое (§10.7).",
+          "fix": "Обновить §7 или пометить его как состояние на M6 и сослаться на §10.7 и §11."
+        },
+        {
+          "severity": "minor",
+          "where": "docs/CRITIC.md:82",
+          "what": "Замечание «нет своего критика и порта на Rust» отмечено исправленным коммитом a51fad9. Этот коммит добавил только критика, а Rust на f74acba нет вообще (0 файлов .rs и Cargo.toml).",
+          "fix": "Разделить на две строки и пометить Rust как открытый (M17)."
+        },
+        {
+          "severity": "nit",
+          "where": "docs/CLOUD_DELIVERY_REPORT.md:13-32",
+          "what": "Раздел «1. Итог» и его таблица — со времён M6 (modules 313, Electron 22/22). Текущего итога наверху нет: что требование Rust не начато, а цикл критика идёт, видно только из §12 и плана.",
+          "fix": "Дать в начале отчёта короткий текущий итог по спискам 1–3 со статусом каждого R."
+        }
+      ],
+      "toReach9": "Исправить вводящие в заблуждение места про способности в alien и устаревший §7. В CRITIC.md отметить Rust открытым. В начале отчёта дать текущий итог. Цифре M16 «стресс 11/11, 6.35 мс» дать JSON."
+    },
+    {
+      "id": "requirements",
+      "score": 6,
+      "evidence": [
+        "R0.1: git diff d4b390e HEAD -- agent/ → 0 строк, I1 ok; R0.2: I2 ok, мозг моба без LLM, ProfileTuner асинхронный; R0.3: I3 и I5 ok; R0.4: 25565 запрещён в тестах и в staging, живые прогоны на случайных портах; R0.5: I6 ok, секреты в логах скрыты",
+        "R1.3: docs/bench/warden-validation.json 500/500, 0 падений; R1.4: docs/bench/m16/director-hunter.json PASS, тик 30 мобов p99 0.87 мс; R1.5: docs/bench/hardcore-governor.json pass; R1.2: overlay 60 FPS (m14, m9, CI)",
+        "R2.1–R2.7: режимы и CLEAN no-op (paper-it 137/137 у меня), стресс Директора (мой --quick 11/11, m13 68/68), Варден живьём (val83), show-сервис и staging (dry-run у меня, CI staging success), донаты насквозь (CI donations-e2e success, m15 57/57), Linux CI 10/10 на f74acba",
+        "R3.2: modules/moderation с профилями 4 площадок, подключён к очереди и оверлею, живой прогон m15 57/57 — сделано, с пробелами покрытия (safety_compliance)",
+        "R3.3: два мозга, чувства, честный удар, поиск, привычки, ProfileTuner, живая проверка (мой director-alien 18/18) — сделано частично: в alien нет ответа на сыр, сам alien не измерен",
+        "R3.4: git ls-files | grep -E '\\.rs$|Cargo.toml' → пусто; в плане M17.1–M17.3 не отмечены — не сделано",
+        "R3.1: рубрика, check-scores и задание есть; цикл до 9 идёт (это раунд 1); R3.5: задачу-пульс по репозиторию проверить нельзя"
+      ],
+      "defects": [
+        {
+          "severity": "blocker",
+          "where": "весь репозиторий на f74acba (нет *.rs, Cargo.toml); docs/OWNER_REQUIREMENTS.md R3.4",
+          "what": "R3.4 (Rust, M17) не начат. Нет ни show-сервиса (REST, WebSocket, оверлей), ни донатов, ни переносимой тактики Вардена на Rust, ни паритета с тестами JS, ни живых прогонов Rust-бэкенда на Paper.",
+          "fix": "Выполнить M17: show-service, donations и warden-killer/tactic на Rust (axum, tokio-tungstenite), прогнать JS-тесты протокола против Rust-сервиса (conformance моста, вебхук, REST-коды), добавить задание CI с живыми paper-it и donations-e2e против Rust-бэкенда, сохранить JSON замеров."
+        },
+        {
+          "severity": "major",
+          "where": "modules/ai-director/src/director.js:570; docs/OWNER_REQUIREMENTS.md R3.3",
+          "what": "R3.3 выполнен частично. Привычки игрока меняют поведение только через 4 ветки, их эффект не измерен. В стиле alien, который включён в шоу по умолчанию, столб и кайт не вызывают у охотников никакой реакции (подробно — в mob_aliveness).",
+          "fix": "См. toReach9 в mob_aliveness."
+        },
+        {
+          "severity": "minor",
+          "where": "docs/OWNER_REQUIREMENTS.md R3.1; docs/CRITIC.md",
+          "what": "Цикл «оценка → исправления → переоценка до 9» не завершён: по этому раунду ни один критерий не набрал 9.",
+          "fix": "Исправить дефекты раунда 1 и провести раунд 2 новым критиком на новом коммите."
+        }
+      ],
+      "toReach9": "Выполнить R3.4 (Rust) с паритетом против JS-тестов и живыми прогонами. Довести R3.3: ответ alien на сыр и измерения в симуляторе. Закрыть цикл критика R3.1 раундом, где все критерии ≥ 9."
+    }
+  ]
+}

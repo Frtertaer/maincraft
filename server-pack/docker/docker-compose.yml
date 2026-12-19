@@ -1,0 +1,69 @@
+# Paper + MaincraftBridge, по желанию — за Caddy (TLS для wss://). docs/SERVER_PACK.md, раздел «Развёртывание».
+#   cd server-pack/docker
+#   cp .env.example .env      # заполнить EULA, MAINCRAFT_BRIDGE_SECRET, MAINCRAFT_STREAMER; .env в git не попадает
+#   docker compose up -d --build                    # Paper и мост только на 127.0.0.1 хоста
+#   docker compose --profile tls up -d --build      # и Caddy на 80/443 (нужен BRIDGE_DOMAIN)
+#
+# Порты — из .env. По умолчанию Minecraft на 127.0.0.1:25566, а не 25565: рядом может жить боевой сервер, и
+# compose не должен занимать его порт. Caddy (80 и 443) — только с профилем tls: эти порты часто заняты веб-сервером.
+name: maincraft
+
+services:
+  paper:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    # локальное имя: образ собирается здесь (build выше) и никуда не публикуется — в нём сервер Mojang
+    image: maincraft/paper-bridge:0.6.1
+    restart: unless-stopped
+    environment:
+      EULA: ${EULA:-}
+      MAINCRAFT_BRIDGE_SECRET: ${MAINCRAFT_BRIDGE_SECRET:?нужен MAINCRAFT_BRIDGE_SECRET в .env}
+      # мост слушает все адреса контейнера, но порт 8765 не публикуется: к нему ходит только Caddy по внутренней сети compose
+      MAINCRAFT_BRIDGE_HOST: 0.0.0.0
+      MAINCRAFT_STREAMER: ${MAINCRAFT_STREAMER:-}
+      # флаги донатов плагина (пусто — из config.yml, там false): донаты в игру и текст/ник зрителя в мире
+      MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY: ${MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY:-}
+      MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD: ${MAINCRAFT_DONATIONS_SHOW_TEXT_IN_WORLD:-}
+      MEMORY: ${MEMORY:-4G}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+    ports:
+      # Minecraft — только на 127.0.0.1 хоста: offline-mode (бот без аккаунта Microsoft) нельзя открывать в интернет
+      - "127.0.0.1:${MC_PORT:-25566}:25565"
+      # мост — тоже только на 127.0.0.1: show-сервис на этом же хосте или туннель SSH; снаружи — через Caddy (tls)
+      - "127.0.0.1:${BRIDGE_PORT:-8766}:8765"
+    volumes:
+      - paper-data:/data
+    # на SIGTERM entrypoint пишет в консоль stop (миры сохраняются, код 0); SIGTERM Java — через 80 с, SIGKILL — через 90
+    stop_grace_period: 90s
+
+  caddy:
+    image: caddy:2
+    # только с --profile tls: занимает 80 и 443 хоста (на 80 Caddy получает сертификат Let's Encrypt)
+    profiles: ["tls"]
+    restart: unless-stopped
+    # своя сеть, а не network_mode: service:paper — иначе после перезапуска упавшего paper Caddy остаётся
+    # в старом сетевом пространстве без сети и мост недоступен, пока Caddy не пересоздать (проверено)
+    environment:
+      # обязателен для профиля tls; «:?» здесь нельзя — compose проверил бы его и без профиля
+      BRIDGE_DOMAIN: ${BRIDGE_DOMAIN:-}
+    # без домена — понятная ошибка в docker compose logs caddy, а не сертификат для пустого адреса
+    command:
+      - sh
+      - -c
+      - 'test -n "$$BRIDGE_DOMAIN" || { echo "нужен BRIDGE_DOMAIN в .env (профиль tls)" >&2; exit 64; }; exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    # здоровья paper не ждём: сертификат получается, пока грузится мир; до запуска моста Caddy отвечает 502
+    depends_on:
+      - paper
+
+volumes:
+  paper-data:
+  caddy-data:
+  caddy-config:

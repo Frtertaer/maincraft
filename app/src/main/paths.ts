@@ -8,6 +8,9 @@ export interface AppPaths {
   characters: string
   commands: string
   secret: string
+  /** Live VPS Bridge: token (keychain-encrypted) and address. */
+  bridgeToken: string
+  bridge: string
   runtime: string
   java: string
   downloads: string
@@ -30,6 +33,8 @@ export function appPaths(): AppPaths {
     characters: join(root, 'characters.json'),
     commands: join(root, 'commands.json'),
     secret: join(root, 'ai-key.bin'),
+    bridgeToken: join(root, 'bridge-token.bin'),
+    bridge: join(root, 'bridge.json'),
     runtime,
     java: join(runtime, 'java'),
     downloads: join(runtime, 'downloads'),

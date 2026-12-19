@@ -1346,3 +1346,9 @@
   gap: 8px;
   padding: 18px 28px 22px;
 }
+
+/* Rows outside the viewport skip layout and paint (long feeds and logs under event floods). */
+.feed-list .fline {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
+}

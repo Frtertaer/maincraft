@@ -1,0 +1,108 @@
+{
+  "label": "after",
+  "seconds": 8,
+  "chromium": "158.0.8127.88",
+  "results": [
+    {
+      "scenario": "home: простой, без событий",
+      "frames": 480,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.66,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 7.58,
+        "script": 1.54,
+        "layout": 0,
+        "style": 0
+      },
+      "domMutationsPerSec": 0
+    },
+    {
+      "scenario": "home: лента 60/с + статусы 12/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 471.05,
+        "script": 91.8,
+        "layout": 60.11,
+        "style": 41.48
+      },
+      "domMutationsPerSec": 1047
+    },
+    {
+      "scenario": "world: лог сервера 200/с + статусы 12/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 393.09,
+        "script": 94.8,
+        "layout": 48.44,
+        "style": 7.06
+      },
+      "domMutationsPerSec": 1538.5
+    },
+    {
+      "scenario": "journal: лог сервера 200/с",
+      "frames": 480,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 354.57,
+        "script": 69.61,
+        "layout": 45.46,
+        "style": 6.22
+      },
+      "domMutationsPerSec": 520
+    }
+  ],
+  "consoleErrors": []
+}
