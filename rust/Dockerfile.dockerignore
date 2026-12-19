@@ -1,0 +1,15 @@
+# Контекст сборки — корень репозитория; в образ нужны только эти пути.
+*
+!rust/Cargo.toml
+!rust/Cargo.lock
+!rust/show-service/Cargo.toml
+!rust/show-service/openapi-v1.yaml
+!rust/show-service/src
+!rust/crates
+!modules
+!rust/director-sidecar
+rust/director-sidecar/*.test.*
+rust/director-sidecar/docker-smoke.mjs
+modules/**/node_modules
+modules/**/test
+modules/**/*.test.*
