@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 336 · функций: 3478 · рёбер вызова: 3906
+Файлов: 339 · функций: 3484 · рёбер вызова: 3911
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4599,12 +4599,11 @@ _нет функций_
 | `timingStats` | 119–154 |  | `quantiles`, `round` |
 | `main` | 156–232 |  | `groupBy`, `opt`, `outcomeStats`, `round`, `weights.js:loadWeights` |
 
-## scripts/bridge-token.mjs · 87 строк
+## scripts/bridge-token.mjs · 119 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 28–31 |  |  |
-| `fail` | 48–51 |  |  |
+| `fail` | 80–83 |  |  |
 
 ## scripts/check-invariants.mjs · 210 строк
 
@@ -4617,6 +4616,13 @@ _нет функций_
 | `stripCommentsAndStrings` | 55–60 |  |  |
 | `check` | 63–63 |  |  |
 | `runChecks` | 185–199 |  |  |
+
+## scripts/ci-log-tail.mjs · 67 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `walk` | 26–38 |  | `add` |
+| `add` | 39–46 | 1 |  |
 
 ## scripts/critic/check-scores.mjs · 98 строк
 
@@ -4705,6 +4711,13 @@ _нет функций_
 | `renderMarkdown` | 458–488 | 1 |  |
 | `main` | 490–518 |  | `buildMap`, `renderMarkdown` |
 
+## scripts/lib/cli.mjs · 51 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `argsError` | 11–24 | 2 |  |
+| `cliArgs` | 34–50 |  | `argsError` |
+
 ## scripts/pack-warden-tactic.mjs · 187 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4744,13 +4757,12 @@ _нет функций_
 |---|---|---|---|
 | `stop` | 27–27 |  |  |
 
-## scripts/show-service.mjs · 60 строк
+## scripts/show-service.mjs · 78 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 19–22 |  |  |
-| `stamp` | 38–38 | 1 |  |
-| `stop` | 51–57 |  | `stamp` |
+| `stamp` | 56–56 | 1 |  |
+| `stop` | 69–75 |  | `stamp` |
 
 ## scripts/test/bridge-token.test.mjs · 82 строк
 
@@ -4771,6 +4783,13 @@ _нет функций_
 | `sourcesSha` | 48–52 |  | `sha256` |
 | `age` | 55–58 |  |  |
 
+## scripts/test/cli.test.mjs · 117 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 22–26 |  |  |
+| `err` | 30–37 |  | `cli.mjs:argsError` |
+
 ## scripts/test/critic-check.test.mjs · 112 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4778,7 +4797,7 @@ _нет функций_
 | `report` | 14–30 |  | `controller.js:WardenController.score` |
 | `run` | 93–97 |  |  |
 
-## scripts/test/deploy-show.test.mjs · 272 строк
+## scripts/test/deploy-show.test.mjs · 306 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -4790,11 +4809,11 @@ _нет функций_
 | `startServer` | 40–46 | 1 |  |
 | `envFile` | 48–54 |  |  |
 | `fakeProd` | 57–96 |  | `fakeJar`, `startServer`, `waitPort` |
-| `jarsIn` | 167–167 |  |  |
-| `must` | 170–175 |  | `show` |
-| `alive` | 176–176 |  |  |
+| `jarsIn` | 168–168 |  |  |
+| `must` | 171–176 |  | `show` |
+| `alive` | 177–177 |  |  |
 
-## scripts/test/deploy-staging.test.mjs · 407 строк
+## scripts/test/deploy-staging.test.mjs · 413 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -4815,7 +4834,7 @@ _нет функций_
 | `make` | 249–253 | 1 |  |
 | `installArgs` | 257–257 |  |  |
 | `plugin` | 265–265 |  |  |
-| `file` | 355–358 |  |  |
+| `file` | 361–364 |  |  |
 
 ## scripts/test/dig-fix-real.test.mjs · 124 строк
 
@@ -4846,11 +4865,12 @@ _нет функций_
 
 _нет функций_
 
-## scripts/test/live-checks.test.mjs · 28 строк
+## scripts/test/live-checks.test.mjs · 77 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `log` | 22–22 |  |  |
+| `log` | 29–29 |  |  |
+| `run` | 57–57 |  |  |
 
 ## scripts/test/pack-warden-tactic.test.mjs · 88 строк
 
@@ -4878,15 +4898,16 @@ _нет функций_
 | `hex` | 38–42 |  |  |
 | `junk` | 76–86 |  |  |
 
-## server-pack/scripts/checks.mjs · 35 строк
+## server-pack/scripts/checks.mjs · 51 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `formatCheck` | 11–14 | 2 |  |
-| `escData` | 17–17 | 2 |  |
-| `escProp` | 18–18 | 1 | `escData` |
+| `escData` | 17–17 | 3 |  |
+| `escProp` | 18–18 | 2 | `escData` |
 | `errorAnnotation` | 21–25 | 1 | `escData`, `escProp`, `formatCheck` |
-| `printCheck` | 31–34 | 5 | `errorAnnotation`, `formatCheck` |
+| `logTailAnnotation` | 31–41 |  | `escData`, `escProp` |
+| `printCheck` | 47–50 | 5 | `errorAnnotation`, `formatCheck` |
 
 ## server-pack/scripts/demo-director.mjs · 217 строк
 

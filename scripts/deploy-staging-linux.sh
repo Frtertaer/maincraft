@@ -653,8 +653,8 @@ EOF
 PLUGIN_CFG=$(sed -e "s/^  port: [0-9]*$/  port: $BRIDGE_PORT/" -e 's/^  host: .*$/  host: 127.0.0.1/' -e 's/^mode: .*$/mode: clean/' "$ROOT/server-pack/paper-plugin/src/main/resources/config.yml")
 grep -q "^  port: $BRIDGE_PORT$" <<< "$PLUGIN_CFG" || die "не удалось задать порт моста в config.yml плагина"
 
-# Выпуск: jar плагина, его config.yml и код show-сервиса — модули без тестов и зависимостей (только Node) и три
-# скрипта. Имя выпуска — время UTC и хеш содержимого: тот же код повторно выпуском не становится.
+# Выпуск: jar плагина, его config.yml и код show-сервиса — модули без тестов и зависимостей (только Node) и скрипты
+# (show_files в deploy-common.sh). Имя выпуска — время UTC и хеш содержимого: тот же код повторно выпуском не становится.
 PLUGIN_BASE=$(basename "$PLUGIN_JAR")
 SHOW_SHA=$(tree_sha "$ROOT")
 if [ "$BUILD_PLUGIN" = 1 ] && [ "$DRY" = 1 ]; then
@@ -709,7 +709,7 @@ else
   REL_ID="$REL_T-$CONTENT"
   REL_ACTION=$([ "$WAS_INSTALLED" = 1 ] && echo update || echo install)
   if [ "$DRY" = 1 ]; then
-    note "[dry-run] выпуск $REL_ID → $REL_DIR/$REL_ID: plugin/$PLUGIN_BASE, plugin/config.yml, show/ — modules/ (без test/ и node_modules/), scripts/show-service.mjs, scripts/bridge-token.mjs, scripts/bench/linux-overlay.mjs; RELEASE"
+    note "[dry-run] выпуск $REL_ID → $REL_DIR/$REL_ID: plugin/$PLUGIN_BASE, plugin/config.yml, show/ — modules/ (без test/ и node_modules/), $(show_scripts); RELEASE"
     put "$REL_DIR/$REL_ID/plugin/config.yml" 644 <<< "$PLUGIN_CFG"
   else
     rm -rf -- "${REL_DIR:?}"/.new.*

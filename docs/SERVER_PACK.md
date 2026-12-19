@@ -389,7 +389,8 @@ sudo scripts/deploy-staging-linux.sh --accept-eula --start
 
 **Выпуски, откат и удаление.** Каждая установка кладёт свой код в `/opt/show-staging/releases/<выпуск>`:
 - jar плагина и его `config.yml`;
-- код show-сервиса: `modules/` без тестов и три скрипта (`show-service.mjs`, `bridge-token.mjs`, замер оверлея);
+- код show-сервиса: `modules/` без тестов и скрипты `show-service.mjs`, `bridge-token.mjs` с их разбором параметров
+  (`scripts/lib/cli.mjs`) и замер оверлея;
 - `RELEASE`: коммит, SHA-256 плагина и кода. Копии сверяются с источником по SHA-256.
 
 Ссылка `/opt/show-staging/current` указывает на действующий выпуск, журнал переключений — `releases/HISTORY`.

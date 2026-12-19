@@ -25,6 +25,22 @@ export function errorAnnotation(title, name, detail) {
 }
 
 /**
+ * Команда `::error title=…::…` с последними строками журнала: цвета ANSI убраны, длинные строки обрезаны, всё — не
+ * длиннее max символов (с конца: важнее последние строки). Так причину провала шага CI видно без журнала задания.
+ */
+export function logTailAnnotation(title, text, { lines = 40, width = 300, max = 8000 } = {}) {
+  // eslint-disable-next-line no-control-regex
+  const all = String(text).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").split(/\r\n|\n|\r/);
+  while (all.length && all[all.length - 1].trim() === "") all.pop();
+  let body = all
+    .slice(-lines)
+    .map((l) => (l.length > width ? `${l.slice(0, width)}…` : l))
+    .join("\n");
+  if (body.length > max) body = `…${body.slice(-max)}`;
+  return `::error title=${escProp(title)}::${escData(body || "(журнал пуст)")}`;
+}
+
+/**
  * Печатает строку проверки; провал в GitHub Actions (GITHUB_ACTIONS=true) — ещё и аннотацией.
  * @param {string} title заголовок аннотации: сценарий и, где есть, сид
  */

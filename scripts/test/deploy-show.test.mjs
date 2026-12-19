@@ -27,8 +27,8 @@ const PLUGIN_CLASS = "maincraft/bridge/MaincraftBridgePlugin.class";
 /** Поддельный jar плагина: скрипт сверяет только байты, а сервер здесь не настоящий. */
 const fakeJar = (tag) => `PK\u0003\u0004 ${PLUGIN_CLASS} ${tag}\n`;
 
-function show(args, env) {
-  const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", timeout: 120_000, env: env ? { ...process.env, ...env } : process.env });
+function show(args, env, cwd) {
+  const r = spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8", timeout: 120_000, cwd, env: env ? { ...process.env, ...env } : process.env });
   return { code: r.status, out: r.stdout ?? "", err: r.stderr ?? "" };
 }
 const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -125,6 +125,7 @@ test("--dry-run: проверки и план, ничего не пишется;
   assert.match(r.out, new RegExp(`порт моста ${BRIDGE_PORT} свободен`), "порт моста — из конфига плагина на сервере");
   assert.match(r.out, /\[dry-run\] jar MaincraftBridge-9\.9\.1\.jar из выпуска \S+ → \S+\/plugins/);
   assert.match(r.out, /\[dry-run\] записать \S+\/bridge\.env \(600, секреты не показываются\)/);
+  assert.match(r.out, /\[dry-run\] выпуск \S+ → .*scripts\/show-service\.mjs, scripts\/bridge-token\.mjs, scripts\/lib\/cli\.mjs/, "в выпуске — и разбор параметров скриптов");
   assert.match(r.out, /боевой сервер не тронут/);
   assert.ok(!existsSync(f.prefix), "каталог шоу-стека не создан");
   assert.deepEqual(readdirSync(join(f.prod, "plugins")).sort(), before, "plugins/ не изменился");
@@ -200,6 +201,9 @@ test("цикл без systemd: установка рядом с работающ
   assert.ok(senv.includes(`MAINCRAFT_BRIDGE_SECRET=${secret}\n`), "show-сервис и сервер — с одним секретом");
   assert.ok(!r.out.includes(secret), "секрет не печатается");
   assert.ok(alive(), "сервер работает");
+  // токен OBS из итога установки выпускается скриптом из выпуска, без рабочей копии
+  const help = spawnSync(process.execPath, [join(f.prefix, "current/show/scripts/bridge-token.mjs"), "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
 
   // 2. --check: сервер работает с прежним jar (открыт им, в plugins/ его уже нет) и без секрета — код 1
   r = must(["--check", "--prefix", f.prefix], 1);
@@ -268,4 +272,34 @@ test("цикл без systemd: установка рядом с работающ
   assert.match(r.out, /если скрипт запуска сервера читает \S+\/bridge\.env, уберите эту строку/);
   assert.deepEqual(jarsIn(), ["OtherPlugin.jar"]);
   assert.ok(alive(), "сервер работает");
+});
+
+test("сервер без прежнего плагина, запуск из каталога владельца: файлы текущего каталога целы; копий jar — 10 последних", { skip: !LINUX && "только Linux" }, async (t) => {
+  const f = await fakeProd(t, { oldJar: false });
+  // текущий каталог — больше 10 файлов и каталог: пустой backup/ не должен превратиться в «ls» этого каталога
+  const cwd = join(f.dir, "owner-cwd");
+  mkdirSync(join(cwd, "sub"), { recursive: true });
+  const names = Array.from({ length: 14 }, (_, i) => `file-${String(i).padStart(2, "0")}.txt`);
+  for (const n of names) writeFileSync(join(cwd, n), n);
+  const files = [...names, "sub"].sort();
+  const base = ["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT)];
+  let r = show([...base, "--plugin-jar", f.jarA], undefined, cwd);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.deepEqual(readdirSync(cwd).sort(), files, "файлы текущего каталога целы");
+  assert.deepEqual(readdirSync(join(f.prefix, "backup")), [], "прежнего плагина не было — копий нет");
+  // 12 копий от прошлых обновлений: после обновления остаются 10 последних по времени в имени, свежая копия A — среди них
+  const old = Array.from({ length: 12 }, (_, i) => `20200101T0000${String(i).padStart(2, "0")}Z-MaincraftBridge-9.9.0.jar`);
+  for (const n of old) writeFileSync(join(f.prefix, "backup", n), fakeJar(n));
+  r = show([...base, "--plugin-jar", f.jarB], undefined, cwd);
+  assert.equal(r.code, 0, r.out + r.err);
+  const kept = readdirSync(join(f.prefix, "backup")).sort();
+  assert.equal(kept.length, 10, kept.join(" "));
+  assert.deepEqual(kept.slice(0, 9), old.slice(3), "удалены три самые старые копии");
+  assert.match(kept[9], /^\d{8}T\d{6}Z-MaincraftBridge-9\.9\.1\.jar$/, "копия A перед обновлением");
+  assert.equal(sha(join(f.prefix, "backup", kept[9])), sha(f.jarA));
+  assert.deepEqual(readdirSync(cwd).sort(), files);
+  r = show(["--uninstall", "--purge", "--prefix", f.prefix], undefined, cwd);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.ok(!existsSync(f.prefix));
+  assert.deepEqual(readdirSync(cwd).sort(), files);
 });

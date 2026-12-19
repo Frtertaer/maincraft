@@ -193,8 +193,10 @@ port_open() { [ "$(port_info "$1" | cut -d' ' -f1)" = listening ]; }
 # --- код show-сервиса в выпуске
 show_files() { # файлы кода show-сервиса относительно корня репозитория, по порядку
   (cd "$ROOT" && find modules \( -name node_modules -o -name '.*' -o -path 'modules/*/test' \) -prune -o -type f -print | LC_ALL=C sort)
-  printf '%s\n' scripts/show-service.mjs scripts/bridge-token.mjs scripts/bench/linux-overlay.mjs
+  # разбор параметров обоих скриптов — scripts/lib/cli.mjs: без него код в выпуске не запустится
+  printf '%s\n' scripts/show-service.mjs scripts/bridge-token.mjs scripts/lib/cli.mjs scripts/bench/linux-overlay.mjs
 }
+show_scripts() { show_files | grep '^scripts/' | paste -sd ',' - | sed 's/,/, /g'; } # для плана --dry-run
 tree_sha() { # tree_sha КАТАЛОГ — хеш файлов show_files (имена и содержимое) в каталоге
   show_files | (cd "$1" && xargs -d '\n' sha256sum) | sha256sum | cut -d' ' -f1
 }

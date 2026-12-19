@@ -591,12 +591,15 @@ jobs:
 
       - name: Install and start (the script builds the plugin from source; Paper on 25566, bridge, show service)
         run: |
+          # вывод шага — ещё и в журнал: при провале его хвост станет аннотацией (журнал задания облачной сессии недоступен)
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-install.log") 2>&1
           scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
           J=$(scripts/build-plugin.sh --check)
           test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sha256sum "$RUNNER_TEMP/show-staging/paper/plugins/$(basename "$J")" | cut -d' ' -f1)"
 
       - name: Chain is up, staging yields to production, 25565 is the same process
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-chain.log") 2>&1
           node -e 'fetch("http://127.0.0.1:8791/api/v1/health").then((r) => r.json()).then((j) => { console.log(j); process.exit(j.upstream === "open" ? 0 : 1); })'
           for name in paper show; do
             pid=$(cat "$RUNNER_TEMP/show-staging/run/$name.pid")
@@ -609,6 +612,7 @@ jobs:
 
       - name: Update to a rebuilt plugin jar, roll back and forward (staging restarts, chain up after each)
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-update.log") 2>&1
           P="$RUNNER_TEMP/show-staging"
           A=$(ls server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar)
           J=$(basename "$A")
@@ -631,6 +635,7 @@ jobs:
 
       - name: Uninstall keeps the world and secrets, purge removes the directory
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-uninstall.log") 2>&1
           P="$RUNNER_TEMP/show-staging"
           scripts/deploy-staging-linux.sh --uninstall --prefix "$P"
           test -d "$P/paper/world-staging"
@@ -648,6 +653,7 @@ jobs:
 
       - name: systemd as root — install and start, update, roll back, uninstall with purge (user and units removed)
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-systemd.log") 2>&1
           SP=/opt/show-staging-ci
           D=(sudo env "PATH=$PATH" scripts/deploy-staging-linux.sh)
           PORTS=(--mc-port 25576 --bridge-port 8777 --http-port 8778 --memory 1G)
@@ -682,6 +688,10 @@ jobs:
             sudo systemctl stop show-staging-show show-staging-paper || true
           fi
           kill "$(cat "$RUNNER_TEMP/prod-standin.pid")" 2>/dev/null || true
+
+      - name: Failure details as annotations (tails of the step, install, Paper and show logs)
+        if: failure()
+        run: node scripts/ci-log-tail.mjs --max 8 "$RUNNER_TEMP/staging-logs" || true
 
       - name: Upload staging logs
         if: always()
@@ -769,6 +779,8 @@ jobs:
 
       - name: Install as root with --prod-unit (dry run first; the plugin is built from source as the checkout owner; the server keeps running)
         run: |
+          # вывод шага — ещё и в журнал: при провале его хвост станет аннотацией (журнал задания облачной сессии недоступен)
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-install.log") 2>&1
           D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
           L="$RUNNER_TEMP/prod-logs"
           "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer --dry-run | tee "$L/dry-run.log"
@@ -788,6 +800,7 @@ jobs:
 
       - name: --check fails before the owner restarts the server (older plugin, no secret) and passes after systemctl restart
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-check.log") 2>&1
           D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
           L="$RUNNER_TEMP/prod-logs"
           if "${D[@]}" --check > "$L/check-before.log" 2>&1; then
@@ -807,6 +820,7 @@ jobs:
 
       - name: Update to another jar — --check sees the server still on the previous one; --rollback returns to it and --check passes
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-update.log") 2>&1
           D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
           L="$RUNNER_TEMP/prod-logs"
           A=$(scripts/build-plugin.sh --check)
@@ -831,6 +845,7 @@ jobs:
 
       - name: Uninstall with purge — service, unit drop-in, service user and the plugin jar removed; the server keeps running
         run: |
+          exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-uninstall.log") 2>&1
           D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
           "${D[@]}" --uninstall --purge | tee "$RUNNER_TEMP/prod-logs/purge.log"
           test ! -e /opt/maincraft-show
@@ -849,6 +864,10 @@ jobs:
           sudo cp "$PD/logs/latest.log" "$RUNNER_TEMP/prod-logs/paper-latest.log" 2> /dev/null || true
           sudo chown -R "$(id -u)" "$RUNNER_TEMP/prod-logs" || true
           sudo systemctl stop maincraft-show mc-prod 2> /dev/null || true
+
+      - name: Failure details as annotations (tails of the step, install, journal and Paper logs)
+        if: failure()
+        run: node scripts/ci-log-tail.mjs --max 8 "$RUNNER_TEMP/prod-logs" || true
 
       - name: Upload production install logs
         if: always()

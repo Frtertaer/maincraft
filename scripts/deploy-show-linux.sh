@@ -289,8 +289,12 @@ activate() {
   for f in "$pl"/*.jar; do
     if [ "$f" != "$pl/$jar" ] && our_jar "$f"; then rm -f -- "$f"; fi
   done
-  # копий прежних jar — не больше 10 последних
-  for f in $(ls -1t "$PREFIX"/backup/*.jar 2> /dev/null | tail -n +11); do rm -f -- "$f"; done
+  # копий прежних jar — не больше 10 последних. Имя копии начинается с времени UTC, глоб сортирует по имени — значит,
+  # по времени. Только массив из глоба: пустой каталог даёт пустой массив (nullglob), а не «ls» текущего каталога
+  local backups=("$PREFIX"/backup/*.jar)
+  if [ "${#backups[@]}" -gt 10 ]; then
+    for f in "${backups[@]:0:${#backups[@]}-10}"; do rm -f -- "$f"; done
+  fi
   shopt -u nullglob
   ln -sfn "releases/$id" "$PREFIX/.current.new"
   mv -Tf "$PREFIX/.current.new" "$CURRENT"
@@ -599,7 +603,7 @@ else
   REL_ID="$REL_T-$CONTENT"
   REL_ACTION=$([ "$INSTALLED" = 1 ] && echo update || echo install)
   if [ "$DRY" = 1 ]; then
-    note "[dry-run] выпуск $REL_ID → $REL_DIR/$REL_ID: plugin/$PLUGIN_BASE, show/ — modules/ (без test/ и node_modules/), scripts/show-service.mjs, scripts/bridge-token.mjs, scripts/bench/linux-overlay.mjs; RELEASE"
+    note "[dry-run] выпуск $REL_ID → $REL_DIR/$REL_ID: plugin/$PLUGIN_BASE, show/ — modules/ (без test/ и node_modules/), $(show_scripts); RELEASE"
   else
     rm -rf -- "${REL_DIR:?}"/.new.*
     make_release "$REL_ID"

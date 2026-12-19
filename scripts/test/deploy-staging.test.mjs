@@ -277,6 +277,12 @@ test("выпуски: установка, тот же код, обновлени
     assert.ok(existsSync(join(prefix, "releases", a, "show/modules/show-service/src/index.js")));
     assert.ok(existsSync(join(prefix, "releases", a, "show/scripts/show-service.mjs")));
     assert.ok(existsSync(join(prefix, "releases", a, "show/scripts/bridge-token.mjs")));
+    assert.ok(existsSync(join(prefix, "releases", a, "show/scripts/lib/cli.mjs")), "разбор параметров скриптов — в выпуске");
+    // код выпуска самодостаточен: его скрипты запускаются без рабочей копии
+    for (const f of ["show/scripts/show-service.mjs", "show/scripts/bridge-token.mjs"]) {
+      const h = spawnSync(process.execPath, [join(prefix, "releases", a, f), "--help"], { encoding: "utf8" });
+      assert.equal(h.status, 0, `${f} --help из выпуска: ${h.stderr}`);
+    }
     assert.ok(gone(join(prefix, "releases", a, "show/modules/show-service/test")), "без тестов");
     assert.match(readFileSync(join(prefix, "paper/plugins/MaincraftBridge/config.yml"), "utf8"), /^ {2}port: 8797$/m, "порт моста staging");
     const marker = kv(join(prefix, ".show-staging"));
