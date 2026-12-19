@@ -94,6 +94,7 @@ const SCOUT_COMPACT_TIMEOUT_MS = 3000;
 const SCOUT_RING_RADII = [18, 36, 54, 72, 96, 120, 144, 160];
 const SCOUT_TIMEOUT_MS = 4500, SCOUT_TERRAIN_TTL_MS = 180000, SCOUT_TERRAIN_FAIL_LIMIT = 2, SCOUT_RECENT_TIMEOUT_MS = 20000, SCOUT_GOTO_RANGE_FLAT = 2.5, SCOUT_GOTO_RANGE_HILL = 2.0;
 const SCOUT_FAIL_TTL_MS = 90000;
+const SCOUT_EMPTY_HISTORY_LIMIT = 24, SCOUT_EMPTY_MERGE_DIST = 24, SCOUT_OSC_WINDOW = 7, SCOUT_OSC_NET = 20, SCOUT_OSC_BAN_MS = 180000;
 const SCOUT_REACHED_RANGE = 3;
 const SCOUT_PROGRESS_MIN = 4;
 const SCOUT_MEMORY_LIMIT = 256;
@@ -3759,7 +3760,8 @@ function portalCourse(state, me) {
   course.scoutNoPath = Number(course.scoutNoPath) || 0;
   course.hopTimeoutStreak = Number(course.hopTimeoutStreak) || 0;
   course.hopCleanStreak = Number(course.hopCleanStreak) || 0;
-  course.scanEmpty = state?._portalLavaScanEmpty && typeof state._portalLavaScanEmpty === "object" ? state._portalLavaScanEmpty : null;
+  course.scanEmptyHistory = Array.isArray(course.scanEmptyHistory) ? course.scanEmptyHistory : [];
+  noteScanEmpty(course, state?._portalLavaScanEmpty && typeof state._portalLavaScanEmpty === "object" ? state._portalLavaScanEmpty : null);
   // m2j: the surface exit is the survey origin for the sector sweep. An
   // unvisited base azimuth is preferred whenever the ring ladder would stall
   // or re-walk an already covered 24m cell.
@@ -3778,7 +3780,7 @@ function portalCourse(state, me) {
     course.beaconWater = null;
     course.sweepTarget = null;
     course.sweepLock = false;
-    course.scoutNoPath = 0; course.shoreHandoff = null; course.hopTimeoutStreak = 0; course.hopCleanStreak = 0;
+    course.scoutNoPath = 0; course.shoreHandoff = null; course.hopTimeoutStreak = 0; course.hopCleanStreak = 0; course.scoutWindow = null; course.scoutPockets = [];
   }
   course.heading = ((Number(course.heading) || 0) % 8 + 8) % 8;
   course.stretch = Number(course.stretch) || 0;
@@ -3815,12 +3817,45 @@ function trimScoutMemory(course) {
     for (const key of keys.slice(0, keys.length - SCOUT_MEMORY_LIMIT)) delete book[key];
   }
 }
-function scoutEmptyRadius(course, center, now = Date.now()) {
-  const empty = course?.scanEmpty;
-  if (!empty || !(Number(empty.radius) > 0)) return 0;
-  const age = now - Number(empty.at || 0);
-  if (!(age >= 0 && age <= 60000)) return 0;
-  return Math.max(0, Number(empty.radius) - Math.hypot(Number(center?.x) - Number(empty.x), Number(center?.z) - Number(empty.z)));
+function scoutEmptyClearance(course, center, now = Date.now()) {
+  let clear = Infinity;
+  const probe = (e, ttl) => { if (e && Number(e.radius) > 0 && (!ttl || (now - Number(e.at || 0) >= 0 && now - Number(e.at || 0) <= ttl))) clear = Math.min(clear, Math.hypot(Number(center?.x) - Number(e.x), Number(center?.z) - Number(e.z)) - Number(e.radius)); };
+  probe(course?.scanEmpty, 60000);
+  for (const entry of Array.isArray(course?.scanEmptyHistory) ? course.scanEmptyHistory : []) probe(entry, 0);
+  return Number.isFinite(clear) ? clear : 0;
+}
+function scoutEmptyRadius(course, center, now = Date.now()) { const clear = scoutEmptyClearance(course, center, now); return clear < 0 ? -clear : 0; }
+function noteScanEmpty(course, empty) {
+  if (!course) return;
+  const next = empty && typeof empty === "object" && Number(empty.radius) > 0 ? empty : null;
+  course.scanEmpty = next;
+  if (!next) return;
+  const x = Math.round(Number(next.x)), z = Math.round(Number(next.z));
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+  const history = (course.scanEmptyHistory = Array.isArray(course.scanEmptyHistory) ? course.scanEmptyHistory : []);
+  if (history.some((e) => Math.hypot(Number(e.x) - x, Number(e.z) - z) < SCOUT_EMPTY_MERGE_DIST)) return;
+  history.push({ x, z, radius: Number(next.radius), at: Number(next.at) || Date.now() });
+  if (history.length > SCOUT_EMPTY_HISTORY_LIMIT) history.splice(0, history.length - SCOUT_EMPTY_HISTORY_LIMIT);
+}
+function pocketBanned(course, point, now = Date.now()) {
+  return (Array.isArray(course?.scoutPockets) ? course.scoutPockets : []).some((p) => Number(p?.until) > now && Math.hypot(Number(point?.x) - Number(p.x), Number(point?.z) - Number(p.z)) <= Number(p.radius));
+}
+function noteScoutProgress(course, me, now = Date.now()) {
+  if (!course || !me) return false;
+  const w = course.scoutWindow && typeof course.scoutWindow === "object" ? course.scoutWindow : null;
+  if (!w || !Number.isFinite(Number(w.x)) || !Number.isFinite(Number(w.z))) { course.scoutWindow = { x: Math.round(Number(me.x)), z: Math.round(Number(me.z)), n: 0 }; return false; }
+  w.n = (Number(w.n) || 0) + 1;
+  if (Math.hypot(Number(me.x) - Number(w.x), Number(me.z) - Number(w.z)) >= SCOUT_OSC_NET) { course.scoutWindow = { x: Math.round(Number(me.x)), z: Math.round(Number(me.z)), n: 0 }; return false; }
+  if (w.n < SCOUT_OSC_WINDOW) return false;
+  const bearing = Number.isFinite(Number(course.lastScoutBearing)) ? ((Number(course.lastScoutBearing) % 8) + 8) % 8 : null;
+  if (bearing != null) course.failed[`b:${bearing}`] = now + SCOUT_OSC_BAN_MS;
+  course.scoutPockets = (Array.isArray(course.scoutPockets) ? course.scoutPockets : []).filter((p) => Number(p?.until) > now);
+  course.scoutPockets.push({ x: Math.round(Number(w.x)), z: Math.round(Number(w.z)), radius: SCOUT_OSC_NET, until: now + SCOUT_OSC_BAN_MS });
+  course.scoutPockets = course.scoutPockets.slice(-16);
+  if (course.sweepTarget) { course.sweepFailed[sweepKey(course.sweepTarget.ring, course.sweepTarget.bearing)] = now + SCOUT_OSC_BAN_MS; course.sweepTarget = null; }
+  delete course.lastScoutBearing;
+  course.scoutWindow = { x: Math.round(Number(me.x)), z: Math.round(Number(me.z)), n: 0 };
+  return true;
 }
 function noteScoutHopOutcome(course, { timedOut = false, moved = 0, clean = false } = {}) {
   if (!course) return;
@@ -4248,7 +4283,8 @@ export function nextScoutTarget(bot, state) {
       const spatial = (b) => { const p = point(b); return Math.hypot(p.x - Number(me.x), p.z - Number(me.z)); };
       const flat = (b) => { if (!expanded) return 0; const p = point(b), y = projectSurfaceStand(bot, p.x, p.z, hint); return y != null && dryLowlandAllowed(bot, p.x, y, p.z) ? cellTerrainScore(bot, { x: p.x, y, z: p.z }) : Infinity; };
       const turnTier = (b) => circ(b, baseRef);
-      order.sort((a, b) => (turnTier(a) - turnTier(b)) || (frontierGain(course, me, b, ringRadius) - frontierGain(course, me, a, ringRadius)) || (spatial(a) - spatial(b)) || (flat(a) - flat(b)));
+      const emptyClear = (b) => scoutEmptyClearance(course, point(b), now);
+      order.sort((a, b) => (emptyClear(b) - emptyClear(a)) || (turnTier(a) - turnTier(b)) || (frontierGain(course, me, b, ringRadius) - frontierGain(course, me, a, ringRadius)) || (spatial(a) - spatial(b)) || (flat(a) - flat(b)));
       let chosen = null;
       for (const bearing of order) {
         if (!farOk && circ(bearing, baseRef) > 1) continue;
@@ -4259,6 +4295,7 @@ export function nextScoutTarget(bot, state) {
         if (y == null) continue;
         if (!dryLowlandAllowed(bot, p.x, y, p.z)) continue;
         if (scoutEmptyRadius(course, p, now) > 0) continue;
+        if (pocketBanned(course, p, now)) continue;
         const target = { x: p.x, y, z: p.z, slot: course.slot, ring, bearing, step: SCOUT_STEP_MAX, radius: ringRadius, ringRadius };
         if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
         if (!safeSurfaceScoutCell(bot, p.x, y, p.z) || drownedNear(bot, target)) continue;
@@ -4280,12 +4317,15 @@ export function nextScoutTarget(bot, state) {
       expanded = true;
     }
     if (round === 0) {
-      for (const turn of [0, 1, 7]) {
-        const bearing = (baseRef + turn) % 8;
+      const turns = [0, 1, 7].map((turn) => (baseRef + turn) % 8);
+      const turnClear = (b) => scoutEmptyClearance(course, { x: Math.round(Number(me.x) + Math.cos(b * (Math.PI / 4)) * 18), z: Math.round(Number(me.z) + Math.sin(b * (Math.PI / 4)) * 18) }, now);
+      turns.sort((a, b) => turnClear(b) - turnClear(a));
+      for (const bearing of turns) {
         const angle = bearing * (Math.PI / 4);
         for (const step of [18, 16, 14, 12]) {
           const cell = dryScoutCell(bot, course, Math.round(Number(me.x) + Math.cos(angle) * step), Math.round(Number(me.z) + Math.sin(angle) * step), Math.max(Number(me.y) || 64, 64));
           if (!cell || (step > 12 && scoutHillMode(course, me, cell, now))) continue;
+          if (pocketBanned(course, cell, now)) continue;
           const target = { ...cell, slot: course.slot, ring: startRing, bearing, step, radius: step, ringRadius: step };
           if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
           noteFrontierChunk(course, cell.x, cell.z);
@@ -6505,6 +6545,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
     else if (sweepWaterBlocked(course, key, now)) course.sweepTarget = null;
     else if (terrainBlocked(course, true, pending.ring, pending.bearing, now)) course.sweepTarget = null;
     else if (scoutEmptyRadius(course, { x: pending.cx ?? pending.x, z: pending.cz ?? pending.z }, now) > 0) course.sweepTarget = null;
+    else if (pocketBanned(course, { x: pending.cx ?? pending.x, z: pending.cz ?? pending.z }, now)) course.sweepTarget = null;
     else {
       const hint = Math.max(Number(pending.y) || 64, Number(me.y) || 64);
       const y = projectSurfaceStand(bot, pending.x, pending.z, hint);
@@ -6546,7 +6587,8 @@ export function sweepTargetFor(bot, course, me, log = null) {
     });
     if (!order.length) { expanded = true; continue; }
     const flat = (b) => { if (!expanded) return 0; const p = controlOf(b); const y = projectSurfaceStand(bot, p.bx, p.bz, hint); return y == null ? Infinity : cellTerrainScore(bot, { x: p.bx, y, z: p.bz }); };
-    order.sort((a, b) => (circ(a, refBearing) - circ(b, refBearing)) || (spatial(a) - spatial(b)) || (flat(a) - flat(b)));
+    const emptyClear = (b) => { const p = controlOf(b); return scoutEmptyClearance(course, { x: p.bx, z: p.bz }, now); };
+    order.sort((a, b) => (emptyClear(b) - emptyClear(a)) || (circ(a, refBearing) - circ(b, refBearing)) || (spatial(a) - spatial(b)) || (flat(a) - flat(b)));
     for (const bearing of order) {
       const key = sweepKey(ring, bearing);
       // m2j10: a sector that already boomeranged more than once is closed, not
@@ -6563,6 +6605,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
       }
       const { bx, bz } = controlOf(bearing);
       if (scoutEmptyRadius(course, { x: bx, z: bz }, now) > 0) continue;
+      if (pocketBanned(course, { x: bx, z: bz }, now)) continue;
       const stand = sweepStand(bot, course, bx, bz, hint);
       // m2j5: a sector with no safe stand is temporary unavailability, never
       // coverage. The old base-ring shortcut marked every such bearing visited
@@ -6773,6 +6816,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   // _portalScoutDepth as a re-entry guard; the bounded loop replaces it, so the
   // counter is pinned to zero and can never leak into a next beat.
   state._portalScoutDepth = 0;
+  if (state._portalLavaBeacon) course.scoutWindow = null;
+  else if (noteScoutProgress(course, me)) ctx.log?.(`[scout] no net progress over ${SCOUT_OSC_WINDOW} hops — pocket and trapped bearing banned ${Math.round(SCOUT_OSC_BAN_MS / 1000)}s, rotating to an outer vector`);
   const maxAttempts = Math.max(1, Math.min(2, Number(opts.maxAttempts) || 2));
   let lastMessage = "no reachable lava scout bearing";
   let retryTarget = null;
@@ -6790,7 +6835,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // 8-12m around banks; the near pool scan hands the shore over at 20m.
     const beacon = farLavaBeacon(bot, state, at, ctx.log)
       || ((Number(course.scoutNoPath) >= 2 || course.shoreHandoff) ? shoreLakeWithin80(bot, state, at) : null);
-    course.scanEmpty = state._portalLavaScanEmpty || null;
+    noteScanEmpty(course, state._portalLavaScanEmpty);
     if (beacon) {
       const dryCell = (x, z, hint) => dryScoutCell(bot, course, x, z, hint);
       const ray = directRayBlocked(bot, at, beacon);
