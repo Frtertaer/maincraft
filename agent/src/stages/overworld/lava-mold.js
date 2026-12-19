@@ -908,41 +908,30 @@ function moldAbsent(bot, cell) {
 // never lands on a different block or past the 4.2/4.5m reach.
 async function moldAimBackFace(bot, mold, u, v, options = {}) {
   const geom = moldGeometry(mold);
-  if (!geom) return { ok: false, why: "no geometry" };
-  const cell = moldCellAt(geom, u, v, -1);
-  if (!cell) return { ok: false, why: "no cell" };
-  const back = blockAt(bot, cell.x, cell.y, cell.z);
-  if (!moldCellIsSolid(back)) return { ok: false, why: "back wall missing", cell };
+  const info = moldFacePoints(geom, u, v);
+  if (!info) return { ok: false, why: "no geometry" };
+  const back = blockAt(bot, info.back.x, info.back.y, info.back.z);
+  if (!moldCellIsSolid(back)) return { ok: false, why: "back wall missing", cell: info.back };
   const eye = moldEye(bot);
   if (!eye) return { ok: false, why: "no eye" };
-  const center = moldCenter(cell);
-  const delta = center.clone().subtract(eye);
-  const distance = delta.norm();
-  if (!(distance > 0.01)) return { ok: false, why: "zero ray" };
-  const dir = delta.scale(1 / distance);
-  const hit = await moldWorldRaycast(bot, eye, dir, distance + 1.5);
-  const hitPos = hit ? moldOwnerCell(hit) : null;
-  if (!hitPos || hitPos.x !== cell.x || hitPos.y !== cell.y || hitPos.z !== cell.z) {
-    return { ok: false, why: "ray missed the back wall", cell, hit: hitPos };
-  }
-  const expected = geom.axis === "x"
-    ? geom.front === 1 ? MOLD_FACE_SOUTH : MOLD_FACE_NORTH
-    : geom.front === 1 ? MOLD_FACE_EAST : MOLD_FACE_WEST;
-  if (Number(hit.face) !== expected) {
-    return { ok: false, why: `ray hit face ${hit.face}, want ${expected}`, cell, hit: hitPos };
-  }
-  const facePoint = hit.intersect && typeof hit.intersect.distanceTo === "function" ? hit.intersect : center;
-  const faceDistance = facePoint.distanceTo(eye);
   const reach = Number(options.reach) || MOLD_REACH;
-  if (!(faceDistance <= reach + 0.001)) return { ok: false, why: `face ${faceDistance.toFixed(2)}m out of reach`, cell, distance: faceDistance };
-  if (options.aim !== false) {
-    try {
-      await bot.lookAt(facePoint, true);
-    } catch {
-      return { ok: false, why: "lookAt failed", cell };
-    }
+  const expected = moldExpectedFace(geom);
+  const points = options.point ? [options.point, ...info.points] : info.points;
+  let inReach = false;
+  for (const point of points) {
+    const delta = point.clone().subtract(eye);
+    const distance = delta.norm();
+    if (!(distance > 0.01) || !(distance <= reach + 0.001)) continue;
+    inReach = true;
+    const hit = await moldWorldRaycast(bot, eye, delta.scale(1 / distance), distance + 0.5);
+    const hitPos = hit ? moldOwnerCell(hit) : null;
+    if (!hitPos || hitPos.x !== info.back.x || hitPos.y !== info.back.y || hitPos.z !== info.back.z) continue;
+    if (Number(hit.face) !== expected) continue;
+    if (options.aim !== false) { try { await bot.lookAt(point, true); } catch { return { ok: false, why: "lookAt failed", cell: info.back }; } }
+    const facePoint = hit.intersect && typeof hit.intersect.distanceTo === "function" ? hit.intersect : point;
+    return { ok: true, cell: info.back, distance, hit, facePoint, aimPoint: point };
   }
-  return { ok: true, cell, distance: faceDistance, hit, facePoint };
+  return { ok: false, why: inReach ? "ray missed the back wall" : "face out of reach", cell: info.back };
 }
 
 function moldWaterLevel(block) {
@@ -1561,6 +1550,14 @@ function moldFacePoint(geom, u, v) {
     point: new Vec3(back.x + 0.5, back.y + 0.5, back.z + 0.5).add(normal.scale(0.5)),
   };
 }
+function moldExpectedFace(geom) { return geom.axis === "x" ? (geom.front === 1 ? MOLD_FACE_SOUTH : MOLD_FACE_NORTH) : (geom.front === 1 ? MOLD_FACE_EAST : MOLD_FACE_WEST); }
+function moldFacePoints(geom, u, v) {
+  const face = moldFacePoint(geom, u, v);
+  if (!face) return null;
+  const b = face.back;
+  const points = [[0.5, 0.5], [0.3, 0.5], [0.7, 0.5], [0.5, 0.3], [0.5, 0.7]].map(([s, t]) => geom.axis === "x" ? new Vec3(b.x + s, b.y + t, face.point.z) : new Vec3(face.point.x, b.y + t, b.z + s));
+  return { ...face, points };
+}
 
 function moldStanceFaceReach(bot, mold, stance, u, v, { verify = false } = {}) {
   const geom = moldGeometry(mold);
@@ -1581,21 +1578,24 @@ function moldStanceFaceReach(bot, mold, stance, u, v, { verify = false } = {}) {
 
 async function moldVerifyStanceFace(bot, mold, stance, u, v) {
   const geom = moldGeometry(mold);
-  const face = moldFacePoint(geom, u, v);
-  if (!face) return { ok: false, why: "no face" };
-  const back = blockAt(bot, face.back.x, face.back.y, face.back.z);
+  const info = moldFacePoints(geom, u, v);
+  if (!info) return { ok: false, why: "no face" };
+  const back = blockAt(bot, info.back.x, info.back.y, info.back.z);
   if (!moldCellIsSolid(back)) return { ok: false, why: "back wall missing" };
-  const delta = face.point.clone().subtract(stance.eye);
-  const len = delta.norm();
-  if (!(len <= MOLD_REACH + 0.001)) return { ok: false, why: "reach" };
-  const hit = await moldWorldRaycast(bot, stance.eye, delta.scale(1 / len), len + 0.5);
-  const p = hit ? moldOwnerCell(hit) : null;
-  if (!p || p.x !== face.back.x || p.y !== face.back.y || p.z !== face.back.z) return { ok: false, why: "ray miss" };
-  const expected = geom.axis === "x"
-    ? geom.front === 1 ? MOLD_FACE_SOUTH : MOLD_FACE_NORTH
-    : geom.front === 1 ? MOLD_FACE_EAST : MOLD_FACE_WEST;
-  if (Number(hit.face) !== expected) return { ok: false, why: "wrong face" };
-  return { ok: true };
+  const expected = moldExpectedFace(geom);
+  let inReach = false;
+  for (const point of info.points) {
+    const delta = point.clone().subtract(stance.eye);
+    const len = delta.norm();
+    if (!(len > 0.01) || !(len <= MOLD_REACH + 0.001)) continue;
+    inReach = true;
+    const hit = await moldWorldRaycast(bot, stance.eye, delta.scale(1 / len), len + 0.5);
+    const p = hit ? moldOwnerCell(hit) : null;
+    if (!p || p.x !== info.back.x || p.y !== info.back.y || p.z !== info.back.z) continue;
+    if (Number(hit.face) !== expected) continue;
+    return { ok: true, point, distance: len };
+  }
+  return { ok: false, why: inReach ? "ray miss" : "reach" };
 }
 
 function moldLineOfSightClear(bot, from, to, ignoreKeys = new Set()) {
@@ -1618,21 +1618,57 @@ function moldLineOfSightClear(bot, from, to, ignoreKeys = new Set()) {
   return true;
 }
 
-function moldPickStance(bot, mold, u, v, { planned = false, lineOfSight = false, state = null } = {}) {
+const MOLD_POUR_BAN_MS = 90 * 1000;
+function moldPourBanKey(u, v, stance) { return `${u},${v}:${moldStandKey(stance)}`; }
+function moldPourBanned(mold, u, v, stance) {
+  const bans = mold?.pourBans; if (!bans || typeof bans !== "object") return false;
+  const key = moldPourBanKey(u, v, stance); if (!(Number(bans[key]) > Date.now())) { delete bans[key]; return false; }
+  return true;
+}
+function moldBanPour(mold, u, v, stance, ms = MOLD_POUR_BAN_MS) {
+  if (!mold || typeof mold !== "object") return;
+  if (!mold.pourBans || typeof mold.pourBans !== "object") mold.pourBans = {};
+  mold.pourBans[moldPourBanKey(u, v, stance)] = Date.now() + Math.max(1000, Number(ms) || MOLD_POUR_BAN_MS);
+}
+function moldPickStance(bot, mold, u, v, { planned = false, lineOfSight = false, state = null, pour = false, cool = null } = {}) {
   const geom = moldGeometry(mold);
-  const face = moldFacePoint(geom, u, v);
-  const candidates = moldStanceCandidates(mold, { planned, bot: planned ? null : bot }).filter((s) => s.kind === "stair" || s.kind === "ground");
+  const info = moldFacePoints(geom, u, v);
+  if (!info) return null;
+  const base = moldStanceCandidates(mold, { planned, bot: planned ? null : bot }).filter((s) => s.kind === "stair" || s.kind === "ground");
+  const candidates = [...base];
+  const seen = new Set(base.map((s) => moldStandKey(s)));
+  if (pour && !planned && bot) {
+    const ring = moldCellAt(geom, u, v, 0);
+    for (let w = 1; w <= 3; w += 1) for (let du = -2; du <= 5; du += 1) for (let fv = -1; fv <= 4; fv += 1) {
+      const cell = moldCellAt(geom, du, fv, w); if (!cell) continue;
+      const key = `${cell.x},${cell.y},${cell.z}`;
+      if (seen.has(key) || moldProtectedAuxCell(geom, cell) || (ring && Math.max(Math.abs(cell.x - ring.x), Math.abs(cell.y - ring.y), Math.abs(cell.z - ring.z)) <= 1) || !moldLocalFootingSafe(bot, cell) || moldLavaEdgeUnsafe(bot, cell.x, cell.y, cell.z) || (state && moldWorkStandBanned(state, { cell }))) continue;
+      seen.add(key);
+      const kind = w === 2 ? "wallstair" : w === 1 ? "wallcorridor" : "wallterrace";
+      candidates.push({ id: `${kind}:${du}:${fv}:${w}`, u: du, feetV: fv, w, kind, cell, x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, eye: new Vec3(cell.x + 0.5, cell.y + MOLD_EYE_HEIGHT, cell.z + 0.5) });
+    }
+  }
+  const coolInfo = cool ? moldFacePoints(geom, cool.u, cool.v) : null;
   let best = null;
   for (const stance of candidates) {
     if (state && moldWorkStandBanned(state, stance)) continue;
-    const reach = moldStanceFaceReach(bot, mold, stance, u, v, { verify: false });
-    if (!reach.ok) continue;
-    if (lineOfSight && !planned && bot && face) {
-      const ignore = new Set([`${face.back.x},${face.back.y},${face.back.z}`]);
-      if (!moldLineOfSightClear(bot, stance.eye, face.point, ignore)) continue;
+    if (pour && moldPourBanned(mold, u, v, stance)) continue;
+    if (pour && bot && moldLavaEdgeUnsafe(bot, stance.cell.x, stance.cell.y, stance.cell.z)) continue;
+    const stanceU = moldStanceU(geom, stance);
+    if (Math.abs(stanceU - (Number(u) + 0.5)) > 2.5) continue;
+    const usable = info.points.filter((p) => { const d = p.distanceTo(stance.eye); return d > 0.01 && d <= MOLD_REACH + 0.001; });
+    if (!usable.length) continue;
+    if (lineOfSight && !planned && bot) {
+      const ignore = new Set([`${info.back.x},${info.back.y},${info.back.z}`]);
+      if (!usable.some((p) => moldLineOfSightClear(bot, stance.eye, p, ignore))) continue;
     }
-    const score = reach.distance + (stance.kind === "stair" ? 0 : 0.15);
-    if (!best || score < best.score) best = { ...stance, score, distance: reach.distance };
+    const distance = Math.min(...usable.map((p) => p.distanceTo(stance.eye)));
+    let score = distance + (stance.kind === "stair" ? 0 : 0.15);
+    if (coolInfo && !planned && bot) {
+      const cignore = new Set([`${coolInfo.back.x},${coolInfo.back.y},${coolInfo.back.z}`]);
+      if (coolInfo.points.some((p) => p.distanceTo(stance.eye) <= MOLD_REACH + 0.001 && (!lineOfSight || moldLineOfSightClear(bot, stance.eye, p, cignore)))) score -= 0.4;
+    }
+    if (!best || score < best.score) best = { ...stance, score, distance };
   }
   return best;
 }
@@ -2940,15 +2976,20 @@ async function moldClearPourCell(bot, ctx, cell, existing, options) {
   }
   return { ok: false, fail: `pour cell ${cell.x},${cell.y},${cell.z} still holds ${normalizeName(existing?.name)}` };
 }
+async function moldRotateBlockedFace(bot, ctx, mold, move, u, v, stance, why, cool = null) {
+  moldBanPour(mold, u, v, stance);
+  const alt = moldPickStance(bot, mold, u, v, { planned: false, lineOfSight: true, state: ctx?.state, pour: true, cool });
+  if (!alt) return { ok: false, deferred: true, reason: "pour-stance", why: `${why} — no alternative dry stance for ${u},${v}` };
+  const moved = await moldGoto(bot, ctx, alt, move);
+  if (!moved.ok) { moldStopLavaGoal(bot); return { ok: false, deferred: true, reason: "pour-stance", why: `${why} — alternative stance blocked: ${moved.why || "no route"}` }; }
+  return { ok: true, deferred: true, message: `${why} — rotated to an alternative dry stance for ${u},${v}` };
+}
 async function moldPourLava(bot, ctx, mold, pour, options, move) {
   const geom = moldGeometry(mold);
   const ring = moldCellAt(geom, pour.u, pour.v, 0);
   const existing = blockAt(bot, ring.x, ring.y, ring.z);
   if (normalizeName(existing?.name) === "obsidian") return { ok: true, done: true };
-  if (isLavaSource(existing)) {
-    mold.sub = 1;
-    return { ok: true, done: false };
-  }
+  if (isLavaSource(existing)) { mold.sub = 1; return { ok: true, done: false }; }
   if (!moldAir(existing)) {
     if (MOLD_POUR_CLEAR_RE.test(normalizeName(existing?.name))) {
       const cleared = await moldClearPourCell(bot, ctx, ring, existing, options);
@@ -2966,24 +3007,26 @@ async function moldPourLava(bot, ctx, mold, pour, options, move) {
     const scoop = await moldScoopSource(bot, ctx, mold, options, move);
     if (!scoop.ok) return scoop;
     moldCommit(ctx, mold);
-    if (scoop.deferred || scoop.moved) return { ok: true, deferred: true, message: scoop.message || "moved for a lava scoop" };
-    return { ok: true, deferred: true, message: scoop.message || "lava scooped" };
+    return { ok: true, deferred: true, message: scoop.message || (scoop.moved ? "moved for a lava scoop" : "lava scooped") };
   }
-  const stance = moldPickStance(bot, mold, pour.u, pour.v, { planned: false, lineOfSight: true, state: ctx?.state });
-  if (!stance) return { ok: false, fail: `no verified pour stance for ${pour.u},${pour.v}` };
+  const cool = moldCoolSpec(pour);
+  const pick = () => moldPickStance(bot, mold, pour.u, pour.v, { planned: false, lineOfSight: true, state: ctx?.state, pour: true, cool });
+  const stance = pick();
+  if (!stance) return { ok: false, deferred: true, reason: "pour-stance", why: `no verified pour stance for ${pour.u},${pour.v}` };
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
+    if (!moved.ok) moldStopLavaGoal(bot);
     return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the lava pour" : null } : { ok: false, deferred: true, why: moved.why };
   }
   const verified = await moldVerifyStanceFace(bot, mold, stance, pour.u, pour.v);
-  if (!verified.ok) return { ok: false, fail: `pour face ${pour.u},${pour.v}: ${verified.why}` };
-  const aim = await moldAimBackFace(bot, mold, pour.u, pour.v, { reach: MOLD_REACH });
-  if (!aim.ok) return { ok: false, fail: `lava pour face ${pour.u},${pour.v}: ${aim.why}` };
+  if (!verified.ok) return await moldRotateBlockedFace(bot, ctx, mold, move, pour.u, pour.v, stance, `pour face ${pour.u},${pour.v}: ${verified.why}`, cool);
+  const aim = await moldAimBackFace(bot, mold, pour.u, pour.v, { reach: MOLD_REACH, point: verified.point });
+  if (!aim.ok) return await moldRotateBlockedFace(bot, ctx, mold, move, pour.u, pour.v, stance, `lava pour face ${pour.u},${pour.v}: ${aim.why}`, cool);
   if (!(await moldEquip(bot, "lava_bucket", ctx, options))) return { ok: false, fail: "lava bucket missing for the pour" };
   if (!(await moldActivate(bot))) return { ok: false, fail: "lava pour activate failed" };
   await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 60);
   const after = blockAt(bot, ring.x, ring.y, ring.z);
-  if (!isLavaSource(after)) return { ok: false, fail: "lava did not land in the pour cell" };
+  if (!isLavaSource(after)) return await moldRotateBlockedFace(bot, ctx, mold, move, pour.u, pour.v, stance, `lava pour face ${pour.u},${pour.v}: lava did not land in the pour cell`, cool);
   mold.sub = 1;
   mold.placed = [...(mold.placed || []), moldCellKeyOf(ring)];
   return { ok: true, message: `lava poured at ${ring.x},${ring.y},${ring.z}` };
@@ -3014,16 +3057,16 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
           return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
         }
       }
-      const stance = moldPickStance(bot, mold, cool.u, cool.v, { planned: false, lineOfSight: true, state: ctx?.state });
-      if (!stance) return { ok: false, fail: `no verified cooling stance for ${cool.u},${cool.v}` };
+      const stance = moldPickStance(bot, mold, cool.u, cool.v, { planned: false, lineOfSight: true, state: ctx?.state, pour: true });
+      if (!stance) return { ok: false, deferred: true, reason: "pour-stance", why: `no verified cooling stance for ${cool.u},${cool.v}` };
       if (!moldStanceCurrent(bot, stance)) {
         const moved = await moldGoto(bot, ctx, stance, move);
         return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the water cap" : null } : { ok: false, deferred: true, why: moved.why };
       }
       const verified = await moldVerifyStanceFace(bot, mold, stance, cool.u, cool.v);
-      if (!verified.ok) return { ok: false, fail: `cooling face ${cool.u},${cool.v}: ${verified.why}` };
-      const aim = await moldAimBackFace(bot, mold, cool.u, cool.v, { reach: MOLD_REACH });
-      if (!aim.ok) return { ok: false, fail: `water face: ${aim.why}` };
+      if (!verified.ok) return await moldRotateBlockedFace(bot, ctx, mold, move, cool.u, cool.v, stance, `cooling face ${cool.u},${cool.v}: ${verified.why}`);
+      const aim = await moldAimBackFace(bot, mold, cool.u, cool.v, { reach: MOLD_REACH, point: verified.point });
+      if (!aim.ok) return await moldRotateBlockedFace(bot, ctx, mold, move, cool.u, cool.v, stance, `water face: ${aim.why}`);
       if (!(await moldEquip(bot, "water_bucket", ctx, options))) {
         const supply = await moldEnsureWaterSupply(bot, ctx, mold, options, move);
         if (supply.moved) return { ...supply, deferred: true };
@@ -3035,7 +3078,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
       if (!(await moldActivate(bot))) return { ok: false, fail: "water cap activate failed" };
       await moldSleep(ctx, options, Number(options?.bucketSettleMs) || 35);
       if (normalizeName(blockAt(bot, coolCell.x, coolCell.y, coolCell.z)?.name) !== "water") {
-        return { ok: false, fail: "water did not land in the cooling cell" };
+        return await moldRotateBlockedFace(bot, ctx, mold, move, cool.u, cool.v, stance, "water did not land in the cooling cell");
       }
       mold.wet = (Number(mold.wet) || 0) + 1;
       mold.sub = 2;
