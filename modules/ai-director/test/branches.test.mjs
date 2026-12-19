@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { AIDirector } from "../src/director.js";
 import { MOBS } from "../src/mobs.js";
 import { MobBrain } from "../src/brain.js";
-import { newPlan, planRound, enclosure, hideScore, searchStep, SEARCH } from "../src/search.js";
+import { newPlan, planRound, enclosure, hideScore, searchStep, arriveRadius, SEARCH } from "../src/search.js";
 import { HabitTracker, HABIT } from "../src/habits.js";
 import { DEFAULT_PROFILE } from "../src/profile.js";
 import { SensoryMemory, MemoryMap } from "../src/memory.js";
@@ -163,6 +163,53 @@ test("Поиск: точку пропускает застрявший (нет �
   assert.ok(stuck.skipped > SEARCH.stuckTicks && stuck.skipped <= SEARCH.stuckTicks + 2, `застрявший пропустил: ${JSON.stringify(stuck)}`);
   const far = run(0.02, 40.5); // 30 блоков по 0.02 — 1500 тиков
   assert.equal(far.skipped, SEARCH.poiMaxTicks + 1, `слишком далеко: ${JSON.stringify(far)}`);
+});
+
+test("Поиск: широкий моб, упёршийся ближе reach + половины лишней ширины, дошёл; узкий — только ближе reach", () => {
+  // паук (1.4) упирается в дверной проём шириной в блок: его центр останавливается дальше от места в хижине.
+  // Моб стоит на месте (упёрся): узкий в 1.9 блока застрял и пропускает точку, широкий через blockedTicks дошёл
+  assert.equal(arriveRadius("zombie"), SEARCH.reach);
+  assert.ok(Math.abs(arriveRadius("spider") - (SEARCH.reach + (MOBS.spider.width - 0.6) / 2)) < 1e-12);
+  assert.equal(arriveRadius(undefined), SEARCH.reach);
+  // моб стоит на месте в gap блоках от места пряток: дошёл (осмотр, место отмечено) или пропустил как застрявший
+  const run = (kind, gap) => {
+    const c = searchRig({ seed: "wide" });
+    c.m.kind = kind;
+    c.m.x = 20.5 - gap;
+    c.m.z = 10.5;
+    const p = newPlan(c, 20.5, 10.5, 4, "hint", 0);
+    p.pois = [{ x: 20.5, z: 10.5, kind: "hideout", known: true }];
+    p.i = 0;
+    c.b.bb.plan = p;
+    for (let t = 1; t <= SEARCH.stuckTicks + 5; t++) {
+      c.now = t;
+      c.o.dir = null;
+      searchStep(c);
+      if (p.dwellUntil > 0) return { arrived: t, visited: c.d.noted.visited };
+      if (p.i > 0 || c.b.bb.plan !== p) return { skipped: t, visited: c.d.noted.visited };
+    }
+    return { visited: c.d.noted.visited };
+  };
+  const spider = run("spider", 1.9);
+  assert.ok(spider.arrived > SEARCH.blockedTicks && spider.arrived <= SEARCH.blockedTicks + 2 && spider.visited === 1, `паук упёрся в 1.9 блока — дошёл: ${JSON.stringify(spider)}`);
+  const zombie = run("zombie", 1.9);
+  assert.ok(zombie.skipped > SEARCH.stuckTicks && zombie.visited === 0, `зомби в 1.9 блока — не дошёл: ${JSON.stringify(zombie)}`);
+  assert.deepEqual(run("zombie", 1.5), { arrived: 1, visited: 1 }, "зомби в 1.5 блока — дошёл");
+  assert.deepEqual(run("spider", 1.5), { arrived: 1, visited: 1 }, "паук ближе reach — дошёл сразу");
+  assert.equal(run("spider", 2.1).visited, 0, "паук дальше своего радиуса — не дошёл");
+  // идущий паук не «дошёл» раньше времени: в открытом поле он доходит, как все, ближе reach
+  const c = searchRig({ seed: "wide-walk" });
+  c.m.kind = "spider";
+  const p = newPlan(c, 20.5, 10.5, 4, "hint", 0);
+  p.pois = [{ x: 20.5, z: 10.5, kind: "spot" }];
+  p.i = 0;
+  c.b.bb.plan = p;
+  let at = null;
+  for (let t = 0; t < 200 && at == null; t++) {
+    c.step();
+    if (p.dwellUntil > 0) at = Math.hypot(20.5 - c.m.x, 10.5 - c.m.z);
+  }
+  assert.ok(at != null && at <= SEARCH.reach, `идущий паук остановился в ${at} блока от точки`);
 });
 
 test("Замкнутость: внутри хижины выше, чем у её наружной стены; с веткой поиск чаще заходит внутрь", () => {

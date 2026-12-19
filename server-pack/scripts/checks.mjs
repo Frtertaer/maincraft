@@ -1,0 +1,34 @@
+/**
+ * Строка проверки живого прогона — одна на все сценарии (paper-it, стресс Директора, охотники, донаты, оверлей):
+ * «ok  имя» или «FAIL имя — подробности». В GitHub Actions провал печатается ещё и командой `::error`: аннотацию
+ * видно в API check-runs и на странице проверки без скачивания журнала задания (журналы и отчёты CI лежат в
+ * хранилище, до которого облачная сессия не дотягивается).
+ */
+
+const MAX_DETAIL = 2000;
+
+/** «ok  имя» или «FAIL имя — подробности» (подробности — строка как есть или JSON). */
+export function formatCheck(name, ok, detail) {
+  const more = ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`;
+  return `${ok ? "ok  " : "FAIL"} ${name}${more}`;
+}
+
+// экранирование команд GitHub Actions: в данных — %, CR, LF; в свойствах ещё «:» и «,»
+const escData = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+const escProp = (s) => escData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+
+/** Команда `::error title=…::…` для проваленной проверки; длинные подробности обрезаются. */
+export function errorAnnotation(title, name, detail) {
+  let text = formatCheck(name, false, detail).slice("FAIL ".length);
+  if (text.length > MAX_DETAIL) text = `${text.slice(0, MAX_DETAIL)}…`;
+  return `::error title=${escProp(title)}::${escData(text)}`;
+}
+
+/**
+ * Печатает строку проверки; провал в GitHub Actions (GITHUB_ACTIONS=true) — ещё и аннотацией.
+ * @param {string} title заголовок аннотации: сценарий и, где есть, сид
+ */
+export function printCheck(title, name, ok, detail, { env = process.env, log = console.log } = {}) {
+  log(formatCheck(name, ok, detail));
+  if (!ok && env.GITHUB_ACTIONS === "true") log(errorAnnotation(title, name, detail));
+}

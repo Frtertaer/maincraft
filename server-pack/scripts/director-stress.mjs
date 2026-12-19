@@ -46,6 +46,7 @@ import { issueToken } from "../../modules/bridge/src/token.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
 import { DIRECTOR_HOST } from "../../modules/show-service/src/director-host.js";
 import { percentile } from "../../modules/core/src/stats.js";
+import { printCheck } from "./checks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 // vec3 — из agent/node_modules (только чтение), и только когда нужен бот: демо с --no-bot обходится без него
@@ -661,7 +662,7 @@ async function main() {
   const checks = [];
   const check = (name, ok, detail) => {
     checks.push({ name, ok: Boolean(ok), ...(detail !== undefined ? { detail } : {}) });
-    console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+    printCheck("director-stress", name, ok, detail);
   };
   const report = { paper: `${VERSION}-${BUILD}`, host: hostInfo(), opts, thresholds: THRESH, seeds: [], scenes: [] };
   const paper = await paperBuild();

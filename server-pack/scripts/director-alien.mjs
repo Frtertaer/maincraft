@@ -60,6 +60,7 @@ import { issueToken } from "../../modules/bridge/src/token.js";
 import { percentile } from "../../modules/core/src/stats.js";
 import { MOBS } from "../../modules/ai-director/src/mobs.js";
 import { WATER } from "../../modules/ai-director/src/grid.js";
+import { printCheck } from "./checks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ALIEN_THRESH = Object.freeze({ tps: 19.5, msptP99: 35, huntersMax: 3, minWindupTicks: 10, minWindupMs: 400 });
@@ -1005,7 +1006,7 @@ async function main() {
     console.log(`\n=== сид ${seed} ===`);
     const check = (name, ok, detail) => {
       checks.push({ seed, name, ok: Boolean(ok), ...(detail !== undefined ? { detail } : {}) });
-      console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+      printCheck(`director-alien, сид ${seed}`, name, ok, detail);
     };
     report.seeds.push(await runSeed(seed, opts, check, { paper, plugin, vec3 }));
   }

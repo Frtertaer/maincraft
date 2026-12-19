@@ -39,6 +39,7 @@ import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
 import { FakeDonationAlerts, sendWebhook } from "../../modules/donations/src/index.js";
+import { printCheck } from "./checks.mjs";
 
 const FLAG = { CHAOS: 2, NEMESIS: 4 };
 /** Окно модератора (SHOW_MODERATION_TTS_DELAY_SEC) в прогоне: текст доната и его свободный текст в мире — после него. */
@@ -70,7 +71,7 @@ async function main() {
   const checks = [];
   const check = (name, ok, detail) => {
     checks.push({ name, ok: Boolean(ok), ...(detail !== undefined ? { detail } : {}) });
-    console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+    printCheck("donations-e2e", name, ok, detail);
   };
   const metrics = { latencyMs: {}, textWindowSec: TEXT_WINDOW_SEC };
   const lat = (k, ms) => (metrics.latencyMs[k] ??= []).push(ms);

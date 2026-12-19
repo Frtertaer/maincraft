@@ -63,6 +63,7 @@ import { issueToken } from "../../modules/bridge/src/token.js";
 import { patchMinecraftData } from "../../modules/warden-killer/adapter/protocol-fix.js";
 import { WARDEN } from "../../modules/warden-killer/tactic/index.js";
 import { runLiveFight } from "./warden-live.mjs";
+import { printCheck } from "./checks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const VERSION = "1.21.1";
@@ -317,7 +318,7 @@ async function main() {
   const checks = [];
   const check = (name, ok, detail) => {
     checks.push({ name, ok: Boolean(ok), ...(detail !== undefined ? { detail } : {}) });
-    console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+    printCheck("paper-it", name, ok, detail);
   };
   const metrics = {};
 

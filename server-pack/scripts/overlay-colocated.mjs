@@ -45,6 +45,7 @@ import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { percentile } from "../../modules/core/src/stats.js";
 import { ProcSampler } from "./proc-sampler.mjs";
+import { printCheck } from "./checks.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -213,7 +214,7 @@ async function main() {
   const warnings = [];
   const check = (name, ok, detail) => {
     checks.push({ name, ok: Boolean(ok), ...(detail !== undefined ? { detail } : {}) });
-    console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok || detail === undefined ? "" : ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`);
+    printCheck("overlay-colocated", name, ok, detail);
   };
   const report = { paper: `${VERSION}-${BUILD}`, host, opts, thresholds: THRESH, phases: [] };
   const paper = await paperBuild();
