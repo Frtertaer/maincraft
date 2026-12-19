@@ -2241,12 +2241,43 @@ async function sealBreachCell(bot, ctx, cell, guard, within) {
   }
   return false;
 }
-async function digAscentCell(bot, ctx, cell, guard, within) {
+function ascentWaterlogged(block) { if (!block) return false; try { return block.waterlogged === true || block.getProperties?.()?.waterlogged === true || block._properties?.waterlogged === true || block.stateProperties?.waterlogged === true; } catch { return false; } }
+function ascentToolLeft(it) { const max = Number(it?.maxDurability) || 131; return it?.durabilityUsed != null ? max - Number(it.durabilityUsed) : Number(it?.durability ?? max); }
+function ascentHasStonePick(bot) { return inventoryItems(bot).some((it) => normalizeName(it?.name) === "stone_pickaxe" && ascentToolLeft(it) > 0); }
+function ascentAquiferBlocked(state, x, y, z, now = Date.now()) { const e = state?.memory?._aquiferEscalate; if (!e || !e.center || !(Number(e.until) > now)) return false; const r = Number(e.radius) || 0; const limit = Number.isFinite(Number(e.escapeY)) ? Number(e.escapeY) : Number(e.center.y) + 10; return r > 0 && Math.hypot(x - Number(e.center.x), z - Number(e.center.z)) <= r && y < limit; }
+function ascentDryColumn(read, x, y, z) { for (let dy = 2; dy <= 12; dy += 1) { const c = read(x, y + dy, z); if (!c.name || isAscentFluid(c.name) || ascentWaterlogged(c.block) || ascentClass(c.name) === "falling") return false; } return true; }
+function ascentDryDownHazard(read, x, y, z) {
+  const cells = [read(x, y, z), read(x, y + 1, z), read(x, y - 1, z), read(x, y + 2, z), read(x + 1, y, z), read(x - 1, y, z), read(x, y, z + 1), read(x, y, z - 1)];
+  if (!cells.every((c) => c.name)) return "void";
+  if (cells.some((c) => isAscentFluid(c.name) || ascentWaterlogged(c.block))) return "water";
+  if (cells.some((c) => ascentClass(c.name) === "hard" || ascentClass(c.name) === "falling")) return "banned";
+  return cells[2].solid ? null : "void";
+}
+async function ascentDryBypass(bot, ctx, feet, guard, within, opts = {}) {
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : null; if (!state) return { moved: false, message: "dry bypass unavailable" }; const read = ascentRead(bot), budget = opts.budget || null, key = ascentVisitedKey(feet.x, feet.y, feet.z), now = Date.now();
+  const bp = state._portalAscentDryBypass = state._portalAscentDryBypass && typeof state._portalAscentDryBypass === "object" ? state._portalAscentDryBypass : {}; bp.bans = bp.bans && typeof bp.bans === "object" ? bp.bans : {}; if (bp.key !== key) { bp.key = key; bp.bans = {}; } const hasPick = ascentHasStonePick(bot);
+  const hasItem = !!portalScaffoldName(inventoryItems(bot), bot?.registry?.blocksByName || ctx.mcData?.blocksByName || {}) || countAny(bot, COBBLE_RE) > 0; const dir = Number.isInteger(bp.dir) ? bp.dir : Math.max(0, Number(state._portalAscentDir) || 0); const esc = await escapeHorizontally(bot, ctx, feet, guard, within, dir, { hasPick, minLen: ASCENT_ESCAPE_RETRY_MIN, maxLen: ASCENT_ESCAPE_MAX, budget });
+  if (esc.moved > 0) {
+    const after = posOf(bot?.entity?.position) || feet, fx0 = Math.floor(after.x), fy0 = Math.floor(after.y), fz0 = Math.floor(after.z), ready = ascentDryColumn(read, fx0, fy0, fz0) && [0, 1, 2, 3].some((d) => { const [dx, dz] = ASCENT_DIRS[d], c = read(fx0 + dx, fy0, fz0 + dz); return !!(c.name && c.solid && ascentClass(c.name) === "plain" && !ascentWaterlogged(c.block)); }); bp.active = true; bp.dir = Number.isInteger(esc.dir) ? esc.dir : dir; state._portalAscentDir = bp.dir % 4; if (ready) delete state._portalAscentDryBypass;
+    return { moved: true, escaped: esc.moved, cleared: esc.cleared || 0, dir: esc.dir, message: `ascent dry bypass dir=${ASCENT_DIR_NAMES[bp.dir]}${ready ? " — dry ceiling, resuming stair" : ""}` };
+  }
+  if (Number.isInteger(esc.dir)) bp.bans[esc.dir] = now + 15000; const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z), ty = fy - 1, downs = Number(bp.down) || 0;
+  const refuse = (why, blocked) => { bp.active = true; bp.dir = (dir + 1) % 4; state._portalAscentDir = bp.dir; return { moved: false, blockedBy: blocked, message: `dry bypass blocked: ${why} dir=${ASCENT_DIR_NAMES[dir]}` }; };
+  if (downs >= 3 || ascentAquiferBlocked(state, fx, ty, fz)) return refuse("no dry lateral retreat; step-down refused", "banned"); const dh = ascentDryDownHazard(read, fx, ty, fz); if (dh || !hasPick) return refuse(`step-down refused (${dh || "pick"})`, dh || "pick");
+  if (budget && Number(budget.count ?? budget.used ?? 0) >= Number(budget.max)) return { moved: false, budgetSpent: true, message: "dry bypass step-down goto budget spent" }; const dug = await digAscentCell(bot, ctx, { x: fx, y: ty, z: fz }, guard, within, { stoneOnly: true }); if (!dug.ok) return refuse("step-down dig blocked", "dig");
+  let after = posOf(bot?.entity?.position), atDown = after && after.y <= ty + 0.5 && Math.abs(after.y - ty) <= 1.05 && Math.hypot(after.x - (fx + 0.5), after.z - (fz + 0.5)) <= 1.2;
+  if (!atDown) {
+    if (!spendGotoBudget(budget)) return { moved: false, cleared: dug.dug || 0, budgetSpent: true, message: "dry bypass step-down goto budget spent" }; guard(); const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, { type: "goto", x: fx + 0.5, y: ty, z: fz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS })); after = posOf(bot?.entity?.position); if (walked?.ok === false || !after || after.y > ty + 0.5 || Math.abs(after.y - ty) > 1.05 || Math.hypot(after.x - (fx + 0.5), after.z - (fz + 0.5)) > 1.2) return refuse("step-down move blocked", "move");
+  }
+  bp.active = true; bp.down = downs + 1; bp.key = ascentVisitedKey(fx, ty, fz); bp.bans = {}; noteAscentVisited(state, fx, ty, fz); if (after) { noteConfirmedY(state, after); noteAscentEdge(state, feet, after, ascentInventorySignature(bot)); }
+  return { moved: true, escaped: 1, cleared: dug.dug || 0, message: `ascent dry step-down to y=${ty}` };
+}
+async function digAscentCell(bot, ctx, cell, guard, within, digOpts = null) {
   if (!within()) return { ok: false, dug: 0 };
   guard();
   // The ascent always used the "dig" action; guardedDig keeps that contract
   // (equipment tunnel veins use their own "mine" default).
-  const dug = await guardedDig(bot, ctx, cell, { timeoutMs: ASCENT_DIG_MS, action: "dig" });
+  const dug = await guardedDig(bot, ctx, cell, { timeoutMs: ASCENT_DIG_MS, action: "dig", ...(digOpts || {}) });
   if (dug.result && ctx.state) ctx.state._portalToolRecovery = dug.result;
   return { ok: dug.ok === true || open(blockAt(bot, cell.x, cell.y, cell.z)), dug: dug.dug || 0 };
 }
@@ -2263,9 +2294,9 @@ function chooseEscape(bot, state, feet, dir, opts = {}) {
   const seen = new Set();
   let best = null;
   for (const d of order) {
-    if (seen.has(d)) continue;
+    if (seen.has(d) || Number(state?._portalAscentDryBypass?.bans?.[d]) > Date.now()) continue;
     seen.add(d);
-    const cells = scanEscapeRun(read, feet, ASCENT_DIRS[d], maxLen, { hasPick });
+    const cells = scanEscapeRun(read, feet, ASCENT_DIRS[d], maxLen, { hasPick }); while (cells.length && ascentBodyHazard(read, cells[cells.length - 1].x, cells[cells.length - 1].y, cells[cells.length - 1].z, hasPick)) cells.pop();
     if (cells.length < minLen) continue;
     const firstVisited = !!visited[ascentVisitedKey(cells[0].x, feet.y, cells[0].z)];
     const reverse = Number.isInteger(last) && d === (last + 2) % 4;
@@ -2289,6 +2320,7 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
     const foot = read(cell.x, cell.y, cell.z);
     const head = read(cell.x, cell.y + 1, cell.z);
     const floor = read(cell.x, cell.y - 1, cell.z);
+    if (ascentBodyHazard(read, cell.x, cell.y, cell.z, hasPick)) break;
     if (ascentClass(foot.name) === "hard" || ascentClass(head.name) === "hard") break;
     if (ascentClass(floor.name) === "hard" || !floor.solid) break;
     if (!hasPick && (ascentDigNeedsPick(foot.name) || ascentDigNeedsPick(head.name))) break;
@@ -2298,8 +2330,9 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
     // dy=1..2 offsets skipped the foot cell and dug the ceiling instead.
     for (const [dy, b] of [[0, foot], [1, head]]) {
       if (open(b.block)) continue;
+      if (!ascentHasStonePick(bot)) { dug = false; break; }
       if (!hasPick && ascentDigNeedsPick(b.name)) { dug = false; break; }
-      const result = await digAscentCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within);
+      const result = await digAscentCell(bot, ctx, { x: cell.x, y: cell.y + dy, z: cell.z }, guard, within, { stoneOnly: true });
       cleared += result.dug || 0;
       if (!result.ok) { dug = false; break; }
       if (ascentClass(b.name) === "falling") falling = true;
@@ -2327,7 +2360,7 @@ async function escapeHorizontally(bot, ctx, feet, guard, within, dir, opts = {})
     from = after;
   }
   if (ctx.state && moved > 0) ctx.state._portalAscentEscapeDir = plan.dir;
-  return { moved, cleared, message: moved > 0 ? `escaped ${moved}m horizontally` : "horizontal escape blocked" };
+  return { moved, cleared, dir: plan.dir, message: moved > 0 ? `escaped ${moved}m horizontally` : `horizontal escape blocked dir=${ASCENT_DIR_NAMES[plan.dir]}` };
 }
 async function pillarUp(bot, ctx, feet, guard, within) {
   const cobble = ["cobblestone", "cobbled_deepslate", "blackstone"].find((name) => exactCount(bot, name) > 0);
@@ -2450,6 +2483,7 @@ function ascentBodyHazard(read, x, y, z, hasPick = true, opts = {}) {
   const floor = read(bx, by - 1, bz);
   const lid = read(bx, by + 2, bz);
   if (!foot.name || !head.name || !floor.name || !lid.name) return "void";
+  if ([foot, head, lid, floor].some((cell) => ascentWaterlogged(cell.block))) return "water";
   const body = ascentHazardClass(foot.name) || ascentHazardClass(head.name);
   if (body) return body;
   const ceiling = ascentHazardClass(lid.name);
@@ -2463,7 +2497,7 @@ function ascentBodyHazard(read, x, y, z, hasPick = true, opts = {}) {
   for (const [cx, cy, cz] of [[bx, by, bz], [bx, by + 1, bz]]) {
     for (const [dx, dy, dz] of ASCENT_SIX_DIRS) {
       const neighbor = read(cx + dx, cy + dy, cz + dz);
-      if (!neighbor.name) return "void";
+      if (!neighbor.name) return "void"; if (ascentWaterlogged(neighbor.block)) return "water";
       const hazard = ascentHazardClass(neighbor.name);
       if (hazard === "water" || hazard === "lava" || hazard === "banned") return hazard;
       if (dy !== -1 && hazard === "gravity") return hazard;
@@ -3121,6 +3155,20 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       if (ctx.state) ctx.state._portalAscentDir = dir % 4;
       continue;
     }
+    // m2b22: when the stair/water ceiling hits "no lateral retreat", keep the
+    // dry 1x2 bypass (or bounded dry step-down) active until the column above
+    // is dry again; never park on the empty hop branch for dozens of beats.
+    if (ctx.state?._portalAscentDryBypass?.active) {
+      const dry = await ascentDryBypass(bot, ctx, feet, guard, within, { hasPick, budget: gotoBudget });
+      escaped += dry.escaped || 0;
+      cleared += dry.cleared || 0;
+      last = dry.message || last;
+      if (dry.moved) continue;
+      blockedBy = dry.blockedBy || blockedBy;
+      maneuversExhausted = true;
+      if (dry.budgetSpent) last = "ascent goto budget spent";
+      break;
+    }
     // Two blocked beats inside the same 4m cell escalate without another stair
     // attempt: the tunnel must take a new orthogonal course.
     const escalated = mem.blockedStreak >= 2;
@@ -3398,6 +3446,12 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
       last = hop.message || last;
       if (hop.moved > 0) { escaped += hop.moved; continue; }
     }
+    const dry = await ascentDryBypass(bot, ctx, feet, guard, within, { hasPick, budget: gotoBudget });
+    escaped += dry.escaped || 0;
+    cleared += dry.cleared || 0;
+    last = dry.message || last;
+    if (dry.moved) continue;
+    if (dry.blockedBy) blockedBy = dry.blockedBy;
     break;
   }
   if (ctx.state) ctx.state._portalAscentDir = dir % 4;
