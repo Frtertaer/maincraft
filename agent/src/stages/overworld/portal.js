@@ -3824,10 +3824,10 @@ function scoutEmptyRadius(course, center, now = Date.now()) {
 }
 function noteScoutHopOutcome(course, { timedOut = false, moved = 0, clean = false } = {}) {
   if (!course) return;
-  if (timedOut && moved >= 3) {
-    course.hopTimeoutStreak = Math.min(4, (Number(course.hopTimeoutStreak) || 0) + 1);
+  if (timedOut) {
     course.hopCleanStreak = 0;
-  } else if (clean && !timedOut) {
+    if (moved >= 3) course.hopTimeoutStreak = Math.min(4, (Number(course.hopTimeoutStreak) || 0) + 1);
+  } else if (clean) {
     course.hopCleanStreak = (Number(course.hopCleanStreak) || 0) + 1;
     if (course.hopCleanStreak >= 2) { course.hopTimeoutStreak = 0; course.hopCleanStreak = 0; }
   }
@@ -6504,6 +6504,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
     if (Number(course.sweep[key]) > 0) course.sweepTarget = null;
     else if (sweepWaterBlocked(course, key, now)) course.sweepTarget = null;
     else if (terrainBlocked(course, true, pending.ring, pending.bearing, now)) course.sweepTarget = null;
+    else if (scoutEmptyRadius(course, { x: pending.cx ?? pending.x, z: pending.cz ?? pending.z }, now) > 0) course.sweepTarget = null;
     else {
       const hint = Math.max(Number(pending.y) || 64, Number(me.y) || 64);
       const y = projectSurfaceStand(bot, pending.x, pending.z, hint);
@@ -7304,6 +7305,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         { reason: "seek-lava-pool" }
       );
     }
+    noteScoutHopOutcome(course, { timedOut, moved: movedDist });
     const terrainFail = noteTerrainFailure(course, terrainSector, { timeout: timedOut, sweep: terrainSweep }, ctx.log);
     if (!timedOut && /no path/i.test(String(result?.message || ""))) {
       noteScoutHopArea(course, goal || target);
