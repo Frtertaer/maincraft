@@ -64,6 +64,8 @@ export const IRON_PICK_RESERVE_USES = PORTAL_SUPPLY_MIN.ironPickUses;
 // safe ration must be eaten actively instead of sitting in a passive wait.
 export const HP_REGEN_FOOD_MIN = 18;
 export const HP_REGEN_FOOD_FULL = 20;
+export const ARMOR_SOFT_BAILOUT_BEATS = 20, ARMOR_SOFT_BAILOUT_MS = 210000, ARMOR_SOFT_BYPASS_TTL_MS = 1800000;
+const IRON_BANK_SMELT_BEATS = 8, IRON_BANK_SMELT_MS = 45000;
 export const PORTAL_HP_BYPASS_MIN = 14;
 const PORTAL_HP_HOLD_CYCLES = 3;
 const PORTAL_HP_HOLD_MS = 25000;
@@ -150,7 +152,21 @@ export function strongArmorPiecesWorn(snapshot) {
   return [slots.head, slots.torso, slots.legs, slots.feet].filter((piece) => strongArmorPieceName(piece?.name)).length;
 }
 
-export function equipmentDeficits(snapshot) {
+function armorSoftCoreReady(bot, snapshot) {
+  const snap = snapshot || {}, items = supplyItems(bot, snap);
+  const pick = supplyPickUses(items, /^(iron|diamond|netherite)_pickaxe$/) > 0 || count(snap, bot, "iron_pickaxe") + count(snap, bot, "diamond_pickaxe") + count(snap, bot, "netherite_pickaxe") > 0;
+  const shield = snap.armor?.shieldOffhand === true || count(snap, bot, "shield") > 0;
+  const bucket = count(snap, bot, "bucket") + count(snap, bot, "water_bucket") > 0;
+  return (Number(snap.armor?.points) || 0) >= 6 && strongArmorPiecesWorn(snap) >= 1 && pick && shield && bucket && (Number(snap.inventory?.foodPoints) || 0) >= EXPEDITION_MIN_FOOD_POINTS;
+}
+function armorSoftBypassActive(bot, snapshot, state = null) {
+  const snap = snapshot || {};
+  const until = Math.max(Number(snap._armorSoftBypassUntil) || 0, Number(bot?._armorSoftBypassUntil) || 0, Number(state?.memory?.armorSoftBypass?.until) || Number(state?._armorSoftBypassUntil) || 0);
+  const armorFull = (Number(snap.armor?.points) || 0) >= EXPEDITION_MIN_ARMOR_POINTS && strongArmorPiecesWorn(snap) >= 2;
+  return until > Date.now() && !isNetherDimension(snap.dimension) && !armorFull && armorSoftCoreReady(bot, snap);
+}
+
+export function equipmentDeficits(snapshot, options = {}) {
   const missing = [];
   const armor = Number(snapshot?.armor?.points) || 0;
   const strongPieces = strongArmorPiecesWorn(snapshot);
@@ -158,7 +174,7 @@ export function equipmentDeficits(snapshot) {
   // Nether entry needs a real two-piece metal kit (chestplate + leggings),
   // not armor points padded out by leather or boots. Diamond/netherite count
   // as iron-or-better; m2f: 11 points is the chest+legs contract.
-  if (armor < EXPEDITION_MIN_ARMOR_POINTS || strongPieces < 2) missing.push("armor");
+  if ((armor < EXPEDITION_MIN_ARMOR_POINTS || strongPieces < 2) && !armorSoftBypassActive(options.bot || null, snapshot, options.state || null)) missing.push("armor");
   if (snapshot?.armor?.shieldOffhand !== true) missing.push("shield");
   if (foodPoints < EXPEDITION_MIN_FOOD_POINTS) missing.push("food");
   const coreMissing = [...missing];
@@ -335,7 +351,7 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null, state = 
   const hpBypassed =
     hp < PORTAL_SUPPLY_MIN.hp && hp >= PORTAL_HP_BYPASS_MIN && hpBypassUntil > Date.now();
   const foodBypassed = portalFoodSoftBypass(bot, snapshot, state);
-  if (armor < PORTAL_SUPPLY_MIN.armor || strongPieces < PORTAL_SUPPLY_MIN.strongArmorPieces) missing.push("armor");
+  if ((armor < PORTAL_SUPPLY_MIN.armor || strongPieces < PORTAL_SUPPLY_MIN.strongArmorPieces) && !armorSoftBypassActive(bot, snap, state)) missing.push("armor");
   if (!shield) missing.push("shield");
   if (foodPoints < PORTAL_SUPPLY_MIN.food && !foodBypassed) missing.push("food");
   if (hp < PORTAL_SUPPLY_MIN.hp && !hpBypassed) missing.push("hp");
@@ -351,8 +367,8 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null, state = 
   // 1.5-plank deficit that outranked the climb.
   const kitReady =
     craftingTables >= PORTAL_SUPPLY_MIN.craftingTables &&
-    armor >= PORTAL_SUPPLY_MIN.armor &&
-    strongPieces >= PORTAL_SUPPLY_MIN.strongArmorPieces &&
+    (armor >= PORTAL_SUPPLY_MIN.armor || armorSoftBypassActive(bot, snap, state)) &&
+    (strongPieces >= PORTAL_SUPPLY_MIN.strongArmorPieces || armorSoftBypassActive(bot, snap, state)) &&
     shield &&
     ironPickUses >= PORTAL_SUPPLY_MIN.ironPickUses &&
     lighter;
@@ -3124,7 +3140,11 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
       ? rawNeeded
       : Math.max(1, Math.min(nextCost || IRON_SMELT_BATCH_MAX, IRON_SMELT_BATCH_MAX));
   if (input.total < startNeed) {
-    return { unmet: "batch", message: `waiting for a ${startNeed}-ore batch (${input.total}/${rawNeeded})` };
+    const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null, now = equipmentNow(ctx);
+    const prev = state?._ironBankWait, same = prev && prev.raw === input.total && prev.start === startNeed;
+    const beats = same ? (Number(prev.beats) || 0) + 1 : 1, since = same ? Number(prev.since) || now : now;
+    if (state && input.total > 0) state._ironBankWait = { raw: input.total, start: startNeed, since, beats };
+    if (!(state && input.total > 0 && (beats >= IRON_BANK_SMELT_BEATS || now - since >= IRON_BANK_SMELT_MS))) return { unmet: "batch", message: `waiting for a ${startNeed}-ore batch (${input.total}/${rawNeeded})` };
   }
   const turboTarget = turboSmeltTarget(bot, input.count, rawNeeded);
   let fuel = directIronFuel(bot, ctx);
@@ -3946,7 +3966,19 @@ export async function digTunnelTarget(bot, ctx, foot, options = {}) {
     if (IRON_ORE_RE.test(name) && computeIronAndFuelPlan(bot).ironNeed <= 0) {
       return { ok: false, reason: "no-dig", message: `${name} is not needed; the tunnel turns away from it` };
     }
-    const mined = await guardedDig(bot, ctx, cell, { timeoutMs: 12000, ...options });
+    const stonePick = typeof bot?.dig === "function" ? bestStonePick(bot) : null;
+    if (typeof bot?.dig === "function" && (!stonePick || pickRemainingUses(stonePick) <= 0)) {
+      const crafted = await ensureStonePickaxeStep(bot, ctx, IRON_PICK_RESERVE_USES, { stoneOnly: true, depth: Math.max(0, Number(options.depth) || 0) });
+      return crafted ? { ok: false, reason: "no-dig", message: crafted.message || "stone pickaxe crafted for the tunnel", result: crafted } : { ok: false, reason: "stone-pick-missing", message: `tunnel needs a stone_pickaxe; ${name} stays untouched` };
+    }
+    if (typeof bot?.dig === "function" && normalizeName(bot?.heldItem?.name) !== "stone_pickaxe") {
+      const hadLock = !!bot._toolLock; bot._toolLock = true;
+      try { const equipped = await runEquipmentAction(bot, ctx, { type: "equip", item: "stone_pickaxe", destination: "hand" }); if (normalizeName(bot?.heldItem?.name) !== "stone_pickaxe" && typeof bot?.equip === "function" && equipped?.ok !== false) await bot.equip(stonePick, "hand").catch(() => {}); } finally { bot._toolLock = hadLock; }
+      if (normalizeName(bot?.heldItem?.name) !== "stone_pickaxe") return { ok: false, reason: "stone-pick-missing", message: `stone_pickaxe is not in hand for ${name}; tunnel turns away` };
+    }
+    // m2b16: iron-tier ores cannot be cut by the stone pick; rotate instead of a stationary hold.
+    if (requiredPickTierForBlock(name) > 1) return { ok: false, reason: "no-dig", message: `${name} needs an iron-tier pick; the tunnel turns away to keep the iron_pickaxe pristine` };
+    const mined = await guardedDig(bot, ctx, cell, { timeoutMs: 12000, stoneOnly: true, ...options });
     if (mined.result) return { ok: false, reason: activatedReason(mined.reason), message: mined.message, result: mined.result };
     if (!mined.ok) {
       // m2k #2/#8: keep the stance/neighbour verdict so callers neither rotate
@@ -6783,7 +6815,7 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
       if (!stone) {
         // No stone and no materials is the only case where the iron pick may
         // touch ordinary rock; with materials present the craft above owns it.
-        pick = stonePickCraftPossible(bot) ? null : pickaxeForBlock(inventoryItems(bot), name);
+        pick = stonePickCraftPossible(bot) || (options.stoneOnly === true && typeof bot?.dig === "function") ? null : pickaxeForBlock(inventoryItems(bot), name);
         if (!pick) {
           return {
             ok: false,
@@ -7139,6 +7171,7 @@ async function craftShieldOrReport(bot, ctx) {
 }
 
 async function overworldIronArmorStep(bot, ctx) {
+  if (armorSoftBypassActive(bot, ctx.snapshot, ctx.state)) return null;
   const snapshot = ctx.snapshot;
   const plan = computeIronAndFuelPlan(bot);
   if (!plan.missingPieces.length && plan.shieldNeed === 0) return null;
@@ -7858,8 +7891,19 @@ export async function equipmentStep(bot, ctx) {
   // m2k #4: the 1.21.1 data bug is repaired once per registry, before any
   // smelt/armor/tunnel arithmetic reads a dig time.
   ensurePickaxeMaterialSpeeds(bot);
-  const before = equipmentDeficits(snapshot);
   const inNetherDim = isNetherDimension(snapshot?.dimension);
+  const before = equipmentDeficits(snapshot, { bot, state });
+  if (!inNetherDim && !(before.armor >= EXPEDITION_MIN_ARMOR_POINTS && before.strongPieces >= 2) && !armorSoftBypassActive(bot, snapshot, state) && armorSoftCoreReady(bot, snapshot)) {
+    const now = equipmentNow(ctx), prev = state._armorBailoutTiming && typeof state._armorBailoutTiming === "object" ? state._armorBailoutTiming : null;
+    const beats = (Number(prev?.beats) || 0) + 1, since = Number.isFinite(Number(prev?.since)) ? Number(prev.since) : now; state._armorBailoutTiming = { beats, since };
+    if (beats >= ARMOR_SOFT_BAILOUT_BEATS || now - since >= ARMOR_SOFT_BAILOUT_MS) {
+      const until = Date.now() + ARMOR_SOFT_BYPASS_TTL_MS; state.memory = state.memory && typeof state.memory === "object" ? state.memory : {};
+      state.memory.armorSoftBypass = { until, at: Date.now(), beats, armor: before.armor }; state._armorSoftBypassUntil = until; bot._armorSoftBypassUntil = until;
+      if (snapshot && typeof snapshot === "object") snapshot._armorSoftBypassUntil = until;
+      ctx.log?.(`[supply-armor] soft-bailout after ${beats} beats/${Math.max(0, Math.round((now - since) / 1000))}s: core armor=${before.armor} shield+iron_pickaxe+bucket+food ready; deferring secondary iron_leggings to the portal pipeline`);
+      return acted(`soft-bailed armor_shield_food: core armor=${before.armor} with shield/iron_pickaxe/bucket/food; secondary iron_leggings deferred`, { phase: "nether_prep", reason: "armor-soft-bailout" });
+    }
+  }
   const supply = inNetherDim ? null : portalSupplyDeficits(bot, snapshot, { state });
   const foodBypass = !inNetherDim && portalFoodSoftBypass(bot, snapshot, state);
   const missing = before.missing.filter((m) => !(foodBypass && m === "food"));

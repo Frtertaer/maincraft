@@ -2162,6 +2162,9 @@ export class UtilityGoalPlanner {
     const hpBypassUntil = Number(state?.memory?.portalHpBypass?.until) || 0;
     const hpBypassActive = hpBypassUntil > Date.now();
     if (hpBypassActive && snapshot) snapshot._portalHpBypassUntil = hpBypassUntil;
+    const armorBypassUntil = Number(state?.memory?.armorSoftBypass?.until) || 0;
+    const armorBypassActive = armorBypassUntil > Date.now();
+    if (armorBypassActive && snapshot) snapshot._armorSoftBypassUntil = armorBypassUntil;
     const baseCtx = {
       planner: this,
       bot,
@@ -2177,6 +2180,7 @@ export class UtilityGoalPlanner {
       refreshSnapshot: () => {
         const next = collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData });
         if (hpBypassActive && next) next._portalHpBypassUntil = hpBypassUntil;
+        if (armorBypassActive && next) next._armorSoftBypassUntil = armorBypassUntil;
         return next;
       },
       now: this.now(),
