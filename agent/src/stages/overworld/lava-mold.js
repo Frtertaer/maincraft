@@ -1717,11 +1717,12 @@ function moldNoteScoopFail(mold, key) {
   return mold.scoopFails[key];
 }
 
-function moldStairEntry(bot, mold) {
+function moldStairEntry(bot, mold, state = null) {
   if (!mold) return null;
-  if (mold.entry && moldLocalDestSafe(bot, mold.entry)) return mold.entry;
+  const banned = (s) => !!state && moldWorkStandBanned(state, s);
+  if (mold.entry && moldLocalDestSafe(bot, mold.entry) && !banned(mold.entry)) return mold.entry;
   mold.entry = null;
-  const stances = moldStanceCandidates(mold, { planned: false, bot }).filter((s) => s.kind === "ground" || s.kind === "stair");
+  const stances = moldStanceCandidates(mold, { planned: false, bot }).filter((s) => (s.kind === "ground" || s.kind === "stair") && !banned(s));
   if (!stances.length) return null;
   const pick = stances.find((s) => s.kind === "ground") || stances.find((s) => s.u === 0) || stances[0];
   mold.entry = {
@@ -1899,8 +1900,8 @@ async function moldGoto(bot, ctx, stance, move) {
   let target = stance;
   if (mold && !stance?.shoreKey && !stance?.stairEntry) {
     const p = bot?.entity?.position;
-    const entry = moldStairEntry(bot, mold);
-    if (p && entry && !moldStanceNear(bot, entry, Number(entry.tol) || 1.0)) {
+    const entry = moldStairEntry(bot, mold, ctx?.state);
+    if (p && entry && !moldWorkStandBanned(ctx?.state, entry) && !moldStanceNear(bot, entry, Number(entry.tol) || 1.0)) {
       const far = Math.hypot(Number(stance.x) - Number(p.x), Number(stance.z) - Number(p.z)) > 7;
       if (far) target = entry;
     }
@@ -1939,10 +1940,14 @@ async function moldGoto(bot, ctx, stance, move) {
       const manual = await moldManualLocalStep(bot, ctx, target);
       if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
     }
-    if (workStand && (timedOut || /no path|no route|goal superseded/i.test(why))) {
+    if ((timedOut || /no path|no route|goal superseded/i.test(why)) && (workStand || target.shoreKey || target.kind === "shore" || moldShoreishStance(ctx?.state, target))) {
       moldStopLavaGoal(bot);
-      moldBanWorkStand(ctx?.state, target);
-      moldBanWorkApproach(ctx?.state, target);
+      if (workStand) {
+        moldBanWorkStand(ctx?.state, target);
+        moldBanWorkApproach(ctx?.state, target);
+      } else if (flat <= 7 && target.shoreKey) {
+        moldBanLavaScoop(ctx?.state, target.srcKey || null, target.shoreKey, { standToo: true });
+      }
     }
     return { ok: false, blocked: true, timeout: timedOut, why };
   }
@@ -4029,7 +4034,7 @@ async function moldRecoverDryFooting(bot, ctx, mold, options, move) {
   const feet = moldFeet(bot); if (!feet || moldLocalFootingSafe(bot, feet)) return { ok: true, moved: false };
   const geom = moldGeometry(mold), seen = new Set(), picks = [];
   const add = (cell, bias = 0) => { const k = cellKey(cell); if (seen.has(k) || !moldLocalFootingSafe(bot, cell) || moldLavaEdgeUnsafe(bot, cell.x, cell.y, cell.z) || (geom && moldProtectedAuxCell(geom, cell)) || !moldLocalPathSafe(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, { edgeGuard: true, relaxStart: true })) return; seen.add(k); picks.push({ x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, d: Math.hypot(cell.x - feet.x, cell.z - feet.z) + Math.abs(cell.y - feet.y) * 1.5 + bias }); };
-  if (mold) { const e = moldStairEntry(bot, mold); if (e) add({ x: Math.floor(e.x), y: Math.floor(e.y), z: Math.floor(e.z) }, -1); for (const s of moldStanceCandidates(mold, { planned: false, bot })) if (s.kind !== "frame") add({ x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) }); }
+  if (mold) { const e = moldStairEntry(bot, mold, ctx?.state); if (e) add({ x: Math.floor(e.x), y: Math.floor(e.y), z: Math.floor(e.z) }, -1); for (const s of moldStanceCandidates(mold, { planned: false, bot })) if (s.kind !== "frame") add({ x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) }); }
   for (let dx = -4; dx <= 4; dx += 1) for (let dz = -4; dz <= 4; dz += 1) if (Math.hypot(dx, dz) <= 4.2) for (const dy of [0, 1, -1, 2]) add({ x: feet.x + dx, y: feet.y + dy, z: feet.z + dz });
   picks.sort((a, b) => a.d - b.d); const had = !!bot._toolLock;
   try {
@@ -4355,15 +4360,18 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
       }
       return { ok: true, escalated: true, deferred: true, message: `lava mold: ${n} wet-route beats at site ${wetKey} (${detail}) — site banned, re-siting`, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 };
     }
-    const stanceChurn = !!step && step.t !== "prep" && /pathfinder|timeout|no path|no route|superseded/i.test(detail);
-    if (stanceChurn) {
-      const ck = moldSiteKey(mold) || "site";
-      const ch = state._moldStanceChurn && state._moldStanceChurn.key === ck ? state._moldStanceChurn : (state._moldStanceChurn = { key: ck, n: 0 });
+    const chk = `${moldSiteKey(mold) || "site"}|${Number(mold.i) || 0}|${Number(mold.pit) || 0}|${moldRingObsidianCount(bot, mold)}`;
+    if (state._moldStanceChurn && state._moldStanceChurn.key !== chk) delete state._moldStanceChurn;
+    if (state._moldStanceChurnDone && state._moldStanceChurnDone !== chk) delete state._moldStanceChurnDone;
+    const stanceChurn = activeProgress && !!step && step.t !== "prep" && /pathfinder|timeout|no path|no route|superseded/i.test(detail);
+    if (stanceChurn && state._moldStanceChurnDone !== chk) {
+      const ch = state._moldStanceChurn && state._moldStanceChurn.key === chk ? state._moldStanceChurn : (state._moldStanceChurn = { key: chk, n: 0 });
       ch.n = (Number(ch.n) || 0) + 1;
       if (ch.n <= MOLD_IDLE_ESCALATE * 2) {
         delete state._lavaMoldIdle;
         return { ok: true, message: `lava mold: ${detail} — rotating a local stance`, i: mold.i, wet: mold.wet, pit: mold.pit, deferred: true };
       }
+      state._moldStanceChurnDone = chk;
       delete state._moldStanceChurn;
     }
     const idle = moldNoteIdle(ctx, mold, detail, result.reason);
