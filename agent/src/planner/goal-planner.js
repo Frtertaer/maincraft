@@ -5,7 +5,7 @@ import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
 import { normalizeStageResult, stageResult, toProgressionResult, STAGE_STATUS, acted, yielded } from "./stage.js";
 import { createNetherExpeditionStage } from "../stages/nether/expedition.js";
 import { createOverworldPortalStage } from "../stages/overworld/portal.js";
-import { hasGravityOverhead, isGravityBlock } from "../stages/nether/equipment.js";
+import { hasGravityOverhead, isGravityBlock, isOnOpenSurface } from "../stages/nether/equipment.js";
 import { lavaEscape } from "../progression.js";
 
 const SOLO_ROUTE_BACKOFF_MS = 5000;
@@ -448,6 +448,7 @@ export class UtilityGoalPlanner {
     this._forcedTunnelRelocations = 0;
     this._supplyHold = null;
     this._supplyResolveHold = null;
+    this._handoffModuleId = null;
     this._plannerLogKey = null;
     this._plannerLogAt = null;
   }
@@ -2014,6 +2015,20 @@ export class UtilityGoalPlanner {
           this._lastWait = null;
           return;
         }
+        // m2b23: an explicit ownership handoff to a sibling owner is not a
+        // failed route. Drop the refusal counter and any cooldown on this key
+        // and let the next beat pick the live alternative owner instead of
+        // arming a 5s cooldown on the handoff message.
+        if (result?.reason === "enter-nether-next") {
+          this._handoffModuleId = module.id;
+          for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
+            for (const stale of [...map.keys()]) if (stale.startsWith(`${module.id}:`)) map.delete(stale);
+          }
+          for (const stale of [...this._routeFailures.keys()]) if (stale.startsWith(`${module.id}:`)) this._routeFailures.delete(stale);
+          this._lastWait = null;
+          this._supplyHold = null;
+          return;
+        }
         // A repeated waiting beat on the same cell with an unchanged bag is a
         // deadlock dressed as a soft status. Keep the failure counter (and arm
         // the same backoff) instead of clearing it every tick.
@@ -2097,6 +2112,17 @@ export class UtilityGoalPlanner {
     return { deficit: 1, cost: 1, utility: 1, goal: null };
   }
 
+  _rankCandidates(candidates) {
+    const scored = candidates.filter((c) => c.estimate.utility > 0 || c.estimate.deficit > 0);
+    // m2b23: a module that just handed enter_nether ownership to a sibling
+    // must not win hysteresis over the live alternative on the next beat.
+    const handoffId = this._handoffModuleId;
+    this._handoffModuleId = null;
+    if (!handoffId || scored.length <= 1) return scored;
+    const alternatives = scored.filter((c) => c.module.id !== handoffId);
+    return alternatives.length ? alternatives : scored;
+  }
+
   _choose(candidates) {
     if (!candidates.length) return null;
     const sorted = [...candidates].sort((a, b) => b.estimate.utility - a.estimate.utility);
@@ -2156,6 +2182,14 @@ export class UtilityGoalPlanner {
     }
     const phase = this._phase(bot, state);
     const snapshot = collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData });
+    // m2b23: surface admission must be one predicate for both live-bot and
+    // snapshot-only stages. Stamp the live surface reading onto the snapshot
+    // (and every refreshed snapshot) so portal/expedition estimates agree.
+    const markSurface = (snap) => {
+      if (snap && String(snap.dimension || "").includes("overworld")) snap._onSurface = isOnOpenSurface(bot);
+      return snap;
+    };
+    markSurface(snapshot);
     // m2k10: propagate the equipment-owned bounded hp-supply bypass into the
     // snapshot so snapshot-only admission checks (portalSupplyDeficits(null, ...))
     // see the same gate the live recovery beat sees.
@@ -2181,7 +2215,7 @@ export class UtilityGoalPlanner {
         const next = collectSnapshot(bot, state, { fireTracker: this.fireTracker, mcData });
         if (hpBypassActive && next) next._portalHpBypassUntil = hpBypassUntil;
         if (armorBypassActive && next) next._armorSoftBypassUntil = armorBypassUntil;
-        return next;
+        return markSurface(next);
       },
       now: this.now(),
     };
@@ -2215,7 +2249,7 @@ export class UtilityGoalPlanner {
       candidates.push({ module, estimate: this._estimate(module, baseCtx) });
     }
 
-    let chosen = this._choose(candidates.filter((c) => c.estimate.utility > 0 || c.estimate.deficit > 0));
+    let chosen = this._choose(this._rankCandidates(candidates));
     if (!chosen && coolingDown.length) {
       // A migrated module owns its goal even while one route is cooling down.
       // Cooling down must never reopen the old naked progression.js farm path.

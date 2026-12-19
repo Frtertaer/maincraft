@@ -319,7 +319,11 @@ function lighterUsable(item) {
 export function portalSupplyDeficits(bot, snapshot, { onSurface = null, state = null } = {}) {
   const snap = snapshot || {};
   const items = supplyItems(bot, snap);
-  const stoneRequirement = getStonePickaxeRequirement(bot, { onSurface });
+  // m2b23: snapshot-only admission (planner canRun/estimate) must read the same
+  // surface floor as the live-bot step. The planner stamps _onSurface from the
+  // bot, so a 40-use surface pick is not re-judged at the underground 96 floor.
+  const surfaceHint = onSurface != null ? onSurface : bot ? null : snap?._onSurface ?? null;
+  const stoneRequirement = getStonePickaxeRequirement(bot, { onSurface: surfaceHint });
   const armor = Number(snap?.armor?.points) || 0;
   const strongPieces = strongArmorPiecesWorn(snap);
   const foodPoints = Number(snap?.inventory?.foodPoints) || 0;
