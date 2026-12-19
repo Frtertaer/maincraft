@@ -480,23 +480,68 @@ export class CombatReflex {
     return best;
   }
 
-  _shieldMeleeHold(radius = 4.5) {
-    const bot = this.bot;
-    const me = bot?.entity?.position;
-    if (!me || bot?.inventory?.slots?.[45]?.name !== "shield" || this._shieldCooldownActive()) return null;
-    const diving = this._divingPhantom();
-    if (diving?.position && !(Number.isFinite(Number(diving.hp)) && Number(diving.hp) <= 0)) return { e: diving, name: "phantom", d: Number(diving.position.distanceTo(me)) };
+  _shieldThreat(radius = 4.5) {
+    const me = this.bot?.entity?.position; if (!me) return null;
+    const diving = this._divingPhantom(); if (diving?.position && !(Number.isFinite(Number(diving.hp)) && Number(diving.hp) <= 0)) return { e: diving, name: "phantom", d: Number(diving.position.distanceTo(me)) };
     let best = null;
-    for (const e of Object.values(bot.entities || {})) {
-      if (!e?.position || e === bot.entity || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) continue;
+    for (const e of Object.values(this.bot.entities || {})) {
+      if (!e?.position || e === this.bot.entity || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) continue;
       const name = this._mobName(e), d = e.position.distanceTo(me), dy = Math.abs(Number(e.position.y) - Number(me.y));
-      if (!Number.isFinite(d) || d > radius || dy > 3.0 || EXPLODER.has(name) || isBossMobName(name)) continue;
+      if (!Number.isFinite(d) || d > radius || dy > 3.0 || EXPLODER.has(name) || isBossMobName(name) || NEVER_ATTACK.has(name)) continue;
       if (name === "enderman" && !this._endermanAggro(e, d)) continue;
       if (name === "piglin" && !this._isHostile(e)) continue;
       if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze")) continue;
       if (!best || d < best.d) best = { e, d, name };
     }
     return best;
+  }
+  _shieldMeleeHold(radius = 4.5) {
+    const bot = this.bot; if (!bot?.entity?.position || bot?.inventory?.slots?.[45]?.name !== "shield" || this._shieldCooldownActive()) return null;
+    return this._shieldThreat(radius);
+  }
+  _wetName(b) { return /(?:^|:)(?:water|flowing_water|bubble_column|kelp|seagrass)$/.test(String(b?.name || "")); }
+  _isInWater(bot = this.bot) {
+    const e = bot?.entity, p = e?.position; if (!e || !p) return false;
+    if (e.isInWater === true) return true;
+    try { return this._wetName(bot.blockAt?.(p.floored())) || this._wetName(bot.blockAt?.(p.offset(0, 1.62, 0).floored())); } catch { return false; }
+  }
+  _isSubmerged(bot = this.bot) { const p = bot?.entity?.position; if (!p) return false; try { return this._wetName(bot.blockAt?.(p.offset(0, 1.62, 0).floored())); } catch { return false; } }
+  async _ensureShieldOffhand(now = Date.now()) {
+    const bot = this.bot, offhand = bot?.inventory?.slots?.[45]?.name === "shield";
+    if (!bot || offhand) return offhand;
+    if (this._shieldEquipInFlight || now < Number(this._shieldOffhandRetryAt || 0) || this._eatLockActive() || bot._placingTower) return false;
+    const shield = (bot.inventory?.items?.() || []).find((i) => i?.name === "shield"); if (!shield) return false;
+    const prevLock = bot._toolLock; this._shieldEquipInFlight = true;
+    try { bot._toolLock = false; await bot.equip(shield, "off-hand"); this._lastShieldOffhandAt = now; this._shieldOffhandRetryAt = 0; return true; }
+    catch { this._shieldOffhandRetryAt = now + 1200; return false; } finally { bot._toolLock = prevLock; this._shieldEquipInFlight = false; }
+  }
+  _swimUpOut(threat = null) {
+    const bot = this.bot, p = bot.entity.position;
+    try { bot.setControlState("jump", true); } catch {}
+    this._waterSwim = true;
+    const at = (x, y, z) => bot.blockAt?.(new Vec3(x, y, z)), fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z); let shore = null;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      const d = Math.hypot(dx, dz); if (shore && d >= shore.d) continue;
+      for (const dy of [0, 1, -1]) { const f = at(fx + dx, fy + dy, fz + dz), h = at(fx + dx, fy + dy + 1, fz + dz), u = at(fx + dx, fy + dy - 1, fz + dz); if (f && h && u && f.boundingBox !== "block" && h.boundingBox !== "block" && u.boundingBox === "block" && !this._wetName(f) && !this._wetName(h) && !this._wetName(u)) { shore = { x: fx + dx, z: fz + dz, d }; break; } }
+    }
+    if (!shore) { if (threat) this._faceThreat(threat.e?.position || threat.position, threat.name); return; }
+    if (!threat) { this._faceThreat(new Vec3(shore.x + 0.5, p.y, shore.z + 0.5), "shore"); try { bot.setControlState("forward", true); this._waterForward = true; } catch {} return; }
+    const yawShore = Math.atan2(-(shore.x + 0.5 - p.x), -(shore.z + 0.5 - p.z));
+    const rel = Math.atan2(Math.sin(yawShore - Number(bot.entity.yaw || 0)), Math.cos(yawShore - Number(bot.entity.yaw || 0))) * 180 / Math.PI;
+    try { bot.setControlState("forward", Math.abs(rel) <= 45); bot.setControlState("back", Math.abs(rel) >= 135); bot.setControlState("left", rel > 45 && rel < 135); bot.setControlState("right", rel < -45 && rel > -135); this._waterForward = true; } catch {}
+  }
+  async _waterSurvivalTick(now = Date.now(), hp = Number(this.bot?.health ?? 20)) {
+    const bot = this.bot; if (!bot?.entity) return false;
+    if (bot._inShelter || bot._burrowActive) { try { bot._inShelter = false; bot._burrowActive = false; } catch {} }
+    const lowAir = this._isSubmerged(bot) || Number(bot?.oxygenLevel ?? 20) < 14, threat = this._shieldThreat(4.5);
+    if (!threat && !lowAir && !this._blocking && !this._waterSwim && hp > 12) return false;
+    if (threat && !this._shieldCooldownActive(now) && (bot.inventory?.slots?.[45]?.name === "shield" || await this._ensureShieldOffhand(now))) {
+      if (threat.e?.position) this._faceThreat(threat.e.position, threat.name);
+      await this._startBlock();
+      if (hp > 12 && !lowAir && threat.d <= this.cfg.meleeDistance && this._isArmed()) { await this._meleeHit(threat.e, { plain: true, reblock: true }); if (!this._blocking) await this._startBlock(); }
+    } else if (!threat && this._blocking) this._stopBlock();
+    if (lowAir || (threat && hp <= 12) || (!threat && this._waterSwim)) this._swimUpOut(threat);
+    return true;
   }
 
   getBossState() {
@@ -3667,9 +3712,12 @@ export class CombatReflex {
   }
 
   async _tickImpl() {
-    if (this.mode === "off" || !this.cfg.enabled) return;
     const bot = this.bot;
     if (!bot?.entity || bot.health == null) return;
+    if (this.mode === "off" || !this.cfg.enabled) {
+      if (this.mode === "off" && this.cfg.enabled && this._isInWater(bot) && (this._isSubmerged(bot) || Number(bot.oxygenLevel ?? 20) < 14)) await this._waterSurvivalTick(Date.now(), Number(bot.health));
+      return;
+    }
 
     // A prepared fight is valid only while the stage still owns the exact
     // planner token. Validate on every combat tick, before any target scan or
@@ -3680,10 +3728,14 @@ export class CombatReflex {
     // the bot exclusively or we'd stomp its gear and control states.
     if (this._bossState?._tickBusy) return;
 
+    const inWater = this._isInWater(bot);
+    if (!inWater && this._waterSwim) { this._waterSwim = this._waterForward = false; try { for (const k of ["jump", "forward", "back", "left", "right"]) bot.setControlState(k, false); } catch {} }
+    if (inWater && await this._waterSurvivalTick(Date.now(), Number(bot.health))) return;
+
     // Sheltered (sealed burrow pocket / night pillar): hostiles are behind
     // walls we can't path to — engaging only pathfinds against the seal or
     // walks us off the edge. The shelter's own wait-loop handles campers.
-    if (bot._inShelter || bot._burrowActive) {
+    if (!inWater && (bot._inShelter || bot._burrowActive)) {
       // _burrowActive: mid-burrow the reflex's engage-gotos supersede every
       // relocate/carve hop — the bot hot-loops standing still next to the
       // mob it can't outrun anyway. Parked until the burrow resolves.
@@ -3704,6 +3756,7 @@ export class CombatReflex {
       if (closeShield.e?.position) this._faceThreat(closeShield.e.position, closeShield.name);
       await this._startBlock();
     }
+    if (bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now)) { const holdThreat = this._shieldThreat(); if (holdThreat && await this._ensureShieldOffhand(now)) { if (holdThreat.e?.position) this._faceThreat(holdThreat.e.position, holdThreat.name); await this._startBlock(); } }
 
     // On fire beats every combat branch: they all move blind (flee
     // back-step, strafe, chase), and fire ticks keep inviting them via
