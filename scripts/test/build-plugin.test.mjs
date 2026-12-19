@@ -1,0 +1,127 @@
+// scripts/build-plugin.sh: параметры, справка и --check (свежий ли jar) на копии скрипта с поддельным деревом плагина.
+// Сама сборка (Gradle, JUnit, Paper) здесь не запускается: её проверяют CI (задание plugin) и установка staging.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, readdirSync, rmSync, utimesSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const SCRIPT = join(ROOT, "scripts/build-plugin.sh");
+const LINUX = process.platform === "linux";
+const INPUTS = ["build.gradle.kts", "settings.gradle.kts", "gradle/wrapper/gradle-wrapper.properties"];
+
+/** Копия скрипта в temp/scripts и дерево плагина в temp/server-pack/paper-plugin (версия VERSION). */
+function fakeTree(version = "9.9.1") {
+  const dir = mkdtempSync(join(tmpdir(), "build-plugin-test-"));
+  mkdirSync(join(dir, "scripts"));
+  copyFileSync(SCRIPT, join(dir, "scripts/build-plugin.sh"));
+  const plugin = join(dir, "server-pack/paper-plugin");
+  const put = (rel, text) => {
+    mkdirSync(dirname(join(plugin, rel)), { recursive: true });
+    writeFileSync(join(plugin, rel), text);
+  };
+  put("build.gradle.kts", `plugins { java }\n\nversion = "${version}"\n`);
+  put("settings.gradle.kts", 'rootProject.name = "MaincraftBridge"\n');
+  put("gradle/wrapper/gradle-wrapper.properties", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n");
+  put("src/main/java/maincraft/bridge/A.java", "package maincraft.bridge;\nclass A {}\n");
+  put("src/main/resources/plugin.yml", "name: MaincraftBridge\nversion: ${version}\n");
+  mkdirSync(join(plugin, "build/libs"), { recursive: true });
+  return { dir, plugin, put, jar: join(plugin, `build/libs/MaincraftBridge-${version}.jar`), stamp: join(plugin, `build/libs/.MaincraftBridge-${version}.jar.sources`) };
+}
+
+function run(t, ...args) {
+  const r = spawnSync("bash", [join(t.dir, "scripts/build-plugin.sh"), ...args], { encoding: "utf8", timeout: 30_000 });
+  return { code: r.status, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+function walk(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+}
+
+/** Хеш исходников так же, как sources_sha в скрипте: строки sha256sum по файлам в порядке LC_ALL=C sort. */
+function sourcesSha(plugin) {
+  const files = [...walk(join(plugin, "src")).map((f) => relative(plugin, f)), ...INPUTS];
+  files.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  return sha256(files.map((f) => `${sha256(readFileSync(join(plugin, f)))}  ${f}\n`).join(""));
+}
+
+/** Время файла: секунды от «сейчас» (отрицательные — в прошлом). */
+function age(path, seconds) {
+  const t = Date.now() / 1000 + seconds;
+  utimesSync(path, t, t);
+}
+
+test("справка и неверные параметры: --help — код 0 и все параметры; неизвестный — код 2", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const help = run(tree, "--help");
+  assert.equal(help.code, 0, help.err);
+  for (const p of ["--check", "--skip-tests", "--offline", "JDK 21"]) assert.ok(help.out.includes(p), `в справке нет ${p}`);
+  assert.ok(!help.out.includes("set -euo"), "справка кончается до кода");
+  const bad = run(tree, "--bogus");
+  assert.equal(bad.code, 2);
+  assert.match(bad.err, /неизвестный параметр: --bogus/);
+});
+
+test("--check: нет jar — код 1; jar без хеша исходников — свежесть по времени файлов", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  let r = run(tree, "--check");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /плагин 9\.9\.1 не собран: нет server-pack\/paper-plugin\/build\/libs\/MaincraftBridge-9\.9\.1\.jar/);
+  // jar собран руками (gradle build): хеша рядом нет, исходники старше jar
+  writeFileSync(tree.jar, "jar");
+  for (const f of walk(join(tree.plugin, "src"))) age(f, -120);
+  for (const f of INPUTS) age(join(tree.plugin, f), -120);
+  age(tree.jar, -60);
+  r = run(tree, "--check");
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.out.trim(), tree.jar);
+  // исходник правили после сборки
+  age(join(tree.plugin, "src/main/resources/plugin.yml"), -10);
+  r = run(tree, "--check");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /MaincraftBridge-9\.9\.1\.jar старше исходников: server-pack\/paper-plugin\/src\/main\/resources\/plugin\.yml новее/);
+});
+
+test("--check с хешом исходников: время файлов не важно, важны содержимое и состав; другая версия — другой jar", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  writeFileSync(tree.jar, "jar");
+  age(tree.jar, -600);
+  writeFileSync(tree.stamp, `${sourcesSha(tree.plugin)}\n`);
+  let r = run(tree, "--check");
+  assert.equal(r.code, 0, `хеш исходников в тесте и в скрипте разошёлся: ${r.out}`);
+  assert.equal(r.out.trim(), tree.jar);
+  // только время (git checkout, touch) — jar свежий
+  age(join(tree.plugin, "src/main/java/maincraft/bridge/A.java"), 0);
+  assert.equal(run(tree, "--check").code, 0);
+  // содержимое исходника
+  const a = join(tree.plugin, "src/main/java/maincraft/bridge/A.java");
+  const before = readFileSync(a, "utf8");
+  writeFileSync(a, `${before}// правка\n`);
+  r = run(tree, "--check");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /MaincraftBridge-9\.9\.1\.jar собран из других исходников, чем сейчас в server-pack\/paper-plugin/);
+  writeFileSync(a, before);
+  assert.equal(run(tree, "--check").code, 0, "вернули содержимое — снова свежий");
+  // новый файл и настройки обёртки Gradle — тоже входы сборки
+  tree.put("src/main/java/maincraft/bridge/B.java", "package maincraft.bridge;\nclass B {}\n");
+  assert.equal(run(tree, "--check").code, 1, "новый исходник");
+  rmSync(join(tree.plugin, "src/main/java/maincraft/bridge/B.java"));
+  const props = join(tree.plugin, "gradle/wrapper/gradle-wrapper.properties");
+  writeFileSync(props, `${readFileSync(props, "utf8")}distributionSha256Sum=0\n`);
+  assert.equal(run(tree, "--check").code, 1, "настройки обёртки");
+  // версия в build.gradle.kts сменилась: jar прежней версии — не тот
+  tree.put("build.gradle.kts", 'plugins { java }\n\nversion = "9.9.2"\n');
+  r = run(tree, "--check");
+  assert.equal(r.code, 1);
+  assert.match(r.out, /плагин 9\.9\.2 не собран/);
+  assert.ok(statSync(tree.jar).isFile(), "--check ничего не удаляет");
+});

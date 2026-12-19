@@ -156,6 +156,28 @@ jobs:
         working-directory: server-pack/paper-plugin
         run: ./gradlew build --no-daemon
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: One-command build (scripts/build-plugin.sh, API from the Paper 1.21.1-133 bundle) gives the same jar from scratch
+        run: |
+          scripts/build-plugin.sh
+          J=$(scripts/build-plugin.sh --check)
+          first=$(sha256sum "$J" | cut -d' ' -f1)
+          rm -rf -- server-pack/paper-plugin/build
+          scripts/build-plugin.sh --skip-tests
+          second=$(sha256sum "$J" | cut -d' ' -f1)
+          echo "SHA-256: сборка $first, сборка с нуля $second"
+          test "$first" = "$second"
+          scripts/build-plugin.sh --check
+
       - name: Upload plugin jar
         uses: actions/upload-artifact@v4
         with:
@@ -530,11 +552,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Plugin jar
-        uses: actions/download-artifact@v4
-        with:
-          name: maincraft-bridge-jar
-          path: server-pack/paper-plugin/build/libs
+      # jar плагина не скачивается: установка собирает его сама из исходников (scripts/build-plugin.sh)
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Paper 1.21.1-133 cache
         uses: actions/cache@v4
@@ -558,11 +577,23 @@ jobs:
           MAINCRAFT_STAGING_UNITS: "1"
         run: node --test scripts/test/deploy-staging.test.mjs
 
-      - name: Dry run (checks and plan only)
-        run: scripts/deploy-staging-linux.sh --accept-eula --dry-run --no-systemd --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+      - name: Dry run (checks and plan only; no plugin jar yet, so the build is planned; --no-build refuses)
+        run: |
+          D=(scripts/deploy-staging-linux.sh --accept-eula --dry-run --no-systemd --prefix "$RUNNER_TEMP/show-staging" --memory 1G)
+          "${D[@]}" | tee "$RUNNER_TEMP/staging-logs/dry-run.log"
+          grep -q 'плагин будет собран' "$RUNNER_TEMP/staging-logs/dry-run.log"
+          if "${D[@]}" --no-build > "$RUNNER_TEMP/staging-logs/dry-run-no-build.log" 2>&1; then
+            cat "$RUNNER_TEMP/staging-logs/dry-run-no-build.log"
+            echo "--no-build без собранного плагина должен отказать"
+            exit 1
+          fi
+          grep -q 'соберите плагин' "$RUNNER_TEMP/staging-logs/dry-run-no-build.log"
 
-      - name: Install and start (Paper on 25566, bridge, show service)
-        run: scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+      - name: Install and start (the script builds the plugin from source; Paper on 25566, bridge, show service)
+        run: |
+          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+          J=$(scripts/build-plugin.sh --check)
+          test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sha256sum "$RUNNER_TEMP/show-staging/paper/plugins/$(basename "$J")" | cut -d' ' -f1)"
 
       - name: Chain is up, staging yields to production, 25565 is the same process
         run: |

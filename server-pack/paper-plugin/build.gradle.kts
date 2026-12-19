@@ -59,6 +59,13 @@ tasks.processResources {
     filesMatching("plugin.yml") { expand("version" to pluginVersion) }
 }
 
+// jar воспроизводим: из тех же исходников тем же JDK — тот же SHA-256 (staging не плодит выпуски от пересборки,
+// а jar на сервере можно сверить со сборкой коммита)
+tasks.withType<AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+}
+
 tasks.jar {
     archiveFileName.set("MaincraftBridge-${project.version}.jar")
     // плагин пользуется только API, классов сервера в нём нет: Paper не переназначает его и не строит

@@ -30,7 +30,9 @@
 #   --prod-port N       порт боевого сервера для проверки (25565)
 #   --prod-dir DIR      каталог боевого сервера (иначе — по процессу на --prod-port): staging не может быть в нём
 #   --paper-jar FILE    готовый paper-1.21.1-133.jar (иначе — скачать с fill-data.papermc.io, сверить SHA-256)
-#   --plugin-jar FILE   MaincraftBridge-*.jar (иначе — server-pack/paper-plugin/build/libs, docs/SERVER_PACK.md)
+#   --plugin-jar FILE   MaincraftBridge-*.jar (иначе — server-pack/paper-plugin/build/libs; если jar там нет или он
+#                       собран не из текущих исходников, скрипт собирает его сам: scripts/build-plugin.sh)
+#   --no-build          не собирать плагин: без свежего jar в build/libs (и без --plugin-jar) — отказ
 #   --memory SIZE       куча Java для Paper staging (2G, не меньше 512M)
 #   --cpu-quota PCT     потолок CPU для Paper staging в % одного ядра (половина ядер машины, не меньше 100)
 #   --allow-low-memory  ставить, даже если свободной памяти меньше, чем нужно staging (по умолчанию — отказ)
@@ -91,6 +93,8 @@ EULA=0
 ACTION=install
 PURGE=0
 KEEP=5
+BUILD=1
+BUILD_PLUGIN=0
 
 usage() { sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 die() {
@@ -129,6 +133,7 @@ while [ $# -gt 0 ]; do
       ACTION=${1#--}
       shift ;;
     --purge) PURGE=1; shift ;;
+    --no-build) BUILD=0; shift ;;
     --keep) val "$@"; KEEP="$2"; shift 2 ;;
     -h | --help) usage; exit 0 ;;
     *) bad "неизвестный параметр: $1 (--help — список)" ;;
@@ -596,27 +601,25 @@ fi
 fi # install: диск, память, ресурсы
 
 # --- 3. файлы
+CACHE_PAPER="$ROOT/server-pack/.cache/paper-$PAPER_VERSION-$PAPER_BUILD/$PAPER_NAME"
+paper_ok() { [ -f "$1" ] && [ "$(sha256sum "$1" | awk '{print $1}')" = "$PAPER_SHA256" ]; }
 if [ "$ACTION" = install ]; then
 if [ -n "$PLUGIN_JAR" ]; then
   [ -f "$PLUGIN_JAR" ] || fail "--plugin-jar: нет файла $PLUGIN_JAR"
+elif PLUGIN_STATE=$("$ROOT/scripts/build-plugin.sh" --check); then
+  PLUGIN_JAR=$PLUGIN_STATE
+elif [ "$BUILD" = 0 ]; then
+  fail "$PLUGIN_STATE: соберите плагин (scripts/build-plugin.sh) или передайте --plugin-jar"
 else
-  shopt -s nullglob
-  jars=("$ROOT"/server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar)
-  shopt -u nullglob
-  if [ "${#jars[@]}" = 1 ]; then
-    PLUGIN_JAR="${jars[0]}"
-    # jar из build/libs мог остаться от прошлой сборки: исходники или версия плагина новее него
-    NEWER_SRC=$(find "$ROOT/server-pack/paper-plugin/src" "$ROOT/server-pack/paper-plugin/build.gradle.kts" -type f -newer "$PLUGIN_JAR" -print -quit 2>/dev/null || true)
-    SRC_VER=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/server-pack/paper-plugin/build.gradle.kts" | head -n 1)
-    JAR_VER=$(basename "$PLUGIN_JAR" .jar)
-    JAR_VER=${JAR_VER#MaincraftBridge-}
-    if [ -n "$SRC_VER" ] && [ "$JAR_VER" != "$SRC_VER" ]; then
-      warn "плагин в build/libs — версии $JAR_VER, а в исходниках $SRC_VER: пересоберите (docs/SERVER_PACK.md, раздел 3) или --plugin-jar"
-    elif [ -n "$NEWER_SRC" ]; then
-      warn "плагин в build/libs старше исходников (${NEWER_SRC#"$ROOT"/} новее): пересоберите (docs/SERVER_PACK.md, раздел 3) или --plugin-jar"
-    fi
+  # jar нет или он собран не из текущих исходников: соберём сами, от владельца рабочей копии
+  BUILD_PLUGIN=1
+  BUILD_AS=$(stat -c %U "$ROOT/server-pack/paper-plugin")
+  if ! command -v javac > /dev/null 2>&1; then
+    fail "$PLUGIN_STATE, а для сборки нужен JDK 21 (javac): apt install openjdk-21-jdk-headless — или --plugin-jar"
+  elif [ "$(id -un)" != "$BUILD_AS" ] && { [ "$IS_ROOT" != 1 ] || ! command -v runuser > /dev/null 2>&1; }; then
+    fail "$PLUGIN_STATE, а рабочая копия принадлежит $BUILD_AS: соберите плагин от него (scripts/build-plugin.sh) или --plugin-jar"
   else
-    fail "плагин не собран: server-pack/paper-plugin/build/libs (сборка — docs/SERVER_PACK.md) или --plugin-jar"
+    note "$PLUGIN_STATE — плагин будет собран: scripts/build-plugin.sh от $BUILD_AS (тесты JUnit, Paper — из той же сборки)"
   fi
 fi
 [ -n "$PLUGIN_JAR" ] && [ -f "$PLUGIN_JAR" ] && ok "плагин: $(basename "$PLUGIN_JAR")"
@@ -628,8 +631,13 @@ if [ -n "$PAPER_JAR" ]; then
   else
     ok "Paper $PAPER_VERSION-$PAPER_BUILD: $PAPER_JAR (SHA-256 сверен)"
   fi
-elif [ -f "$PREFIX/paper/$PAPER_NAME" ] && [ "$(sha256sum "$PREFIX/paper/$PAPER_NAME" | awk '{print $1}')" = "$PAPER_SHA256" ]; then
+elif paper_ok "$PREFIX/paper/$PAPER_NAME"; then
   ok "Paper $PAPER_VERSION-$PAPER_BUILD уже в staging"
+elif paper_ok "$CACHE_PAPER"; then
+  PAPER_JAR=$CACHE_PAPER
+  ok "Paper $PAPER_VERSION-$PAPER_BUILD: кеш сборки плагина server-pack/.cache (SHA-256 сверен)"
+elif [ "$BUILD_PLUGIN" = 1 ]; then
+  note "Paper $PAPER_VERSION-$PAPER_BUILD скачает сборка плагина (fetch-paper.mjs, SHA-256 сверяется)"
 else
   command -v curl >/dev/null 2>&1 && note "Paper $PAPER_VERSION-$PAPER_BUILD будет скачан с fill-data.papermc.io (SHA-256 сверяется)" || fail "нет curl для скачивания Paper: --paper-jar FILE"
 fi
@@ -716,7 +724,24 @@ if [ "$ACTION" = uninstall ]; then
   exit 0
 fi
 
-# --- 4. установка
+# --- 4. сборка плагина (до любых изменений в staging) и установка
+if [ "$BUILD_PLUGIN" = 1 ]; then
+  say "== сборка плагина из исходников =="
+  if [ "$DRY" = 1 ]; then
+    note "[dry-run] scripts/build-plugin.sh от $BUILD_AS"
+    PLUGIN_JAR="$ROOT/server-pack/paper-plugin/build/libs/MaincraftBridge-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/server-pack/paper-plugin/build.gradle.kts" | head -n 1).jar"
+  else
+    if [ "$(id -un)" = "$BUILD_AS" ]; then
+      "$ROOT/scripts/build-plugin.sh"
+    else
+      # от владельца рабочей копии: build/, .gradle и кеш Paper остаются его, а не root
+      runuser -u "$BUILD_AS" -- env "PATH=$PATH" "$ROOT/scripts/build-plugin.sh"
+    fi
+    PLUGIN_JAR=$("$ROOT/scripts/build-plugin.sh" --check) || die "после сборки плагин не свежий: $PLUGIN_JAR"
+    ok "плагин собран: $(basename "$PLUGIN_JAR")"
+  fi
+  if [ -z "$PAPER_JAR" ] && ! paper_ok "$PREFIX/paper/$PAPER_NAME" && paper_ok "$CACHE_PAPER"; then PAPER_JAR=$CACHE_PAPER; fi
+fi
 say "== установка в $PREFIX =="
 WAS_INSTALLED=0
 if [ -f "$PREFIX/$MARKER" ]; then WAS_INSTALLED=1; fi
@@ -799,7 +824,11 @@ tree_sha() { # tree_sha КАТАЛОГ — хеш файлов show_files (им�
 }
 PLUGIN_BASE=$(basename "$PLUGIN_JAR")
 SHOW_SHA=$(tree_sha "$ROOT")
-PLUGIN_SHA=$(sha256sum "$PLUGIN_JAR" | cut -d' ' -f1)
+if [ "$BUILD_PLUGIN" = 1 ] && [ "$DRY" = 1 ]; then
+  PLUGIN_SHA=planned # jar соберётся заново: каким будет выпуск, до сборки не известно
+else
+  PLUGIN_SHA=$(sha256sum "$PLUGIN_JAR" | cut -d' ' -f1)
+fi
 CFG_SHA=$(printf '%s\n' "$PLUGIN_CFG" | sha256sum | cut -d' ' -f1)
 CONTENT=$(printf '%s %s %s %s\n' "$SHOW_SHA" "$PLUGIN_BASE" "$PLUGIN_SHA" "$CFG_SHA" | sha256sum | cut -c1-12)
 make_release() { # make_release ВЫПУСК — собрать во временном каталоге, сверить копию, переименовать на место
