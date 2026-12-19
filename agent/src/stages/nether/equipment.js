@@ -66,6 +66,10 @@ export const HP_REGEN_FOOD_MIN = 18;
 export const HP_REGEN_FOOD_FULL = 20;
 export const ARMOR_SOFT_BAILOUT_BEATS = 20, ARMOR_SOFT_BAILOUT_MS = 210000, ARMOR_SOFT_BYPASS_TTL_MS = 1800000;
 const IRON_BANK_SMELT_BEATS = 8, IRON_BANK_SMELT_MS = 45000;
+const EQUIP_STEP_BUDGET_MS = 25000, EQUIP_STEP_RESERVE_MS = 5000;
+function equipStepReset(ctx) { if (ctx && typeof ctx === "object") ctx._equipStepStart = performance.now(); }
+function equipStepElapsed(ctx) { if (ctx && typeof ctx === "object" && !Number.isFinite(ctx._equipStepStart)) ctx._equipStepStart = performance.now(); return performance.now() - (ctx && typeof ctx === "object" ? ctx._equipStepStart : performance.now()); }
+function equipBudgetLeft(ctx) { return equipStepElapsed(ctx) < EQUIP_STEP_BUDGET_MS - EQUIP_STEP_RESERVE_MS; }
 export const PORTAL_HP_BYPASS_MIN = 14;
 const PORTAL_HP_HOLD_CYCLES = 3;
 const PORTAL_HP_HOLD_MS = 25000;
@@ -885,7 +889,7 @@ const ORE_TARGET_DROP = {
 // m2k7: the #18H tunnel walked a cumulative 577 blocks in 23 minutes, mostly
 // straight legs 40+ cells long with no new raw iron. A straight leg is capped
 // and the driver shifts sideways then returns on a fresh parallel branch.
-const IRON_TUNNEL_LEG_MAX_CELLS = 52;
+const IRON_TUNNEL_LEG_MAX_CELLS = 40;
 const IRON_TUNNEL_ANCHOR_RADIUS = 96;
 const IRON_BRANCH_SHIFT_CELLS = 5;
 const IRON_BRANCH_GRACE_CELLS = 16;
@@ -2822,6 +2826,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
   const hpAtStart = Number(bot?.health ?? 20);
   const remaining = targets.slice();
   while (remaining.length) {
+    if (mined > 0 && !equipBudgetLeft(ctx)) break;
     const liveRemaining = remaining.filter((block) => {
       const p = block?.position;
       if (!p) return false;
@@ -3189,7 +3194,9 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
   const pos = furnace.block?.position;
   const temporary = ctx.state?._plannerTemporaryFurnace;
   const temporaryAtPos = !!(pos && temporary && temporary.x === pos.x && temporary.y === pos.y && temporary.z === pos.z);
-  if (turboTarget >= 6) {
+  const turboBackoff = Number(ctx.state?._turboSmeltBackoffUntil) || 0;
+  if (turboTarget >= 6 && Date.now() >= turboBackoff) {
+    const turboStarted = performance.now();
     const turbo = await smeltIronTurbo(bot, ctx, {
       input: input.name, fuel, rawCount: turboTarget, baseFurnace: furnace.block,
       reclaimBase: furnace.placed || temporaryAtPos,
@@ -3204,20 +3211,23 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
         milestone: "EXPEDITION_IRON_SMELT",
       });
     }
+    if (performance.now() - turboStarted > 3000 && ctx.state && typeof ctx.state === "object") ctx.state._turboSmeltBackoffUntil = Date.now() + 120000;
   }
+  if (equipStepElapsed(ctx) > 5000) return waiting("iron smelt deferred — step time budget", { phase: "nether_prep", reason: "smelt-iron-deferred" });
+  const stepLeft = Math.max(30000, 90000 - Math.round(equipStepElapsed(ctx)));
   const action = {
     type: "smelt",
     input: input.name,
     output: "iron_ingot",
     fuel: fuel.name,
     count: batch,
-    timeoutMs: batch * 11000 + 15000,
+    timeoutMs: Math.min(batch * 11000 + 15000, stepLeft),
   };
   if (pos) Object.assign(action, { x: pos.x, y: pos.y, z: pos.z });
   ctx.log?.(`[fuel] ${fuel.name} fuelSmelts=${fuelSmelts} batch=${batch} iron=${input.name}${woodReserve != null ? ` woodReserve=${woodReserve}` : ""}`);
   const smelted = await runEquipmentAction(bot, ctx, action);
   let reclaimed = false;
-  if (smelted?.ok && (furnace.placed || temporaryAtPos) && pos) {
+  if (smelted?.ok && (furnace.placed || temporaryAtPos) && pos && equipStepElapsed(ctx) < 75000) {
     const dig = await runEquipmentAction(bot, ctx, { type: "dig", x: pos.x, y: pos.y, z: pos.z, timeoutMs: 10000 });
     reclaimed = dig?.ok === true;
     if (reclaimed && temporaryAtPos) delete ctx.state._plannerTemporaryFurnace;
@@ -3329,6 +3339,7 @@ function resetIronTunnelLeg(memory) {
   memory.legCells = 0;
   memory.legDirIndex = null;
   memory.legStart = null;
+  memory.headingBiased = false;
 }
 
 function noteIronTunnelLegStep(memory, dirIndex, from) {
@@ -4195,6 +4206,7 @@ async function driveIronHeightRelocation(bot, ctx, start, memory, vertical, shif
   let failures = 0;
 
   while (advanced < shift) {
+    if (advanced > 0 && !equipBudgetLeft(ctx)) break;
     let moved = false;
     for (const dirIndex of orderedIronDirections(memory.dirIndex)) {
       const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
@@ -4285,6 +4297,7 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
   let advanced = 0;
   let dug = 0;
   while (advanced < shift) {
+    if (advanced > 0 && !equipBudgetLeft(ctx)) break;
     const target = { x: cur.x, y: cur.y - 1, z: cur.z };
     if (!columnDescentPlanSafe(bot, cur, 1)) break;
     const mined = await digTunnelTarget(bot, ctx, target, { vertical: -1, from: cur });
@@ -4479,6 +4492,7 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
   let skippedWet = 0;
   let endIndex = currentIndex;
   for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
+    if (moved > 0 && !equipBudgetLeft(ctx)) break;
     const target = trail[index];
     if (target.y < retreatFloorY || target.y > maxY) break;
     if (!retreatCellSafe(bot, target)) {
@@ -4665,6 +4679,7 @@ async function relocateIronTunnelBypass(bot, ctx, cur, memory) {
     let moved = 0;
     let dug = 0;
     for (let step = 0; step < IRON_TUNNEL_BYPASS_CELLS; step += 1) {
+      if (moved > 0 && !equipBudgetLeft(ctx)) break;
       const trial = await tryIronTunnelCell(bot, ctx, dir, cell, 0, memory, { ignoreVisited: true });
       if (!trial.ok) break;
       cell.x = trial.foot.x;
@@ -5037,6 +5052,7 @@ async function driveIronTunnelBranch(bot, ctx, cur, memory, baseDirIndex) {
     let moved = 0;
     let dug = 0;
     for (let step = 0; step < IRON_BRANCH_SHIFT_CELLS; step += 1) {
+      if (moved > 0 && !equipBudgetLeft(ctx)) break;
       const trial = await tryIronTunnelCell(bot, ctx, dir, cell, 0, memory);
       if (!trial.ok) break;
       cell = { x: trial.foot.x, y: trial.foot.y, z: trial.foot.z };
@@ -5113,6 +5129,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
 
   while (advanced < maxCells) {
+    if (advanced > 0 && !equipBudgetLeft(ctx)) break;
     if (descending && vertical < 0 && cur.y <= IRON_TUNNEL_DESCENT_DONE_Y) break;
     let cellAdvanced = false;
     const failures = [];
@@ -5199,6 +5216,7 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
     });
   }
 
+  if (advanced > 0 && !equipBudgetLeft(ctx)) return acted(`iron band tunnel paused at ${cur.x},${cur.y},${cur.z} (time budget) dug=${dug}`, { phase: "nether_prep", reason });
   if (lastToolResult) return lastToolResult;
   if (interruptedOre?.position) return await mineOreStep(bot, ctx, interruptedOre, "iron-ore");
   if (interruptedCoal?.position) return await mineOreStep(bot, ctx, interruptedCoal, "coal-ore");
@@ -5228,6 +5246,12 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   if (hazardDeadEnd && !options.corridorRetreatDone) {
     const corridor = await relocateIronTunnelCorridor(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory);
     if (corridor) return corridor;
+    if (!options.relocationAttempted && !deadEndFailures.some((failure) => failure?.reason === "water-banned")) {
+      const relocated = await relocateIronTunnelDeadEnd(bot, ctx, { x: me.x, y: me.y, z: me.z }, memory, {
+        maxY: wet ? Math.floor(me.y) + IRON_SURFACE_ESCAPE_CELLS : undefined,
+      });
+      if (relocated) return relocated;
+    }
   }
 
   const rotationDeadEnd =
@@ -5506,6 +5530,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
   const failures = [];
 
   while (advanced < shift) {
+    if (advanced > 0 && !equipBudgetLeft(ctx)) break;
     const headroom = await clearAscendHeadroom(bot, ctx, cur);
     if (!headroom.ok) {
       if (headroom.result) return headroom.result;
@@ -7128,7 +7153,13 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
     );
   const beforePicks = countStonePicks();
   const crafted = await craftEquipmentItem(bot, ctx, "stone_pickaxe", batchCount, craftOptions);
-  const afterPicks = countStonePicks();
+  let afterPicks = countStonePicks();
+  if (!crafted?.ok && afterPicks <= beforePicks && equipBudgetLeft(ctx) && stonePickCraftPossible(bot)) {
+    const retry = await craftEquipmentItem(bot, ctx, "stone_pickaxe", batchCount, { ...craftOptions, depth: (Number(craftOptions.depth) || 0) + 1 });
+    const retryAfter = countStonePicks();
+    if (retry?.ok && retryAfter > afterPicks) return acted(`crafted stone_pickaxe${batchCount > 1 ? ` x${batchCount}` : ""} for iron tunneling`, { phase: "nether_prep", reason: "craft-pickaxe" });
+    return relocateCraftStage(retry) || blocked(`stone_pickaxe craft failed: ${retry?.message || crafted?.message || "no result"}`, { reason: "craft-pickaxe-failed" });
+  }
   if (crafted?.ok && afterPicks > beforePicks) {
     return acted(`crafted stone_pickaxe${batchCount > 1 ? ` x${batchCount}` : ""} for iron tunneling`, { phase: "nether_prep", reason: "craft-pickaxe" });
   }
@@ -7892,6 +7923,7 @@ export async function equipmentStep(bot, ctx) {
   // smelt/armor/tunnel arithmetic reads a dig time.
   ensurePickaxeMaterialSpeeds(bot);
   const inNetherDim = isNetherDimension(snapshot?.dimension);
+  equipStepReset(ctx);
   const before = equipmentDeficits(snapshot, { bot, state });
   if (!inNetherDim && !(before.armor >= EXPEDITION_MIN_ARMOR_POINTS && before.strongPieces >= 2) && !armorSoftBypassActive(bot, snapshot, state) && armorSoftCoreReady(bot, snapshot)) {
     const now = equipmentNow(ctx), prev = state._armorBailoutTiming && typeof state._armorBailoutTiming === "object" ? state._armorBailoutTiming : null;
