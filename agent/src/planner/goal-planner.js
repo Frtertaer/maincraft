@@ -1999,7 +1999,7 @@ export class UtilityGoalPlanner {
     return reason === "drop-junk" || reason === "junk-drop" || /^drop-junk(?:-|$)/.test(reason);
   }
 
-  _noteResult(module, result, now, { alternativeCount = 0, state = null, bot = null } = {}) {
+  _noteResult(module, result, now, { alternativeCount = 0, hasLiveAlt = false, state = null, bot = null } = {}) {
     const economy = bot ? this._economyCounts(bot) : null;
     const previousEconomy = this._economySeen || null;
     if (economy) this._economySeen = economy;
@@ -2015,18 +2015,25 @@ export class UtilityGoalPlanner {
           this._lastWait = null;
           return;
         }
-        // m2b23: an explicit ownership handoff to a sibling owner is not a
-        // failed route. Drop the refusal counter and any cooldown on this key
-        // and let the next beat pick the live alternative owner instead of
-        // arming a 5s cooldown on the handoff message.
+        // m2b23: an enter-nether-next handoff bypasses the failure guard only
+        // when a live uncooled sibling is actually runnable. Drop the refusal
+        // counter and cooldown on this key only then; with no live alternative
+        // arm the cooldown so the same wait cannot loop unguarded.
         if (result?.reason === "enter-nether-next") {
-          this._handoffModuleId = module.id;
-          for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
-            for (const stale of [...map.keys()]) if (stale.startsWith(`${module.id}:`)) map.delete(stale);
+          if (hasLiveAlt) {
+            this._handoffModuleId = module.id;
+            for (const map of [this._routeCooldowns, this._routeCooldownMeta]) {
+              for (const stale of [...map.keys()]) if (stale.startsWith(`${module.id}:`)) map.delete(stale);
+            }
+            for (const stale of [...this._routeFailures.keys()]) if (stale.startsWith(`${module.id}:`)) this._routeFailures.delete(stale);
+            this._lastWait = null;
+            this._supplyHold = null;
+            return;
           }
-          for (const stale of [...this._routeFailures.keys()]) if (stale.startsWith(`${module.id}:`)) this._routeFailures.delete(stale);
-          this._lastWait = null;
-          this._supplyHold = null;
+          const key = this._routeKey(module, result);
+          const n = (this._routeFailures.get(key) || 0) + 1;
+          this._routeFailures.set(key, n);
+          this._armRouteCooldown(module, result, key, now, { alternativeCount, state });
           return;
         }
         // A repeated waiting beat on the same cell with an unchanged bag is a
@@ -2319,7 +2326,7 @@ export class UtilityGoalPlanner {
     // being chosen: a 60-100s expedition step otherwise spends most of its
     // cooldown while still running and retries the same dead route instantly.
     const finishedAt = this.now();
-    this._noteResult(chosen.module, result, finishedAt, { alternativeCount: positiveAlternativeCount, state, bot });
+    this._noteResult(chosen.module, result, finishedAt, { alternativeCount: positiveAlternativeCount, hasLiveAlt: positiveAlternativeCount > 0, state, bot });
     this._logPlannerTransition(
       {
         goal: chosen.estimate?.goal || chosen.module.goals?.[0] || "unlabeled",
