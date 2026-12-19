@@ -144,154 +144,18 @@ done
 [[ "$KEEP" =~ ^[0-9]{1,2}$ ]] && [ "$((10#$KEEP))" -ge 2 ] && [ "$((10#$KEEP))" -le 50 ] || bad "--keep: от 2 до 50 выпусков, получено $KEEP"
 KEEP=$((10#$KEEP))
 
-say() { printf '%s\n' "$*"; }
-ok() { printf '  ✓ %s\n' "$*"; }
-note() { printf '  · %s\n' "$*"; }
-warn() { printf '  ! %s\n' "$*"; }
-FAILS=0
-fail() {
-  printf '  ✗ %s\n' "$*"
-  FAILS=$((FAILS + 1))
-}
-# действие: в --dry-run только печатается
-run() {
-  if [ "$DRY" = 1 ]; then printf '  [dry-run] %s\n' "$*"; else "$@"; fi
-}
-# файл без секретов: содержимое со stdin; в --dry-run печатается целиком
-put() { # put PATH MODE
-  local path=$1 mode=$2 body
-  body="$(cat)"
-  if [ "$DRY" = 1 ]; then
-    printf '  [dry-run] записать %s (%s):\n' "$path" "$mode"
-    printf '%s\n' "$body" | sed 's/^/      | /'
-  else
-    printf '%s\n' "$body" > "$path.tmp.$$"
-    chmod "$mode" "$path.tmp.$$"
-    mv -f "$path.tmp.$$" "$path"
-  fi
-}
-# файл с секретами: создаётся сразу с правами 600, содержимое не печатается никогда
-put_secret() { # put_secret PATH  (stdin)
-  local path=$1
-  if [ "$DRY" = 1 ]; then
-    cat > /dev/null
-    printf '  [dry-run] записать %s (600, секреты не показываются)\n' "$path"
-  else
-    (umask 077 && cat > "$path.tmp.$$")
-    mv -f "$path.tmp.$$" "$path"
-  fi
-}
+# общие функции установки: вывод, запись файлов, порты, выпуски, код show-сервиса, env-файлы
+DEPLOY_WHAT=staging
+ENV_HEADERS='show-сервис staging|Paper staging|состояние между перезапусками'
+# shellcheck source=scripts/lib/deploy-common.sh
+. "$ROOT/scripts/lib/deploy-common.sh"
 
-is_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]; }
-
-# Кто слушает TCP-порт: «free» | «listening PID START CWD» (START — время старта процесса из /proc/PID/stat;
-# пара PID+START однозначно задаёт процесс). Без ss: /proc/net/tcp{,6} и сокеты в /proc/*/fd (PID видно от root).
-port_info() {
-  node - "$1" <<'NODE'
-const fs = require("fs");
-const port = Number(process.argv[2]);
-const inodes = new Set();
-for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-  let text = "";
-  try { text = fs.readFileSync(f, "utf8"); } catch { continue; }
-  for (const line of text.split("\n").slice(1)) {
-    const c = line.trim().split(/\s+/);
-    if (c.length < 10 || c[3] !== "0A") continue; // 0A — LISTEN
-    if (parseInt(c[1].split(":")[1], 16) === port) inodes.add(c[9]);
-  }
-}
-if (!inodes.size) { console.log("free"); process.exit(0); }
-let pid = null;
-for (const p of fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
-  let fds;
-  try { fds = fs.readdirSync(`/proc/${p}/fd`); } catch { continue; }
-  for (const fd of fds) {
-    let l;
-    try { l = fs.readlinkSync(`/proc/${p}/fd/${fd}`); } catch { continue; }
-    const m = /^socket:\[(\d+)\]$/.exec(l);
-    if (m && inodes.has(m[1])) { pid = p; break; }
-  }
-  if (pid) break;
-}
-if (!pid) { console.log("listening ? ? ?"); process.exit(0); }
-let start = "?";
-try { const st = fs.readFileSync(`/proc/${pid}/stat`, "utf8"); start = st.slice(st.lastIndexOf(")") + 2).split(" ")[19]; } catch {}
-let cwd = "?";
-try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
-console.log(`listening ${pid} ${start} ${cwd}`);
-NODE
-}
-
-canon() { realpath -m -- "$1"; }
-# $1 внутри $2 или совпадает
-inside() {
-  case "$1/" in "$2"/*) return 0 ;; esac
-  return 1
-}
-
-# --- выпуски: releases/<выпуск>/{RELEASE, plugin/<jar>, plugin/config.yml, show/}, ссылка current, журнал HISTORY
+# --- выпуски (функции — в deploy-common.sh): каталог, ссылка current, журнал HISTORY
 command -v realpath >/dev/null 2>&1 || die "нет realpath (coreutils)"
 PREFIX=$(canon "$PREFIX")
 REL_DIR="$PREFIX/releases"
 CURRENT="$PREFIX/current"
 HISTORY="$REL_DIR/HISTORY"
-current_release() {
-  if [ -L "$CURRENT" ]; then basename "$(readlink "$CURRENT")"; fi
-  return 0
-}
-release_get() { # release_get ВЫПУСК КЛЮЧ — значение из RELEASE выпуска
-  if [ -f "$REL_DIR/$1/RELEASE" ]; then sed -n "s/^$2=//p" "$REL_DIR/$1/RELEASE" | head -n 1; fi
-  return 0
-}
-release_ids() { # выпуски по времени создания, старые первыми: имя выпуска начинается с времени UTC
-  local f
-  for f in "$REL_DIR"/*/RELEASE; do
-    if [ -f "$f" ]; then basename "$(dirname "$f")"; fi
-  done
-  return 0
-}
-# выпуск, действовавший до текущего: последний в журнале, кто не текущий и ещё лежит на диске
-previous_release() {
-  local cur id
-  cur=$(current_release)
-  [ -f "$HISTORY" ] || return 0
-  while read -r _ _ id _; do
-    if [ -n "$id" ] && [ "$id" != "$cur" ] && [ -f "$REL_DIR/$id/RELEASE" ]; then
-      printf '%s\n' "$id"
-      return 0
-    fi
-  done < <(tac "$HISTORY")
-  return 0
-}
-release_by_content() { # выпуск с тем же содержимым (хеш content), если он уже есть
-  local id
-  for id in $(release_ids); do
-    if [ "$(release_get "$id" content)" = "$1" ]; then
-      printf '%s\n' "$id"
-      return 0
-    fi
-  done
-  return 0
-}
-list_releases() {
-  local cur prev id n=0
-  cur=$(current_release)
-  prev=$(previous_release)
-  for id in $(release_ids | tac); do
-    n=$((n + 1))
-    if [ "$n" = 1 ]; then say "выпуски staging в $REL_DIR (новые сверху; * — текущий):"; fi
-    printf '  %s %s  плагин %s (%s), код show-сервиса %s, коммит %s, создан %s\n' "$([ "$id" = "$cur" ] && echo '*' || echo ' ')" "$id" \
-      "$(release_get "$id" plugin)" "$(release_get "$id" plugin_sha256 | cut -c1-12)" "$(release_get "$id" show_sha256 | cut -c1-12)" \
-      "$(release_get "$id" commit)" "$(release_get "$id" created)"
-  done
-  if [ "$n" = 0 ]; then
-    say "выпусков нет: в $PREFIX нет staging с выпусками"
-  elif [ -n "$prev" ]; then
-    say "  --rollback вернёт $prev"
-  else
-    say "  вернуть некуда: прежнего выпуска нет"
-  fi
-}
 # activate ВЫПУСК ДЕЙСТВИЕ JAR — плагин и его config.yml из выпуска в Paper, current → выпуск, строка в журнале.
 # Службы к этому времени остановлены; файлы подменяются переименованием, ссылка — тоже.
 activate() {
@@ -314,22 +178,6 @@ activate() {
   printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$action" "$id" >> "$HISTORY"
   if [ "$SYSTEMD" = 1 ]; then chown "$SVC_USER:$SVC_USER" "$pl/$jar" "$pl/MaincraftBridge/config.yml"; fi
   ok "текущий выпуск: $id ($action)"
-}
-prune_releases() { # хранить KEEP последних выпусков; текущий и прежний — всегда
-  local cur prev id n=0
-  cur=$(current_release)
-  prev=$(previous_release)
-  for id in $(release_ids | tac); do
-    n=$((n + 1))
-    if [ "$n" -gt "$KEEP" ] && [ "$id" != "$cur" ] && [ "$id" != "$prev" ]; then
-      rm -rf -- "${REL_DIR:?}/${id:?}"
-      note "старый выпуск $id удалён (хранятся $KEEP последних)"
-    fi
-  done
-}
-marker_get() { # marker_get КЛЮЧ — значение из метки установки
-  if [ -f "$PREFIX/$MARKER" ]; then sed -n "s/^$1=//p" "$PREFIX/$MARKER" | head -n 1; fi
-  return 0
 }
 # откат и удаление — по тому, как staging установлен: порты, адрес, пользователь и режим служб из метки установки
 if [ "$ACTION" != install ] && [ -f "$PREFIX/$MARKER" ]; then
@@ -392,19 +240,6 @@ stop_staging() {
   done
   die "staging не остановился: порт staging держит PID $pid — остановите его и повторите"
 }
-wait_for() { # wait_for SECONDS DESCRIPTION CMD...
-  local limit=$1 what=$2 i
-  shift 2
-  for ((i = 0; i < limit; i++)); do
-    if "$@" >/dev/null 2>&1; then
-      ok "$what (${i} с)"
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
-}
-port_open() { [ "$(port_info "$1" | cut -d' ' -f1)" = listening ]; }
 chain_ok() {
   node -e 'fetch(process.argv[1]).then((r) => r.json()).then((j) => process.exit(j.upstream === "open" ? 0 : 1)).catch(() => process.exit(1))' "http://127.0.0.1:$HTTP_PORT/api/v1/health"
 }
@@ -488,6 +323,11 @@ if [ "$SYSTEMD" = 1 ]; then
     fail "службы systemd $([ "$ACTION" = install ] && echo "ставятся от root (sudo) — или --no-systemd" || echo "staging управляются от root (sudo)")"
   else
     ok "systemd: службы $UNIT_PAPER и $UNIT_SHOW"
+  fi
+  if [ "$ACTION" = install ]; then
+    systemd_visible node "$(command -v node)" "поставьте Node.js 22 в систему (пакет nodejs, например из NodeSource)"
+    if command -v java > /dev/null 2>&1; then systemd_visible java "$(command -v java)" "поставьте Java 21 в систему (apt install openjdk-21-jre-headless)"; fi
+    systemd_visible "каталог staging" "$PREFIX" "возьмите --prefix вне /home и /root"
   fi
 else
   note "без systemd: $PREFIX/start.sh и $PREFIX/stop.sh, процессы от $(id -un)"
@@ -815,13 +655,6 @@ grep -q "^  port: $BRIDGE_PORT$" <<< "$PLUGIN_CFG" || die "не удалось �
 
 # Выпуск: jar плагина, его config.yml и код show-сервиса — модули без тестов и зависимостей (только Node) и три
 # скрипта. Имя выпуска — время UTC и хеш содержимого: тот же код повторно выпуском не становится.
-show_files() { # файлы кода show-сервиса относительно корня репозитория, по порядку
-  (cd "$ROOT" && find modules \( -name node_modules -o -name '.*' -o -path 'modules/*/test' \) -prune -o -type f -print | LC_ALL=C sort)
-  printf '%s\n' scripts/show-service.mjs scripts/bridge-token.mjs scripts/bench/linux-overlay.mjs
-}
-tree_sha() { # tree_sha КАТАЛОГ — хеш файлов show_files (имена и содержимое) в каталоге
-  show_files | (cd "$1" && xargs -d '\n' sha256sum) | sha256sum | cut -d' ' -f1
-}
 PLUGIN_BASE=$(basename "$PLUGIN_JAR")
 SHOW_SHA=$(tree_sha "$ROOT")
 if [ "$BUILD_PLUGIN" = 1 ] && [ "$DRY" = 1 ]; then
@@ -831,29 +664,6 @@ else
 fi
 CFG_SHA=$(printf '%s\n' "$PLUGIN_CFG" | sha256sum | cut -d' ' -f1)
 CONTENT=$(printf '%s %s %s %s\n' "$SHOW_SHA" "$PLUGIN_BASE" "$PLUGIN_SHA" "$CFG_SHA" | sha256sum | cut -c1-12)
-make_release() { # make_release ВЫПУСК — собрать во временном каталоге, сверить копию, переименовать на место
-  local id=$1 tmp="$REL_DIR/.new.$$" commit
-  rm -rf -- "${tmp:?}"
-  mkdir -p "$tmp/plugin" "$tmp/show"
-  cp -f "$PLUGIN_JAR" "$tmp/plugin/$PLUGIN_BASE"
-  printf '%s\n' "$PLUGIN_CFG" > "$tmp/plugin/config.yml"
-  (cd "$ROOT" && show_files | tar -cf - --no-recursion -T -) | tar -C "$tmp/show" -xf -
-  [ -f "$tmp/show/modules/show-service/src/index.js" ] || die "копия кода show-сервиса неполна: нет modules/show-service/src/index.js"
-  [ "$(tree_sha "$tmp/show")" = "$SHOW_SHA" ] || die "копия кода show-сервиса не совпала с репозиторием (SHA-256)"
-  [ "$(sha256sum "$tmp/plugin/$PLUGIN_BASE" | cut -d' ' -f1)" = "$PLUGIN_SHA" ] || die "копия плагина не совпала (SHA-256)"
-  commit=$(git -C "$ROOT" -c safe.directory="$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-  if [ "$commit" != unknown ] && [ -n "$(git -C "$ROOT" -c safe.directory="$ROOT" status --porcelain -- modules scripts 2>/dev/null)" ]; then commit="$commit-dirty"; fi
-  cat > "$tmp/RELEASE" <<EOF
-id=$id
-created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-commit=$commit
-plugin=$PLUGIN_BASE
-plugin_sha256=$PLUGIN_SHA
-show_sha256=$SHOW_SHA
-content=$CONTENT
-EOF
-  mv -T "$tmp" "$REL_DIR/$id"
-}
 
 # установка прежней версией скрипта (код в $PREFIX/show, без выпусков) становится выпуском: к ней вернёт --rollback
 if [ "$WAS_INSTALLED" = 1 ] && [ ! -L "$CURRENT" ] && [ -d "$PREFIX/show/modules" ]; then
@@ -909,7 +719,6 @@ else
 fi
 
 # секреты: новые при первой установке, прежние при обновлении; в вывод не попадают
-old_secret() { [ -f "$PREFIX/show.env" ] && sed -n "s/^$1=//p" "$PREFIX/show.env" | head -n 1 || true; }
 BRIDGE_SECRET=$(old_secret MAINCRAFT_BRIDGE_SECRET)
 API_SECRET=$(old_secret SHOW_API_SECRET)
 [ -n "$BRIDGE_SECRET" ] || BRIDGE_SECRET=$(node "$ROOT/scripts/bridge-token.mjs" --gen-secret)
@@ -917,24 +726,12 @@ API_SECRET=$(old_secret SHOW_API_SECRET)
 # Свои строки владельца в paper.env и show.env (флаги донатов плагина MAINCRAFT_DONATIONS_*, донаты и DonationAlerts
 # сервиса, Директор — modules/show-service/.env.example) при обновлении сохраняются как есть: скрипт управляет только
 # своими ключами. Значения в вывод не попадают.
-keep_lines() { # keep_lines FILE 'KEY1|KEY2' — строки файла без управляемых ключей и заголовков скрипта
-  [ -f "$1" ] || return 0
-  grep -vE "^($2)=|^# (show-сервис staging|Paper staging|состояние между перезапусками)|^# — свои настройки" "$1" || true
-}
 # Состояние show-сервиса между перезапусками: журнал донатов (ключи повторов вебхука, незакрытые донаты), стоп-лист и
 # журнал модерации. По умолчанию — в $PREFIX/state; путь владельца (и пустое значение — «только в памяти») сохраняется.
-old_or() { # old_or KEY DEFAULT
-  if [ -f "$PREFIX/show.env" ] && grep -qE "^$1=" "$PREFIX/show.env"; then old_secret "$1"; else printf '%s' "$2"; fi
-}
 LEDGER_FILE=$(old_or SHOW_DONATIONS_LEDGER_FILE "$PREFIX/state/donations-ledger.jsonl")
 BLOCKLIST_FILE=$(old_or SHOW_MODERATION_BLOCKLIST_FILE "$PREFIX/state/moderation-blocklist.json")
 MOD_JOURNAL_FILE=$(old_or SHOW_MODERATION_JOURNAL_FILE "$PREFIX/state/moderation-journal.jsonl")
 ok "состояние между перезапусками: журнал донатов ${LEDGER_FILE:-(только в памяти)}, стоп-лист ${BLOCKLIST_FILE:-(только в памяти)}, журнал модерации ${MOD_JOURNAL_FILE:-(нет)}"
-kept() { # kept ИМЯ_ФАЙЛА "строки"
-  local n
-  n=$(printf '%s\n' "$2" | grep -cE '^[A-Z_][A-Z0-9_]*=' || true)
-  if [ "${n:-0}" -gt 0 ]; then note "$1: свои ключи сохранены ($n)"; fi
-}
 PAPER_KEEP=$(keep_lines "$PREFIX/paper.env" 'MAINCRAFT_BRIDGE_SECRET')
 SHOW_KEEP=$(keep_lines "$PREFIX/show.env" 'SHOW_API_SECRET|MAINCRAFT_BRIDGE_SECRET|SHOW_BRIDGE_URL|SHOW_HTTP_HOST|SHOW_HTTP_PORT|SHOW_REVOKED_TOKENS_FILE|SHOW_DONATIONS_LEDGER_FILE|SHOW_MODERATION_BLOCKLIST_FILE|SHOW_MODERATION_JOURNAL_FILE')
 kept paper.env "$PAPER_KEEP"

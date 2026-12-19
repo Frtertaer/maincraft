@@ -10,8 +10,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync, readlinkSync, lstatSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync, readlinkSync, lstatSync, symlinkSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -140,6 +140,25 @@ test("обновление: свои пути состояния в show.env с�
     assert.ok(r.out.includes(`✓ состояние между перезапусками: журнал донатов (только в памяти), стоп-лист /srv/own/blocklist.json, журнал модерации ${join(prefix, "state", "moderation-journal.jsonl")}`), r.out.split("\n").find((l) => l.includes("состояние")) ?? "нет строки состояния");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("systemd: node или каталог staging в /home и /root — отказ до установки: службе их не видно (ProtectHome)", { skip: !LINUX && "только Linux" }, (t) => {
+  if (!/^\/(home|root)(\/|$)/.test(homedir())) {
+    t.skip(`домашний каталог ${homedir()} — не в /home и не /root`);
+    return;
+  }
+  const home = mkdtempSync(join(homedir(), ".maincraft-staging-test-"));
+  try {
+    // node из домашнего каталога, как у nvm: путь в юните systemd вёл бы туда
+    symlinkSync(process.execPath, join(home, "node"));
+    const r = spawnSync("bash", [SCRIPT, "--accept-eula", "--dry-run", "--prefix", join(home, "show-staging"), ...PORTS], { encoding: "utf8", timeout: 120_000, env: { ...process.env, PATH: `${home}:${process.env.PATH}` } });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /✗ node \S+\/node \(→ .+\) — в домашнем каталоге, а службе systemd он не виден \(ProtectHome=true\): поставьте Node\.js 22 в систему/);
+    assert.match(r.stdout, /✗ каталог staging \S+\/show-staging — в домашнем каталоге/);
+    assert.ok(!existsSync(join(home, "show-staging")), "каталог staging не создан");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

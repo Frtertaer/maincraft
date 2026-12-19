@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 335 · функций: 3467 · рёбер вызова: 3901
+Файлов: 336 · функций: 3478 · рёбер вызова: 3906
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4778,7 +4778,23 @@ _нет функций_
 | `report` | 14–30 |  | `controller.js:WardenController.score` |
 | `run` | 93–97 |  |  |
 
-## scripts/test/deploy-staging.test.mjs · 388 строк
+## scripts/test/deploy-show.test.mjs · 272 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fakeJar` | 28–28 | 1 |  |
+| `show` | 30–33 | 1 |  |
+| `sha` | 34–34 |  |  |
+| `portOpen` | 35–35 | 1 |  |
+| `waitPort` | 36–38 | 1 | `portOpen` |
+| `startServer` | 40–46 | 1 |  |
+| `envFile` | 48–54 |  |  |
+| `fakeProd` | 57–96 |  | `fakeJar`, `startServer`, `waitPort` |
+| `jarsIn` | 167–167 |  |  |
+| `must` | 170–175 |  | `show` |
+| `alive` | 176–176 |  |  |
+
+## scripts/test/deploy-staging.test.mjs · 407 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -4786,20 +4802,20 @@ _нет функций_
 | `tempPrefix` | 32–35 |  |  |
 | `planShown` | 38–44 |  |  |
 | `plannedFiles` | 47–61 |  |  |
-| `keys` | 162–162 |  |  |
-| `canInstall` | 192–202 |  |  |
-| `sha256` | 204–204 |  |  |
-| `kv` | 205–211 |  |  |
-| `current` | 212–212 |  |  |
-| `releases` | 213–213 |  |  |
-| `pluginJars` | 214–214 |  |  |
-| `gone` | 215–222 |  |  |
-| `must` | 223–227 |  | `staging` |
-| `jars` | 229–237 |  | `make` |
-| `make` | 230–234 | 1 |  |
-| `installArgs` | 238–238 |  |  |
-| `plugin` | 246–246 |  |  |
-| `file` | 336–339 |  |  |
+| `keys` | 181–181 |  |  |
+| `canInstall` | 211–221 |  |  |
+| `sha256` | 223–223 |  |  |
+| `kv` | 224–230 |  |  |
+| `current` | 231–231 |  |  |
+| `releases` | 232–232 |  |  |
+| `pluginJars` | 233–233 |  |  |
+| `gone` | 234–241 |  |  |
+| `must` | 242–246 |  | `staging` |
+| `jars` | 248–256 |  | `make` |
+| `make` | 249–253 | 1 |  |
+| `installArgs` | 257–257 |  |  |
+| `plugin` | 265–265 |  |  |
+| `file` | 355–358 |  |  |
 
 ## scripts/test/dig-fix-real.test.mjs · 124 строк
 

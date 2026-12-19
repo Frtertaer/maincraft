@@ -691,3 +691,170 @@ jobs:
           path: ${{ runner.temp }}/staging-logs/
           if-no-files-found: ignore
           retention-days: 14
+
+  # Установка на боевой сервер (R1.f, scripts/deploy-show-linux.sh). Роль боевого сервера играет настоящий Paper 1.21.1:
+  # служба systemd от своего пользователя, порт 25597 (25565 здесь не используется). Плагин установка собирает сама от
+  # владельца рабочей копии (runuser под sudo); секрет моста серверу — дополнением к его юниту (--prod-unit). Сервер
+  # перезапускает «владелец» (systemctl restart), а не скрипт: до перезапуска --check отказывает, после — проходит.
+  prod-install:
+    name: Production install next to a real Paper under systemd (--prod-unit, owner restart, --check, update, rollback, purge)
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      PD: /srv/mc-prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Paper 1.21.1-133
+        run: node server-pack/scripts/fetch-paper.mjs
+
+      - name: Production stand-in — Paper under systemd as its own user (port 25597, bridge 8796), an older plugin build installed by hand
+        run: |
+          mkdir -p "$RUNNER_TEMP/prod-logs" "$RUNNER_TEMP/jar-old"
+          C=server-pack/.cache/paper-1.21.1-133
+          # «ручная установка» прежней сборки: другой jar под именем без версии. Затем build/ убирается — плагин для
+          # установки скрипт соберёт сам
+          scripts/build-plugin.sh --skip-tests
+          A=$(scripts/build-plugin.sh --check)
+          cp "$A" "$RUNNER_TEMP/jar-old/MaincraftBridge.jar"
+          echo "hand-installed older build" > "$RUNNER_TEMP/jar-old/maincraft-ci.txt"
+          (cd "$RUNNER_TEMP/jar-old" && jar uf MaincraftBridge.jar maincraft-ci.txt)
+          rm -rf -- server-pack/paper-plugin/build
+          sudo useradd --system --home-dir "$PD" --shell /usr/sbin/nologin mcprod
+          sudo mkdir -p "$PD/plugins/MaincraftBridge"
+          sudo cp "$C/paper-1.21.1-133.jar" "$PD/paper.jar"
+          sudo cp -r "$C/libraries" "$C/versions" "$C/cache" "$PD/"
+          printf 'server-port=25597\nserver-ip=127.0.0.1\nonline-mode=false\nlevel-type=minecraft\\:flat\nspawn-protection=0\nmax-players=2\nview-distance=4\nsimulation-distance=4\n' | sudo tee "$PD/server.properties" > /dev/null
+          sed 's/^  port: 8765$/  port: 8796/' server-pack/paper-plugin/src/main/resources/config.yml | sudo tee "$PD/plugins/MaincraftBridge/config.yml" > /dev/null
+          sudo grep -q '^  port: 8796$' "$PD/plugins/MaincraftBridge/config.yml"
+          sudo cp "$RUNNER_TEMP/jar-old/MaincraftBridge.jar" "$PD/plugins/MaincraftBridge.jar"
+          sudo chown -R mcprod:mcprod "$PD"
+          # EULA: владелец проекта с ней согласился (--accept-eula живых прогонов)
+          {
+            echo "[Unit]"
+            echo "Description=Paper 1.21.1, stand-in production server for CI"
+            echo "[Service]"
+            echo "User=mcprod"
+            echo "Group=mcprod"
+            echo "WorkingDirectory=$PD"
+            echo "ExecStart=$(command -v java) -Xms768M -Xmx768M -Dcom.mojang.eula.agree=true -Dstdout.encoding=UTF-8 -jar paper.jar --nogui"
+            echo "Restart=no"
+          } | sudo tee /etc/systemd/system/mc-prod.service > /dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl start mc-prod
+          for _ in $(seq 1 360); do (exec 3<>/dev/tcp/127.0.0.1/25597) 2>/dev/null && break; sleep 0.5; done
+          (exec 3<>/dev/tcp/127.0.0.1/25597)
+          systemctl show -p MainPID --value mc-prod | tee "$RUNNER_TEMP/prod.pid"
+
+      - name: Install as root with --prod-unit (dry run first; the plugin is built from source as the checkout owner; the server keeps running)
+        run: |
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          L="$RUNNER_TEMP/prod-logs"
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer --dry-run | tee "$L/dry-run.log"
+          grep -q 'плагин будет собран' "$L/dry-run.log"
+          test ! -e /opt/maincraft-show
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer | tee "$L/install.log"
+          grep -q 'прежний MaincraftBridge.jar — копия' "$L/install.log"
+          test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
+          systemctl is-active maincraft-show
+          systemctl show maincraft-show -p User -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust
+          sudo cat /etc/systemd/system/mc-prod.service.d/maincraft-bridge.conf
+          J=$(scripts/build-plugin.sh --check)
+          test "$(stat -c %U "$J")" = "$(id -un)"
+          test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sudo sha256sum "$PD/plugins/$(basename "$J")" | cut -d' ' -f1)"
+          sudo test ! -e "$PD/plugins/MaincraftBridge.jar"
+          sudo ls -l "$PD/plugins" /opt/maincraft-show/backup
+
+      - name: --check fails before the owner restarts the server (older plugin, no secret) and passes after systemctl restart
+        run: |
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          L="$RUNNER_TEMP/prod-logs"
+          if "${D[@]}" --check > "$L/check-before.log" 2>&1; then
+            cat "$L/check-before.log"
+            echo "до перезапуска сервера --check должен отказать"
+            exit 1
+          fi
+          cat "$L/check-before.log"
+          grep -q 'сервер работает с прежним jar плагина' "$L/check-before.log"
+          grep -q 'запущен без MAINCRAFT_BRIDGE_SECRET' "$L/check-before.log"
+          # перезапуск — дело владельца; юнит сервера уже читает bridge.env (дополнение --prod-unit)
+          sudo systemctl restart mc-prod
+          for _ in $(seq 1 360); do (exec 3<>/dev/tcp/127.0.0.1/8796) 2>/dev/null && break; sleep 0.5; done
+          "${D[@]}" --check | tee "$L/check-after.log"
+          grep -q 'цепочка работает' "$L/check-after.log"
+          systemctl show -p MainPID --value mc-prod | tee "$RUNNER_TEMP/prod.pid"
+
+      - name: Update to another jar — --check sees the server still on the previous one; --rollback returns to it and --check passes
+        run: |
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          L="$RUNNER_TEMP/prod-logs"
+          A=$(scripts/build-plugin.sh --check)
+          J=$(basename "$A")
+          mkdir -p "$RUNNER_TEMP/jar-b"
+          cp "$A" "$RUNNER_TEMP/jar-b/$J"
+          echo "prod update check" > "$RUNNER_TEMP/jar-b/maincraft-ci.txt"
+          (cd "$RUNNER_TEMP/jar-b" && jar uf "$J" maincraft-ci.txt)
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --plugin-jar "$RUNNER_TEMP/jar-b/$J" | tee "$L/update.log"
+          if "${D[@]}" --check > "$L/check-update.log" 2>&1; then
+            cat "$L/check-update.log"
+            echo "после обновления без перезапуска сервера --check должен отказать"
+            exit 1
+          fi
+          cat "$L/check-update.log"
+          grep -q 'сервер работает с прежним jar плагина' "$L/check-update.log"
+          "${D[@]}" --rollback | tee "$L/rollback.log"
+          "${D[@]}" --check | tee "$L/check-rollback.log"
+          grep -q 'сервер работает с этим jar плагина' "$L/check-rollback.log"
+          "${D[@]}" --releases
+          test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
+
+      - name: Uninstall with purge — service, unit drop-in, service user and the plugin jar removed; the server keeps running
+        run: |
+          D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
+          "${D[@]}" --uninstall --purge | tee "$RUNNER_TEMP/prod-logs/purge.log"
+          test ! -e /opt/maincraft-show
+          test ! -e /etc/systemd/system/maincraft-show.service
+          test ! -e /etc/systemd/system/mc-prod.service.d/maincraft-bridge.conf
+          if id maincraft-show > /dev/null 2>&1; then echo "пользователь службы maincraft-show остался"; exit 1; fi
+          if sudo find "$PD/plugins" -maxdepth 1 -name '*.jar' | grep -q .; then echo "jar плагина остался в plugins/"; exit 1; fi
+          test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
+          systemctl is-active mc-prod
+
+      - name: Stop the stand-in and collect logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/prod-logs"
+          sudo journalctl -u mc-prod -u maincraft-show --no-pager 2>&1 | tee "$RUNNER_TEMP/prod-logs/journal.log" > /dev/null || true
+          sudo cp "$PD/logs/latest.log" "$RUNNER_TEMP/prod-logs/paper-latest.log" 2> /dev/null || true
+          sudo chown -R "$(id -u)" "$RUNNER_TEMP/prod-logs" || true
+          sudo systemctl stop maincraft-show mc-prod 2> /dev/null || true
+
+      - name: Upload production install logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-install-logs
+          path: ${{ runner.temp }}/prod-logs/
+          if-no-files-found: ignore
+          retention-days: 14
