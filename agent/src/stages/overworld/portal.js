@@ -3847,7 +3847,7 @@ function noteScoutProgress(course, me, now = Date.now()) {
   w.n = (Number(w.n) || 0) + 1;
   if (Math.hypot(Number(me.x) - Number(w.x), Number(me.z) - Number(w.z)) >= SCOUT_OSC_NET) { course.scoutWindow = { x: Math.round(Number(me.x)), z: Math.round(Number(me.z)), n: 0 }; return false; }
   if (w.n < SCOUT_OSC_WINDOW) return false;
-  const bearing = Number.isFinite(Number(course.lastScoutBearing)) ? ((Number(course.lastScoutBearing) % 8) + 8) % 8 : null;
+  const bearing = course.lastScoutBearing != null && course.lastScoutBearing !== "" && Number.isFinite(Number(course.lastScoutBearing)) ? ((Number(course.lastScoutBearing) % 8) + 8) % 8 : null;
   if (bearing != null) course.failed[`b:${bearing}`] = now + SCOUT_OSC_BAN_MS;
   course.scoutPockets = (Array.isArray(course.scoutPockets) ? course.scoutPockets : []).filter((p) => Number(p?.until) > now);
   course.scoutPockets.push({ x: Math.round(Number(w.x)), z: Math.round(Number(w.z)), radius: SCOUT_OSC_NET, until: now + SCOUT_OSC_BAN_MS });
@@ -4266,7 +4266,7 @@ export function nextScoutTarget(bot, state) {
   const emptyR = scoutEmptyRadius(course, course.anchor, now);
   let startRing = Math.max(0, Math.min(maxRing, Number(course.ring) || 0));
   while (startRing < maxRing && scoutRingRadius(startRing) <= emptyR) startRing += 1;
-  const baseRef = ((Number.isFinite(Number(course.lastScoutBearing)) ? Number(course.lastScoutBearing) : Number(course.heading) || 0) % 8 + 8) % 8;
+  const baseRef = ((course.lastScoutBearing != null && course.lastScoutBearing !== "" && Number.isFinite(Number(course.lastScoutBearing)) ? Number(course.lastScoutBearing) : Number(course.heading) || 0) % 8 + 8) % 8;
   const circ = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
   for (let pass = 0; pass < 2; pass += 1) {
     for (let round = 0; round < 2; round += 1) {
