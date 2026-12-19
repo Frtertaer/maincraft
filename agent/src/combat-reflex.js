@@ -3365,7 +3365,7 @@ export class CombatReflex {
       this._engagedUntil = 0;
       this._phantomHoldSince = 0;
       this._phantomContactAt = 0;
-      if ((!diving || released) && this._blocking) this._stopBlock();
+      if ((!diving || released) && this._blocking && !this._shieldMeleeHold(4.5)) this._stopBlock();
       return false;
     }
     if (!this._phantomHoldSince) this._phantomHoldSince = now;
@@ -3561,6 +3561,7 @@ export class CombatReflex {
     this._hitInFlight = true;
     this._lastHitAt = now;
     let swapToolLock = false;
+    let needFinalReblock = false;
     if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) {
       this._hitInFlight = false;
       return false;
@@ -3621,6 +3622,7 @@ export class CombatReflex {
         if (/pickaxe$/.test(bot.heldItem?.name || "")) return false;
       }
       this._stopBlock();
+      needFinalReblock = true;
       if (!this._preparedMutationValid()) return false;
       await Promise.resolve(bot.attack(target));
       if (!this._preparedMutationValid()) return false;
@@ -3633,6 +3635,7 @@ export class CombatReflex {
           void this._startBlock();
         }, 80);
       }
+      needFinalReblock = false;
       this._stats.hits += 1;
       try {
         bot._combatReflexHitAt = now;
@@ -3642,6 +3645,13 @@ export class CombatReflex {
       /* swing failed */
     } finally {
       if (swapToolLock) bot._toolLock = true;
+      try {
+        const liveTarget = target?.isValid !== false && !(Number.isFinite(Number(target?.hp ?? target?.health)) && Number(target.hp ?? target.health) <= 0);
+        const hasShield = bot?.inventory?.slots?.[45]?.name === "shield" || (bot?.inventory?.items?.() || []).some((i) => i.name === "shield");
+        if (needFinalReblock && liveTarget && hasShield && !this._shieldCooldownActive() && (opts.reblock || NETHER_SHIELD_MELEE.has(name) || this._shieldMeleeHold(4.5))) await this._startBlock();
+      } catch {
+        /* re-block failed */
+      }
       this._hitInFlight = false;
     }
   }
