@@ -480,6 +480,25 @@ export class CombatReflex {
     return best;
   }
 
+  _shieldMeleeHold(radius = 4.5) {
+    const bot = this.bot;
+    const me = bot?.entity?.position;
+    if (!me || bot?.inventory?.slots?.[45]?.name !== "shield" || this._shieldCooldownActive()) return null;
+    const diving = this._divingPhantom();
+    if (diving?.position && !(Number.isFinite(Number(diving.hp)) && Number(diving.hp) <= 0)) return { e: diving, name: "phantom", d: Number(diving.position.distanceTo(me)) };
+    let best = null;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) continue;
+      const name = this._mobName(e), d = e.position.distanceTo(me), dy = Math.abs(Number(e.position.y) - Number(me.y));
+      if (!Number.isFinite(d) || d > radius || dy > 3.0 || EXPLODER.has(name) || isBossMobName(name)) continue;
+      if (name === "enderman" && !this._endermanAggro(e, d)) continue;
+      if (name === "piglin" && !this._isHostile(e)) continue;
+      if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze")) continue;
+      if (!best || d < best.d) best = { e, d, name };
+    }
+    return best;
+  }
+
   getBossState() {
     return { ...this._bossState };
   }
@@ -1600,6 +1619,7 @@ export class CombatReflex {
     // ~2s and the next throw lands inside it (run #8 ate at hp 5.6 with a
     // drowned at 9.5m; using went 1->0 before the killing trident).
     if (bot.inventory?.slots?.[45]?.name === "shield" && (this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now) || this._incomingTrident(TRIDENT_REACT_RANGE))) return false;
+    if (!opts.covered && bot.inventory?.slots?.[45]?.name === "shield" && this._shieldMeleeHold()) return false;
     const criticalNetherEat = this._inNether() && Number(bot.health ?? 20) <= 15 && Number(bot.food ?? 20) <= 17;
     if (this._inNether() && !opts.covered && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (this._inNether() && !opts.covered && criticalNetherEat) {
@@ -3101,7 +3121,7 @@ export class CombatReflex {
       if (!bot._phaseMove) bot.clearControlStates();
       return true;
     }
-    if (!blazePressure) this._stopBlock(); // outside blaze pressure a raised shield only slows the retreat
+    if (!blazePressure && !this._shieldMeleeHold()) this._stopBlock(); // outside blaze pressure a raised shield only slows the retreat
     // a goal that walks the fire line re-ignites every step — phase move
     // or not, it loses this argument
     try {
@@ -3345,7 +3365,7 @@ export class CombatReflex {
       this._engagedUntil = 0;
       this._phantomHoldSince = 0;
       this._phantomContactAt = 0;
-      if (this._blocking) this._stopBlock();
+      if ((!diving || released) && this._blocking) this._stopBlock();
       return false;
     }
     if (!this._phantomHoldSince) this._phantomHoldSince = now;
@@ -3355,7 +3375,7 @@ export class CombatReflex {
       this._engagedUntil = 0;
       this._phantomHoldSince = 0;
       this._phantomContactAt = 0;
-      if (this._blocking) this._stopBlock();
+      await this._startBlock();
       return false;
     }
     const prevYaw = Number(bot.entity?.yaw);
@@ -3522,7 +3542,9 @@ export class CombatReflex {
       !finishConfirmed &&
       !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpNow));
     const dropEdgeGuard = this._dropEdgeKnockbackGuard(target, hpNow, null) && !finishConfirmed;
-    if (lowHpNetherGuard || dropEdgeGuard) {
+    const shieldGuard = !!this._shieldMeleeHold(4.5) && hpNow <= 12 && !finishConfirmed;
+    if (lowHpNetherGuard || dropEdgeGuard || shieldGuard) {
+      if (shieldGuard && target?.position) this._faceThreat(target.position, name);
       await this._startBlock();
       return false;
     }
@@ -3538,6 +3560,7 @@ export class CombatReflex {
     if (now - this._lastHitAt < cd) return false;
     this._hitInFlight = true;
     this._lastHitAt = now;
+    let swapToolLock = false;
     if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) {
       this._hitInFlight = false;
       return false;
@@ -3581,18 +3604,29 @@ export class CombatReflex {
         !finishAfterAim &&
         !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpAfterAim));
       const dropEdgeAfterAim = this._dropEdgeKnockbackGuard(target, hpAfterAim, null) && !finishAfterAim;
-      if (lowHpAfterAim || dropEdgeAfterAim) {
+      const shieldAfterAim = !!this._shieldMeleeHold(4.5) && hpAfterAim <= 12 && !finishAfterAim;
+      if (lowHpAfterAim || dropEdgeAfterAim || shieldAfterAim) {
+        if (shieldAfterAim && target?.position) this._faceThreat(target.position, name);
         await this._startBlock();
         return false;
       }
       if (!this._preparedMutationValid()) return false;
+      if (/pickaxe$/.test(bot.heldItem?.name || "")) {
+        const items = bot.inventory?.items?.() || [];
+        const melee = items.find((i) => i.name === "iron_sword") || items.find((i) => /_(sword|axe)$/.test(i.name || ""));
+        if (!melee) return false;
+        swapToolLock = bot._toolLock === true;
+        bot._toolLock = false;
+        await Promise.resolve(bot.equip(melee, "hand")).catch(() => {});
+        if (/pickaxe$/.test(bot.heldItem?.name || "")) return false;
+      }
       this._stopBlock();
       if (!this._preparedMutationValid()) return false;
       await Promise.resolve(bot.attack(target));
       if (!this._preparedMutationValid()) return false;
       // hit-and-block vs heavy melee; wither-class contact cannot spend
       // even one extra melee-tick window with the shield down.
-      if (opts.reblock || NETHER_SHIELD_MELEE.has(name)) {
+      if (opts.reblock || NETHER_SHIELD_MELEE.has(name) || this._shieldMeleeHold(4.5)) {
         await this._startBlock();
       } else if (name === "vindicator" || name === "ravager" || name === "blaze" || NETHER_MELEE_THREATS.has(name)) {
         setTimeout(() => {
@@ -3607,6 +3641,7 @@ export class CombatReflex {
     } catch {
       /* swing failed */
     } finally {
+      if (swapToolLock) bot._toolLock = true;
       this._hitInFlight = false;
     }
   }
@@ -3653,6 +3688,12 @@ export class CombatReflex {
     const hp = Number(bot.health);
     if (hp > 16) this._coverSteps = 0;
     if (Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) > 0 && now - Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) <= 4000) this._logCombatHurt(now);
+
+    const closeShield = this._shieldMeleeHold();
+    if (closeShield && !this._eatLockActive(now)) {
+      if (closeShield.e?.position) this._faceThreat(closeShield.e.position, closeShield.name);
+      await this._startBlock();
+    }
 
     // On fire beats every combat branch: they all move blind (flee
     // back-step, strafe, chase), and fire ticks keep inviting them via
@@ -3727,7 +3768,7 @@ export class CombatReflex {
         const frontShield = NETHER_MELEE_THREATS.has(fleeName) && fleeD <= 8;
         this._lockedId = null;
         this._engagedUntil = 0;
-        if (!frontShield) this._stopBlock();
+        if (!frontShield && !this._shieldMeleeHold()) this._stopBlock();
         try {
           if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
           bot.clearControlStates();
@@ -3924,6 +3965,8 @@ export class CombatReflex {
       } else if (closeBlaze) {
         this._faceThreat(closeBlaze.position, "blaze");
         await this._startBlock();
+      } else if (this._shieldMeleeHold()) {
+        await this._startBlock();
       } else {
         // A raised block is held to the wider keep-range: between two throws
         // the thrower may drift past the reaction radius without the shield
@@ -4010,7 +4053,7 @@ export class CombatReflex {
     const bossRange = isBossMobName(tName) ? 96 : this.cfg.maxDistance + 6;
     if (!Number.isFinite(dist) || dist > bossRange) {
       this._lockedId = null;
-      this._stopBlock();
+      if (!this._shieldMeleeHold()) this._stopBlock();
       return;
     }
 
@@ -4113,7 +4156,8 @@ export class CombatReflex {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       } else {
-        if (split5BlazeOwnUntil > now - 1500) {
+        const shieldHold = this._shieldMeleeHold();
+        if (split5BlazeOwnUntil > now - 1500 || shieldHold) {
           this._hitWatchAt = now;
           this._hitWatchHits = this._stats.hits;
           void this._startBlock();
@@ -4276,7 +4320,7 @@ export class CombatReflex {
       const inbound = this._incomingProjectile(24);
       const liveContact = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
       if (!liveContact && this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position, this._blazeShieldThreat(target, dist) ? "blaze" : "fireball");
-    } else if (!(heavyMelee && dist <= this.cfg.meleeDistance)) {
+    } else if (!(heavyMelee && dist <= this.cfg.meleeDistance) && !this._shieldMeleeHold()) {
       this._stopBlock();
     }
 
