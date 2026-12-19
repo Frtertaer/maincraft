@@ -1,0 +1,38 @@
+# Стенд с ИИ-Директором для сквозного теста (stand/e2e/director-e2e.mjs) и CI (stand.yml, задание director):
+#
+#   docker compose -f docker-compose.yml -f e2e/compose.director.yml up -d --build
+#
+# Образ сервиса со стадией director (Node 22 для помощника), SHOW_DIRECTOR=1 и заглушка модели llm-stub вместо
+# настоящего провайдера: ключа нет, наружу запросы не уходят. Реплики настоящей модели этот стенд не проверяет.
+services:
+  show:
+    build:
+      target: director
+    environment:
+      SHOW_DIRECTOR: "1"
+      SHOW_DIRECTOR_SEED: ${SHOW_DIRECTOR_SEED:-stand-e2e}
+      # стресс-отряд: мобы появляются сразу, не дожидаясь роста угрозы — тесту нужно, чтобы было за кем смотреть
+      SHOW_DIRECTOR_STRESS: ${SHOW_DIRECTOR_STRESS:-5}
+      SHOW_DIRECTOR_MAX_ALIVE: ${SHOW_DIRECTOR_MAX_ALIVE:-12}
+      CE_LLM_PROVIDER: ollama
+      CE_LLM_BASE_URL: http://llm-stub:11434
+      CE_LLM_MODEL: stand-stub
+      SHOW_LLM_DEADLINE_MS: "3000"
+    mem_limit: ${SHOW_MEM:-256m}
+    depends_on:
+      llm-stub:
+        condition: service_started
+
+  llm-stub:
+    image: node:22-bookworm-slim
+    user: "1000:1000"
+    command: ["node", "/stub/llm-stub.mjs"]
+    volumes:
+      - ./e2e/llm-stub.mjs:/stub/llm-stub.mjs:ro
+    ports:
+      - "127.0.0.1:${LLM_STUB_PORT:-11435}:11434"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    restart: "no"

@@ -1,0 +1,4 @@
+target/
+show.env
+*.env
+!show-service/.env.example

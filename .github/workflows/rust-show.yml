@@ -1,0 +1,138 @@
+name: Rust show-service
+
+# Проверки Rust show-сервиса (rust/): формат, clippy, модульные тесты, тесты совместимости с Node-мостом и
+# оверлеем, сборка Docker-образа и короткая нагрузка против него с лимитами compose (128 МиБ, 0,5 CPU).
+# Запускается только когда PR меняет rust/ или то, что Rust-сервис проверяет через Node (мост, show-сервис,
+# оверлей, веб-панель), — остальной CI (linux-ci.yml) не замедляет. Сервис слушает 127.0.0.1 на 8793; Minecraft не запускается.
+# Секреты тесты генерируют сами; секретов репозитория workflow не использует.
+
+on:
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'modules/bridge/**'
+      - 'modules/show-service/**'
+      - 'modules/stream-overlay/**'
+      - 'modules/web-panel/**'
+      - 'modules/ai-director/**'
+      - 'modules/character-engine/**'
+      - 'modules/core/**'
+      - '.github/workflows/rust-show.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-show-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: fmt, clippy, tests, compat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target
+          key: rust-show-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-show-${{ runner.os }}-
+
+      - name: cargo fmt
+        working-directory: rust
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        working-directory: rust
+        run: cargo clippy --locked --all-targets --release -- -D warnings
+
+      - name: cargo test
+        working-directory: rust
+        run: cargo test --locked --release
+
+      - name: Compat tests (Node bridge, overlay and site clients against the Rust binary)
+        run: |
+          (cd rust && cargo build --locked --release)
+          node --test rust/show-service/compat/*.test.mjs
+
+      - name: Director helper protocol tests
+        run: node --test rust/director-sidecar/link.test.mjs
+
+      - name: Web panel unit tests
+        run: node --test modules/web-panel/test/lib.test.mjs
+
+      - name: Web panel e2e (jsdom; Node and Rust services, Director block)
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/panel-tools" jsdom@26
+          JSDOM_MODULE="$RUNNER_TEMP/panel-tools/node_modules/jsdom/lib/api.js" node --test modules/web-panel/test/panel.e2e.mjs
+
+      - name: Playwright with Chromium (web panel)
+        run: |
+          npm install -g "playwright@1.63.0"
+          playwright install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE=$(npm root -g)/playwright/index.mjs" >> "$GITHUB_ENV"
+
+      - name: Web panel in Chromium (CSP, Director block, phone layout)
+        env:
+          PANEL_SHOTS: ${{ runner.temp }}/panel-shots
+        run: node --test modules/web-panel/test/panel.browser.mjs
+
+      - name: Web panel screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-panel-screenshots
+          path: ${{ runner.temp }}/panel-shots
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker image and load smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build image
+        run: docker build -f rust/Dockerfile -t maincraft-show:ci .
+
+      - name: Build image with Director (Node helper)
+        run: docker build -f rust/Dockerfile --target director -t maincraft-show:ci-director .
+
+      - name: Image size
+        run: docker image ls maincraft-show
+
+      - name: Director image smoke (helper starts, no secrets in its environment)
+        run: node rust/director-sidecar/docker-smoke.mjs maincraft-show:ci-director
+
+      - name: Load smoke (100 overlays, 30 s, compose limits)
+        run: >
+          node rust/show-service/load/load.mjs --docker maincraft-show:ci --port 8793
+          --clients 100 --entities 100 --seconds 30 --http 4 --rps 40 --churn 500 --check
+          --json load-result.json
+
+      - name: Load result
+        if: always()
+        run: cat load-result.json || true

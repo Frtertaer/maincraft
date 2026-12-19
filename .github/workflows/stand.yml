@@ -1,0 +1,363 @@
+name: Stand (docker compose)
+
+# Стенд stand/docker-compose.yml целиком на раннере GitHub: образы Paper 1.21.1-133 с плагином MaincraftBridge
+# (сборка плагина с JUnit — внутри образа) и Rust show-сервиса, запуск через stand.sh, сквозной тест
+# stand/e2e/stand-e2e.mjs с ботом Mineflayer, перезапуском Paper, архивом и восстановлением мира, затем
+# stand/e2e/backup-e2e.mjs: архивы по расписанию, хранение, падение Paper с испорченным миром и автовосстановление.
+# Задание overlay — бенч оверлея рядом с живым Paper (stand/e2e/overlay-bench.mjs): кадры оверлея в Chromium,
+# CPU и память Chromium, TPS/MSPT, CPU и память Paper без оверлея и с ним; сводка — в итогах прогона.
+# Отдельно — тот же тест с заменителем плагина на Node (без Minecraft) и shellcheck.
+#
+# Мир плоский и временный (том удаляется в конце), всё слушает только 127.0.0.1; 25565, 80 и 443 не заняты.
+# Шаг init передаёт --accept-eula: владелец репозитория согласен с Minecraft EULA (https://aka.ms/MinecraftEULA),
+# как и в linux-ci.yml. Секреты генерирует stand.sh init; секретов репозитория workflow не использует.
+
+on:
+  pull_request:
+    paths:
+      - 'stand/**'
+      - 'rust/**'
+      - 'server-pack/**'
+      - 'modules/bridge/**'
+      - 'modules/stream-overlay/**'
+      - 'modules/web-panel/**'
+      - '.github/workflows/stand.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stand-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fake:
+    name: Stand without Minecraft (Node stand-in for the plugin), shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: shellcheck stand.sh, world.sh and its test
+        run: shellcheck stand/stand.sh stand/backup/world.sh stand/e2e/world-test.sh
+
+      - name: World backups and restore without Docker (stand/backup/world.sh)
+        run: bash stand/e2e/world-test.sh
+
+      - name: Settings (fresh secrets)
+        working-directory: stand
+        run: |
+          ./stand.sh init
+          sed -i 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' .env
+
+      - name: Up (show-service image + Node stand-in)
+        working-directory: stand
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml up -d --build --wait --wait-timeout 300 show paper
+
+      - name: End-to-end (fake plugin)
+        run: node stand/e2e/stand-e2e.mjs --fake --json "$RUNNER_TEMP/stand-fake.json"
+
+      - name: Playwright with Chromium (overlay bench)
+        run: |
+          npm install -g "playwright@1.63.0"
+          playwright install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE=$(npm root -g)/playwright/index.mjs" >> "$GITHUB_ENV"
+
+      - name: Overlay bench mechanics (fake plugin, short)
+        run: node stand/e2e/overlay-bench.mjs --fake --only nominal --seconds 20 --base 10 --json "$RUNNER_TEMP/overlay-fake.json"
+
+      - name: Logs on failure
+        if: failure()
+        working-directory: stand
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml logs --no-color --tail 300 || true
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: docker compose -f docker-compose.yml -f e2e/compose.fake-paper.yml down -v || true
+
+  paper:
+    name: Stand with live Paper 1.21.1 — plugin, Rust service, panel API, overlay, scheduled backups and restore
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot for the test)
+        working-directory: agent
+        run: npm ci
+
+      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot, backups every 30 s, keep 4)
+        working-directory: stand
+        run: |
+          ./stand.sh init --accept-eula
+          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' \
+            -e 's/^BACKUP_INTERVAL=.*/BACKUP_INTERVAL=30s/' -e 's/^BACKUP_KEEP=.*/BACKUP_KEEP=4/' .env
+          grep -E '^(BACKUP_INTERVAL|BACKUP_KEEP|AUTO_RESTORE)=' .env
+
+      # одна повторная попытка: Gradle и cargo качают зависимости из Maven Central и crates.io, и разовый ответ
+      # «не найдено» от зеркала роняет сборку (так было на 2230260 с org.jetbrains:annotations:24.1.0, при том что
+      # тот же образ в соседнем задании собрался). Ошибка сборки дважды подряд по-прежнему валит задание
+      - name: Build images (Paper + plugin with JUnit, Rust service)
+        working-directory: stand
+        run: docker compose build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; docker compose build; }
+
+      - name: Image sizes
+        run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
+
+      - name: Flat test world (server.properties before the first start)
+        working-directory: stand
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint bash paper -c 'cat > /data/server.properties' <<'EOF'
+          server-port=25565
+          online-mode=false
+          enforce-secure-profile=false
+          difficulty=normal
+          max-players=4
+          view-distance=6
+          simulation-distance=6
+          level-type=minecraft\:flat
+          generate-structures=false
+          spawn-protection=0
+          motd=Maincraft stand CI
+          enable-rcon=false
+          enable-query=false
+          EOF
+
+      - name: Up (stand.sh up waits until the service sees the plugin)
+        working-directory: stand
+        run: ./stand.sh up
+
+      - name: Test world rules (no natural mobs, daytime)
+        working-directory: stand
+        run: |
+          ./stand.sh console "gamerule doMobSpawning false"
+          ./stand.sh console "gamerule doDaylightCycle false"
+          ./stand.sh console "time set day"
+
+      - name: End-to-end with live Paper
+        run: node stand/e2e/stand-e2e.mjs --json "$RUNNER_TEMP/stand-paper.json"
+
+      - name: World backups with live Paper (schedule, retention, crash with a broken level.dat, restore, rollback --world)
+        run: node stand/e2e/backup-e2e.mjs --json "$RUNNER_TEMP/stand-backup.json"
+
+      - name: Clean stop (backup service and Paper exit with 0, Paper saves)
+        working-directory: stand
+        run: |
+          docker compose stop backup paper
+          docker compose logs --no-color paper | tail -n 5
+          docker compose logs --no-color backup | tail -n 5
+          for s in backup paper; do
+            code="$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq "$s")")"
+            echo "$s exit code: $code"
+            test "$code" = 0
+          done
+
+      - name: Logs
+        if: always()
+        working-directory: stand
+        run: docker compose logs --no-color --tail 400 > "$RUNNER_TEMP/stand-logs.txt" 2>&1 || true
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stand-paper-report
+          path: |
+            ${{ runner.temp }}/stand-paper.json
+            ${{ runner.temp }}/stand-backup.json
+            ${{ runner.temp }}/stand-logs.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: docker compose down -v || true
+
+  director:
+    name: Stand with live Paper 1.21.1 and the AI Director (Rust service + Node sidecar, LLM stub)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DC: docker compose -f docker-compose.yml -f e2e/compose.director.yml
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot for the test)
+        working-directory: agent
+        run: npm ci
+
+      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot)
+        working-directory: stand
+        run: |
+          ./stand.sh init --accept-eula
+          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' .env
+
+      - name: Build images (Paper + plugin with JUnit, Rust service with Node for the Director)
+        working-directory: stand
+        run: $DC build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; $DC build; }
+
+      - name: Image sizes
+        run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'maincraft'
+
+      - name: Flat test world (server.properties before the first start)
+        working-directory: stand
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint bash paper -c 'cat > /data/server.properties' <<'PROPS'
+          server-port=25565
+          online-mode=false
+          enforce-secure-profile=false
+          difficulty=normal
+          max-players=4
+          view-distance=6
+          simulation-distance=6
+          level-type=minecraft\:flat
+          generate-structures=false
+          spawn-protection=0
+          motd=Maincraft stand CI director
+          enable-rcon=false
+          enable-query=false
+          PROPS
+
+      - name: Up (Paper, show-service with SHOW_DIRECTOR=1, LLM stub)
+        working-directory: stand
+        run: $DC up -d
+
+      - name: Director end-to-end with live Paper
+        run: node stand/e2e/director-e2e.mjs --json "$RUNNER_TEMP/stand-director.json"
+
+      - name: Clean stop (show-service and its sidecar exit with 0, Paper saves and exits with 0)
+        working-directory: stand
+        run: |
+          $DC stop show paper
+          $DC logs --no-color show | tail -n 15
+          for s in show paper; do
+            code="$(docker inspect -f '{{.State.ExitCode}}' "$($DC ps -aq "$s")")"
+            echo "$s exit code: $code"
+            test "$code" = 0
+          done
+
+      - name: Logs
+        if: always()
+        working-directory: stand
+        run: $DC logs --no-color --tail 600 > "$RUNNER_TEMP/stand-director-logs.txt" 2>&1 || true
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stand-director-report
+          path: |
+            ${{ runner.temp }}/stand-director.json
+            ${{ runner.temp }}/stand-director-logs.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: $DC down -v || true
+
+  overlay:
+    name: Overlay next to live Paper 1.21.1 — 60 FPS in Chromium, Chromium CPU and memory, Paper TPS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Playwright with Chromium (the overlay, as OBS opens it)
+        run: |
+          npm install -g "playwright@1.63.0"
+          playwright install --with-deps chromium
+          echo "PLAYWRIGHT_MODULE=$(npm root -g)/playwright/index.mjs" >> "$GITHUB_ENV"
+
+      # без архивов по расписанию: save-off/save-all посреди замера исказили бы TPS
+      - name: Settings (fresh secrets, EULA, 2G heap, streamer bot, no scheduled backups)
+        working-directory: stand
+        run: |
+          ./stand.sh init --accept-eula
+          sed -i -e 's/^MAINCRAFT_STREAMER=$/MAINCRAFT_STREAMER=StandBot/' -e 's/^MEMORY=.*/MEMORY=2G/' \
+            -e 's/^BACKUP_INTERVAL=.*/BACKUP_INTERVAL=0/' .env
+
+      - name: Build images (Paper + plugin with JUnit, Rust service)
+        working-directory: stand
+        run: docker compose build || { echo "::warning::сборка не удалась, повтор через 30 с"; sleep 30; docker compose build; }
+
+      - name: Flat test world (server.properties before the first start)
+        working-directory: stand
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint bash paper -c 'cat > /data/server.properties' <<'EOF'
+          server-port=25565
+          online-mode=false
+          enforce-secure-profile=false
+          difficulty=normal
+          max-players=4
+          view-distance=6
+          simulation-distance=6
+          level-type=minecraft\:flat
+          generate-structures=false
+          spawn-protection=0
+          motd=Maincraft stand CI overlay bench
+          enable-rcon=false
+          enable-query=false
+          EOF
+
+      - name: Up (stand.sh up waits until the service sees the plugin)
+        working-directory: stand
+        run: ./stand.sh up
+
+      - name: Runner
+        run: nproc; free -m; docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'
+
+      - name: Overlay bench next to live Paper (20 and 100 mobs; without the overlay 30 s, with it 60 s)
+        run: node stand/e2e/overlay-bench.mjs --json "$RUNNER_TEMP/overlay-bench.json" --md "$RUNNER_TEMP/overlay-bench.md"
+
+      - name: Logs
+        if: always()
+        working-directory: stand
+        run: docker compose logs --no-color --tail 400 > "$RUNNER_TEMP/overlay-logs.txt" 2>&1 || true
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stand-overlay-bench
+          path: |
+            ${{ runner.temp }}/overlay-bench.json
+            ${{ runner.temp }}/overlay-bench.md
+            ${{ runner.temp }}/overlay-logs.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Down
+        if: always()
+        working-directory: stand
+        run: docker compose down -v || true
