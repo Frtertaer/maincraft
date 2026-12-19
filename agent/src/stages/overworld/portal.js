@@ -85,6 +85,8 @@ const ASCENT_DIR_NAMES = ["east", "south", "west", "north"];
 const ASCENT_SIX_DIRS = [[0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
 const SCOUT_STEP_MIN = 14;
 const SCOUT_STEP_MAX = 18;
+const SCOUT_COMPACT_STEPS = [10, 9, 8];
+const SCOUT_COMPACT_TIMEOUT_MS = 3000;
 // Expanding search rings around the lava-course anchor. The old scout clamped
 // every target to a 12/15/18m hop, so 48 bearings all died inside a 53m disc
 // around the lake. Each ring walks its full radius; only the advancement step
@@ -3755,6 +3757,9 @@ function portalCourse(state, me) {
   course.sweepTarget = course.sweepTarget && typeof course.sweepTarget === "object" ? course.sweepTarget : null;
   course.sweepLock = course.sweepLock === true;
   course.scoutNoPath = Number(course.scoutNoPath) || 0;
+  course.hopTimeoutStreak = Number(course.hopTimeoutStreak) || 0;
+  course.hopCleanStreak = Number(course.hopCleanStreak) || 0;
+  course.scanEmpty = state?._portalLavaScanEmpty && typeof state._portalLavaScanEmpty === "object" ? state._portalLavaScanEmpty : null;
   // m2j: the surface exit is the survey origin for the sector sweep. An
   // unvisited base azimuth is preferred whenever the ring ladder would stall
   // or re-walk an already covered 24m cell.
@@ -3773,7 +3778,7 @@ function portalCourse(state, me) {
     course.beaconWater = null;
     course.sweepTarget = null;
     course.sweepLock = false;
-    course.scoutNoPath = 0; course.shoreHandoff = null;
+    course.scoutNoPath = 0; course.shoreHandoff = null; course.hopTimeoutStreak = 0; course.hopCleanStreak = 0;
   }
   course.heading = ((Number(course.heading) || 0) % 8 + 8) % 8;
   course.stretch = Number(course.stretch) || 0;
@@ -3808,6 +3813,23 @@ function trimScoutMemory(course) {
     if (keys.length <= SCOUT_MEMORY_LIMIT) continue;
     keys.sort((a, b) => (Number(book[a]) || 0) - (Number(book[b]) || 0));
     for (const key of keys.slice(0, keys.length - SCOUT_MEMORY_LIMIT)) delete book[key];
+  }
+}
+function scoutEmptyRadius(course, center, now = Date.now()) {
+  const empty = course?.scanEmpty;
+  if (!empty || !(Number(empty.radius) > 0)) return 0;
+  const age = now - Number(empty.at || 0);
+  if (!(age >= 0 && age <= 60000)) return 0;
+  return Math.max(0, Number(empty.radius) - Math.hypot(Number(center?.x) - Number(empty.x), Number(center?.z) - Number(empty.z)));
+}
+function noteScoutHopOutcome(course, { timedOut = false, moved = 0, clean = false } = {}) {
+  if (!course) return;
+  if (timedOut && moved >= 3) {
+    course.hopTimeoutStreak = Math.min(4, (Number(course.hopTimeoutStreak) || 0) + 1);
+    course.hopCleanStreak = 0;
+  } else if (clean && !timedOut) {
+    course.hopCleanStreak = (Number(course.hopCleanStreak) || 0) + 1;
+    if (course.hopCleanStreak >= 2) { course.hopTimeoutStreak = 0; course.hopCleanStreak = 0; }
   }
 }
 // m2e: hold one compass heading for a few hops so the 14-18m steps walk
@@ -4206,7 +4228,9 @@ export function nextScoutTarget(bot, state) {
     }
   }
   const maxRing = SCOUT_RING_RADII.length - 1;
-  const startRing = Math.max(0, Math.min(maxRing, Number(course.ring) || 0));
+  const emptyR = scoutEmptyRadius(course, course.anchor, now);
+  let startRing = Math.max(0, Math.min(maxRing, Number(course.ring) || 0));
+  while (startRing < maxRing && scoutRingRadius(startRing) <= emptyR) startRing += 1;
   const baseRef = ((Number.isFinite(Number(course.lastScoutBearing)) ? Number(course.lastScoutBearing) : Number(course.heading) || 0) % 8 + 8) % 8;
   const circ = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
   for (let pass = 0; pass < 2; pass += 1) {
@@ -4223,8 +4247,8 @@ export function nextScoutTarget(bot, state) {
       const order = [0, 1, 2, 3, 4, 5, 6, 7];
       const spatial = (b) => { const p = point(b); return Math.hypot(p.x - Number(me.x), p.z - Number(me.z)); };
       const flat = (b) => { if (!expanded) return 0; const p = point(b), y = projectSurfaceStand(bot, p.x, p.z, hint); return y != null && dryLowlandAllowed(bot, p.x, y, p.z) ? cellTerrainScore(bot, { x: p.x, y, z: p.z }) : Infinity; };
-      const turnTier = (b) => Math.min(2, circ(b, baseRef));
-      order.sort((a, b) => (turnTier(a) - turnTier(b)) || (frontierGain(course, me, b, ringRadius) - frontierGain(course, me, a, ringRadius)) || (flat(a) - flat(b)) || (circ(a, baseRef) - circ(b, baseRef)) || (spatial(a) - spatial(b)));
+      const turnTier = (b) => circ(b, baseRef);
+      order.sort((a, b) => (turnTier(a) - turnTier(b)) || (frontierGain(course, me, b, ringRadius) - frontierGain(course, me, a, ringRadius)) || (spatial(a) - spatial(b)) || (flat(a) - flat(b)));
       let chosen = null;
       for (const bearing of order) {
         if (!farOk && circ(bearing, baseRef) > 1) continue;
@@ -4234,6 +4258,7 @@ export function nextScoutTarget(bot, state) {
         const y = projectSurfaceStand(bot, p.x, p.z, hint);
         if (y == null) continue;
         if (!dryLowlandAllowed(bot, p.x, y, p.z)) continue;
+        if (scoutEmptyRadius(course, p, now) > 0) continue;
         const target = { x: p.x, y, z: p.z, slot: course.slot, ring, bearing, step: SCOUT_STEP_MAX, radius: ringRadius, ringRadius };
         if (course.visited[scoutTargetKey(target)] || scoutBanned(course, target, now)) continue;
         if (!safeSurfaceScoutCell(bot, p.x, y, p.z) || drownedNear(bot, target)) continue;
@@ -4411,9 +4436,11 @@ function shortScoutHop(bot, me, target, course) {
   if (!Number.isFinite(span) || span <= 1) return null;
   const hint = Math.max(Number(me.y) || 64, Number(target.y) || 64), now = Date.now();
   const hill = scoutHillMode(course, me, target, now);
+  const compact = Number(course?.hopTimeoutStreak) >= 2;
   const flatStep = Math.max(SCOUT_STEP_MIN, Math.min(SCOUT_STEP_MAX, Number(target.step) || SCOUT_STEP_MIN));
-  if (!hill && span <= flatStep + 0.5) return { ...target, hop: false };
-  for (const step of hill ? SHORELINE_HILL_STEPS : [SCOUT_STEP_MAX, 16, 14]) {
+  const leadStep = compact ? SCOUT_COMPACT_STEPS[0] : flatStep;
+  if (!hill && span <= leadStep + 0.5) return { ...target, hop: false };
+  for (const step of compact ? SCOUT_COMPACT_STEPS : hill ? SHORELINE_HILL_STEPS : [SCOUT_STEP_MAX, 16, 14]) {
     const use = hill ? Math.min(step, span) : step;
     if ((hill && use < 6) || use > span + 0.5) continue;
     const k = use / span, x = Math.round(Number(me.x) + dx * k), z = Math.round(Number(me.z) + dz * k);
@@ -4605,7 +4632,7 @@ function dryScoutCell(bot, course, x, z, hint) {
 // A 14-18m dry hop plus the obstacle fan (±30/±60/±90 and a shortened 8-12m
 // step). The list is ranked by distance to the intended cell, so the direct
 // route wins whenever it is dry and the fan only bends around a bank/ridge.
-function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = RECOVERY_STEPS) {
+function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = RECOVERY_STEPS, compact = false) {
   const dx = Number(target?.x) - Number(me.x);
   const dz = Number(target?.z) - Number(me.z);
   const span = Math.hypot(dx, dz);
@@ -4613,7 +4640,7 @@ function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = R
   const base = Math.atan2(dz, dx);
   const hint = Math.max(Number(me.y) || 64, Number(target?.y) || 64);
   const hill = scoutHillMode(course, me, target);
-  const useSteps = hill ? SHORELINE_HILL_STEPS : steps;
+  const useSteps = compact ? SCOUT_COMPACT_STEPS : hill ? SHORELINE_HILL_STEPS : steps;
   let best = null;
   for (const deg of offsets) {
     const angle = base + (deg * Math.PI) / 180;
@@ -6332,6 +6359,7 @@ export function farLavaBeacon(bot, state, me, log = null) {
         !poolBanNear(state, candidate, now)
     );
   if (!pick) {
+    state._portalLavaScanEmpty = null;
     // A complete pass that no longer holds the active mirror is real evidence.
     if (beacon) note(`[pool] far beacon ${beacon.key} dropped (complete rescan no longer holds it)`);
     else if (found.complete && found.candidates.length) {
@@ -6340,11 +6368,15 @@ export function farLavaBeacon(bot, state, me, log = null) {
       // Surface that suppression so the next forensic has the exact reason.
       note(`[pool] far beacon suppressed (${found.candidates.length} candidate(s) filtered by arrive-window/ban/pool) at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
     } else if (found.complete) {
+      const touched = Math.max(1, Number(scanDiag?.touched) || 0);
+      const radius = Math.max(16, (Math.max(1, Math.floor(Math.sqrt(touched) / 2) - 1)) * 16);
+      if (radius >= 48) state._portalLavaScanEmpty = { at: now, x: Math.round(Number(me.x)), z: Math.round(Number(me.z)), radius };
       note(`[pool] far beacon none — complete scan loaded=${scanDiag?.touched ?? 0} chunks sources=${scanDiag?.count ?? 0} clusters=${scanDiag?.big ?? 0} at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
     }
     state._portalLavaBeacon = null;
     return null;
   }
+  state._portalLavaScanEmpty = null;
   if (beacon && beacon.key === pick.key) {
     beacon.x = pick.x;
     beacon.y = pick.y;
@@ -6513,7 +6545,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
     });
     if (!order.length) { expanded = true; continue; }
     const flat = (b) => { if (!expanded) return 0; const p = controlOf(b); const y = projectSurfaceStand(bot, p.bx, p.bz, hint); return y == null ? Infinity : cellTerrainScore(bot, { x: p.bx, y, z: p.bz }); };
-    order.sort((a, b) => (flat(a) - flat(b)) || (circ(a, refBearing) - circ(b, refBearing)) || (spatial(a) - spatial(b)));
+    order.sort((a, b) => (circ(a, refBearing) - circ(b, refBearing)) || (spatial(a) - spatial(b)) || (flat(a) - flat(b)));
     for (const bearing of order) {
       const key = sweepKey(ring, bearing);
       // m2j10: a sector that already boomeranged more than once is closed, not
@@ -6529,6 +6561,7 @@ export function sweepTargetFor(bot, course, me, log = null) {
         continue;
       }
       const { bx, bz } = controlOf(bearing);
+      if (scoutEmptyRadius(course, { x: bx, z: bz }, now) > 0) continue;
       const stand = sweepStand(bot, course, bx, bz, hint);
       // m2j5: a sector with no safe stand is temporary unavailability, never
       // coverage. The old base-ring shortcut marked every such bearing visited
@@ -6756,6 +6789,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // 8-12m around banks; the near pool scan hands the shore over at 20m.
     const beacon = farLavaBeacon(bot, state, at, ctx.log)
       || ((Number(course.scoutNoPath) >= 2 || course.shoreHandoff) ? shoreLakeWithin80(bot, state, at) : null);
+    course.scanEmpty = state._portalLavaScanEmpty || null;
     if (beacon) {
       const dryCell = (x, z, hint) => dryScoutCell(bot, course, x, z, hint);
       const ray = directRayBlocked(bot, at, beacon);
@@ -7025,6 +7059,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // scout east while the lake sat west. When the beacon produced no dry hop
     // this attempt, drive a dry lateral toward it (or hold), never the sweep.
     const beaconOwned = !!(beacon && state._portalLavaBeacon);
+    const compactHop = !beaconOwned && Number(course.hopTimeoutStreak) >= 2;
     let goal = beaconOwned ? null : shortScoutHop(bot, at, target, course);
     if (!beaconOwned && wetReroute) {
       const descent = shoreDescentHop(bot, at, target, {
@@ -7055,7 +7090,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     if (sweepDue) {
       const sweep = sweepTargetFor(bot, course, at, ctx.log);
       if (sweep) {
-        const hop = fanHop(bot, course, at, sweep, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
+        const hop = fanHop(bot, course, at, sweep, RECOVERY_FLANK_DEG, RECOVERY_STEPS, compactHop);
         if (hop) {
           const why = stuck >= COVER_STUCK_LIMIT ? `stuck ${stuck}x` : boomerang ? "boomerang" : "base sector";
           ctx.log?.(`[scout] ${why} — covering unvisited sector bearing=${sweep.bearing} ring=${sweep.ring} toward ${sweep.x},${sweep.z}`);
@@ -7103,7 +7138,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           if (retry) { retryTarget = retry; continue; }
         }
       } else {
-        const flank = fanHop(bot, course, at, target, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
+        const flank = fanHop(bot, course, at, target, RECOVERY_FLANK_DEG, RECOVERY_STEPS, compactHop);
         if (flank) {
           course.flankTries[flankKey] = tries;
           goal = flank;
@@ -7135,7 +7170,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       }
       try {
         const goalHill = goal.hill === true || scoutHillMode(course, at, goal);
-        result = await scoutGoto(bot, ctx, { x: goal.x, y: goal.y, z: goal.z, range: goalHill ? SCOUT_GOTO_RANGE_HILL : SCOUT_GOTO_RANGE_FLAT, timeoutMs: SCOUT_TIMEOUT_MS });
+        const hopTimeout = compactHop ? Math.min(SCOUT_TIMEOUT_MS, SCOUT_COMPACT_TIMEOUT_MS) : SCOUT_TIMEOUT_MS;
+        result = await scoutGoto(bot, ctx, { x: goal.x, y: goal.y, z: goal.z, range: goalHill ? SCOUT_GOTO_RANGE_HILL : SCOUT_GOTO_RANGE_FLAT, timeoutMs: hopTimeout });
       } catch (err) {
         // The combat reflex cancelled the step for a trident volley. Ban only
         // the live threat's sector and disengage away from it.
@@ -7181,6 +7217,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     if (reached || movedDist >= SCOUT_PROGRESS_MIN) course.scoutNoPath = 0;
     else if (!timedOut && /no path|route blocked|no route|no dry short hop/i.test(String(result?.message || ""))) course.scoutNoPath = (Number(course.scoutNoPath) || 0) + 1;
     if (reached) {
+      noteScoutHopOutcome(course, { timedOut, moved: movedDist, clean: result?.ok === true });
       resetTerrainFailure(course, terrainSector, terrainSweep);
       noteScoutReached(course, goal);
       if (course.flankTries) delete course.flankTries[`${Number(target.ring) || 0}:${((Number(target.bearing) % 8) + 8) % 8}`];
@@ -7242,10 +7279,12 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     const timedOutWithMove = timedOut && movedDist >= 2;
     if (movedDist >= SCOUT_PROGRESS_MIN || timedOutWithMove) {
       if (timedOut) {
+        noteScoutHopOutcome(course, { timedOut: true, moved: movedDist });
         const tf = noteTerrainFailure(course, terrainSector, { timeout: true, sweep: terrainSweep }, ctx.log);
         if (tf.blocked) { noteScoutFailure(course, target); if (goal?.sweep) noteSweepFailure(course, goal.sweep); }
         state._portalScoutStuck = tf.blocked ? 0 : stuck;
       } else {
+        noteScoutHopOutcome(course, { clean: result?.ok === true, moved: movedDist });
         resetTerrainFailure(course, terrainSector, terrainSweep);
         state._portalScoutStuck = 0;
       }
