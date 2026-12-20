@@ -13,7 +13,8 @@ on:
   push:
     branches: ['feat/**']
   pull_request:
-    branches: ['main']
+    # и PR в ветки feat/**: доработки поверх основной ветки (черновики автопилота) проходят тот же CI до слияния
+    branches: ['main', 'feat/**']
   workflow_dispatch:
 
 permissions:
