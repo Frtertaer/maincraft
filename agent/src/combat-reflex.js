@@ -461,11 +461,7 @@ export class CombatReflex {
         const fireTick = bot?.entity?.onFire === true || this._burning() === true;
         const mobHurtAt = Number(bot?._lastMobHurt?.at || 0);
         const attributed = !!(contact?.e?.id != null && bot?._lastMobHurt?.id === contact.e.id && recentAfterRaise(mobHurtAt));
-        // m2b26: a hurt flap never resets a still-warm off-hand block.
-        if (contact && (!fireTick || attributed)) {
-          if (bot?.inventory?.slots?.[45]?.name === "shield" && this._blocking && !this._shieldCooldownActive(now)) return null;
-          return "freshHurt";
-        }
+        if (contact && (!fireTick || attributed)) return "freshHurt";
       }
     }
     return null;
@@ -491,13 +487,12 @@ export class CombatReflex {
 
   _shieldThreat(radius = 4.5) {
     const me = this.bot?.entity?.position; if (!me) return null;
-    const diving = this._divingPhantom(); if (diving?.position && !(Number.isFinite(Number(diving.hp)) && Number(diving.hp) <= 0)) return { e: diving, name: "phantom", d: Number(diving.position.distanceTo(me)) };
     let best = null;
     for (const e of Object.values(this.bot.entities || {})) {
-      if (!e?.position || e === this.bot.entity || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) continue;
+      if (!e?.position || e === this.bot.entity || e.isValid === false || e.dead === true || Number(e.health ?? e.hp ?? 20) <= 0) continue;
       const name = this._mobName(e), d = e.position.distanceTo(me), dy = Math.abs(Number(e.position.y) - Number(me.y));
       if (!Number.isFinite(d) || d > radius || dy > 3.0 || EXPLODER.has(name) || isBossMobName(name) || NEVER_ATTACK.has(name)) continue;
-      if (name === "drowned" && !this._botHasLos(e.position)) continue;
+      if (!this._botHasLos(e.position)) continue;
       if (name === "enderman" && !this._endermanAggro(e, d)) continue;
       if (name === "piglin" && !this._isHostile(e)) continue;
       if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze")) continue;
@@ -515,14 +510,16 @@ export class CombatReflex {
     if (!me) return null;
     let best = null;
     for (const e of Object.values(bot?.entities || {})) {
-      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true || Number(e.health ?? e.hp ?? 20) <= 0) continue;
       const name = this._mobName(e);
       if (name === "phantom" || EXPLODER.has(name) || isBossMobName(name) || NEVER_ATTACK.has(name)) continue;
-      if (name === "piglin" && !this._isHostile(e)) continue;
-      if (!(this._isHostile(e) || NETHER_MELEE_THREATS.has(name) || isHostileMobName(name))) continue;
       const d = e.position.distanceTo(me);
       if (!Number.isFinite(d) || d > maxDistance || Math.abs(Number(e.position.y) - Number(me.y)) > 2.4) continue;
-      if (d > 2.2 && !this._botHasLos(e.position)) continue;
+      if (!this._botHasLos(e.position)) continue;
+      if (name === "drowned" && !this._isHostile(e)) continue;
+      if (name === "enderman" && !this._endermanAggro(e, d)) continue;
+      if (name === "piglin" && !this._isHostile(e)) continue;
+      if (!(this._isHostile(e) || NETHER_MELEE_THREATS.has(name) || isHostileMobName(name))) continue;
       if (!best || d < best.d) best = { e, name, d };
     }
     return best;
@@ -530,7 +527,10 @@ export class CombatReflex {
   // m2b26 P0-3: no main-hand churn while the off-hand shield holds a close fight.
   _weaponSwapBlocked(now = Date.now()) {
     const bot = this.bot;
-    if (!bot?.entity?.position || (!this._blocking && bot._shieldUseActive !== true)) return false;
+    if (!bot?.entity?.position) return false;
+    const slotShield = bot.inventory?.slots?.[45]?.name === "shield";
+    if (!slotShield && !this._hasShieldSpare()) return false;
+    if (!this._blocking && bot._shieldUseActive !== true && !(slotShield && Number(bot?.health ?? 20) <= 12)) return false;
     const hold = this._shieldThreat(4.5) || this._groundMeleeContact(4.5);
     if (!hold) return false;
     if (Number(bot?.health ?? 20) <= 12 || this._divingPhantom()) return true;
@@ -1287,7 +1287,7 @@ export class CombatReflex {
     const hostiles = Object.values(bot.entities || {}).filter(
       (e) => e && e.position && e !== bot.entity
         && (this._isHostile(e) || isBossMobName(this._mobName(e)) || this._rangedDrownedEntity(e, now))
-        && (this._mobName(e) !== "phantom" || (this._phantomDiveWindow(e) && !groundMelee))
+        && (this._mobName(e) !== "phantom" || (this._phantomDiveWindow(e) && (!groundMelee || e.position.distanceTo(bot.entity.position) < groundMelee.d - 0.05)))
     );
     // Nether ledge rule: on a rim, magma cubes and zombified piglins past
     // melee reach are never picked — the chase walks the edge. _tick holds
@@ -1600,7 +1600,7 @@ export class CombatReflex {
     // a phantom is mid-dive — an inevitable attack ~0.4s away pierces the lock.
     if (moldUntil > now && !this._hostileContactWithin(6.0) && !this._divingPhantom()) return; // mold equip→click owns the hand
     if (this._divingPhantom()) return; // an active dive owns the hand; no foreign slotChange
-    if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs) return;
+    if (!force && now - this._lastEquipAt < this.cfg.equipEveryMs && (this.bot.inventory?.slots?.[45]?.name === "shield" || this._hasShieldSpare())) return;
     this._lastEquipAt = now;
     try {
       if (this._eatLockActive()) return;
@@ -1661,10 +1661,12 @@ export class CombatReflex {
     const hurtAt = Number(bot?._lastHurtAt || 0);
     const freshHurt = hurtAt > 0 && now - hurtAt < 1600;
     const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
+    const dive = this._divingPhantom();
+    if (dive?.position && dive.position.distanceTo(bot.entity.position) <= 4.5) return true;
     if (Number.isFinite(d) && d <= 3.6 && hp <= 8) return true;
     if ((threat?.name === "drowned" || this._mobName(e) === "drowned") && Number.isFinite(d) && d <= 4.5 && (freshHurt || hurtByThis || hp <= 8)) return true;
     // m2b26 P0-2: any close melee contact cancels an in-flight bite.
-    if (this._groundMeleeContact(4.5) && (freshHurt || hurtByThis)) return true;
+    if (this._groundMeleeContact(4.5)) return true;
     return !!(Number.isFinite(d) && d <= 2.35 && (freshHurt || hurtByThis));
   }
 
@@ -1674,6 +1676,8 @@ export class CombatReflex {
     if (!this._criticalEatInterrupt(threat)) return false;
     deactivateShieldUse(bot);
     if (this._blocking) { this._blocking = false; this._resetShieldReadiness("eat"); }
+    this._eatRun = Number(this._eatRun || 0) + 1;
+    this._eatAbortUntil = Date.now() + 1500;
     this._clearEatLock();
     try {
       bot._lastEatFailureReason = { reason: "blocked-by-melee", at: Date.now() };
@@ -1741,6 +1745,7 @@ export class CombatReflex {
     if (this._blazeSwarmPinActive()) return false;
     const bot = this.bot;
     const now = Date.now();
+    if (!force && now < Number(this._eatAbortUntil || 0)) return false;
     if (bot._placingTower) return false; // tower hop+place owns the hand
     // Never trade the shield for a bite under trident fire: the consume takes
     // ~2s and the next throw lands inside it (run #8 ate at hp 5.6 with a
@@ -1781,6 +1786,7 @@ export class CombatReflex {
     // consume() calls hard-cancel each other and nothing ever lands
     // (20:33: seven "ate" logs, food pinned at 13). Defer a tick instead.
     if (bot._eatBusyUntil && Date.now() < bot._eatBusyUntil) return false;
+    const eatRun = (this._eatRun = Number(this._eatRun || 0) + 1);
     this._lastEatAt = now;
     this._stopBlock();
     deactivateShieldUse(bot);
@@ -1795,15 +1801,17 @@ export class CombatReflex {
       if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
       await bot.equip(item, "hand");
       if (!this._preparedMutationValid()) return false;
-      const res = await consumeFood(bot, item);
+      const res = await consumeFood(bot, item, { ...opts, allowRetry: false });
       ate = res?.ok === true;
       if (ate) this._stats.eats += 1;
     } catch {
       ate = false;
     } finally {
-      bot._eating = false;
-      bot._eatBusyUntil = 0;
-      if (bot._eatingUntil === eatGuardUntil) bot._eatingUntil = 0;
+      if (this._eatRun === eatRun) {
+        bot._eating = false;
+        bot._eatBusyUntil = 0;
+        if (bot._eatingUntil === eatGuardUntil) bot._eatingUntil = 0;
+      }
     }
     if (!ate) return false;
     // weapon goes back only after _eating is cleared — equipping mid-bite
@@ -3967,7 +3975,10 @@ export class CombatReflex {
       // eat if not face-tanking (or force golden apple under heavy pressure)
       const near = this._pickBestThreat({ maxDistance: 3.5 });
       const coverFirst = this._inNether() && hp <= 14 ? this._pickBestThreat({ maxDistance: 4 }) : null;
-      if (!coverFirst && (!near || hp <= 10)) await this._tryEat(hp <= 10);
+      if (!coverFirst && (!near || hp <= 10)) {
+        void this._tryEat(hp <= 10);
+        if (this._eatLockActive()) return;
+      }
     }
 
     if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0;
@@ -4600,6 +4611,11 @@ export class CombatReflex {
         /* ignore */
       }
       if (this._dryStrafeSafe(target)) this._strafeAround(target);
+    }
+    if (this._blocking && bot.inventory?.slots?.[45]?.name === "shield" && !this._shieldReady(now) && !/_sword|_axe|trident/.test(bot.heldItem?.name || "")) {
+      this._faceThreat(target.position, name);
+      await this._startBlock();
+      return;
     }
     void this._meleeHit(target);
   }
