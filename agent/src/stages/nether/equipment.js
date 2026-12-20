@@ -5982,7 +5982,7 @@ export async function equipCheapestPickaxe(bot, ctx) {
 }
 
 function bestStonePick(bot) {
-  const picks = inventoryItems(bot).filter((item) => normalizeName(item?.name) === "stone_pickaxe");
+  const picks = inventoryItems(bot).filter((item) => normalizeName(item?.name) === "stone_pickaxe" && pickRemainingUses(item) > 0);
   picks.sort((a, b) => pickRemainingUses(b) - pickRemainingUses(a));
   return picks[0] || null;
 }
@@ -6388,6 +6388,9 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
     // blocker. A real face vector is the third dig argument (forceLook stays
     // true); `forceLook === "ignore"` would silently reset the face to TOP.
     const strike = async (targetBlock, faceVec = null) => {
+      const handName = normalizeName(bot?.heldItem?.name);
+      const forbidIron = options.stoneOnly === true || requiredPickTierForBlock(targetBlock?.name || live?.name || initialName) <= 1;
+      if (handName === "iron_pickaxe" && forbidIron) return { ok: false, reason: "no-dig", message: "iron_pickaxe is forbidden for this cut" };
       const dig = Promise.resolve()
         .then(() => (faceVec ? bot.dig(targetBlock, true, faceVec) : bot.dig(targetBlock, true)))
         .then(() => "done")
@@ -6477,6 +6480,7 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
             if (cleared.ok) {
               const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
               if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
+              if (options.stoneOnly === true && requiredPickTierForBlock(refreshed.name) > 1) return { ok: false, reason: "no-dig", message: `${normalizeName(refreshed.name)} needs an iron-tier pick; stoneOnly refuses the iron_pickaxe` };
               const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
               if (!orePick) return { ok: false, reason: "pick-missing", message: `no pickaxe for ${normalizeName(refreshed.name)}` };
               const reopened = findVisibleDigFace(bot, refreshed);
@@ -6529,6 +6533,7 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
           budgetRef.remaining = Math.max(0, (Number(budgetRef.remaining) || 0) - 1);
           const refreshed = blockAt(bot, cell.x, cell.y, cell.z) || live;
           if (isAirBlock(refreshed)) return { ok: false, message: "block gone" };
+          if (options.stoneOnly === true && requiredPickTierForBlock(refreshed.name) > 1) return { ok: false, reason: "no-dig", message: `${normalizeName(refreshed.name)} needs an iron-tier pick; stoneOnly refuses the iron_pickaxe` };
           const reopened = findVisibleDigFace(bot, refreshed);
           if (reopened) {
             const orePick = await equipCheapestPickForBlock(bot, ctx, refreshed.name);
@@ -6898,6 +6903,11 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
         /* the name-based equip already ran */
       }
     }
+  }
+  const seatedNow = bot?.heldItem || null;
+  const seatedName = normalizeName(seatedNow?.name);
+  if (!seatedNow || seatedName !== normalizeName(pick.name) || (seatedName === "iron_pickaxe" && (options.stoneOnly === true || requiredPickTierForBlock(name) <= 1))) {
+    return { ok: false, reason: "equip-failed", result: blocked(`equip failed: ${pick.name} is not in hand`, { reason: "equip-failed" }), dug: 0, message: `equip failed: ${pick.name} is not in hand` };
   }
   if (typeof bot?.canHarvest === "function" && name) {
     try {

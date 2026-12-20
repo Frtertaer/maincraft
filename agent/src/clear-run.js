@@ -297,9 +297,9 @@ export function shouldBlockShelterInWater(bot) {
   const e = bot?.entity, p = e?.position;
   if (!p) return false;
   if (e?.isInWater === true || Number(e?.waterDepth) > 0) return true;
-  const wet = (b) => /^(?:minecraft:)?(?:water|flowing_water|bubble_column)$/.test(String(b?.name || ""));
-  const at = (dy) => { try { const q = typeof p.offset === "function" ? p.offset(0, dy, 0) : { x: p.x, y: p.y + dy, z: p.z }; return bot?.blockAt?.(q) || null; } catch { return null; } };
-  return wet(at(0)) || wet(at(Math.max(1, Math.round(Number(e?.eyeHeight) || 1.62)))) || (Number(bot?.oxygenLevel ?? 20) < 20 && (e?.isInWater === true || Number(e?.waterDepth) > 0));
+  const wet = (b) => /^(?:minecraft:)?(?:water|flowing_water|bubble_column)$/.test(String(b?.name || "")) || b?.getProperties?.()?.waterlogged === true || b?._properties?.waterlogged === true;
+  const at = (y) => { try { const q = typeof p.offset === "function" ? p.offset(0, 0, 0) : { x: p.x, y: p.y, z: p.z }; q.y = y; return bot?.blockAt?.(q) || null; } catch { return null; } };
+  return wet(at(Math.floor(p.y))) || wet(at(Math.floor(p.y + 1.62)));
 }
 
 async function main() {
@@ -1279,6 +1279,10 @@ async function main() {
           if (ate?.ok) log(`[food] shelter bite ${bite.name} food=${bot.food}`);
         }
       }
+      if (shouldBlockShelterInWater(bot)) {
+        log("[gov] wet while eating — shelter aborted");
+        continue;
+      }
       // Two instant burrow aborts already spent this cell. Keep walking
       // until the cooldown ends — calling burrow again puts the fuse back
       // on the same creeper.
@@ -1298,6 +1302,10 @@ async function main() {
       // naked bot stands in melee. Sprint clear first, with combat off.
       // A burrow that returns in under 2s found no dirt and no path — do not
       // spin that failure under the same mob.
+      if (shouldBlockShelterInWater(bot)) {
+        log("[gov] wet before shelter — shelter aborted");
+        continue;
+      }
       combat.setMode("off");
       log(`shelter night=${night} armed=${armed} tod=${tod | 0} hp=${Math.round(bot.health ?? -1)}`);
       const packClose = Object.values(bot.entities || {}).some(
