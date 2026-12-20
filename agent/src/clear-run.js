@@ -293,6 +293,15 @@ function readRisk(bot, state) {
   return { risk, phase, site: siteKey(me), armor: armorPoints(worn), strat, me };
 }
 
+export function shouldBlockShelterInWater(bot) {
+  const e = bot?.entity, p = e?.position;
+  if (!p) return false;
+  if (e?.isInWater === true || Number(e?.waterDepth) > 0) return true;
+  const wet = (b) => /^(?:minecraft:)?(?:water|flowing_water|bubble_column)$/.test(String(b?.name || ""));
+  const at = (dy) => { try { const q = typeof p.offset === "function" ? p.offset(0, dy, 0) : { x: p.x, y: p.y + dy, z: p.z }; return bot?.blockAt?.(q) || null; } catch { return null; } };
+  return wet(at(0)) || wet(at(Math.max(1, Math.round(Number(e?.eyeHeight) || 1.62)))) || (Number(bot?.oxygenLevel ?? 20) < 20 && (e?.isInWater === true || Number(e?.waterDepth) > 0));
+}
+
 async function main() {
   const seeded = seedStrategyFromLog(LOG_PATH);
   try {
@@ -1187,7 +1196,7 @@ async function main() {
     } else if ((state._shooterFlees || 0) >= 3 && !night) {
       log(`[gov] shooter loop x${state._shooterFlees} — one step to look for food`);
       state._shooterFlees = 0;
-    } else if (!utilityNightPlannerWork && !leaveHole && !sheetFrame() && !netherOrEnd() && (state.justDied || (night && !nightWork) || high || (hurt && foeNear()) || jevHold)) {
+    } else if (!utilityNightPlannerWork && !leaveHole && !sheetFrame() && !netherOrEnd() && !shouldBlockShelterInWater(bot) && (state.justDied || (night && !nightWork) || high || (hurt && foeNear()) || jevHold)) {
       const lastDeath = state._deathPts?.[state._deathPts.length - 1];
       if (
         state.justDied &&
@@ -1698,7 +1707,10 @@ async function sprintAway(bot, ms, yawOverride = null) {
   bot.clearControlStates?.();
 }
 
-main().catch((e) => {
-  console.error("CLEAR_RUN_FAIL", e);
-  process.exit(1);
-});
+const isMainModule = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  main().catch((e) => {
+    console.error("CLEAR_RUN_FAIL", e);
+    process.exit(1);
+  });
+}

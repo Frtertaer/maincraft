@@ -5959,6 +5959,7 @@ export function pickaxeForBlock(items, blockOrName) {
     if (pickRemainingUses(item) <= 0) continue;
     const tier = EQUIP_PICK_TIER[name.split("_")[0]] ?? -1;
     if (tier < need) continue;
+    if (need <= 1 && tier >= 2) continue;
     picks.push(item);
   }
   picks.sort((a, b) =>
@@ -6463,6 +6464,9 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
             y: Math.floor(Number(blocker.position.y)),
             z: Math.floor(Number(blocker.position.z)),
           };
+          if (requiredPickTierForBlock(blocker.name) > 1) {
+            return { ok: false, reason: "no-dig", message: `${normalizeName(blocker.name)} needs an iron-tier pick; the tunnel turns away to keep the iron_pickaxe pristine` };
+          }
           const blockerPick = await equipCheapestPickForBlock(bot, ctx, blocker.name);
           if (blockerPick) {
             const cleared = await digBlockDirect(bot, ctx, blockerCell, blocker, {
@@ -6815,17 +6819,21 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
       return { ok: false, reason: "wet-stand", wet: true, dug: 0, message: dry.message };
     }
   }
-  const ordinary = ORDINARY_DIG_RE.test(name);
+  const needTier = requiredPickTierForBlock(name);
+  const stoneOnly = options.stoneOnly === true;
+  if (stoneOnly && needTier > 1) {
+    return { ok: false, reason: "no-dig", result: blocked(`${name} needs an iron-tier pick; stoneOnly refuses the iron_pickaxe`, { reason: "no-dig" }), dug: 0, message: `${name} needs an iron-tier pick; the tunnel turns away to keep the iron_pickaxe pristine` };
+  }
+  const ordinary = ORDINARY_DIG_RE.test(name) || (stoneOnly && needTier <= 1);
   const skipRecraft = options.skipPickaxeRecraft === true;
   let pick = null;
   if (ordinary) {
     const stone = bestStonePick(bot);
     if (skipRecraft) {
       // The craft-niche dig uses whatever stone pick is still aboard (the
-      // 1..12-use remainder covers the 2 niche cells) and only falls back to
-      // iron/diamond for exactly these cells instead of re-entering the
-      // ensureStonePickaxeStep → craft → niche cycle.
-      pick = stone && pickRemainingUses(stone) > 0 ? stone : pickaxeForBlock(inventoryItems(bot), name);
+      // 1..12-use remainder covers the 2 niche cells) and never falls back to
+      // the reserved iron pick for ordinary rock.
+      pick = stone && pickRemainingUses(stone) > 0 ? stone : null;
       if (!pick) {
         return {
           ok: false,
