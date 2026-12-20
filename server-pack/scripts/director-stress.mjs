@@ -719,7 +719,9 @@ async function main() {
       tool?.stop();
       try {
         ctx.bot?.quit();
-      } catch {}
+      } catch {
+        // бот уже отключён
+      }
       if (ctx.server) {
         const ex = await ctx.server.stop();
         check(`сид ${seed}: сервер остановлен чисто`, ex && !ex.killed, ex);

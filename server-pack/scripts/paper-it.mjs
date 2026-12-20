@@ -148,6 +148,7 @@ class Paper {
     ];
     this.proc = spawn("java", args, { cwd: this.dir, env, stdio: ["pipe", "pipe", "pipe"] });
     const onLine = (raw) => {
+      // eslint-disable-next-line no-control-regex -- управляющие символы ищутся намеренно
       const line = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
       this.lines.push({ at: Date.now(), line });
       this.log.write(`${line}\n`);

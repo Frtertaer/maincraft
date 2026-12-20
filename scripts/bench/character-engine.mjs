@@ -23,7 +23,6 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { CharacterEngine, LlmClient } from "../../modules/character-engine/src/index.js";
 import { Rng } from "../../modules/core/src/rng.js";
-import { percentile } from "../../modules/core/src/stats.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const arg = (name, def) => {

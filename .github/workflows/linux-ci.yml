@@ -41,7 +41,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: agent/package-lock.json
+          cache-dependency-path: |
+            agent/package-lock.json
+            tools/lint/package-lock.json
 
       - name: Agent dependencies (read only; Mineflayer for adapter tests)
         working-directory: agent
@@ -49,6 +51,13 @@ jobs:
 
       - name: Invariants I1–I8 (agent/ unchanged, System B purity, no secrets, code map)
         run: node scripts/check-invariants.mjs
+
+      # статический анализ JS (R1.g): ESLint recommended, неиспользуемые имена, == только с null; без предупреждений
+      - name: Static analysis — ESLint (modules, scripts, server-pack/scripts)
+        working-directory: tools/lint
+        run: |
+          npm ci
+          npm run lint
 
       - name: Modules — unit tests
         working-directory: modules

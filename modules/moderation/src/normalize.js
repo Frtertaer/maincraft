@@ -18,6 +18,8 @@
  */
 
 /** Удаляются целиком (не разделяют слово): форматирующие и комбинирующие символы, «пустые» буквы-заполнители. */
+// каждый символ класса — отдельная кодовая точка (флаг u), сочетания не подразумеваются
+// eslint-disable-next-line no-misleading-character-class
 const INVISIBLE = /[\p{Cf}\p{M}\u115F\u1160\u3164\uFFA0\u180E\u2800\u034F]/u;
 const CYR = /\p{Script=Cyrillic}/u;
 const LAT = /\p{Script=Latin}/u;
