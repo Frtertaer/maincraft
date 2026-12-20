@@ -4815,7 +4815,7 @@ _нет функций_
 | `cli` | 16–21 | 1 |  |
 | `show` | 22–22 |  | `cli` |
 
-## scripts/test/build-plugin.test.mjs · 175 строк
+## scripts/test/build-plugin.test.mjs · 203 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|

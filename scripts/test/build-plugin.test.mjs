@@ -172,3 +172,31 @@ test("JDK для Gradle: JAVA_HOME старше 21 (как под sudo с /etc/e
   assert.equal(r.code, 1);
   assert.match(r.err, /нужен JDK 21\+, сейчас javac 17\.0\.9/);
 });
+
+test("сетевой сбой Gradle (429 от Maven Central) — повтор; провал сборки — без повтора", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = buildableTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const jdk21 = fakeJdk(tree.dir, "jdk21", "21.0.5");
+  const env = { JAVA_HOME: jdk21, BUILD_PLUGIN_RETRY_PAUSE: "0" };
+  const counter = join(tree.dir, "runs");
+  // первый запуск — 429, второй — успех
+  writeFileSync(
+    join(tree.plugin, "gradlew"),
+    `#!/bin/sh\nn=$(cat "${counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${counter}"\n` +
+      `if [ $n -eq 1 ]; then echo "> Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server: Too Many Requests"; exit 1; fi\n` +
+      `printf "%s\\n" "$JAVA_HOME" > build/libs/MaincraftBridge-9.9.1.jar\n`,
+    { mode: 0o755 },
+  );
+  let r = runEnv(tree, env, "--skip-tests");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(readFileSync(counter, "utf8").trim(), "2");
+  assert.match(r.err, /сетевой сбой при скачивании зависимостей — повтор/);
+  // ошибка компиляции — сразу отказ, один запуск
+  writeFileSync(counter, "0");
+  rmSync(tree.jar, { force: true });
+  writeFileSync(join(tree.plugin, "gradlew"), `#!/bin/sh\nn=$(cat "${counter}"); echo $((n + 1)) > "${counter}"\necho "> Task :compileJava FAILED"; exit 1\n`, { mode: 0o755 });
+  r = runEnv(tree, env, "--skip-tests");
+  assert.equal(r.code, 1);
+  assert.equal(readFileSync(counter, "utf8").trim(), "1", "без повтора");
+  assert.match(r.err, /сборка Gradle не удалась/);
+});

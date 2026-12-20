@@ -121,8 +121,23 @@ LIBS=$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", 
 echo "   $LIBS"
 
 echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER, $JAVA_HOME)"
-# без -q: в -q Gradle молчит и о том, какой тест JUnit упал (testLogging events failed)
-(cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain "${OFFLINE[@]}")
+# без -q: в -q Gradle молчит и о том, какой тест JUnit упал (testLogging events failed).
+# Сетевой сбой при скачивании зависимостей (Maven Central отвечает раннерам CI 429 Too Many Requests, обрыв, тайм-аут)
+# — до двух повторов с паузой 30 и 90 с; провал сборки или тестов не повторяется.
+GRADLE_LOG=$(mktemp)
+trap 'rm -f -- "$GRADLE_LOG"' EXIT
+for attempt in 1 2 3; do
+  if (cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain "${OFFLINE[@]}") 2>&1 | tee "$GRADLE_LOG"; then
+    break
+  fi
+  if [ "$attempt" -lt 3 ] && grep -Eq 'status code (429|5[0-9][0-9])|Could not (GET|HEAD) |Connection reset|Read timed out|Connect timed out|Remote host terminated' "$GRADLE_LOG"; then
+    pause=$((attempt == 1 ? ${BUILD_PLUGIN_RETRY_PAUSE:-30} : 3 * ${BUILD_PLUGIN_RETRY_PAUSE:-30}))
+    printf 'build-plugin: сетевой сбой при скачивании зависимостей — повтор через %s с (%s из 3)\n' "$pause" "$((attempt + 1))" >&2
+    sleep "$pause"
+    continue
+  fi
+  die "сборка Gradle не удалась"
+done
 [ -f "$JAR" ] || die "после сборки нет $JAR"
 # прежние версии jar в build/libs не оставляем: установка берёт ровно один jar
 find "$PLUGIN/build/libs" -maxdepth 1 -name 'MaincraftBridge-*.jar' ! -name "$(basename "$JAR")" -delete
