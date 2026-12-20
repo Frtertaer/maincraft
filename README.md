@@ -10,6 +10,61 @@ Java и сервер, запускает мир, поселяет в нём ИИ
 
 ![Maincraft](app/docs/screenshots/home.png)
 
+## Шоу-стек на Linux: с нуля до стрима
+
+Плагин MaincraftBridge на Paper 1.21.1, show-сервис (оверлей OBS, REST и WebSocket для сайта, донаты, ИИ-Директор)
+и установка одной командой. Один маршрут, по шагам; подробности — по ссылкам в конце. Нужны Linux (с systemd или без,
+`--no-systemd`), JDK 21 (`javac`), Node.js 22+ и `sudo`. Порт 25565 и мир боевого сервера скрипты не трогают.
+
+1. **Код.** `git clone https://github.com/Frtertaer/maincraft && cd maincraft`. Плагин отдельно собирать не нужно:
+   установка соберёт его сама (`scripts/build-plugin.sh`: Gradle, JUnit, библиотеки Paper со сверкой SHA-256).
+2. **Сначала staging.** Отдельный Paper на 25566 со своим миром, рядом с боевым сервером. Сначала только проверки
+   и план, потом установка с запуском:
+
+   ```bash
+   sudo scripts/deploy-staging-linux.sh --accept-eula --dry-run
+   sudo scripts/deploy-staging-linux.sh --accept-eula --start
+   ```
+
+   `--accept-eula` — ваше согласие с [Minecraft EULA](https://aka.ms/MinecraftEULA). Скрипт ждёт, пока Paper
+   поднимет порт и show-сервис свяжется с мостом плагина, и печатает адреса, команду выпуска токена OBS и
+   управление службами (`show-staging-paper`, `show-staging-show`).
+3. **Цепочка жива.** `curl -s http://127.0.0.1:8791/api/v1/health` — в ответе `"ok": true` и `"upstream": "open"`.
+4. **Токены.** Команду для токена оверлея установка печатает целиком (строка «токен OBS»). Так же, с
+   `--role operator --ttl 12h --sub owner`, выпускается токен консоли владельца: только он переключает CLEAN RUN и
+   SHOW MODE (`POST /api/v1/mode`). Все роли — `node scripts/bridge-token.mjs --help`.
+5. **OBS.** Browser Source с адресом `http://127.0.0.1:8791/overlay?token=<токен overlay>`, 1920×1080, Custom FPS
+   60, «Shutdown source when not visible» выключено. С другой машины — через `ssh -L` или TLS-прокси
+   ([WEB_API.md §1](docs/WEB_API.md#снаружи-tls-прокси)). Настройки OBS для 1080p60 —
+   [STREAM_60FPS_SETUP.md §6](docs/STREAM_60FPS_SETUP.md).
+6. **Донаты и модерация.** По умолчанию выключены. Включаются в `/opt/show-staging/show.env`: `SHOW_DONATIONS=1`,
+   источник (вебхук с `SHOW_DONATIONS_WEBHOOK_SECRET` или `DONATIONALERTS_TOKEN`), площадки фильтра
+   `SHOW_MODERATION_PLATFORMS=twitch` (или `youtube`, `kick`, `vk`, несколько через запятую). В игру донаты идут
+   только в SHOW MODE и при двух флагах: `SHOW_DONATIONS_TRIGGER_GAMEPLAY=1` в `show.env` и
+   `MAINCRAFT_DONATIONS_TRIGGER_GAMEPLAY=true` в `/opt/show-staging/paper.env` (или `/bridge donations gameplay on`
+   в консоли сервера). Затем `sudo systemctl restart show-staging-show show-staging-paper`.
+   Проверка без денег — эмулятор ([WEB_API.md §9.5](docs/WEB_API.md)).
+7. **Боевой сервер.** Когда на staging всё нравится, тот же стек ставится к боевому Paper:
+
+   ```bash
+   sudo scripts/deploy-show-linux.sh --prod-dir /srv/minecraft --prod-unit minecraft --dry-run
+   sudo scripts/deploy-show-linux.sh --prod-dir /srv/minecraft --prod-unit minecraft
+   # перезапуск сервера — когда удобно, сами:
+   sudo systemctl restart minecraft
+   sudo scripts/deploy-show-linux.sh --check
+   ```
+
+   Скрипт кладёт jar в `plugins/` (прежний — в копию), ставит службу `maincraft-show` и передаёт серверу секрет
+   моста; сам сервер не останавливает. `--check` после перезапуска пишет «цепочка работает». Без systemd у сервера
+   вместо `--prod-unit` скрипт подскажет строку для скрипта запуска.
+8. **Обновление и откат.** `git pull` и та же команда установки — новый выпуск. `--rollback` возвращает прежний,
+   `--releases` показывает список, `--uninstall` убирает шоу-стек (мир и секреты остаются, `--purge` — всё). Так же
+   у `deploy-staging-linux.sh`.
+
+Подробности: установка и эксплуатация — [SERVER_PACK.md](docs/SERVER_PACK.md) §4–§6, токены, REST, WebSocket и
+донаты — [WEB_API.md](docs/WEB_API.md), фильтр для площадок — [MODERATION.md](docs/MODERATION.md), ИИ-Директор —
+[AI_DIRECTOR.md](docs/AI_DIRECTOR.md). Справка у каждого скрипта — `--help`.
+
 Ниже — описание исходного консольного режима (скрипты PowerShell), который по-прежнему работает.
 
 Локальный эксперимент: Paper-сервер работает на этом ПК, а `OpusBot` входит в мир отдельным персонажем через Mineflayer. Модель получает структурированное состояние мира, выбирает действие и может автономно добывать ресурсы, крафтить, исследовать и выполнять команды.
