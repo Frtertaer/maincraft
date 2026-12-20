@@ -3101,7 +3101,9 @@ export async function mineOreStep(bot, ctx, ore, label) {
 export function computeIronAndFuelPlan(bot, snapshot = null) {
   const missingPieces = missingIronArmorPieces(bot);
   const shieldNeed = shieldStillMissing(bot, snapshot) ? 1 : 0;
-  const ingotsNeeded = missingPieces.reduce((sum, piece) => sum + piece.cost, 0) + shieldNeed;
+  const bucketNeed = missingPieces.length === 0 && shieldNeed === 0 && count(snapshot, bot, "bucket") < PORTAL_SUPPLY_MIN.buckets ? 3 : 0;
+  const lighterNeed = missingPieces.length === 0 && shieldNeed === 0 && count(snapshot, bot, "flint") >= 1 && !supplyItems(bot, snapshot).some(lighterUsable) ? 1 : 0;
+  const ingotsNeeded = missingPieces.reduce((sum, piece) => sum + piece.cost, 0) + shieldNeed + bucketNeed + lighterNeed;
   const ingotsInBag = count(snapshot, bot, "iron_ingot");
   const rawIronInBag = rawIronInput(snapshot, bot).total;
   const rawNeeded = Math.max(0, ingotsNeeded - ingotsInBag);
@@ -3112,7 +3114,7 @@ export function computeIronAndFuelPlan(bot, snapshot = null) {
     ? Math.min(...missingPieces.map((piece) => piece.cost))
     : shieldNeed
       ? 1
-      : 0;
+      : bucketNeed || (lighterNeed ? 1 : 0);
   const minStart = rawNeeded <= 0
     ? 0
     : rawNeeded <= IRON_SMELT_BATCH_MAX
@@ -4078,6 +4080,7 @@ async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
       z: foot.z,
       range: IRON_TUNNEL_STEP_RANGE,
       timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS,
+      allowWet: false,
     })
   );
 }
@@ -4682,7 +4685,8 @@ async function relocateIronTunnelBypass(bot, ctx, cur, memory) {
     const cell = { x: cur.x, y: cur.y, z: cur.z };
     let moved = 0;
     let dug = 0;
-    for (let step = 0; step < IRON_TUNNEL_BYPASS_CELLS; step += 1) {
+    const steps = Math.min(IRON_TUNNEL_BYPASS_CELLS, gotoBudgetLeft(ctx));
+    for (let step = 0; step < steps; step += 1) {
       if (moved > 0 && !equipBudgetLeft(ctx)) break;
       const trial = await tryIronTunnelCell(bot, ctx, dir, cell, 0, memory, { ignoreVisited: true });
       if (!trial.ok) break;
@@ -7600,28 +7604,22 @@ async function ascendForSupply(bot, ctx) {
   });
 }
 
-async function shiftForSupplyScout(bot, ctx, label, target = null, allowWet = true) {
+async function shiftForSupplyScout(bot, ctx, label, target = null, allowWet = false) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return null;
-  const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
-  const idx = Math.max(0, Number(state._supplyScoutDir) || 0) % dirs.length;
-  state._supplyScoutDir = (idx + 1) % dirs.length;
-  const [u0, v0] = dirs[idx];
-  const u = target ? target.x - me.x : u0;
-  const v = target ? target.z - me.z : v0;
+  const state = ctx.state && typeof ctx.state === "object" ? ctx.state : (ctx.state = {}); const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  let u, v;
+  if (target) { u = target.x - me.x; v = target.z - me.z; }
+  else {
+    const leg = Math.max(0, Number(state._supplySpiralLeg) || 0), step = Math.max(0, Number(state._supplySpiralStep) || 0);
+    const clear = (d) => { const x = Math.floor(me.x + d[0] * 12), z = Math.floor(me.z + d[1] * 12), open = (y) => { const b = blockAt(bot, x, y, z); return !!b && b.boundingBox === "empty" && !PROBE_UNSAFE_RE.test(normalizeName(b.name)) && !b.getProperties?.().waterlogged; }, floor = blockAt(bot, x, me.y - 1, z); return open(me.y) && open(me.y + 1) && floor?.boundingBox === "block" && !PROBE_UNSAFE_RE.test(normalizeName(floor.name)); };
+    const pick = clear(dirs[leg % dirs.length]) ? dirs[leg % dirs.length] : dirs.find(clear);
+    if (!pick) return null;
+    [u, v] = pick;
+    if (step + 1 >= Math.floor(leg / 2) + 1) { state._supplySpiralLeg = leg + 1; state._supplySpiralStep = 0; } else state._supplySpiralStep = step + 1;
+  }
   const len = Math.hypot(u, v) || 1;
-  const moved = await withoutPathDigging(bot, () =>
-    runEquipmentAction(bot, ctx, {
-      type: "goto",
-      x: me.x + (u / len) * 12,
-      y: me.y,
-      z: me.z + (v / len) * 12,
-      range: 3,
-      timeoutMs: 9000,
-      allowWet,
-    })
-  );
+  const moved = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: me.x + (u / len) * 12, y: me.y, z: me.z + (v / len) * 12, range: 3, timeoutMs: 9000, allowWet }));
   if (!moved?.ok) return null;
   return acted(`shifted 12m to scout ${label}`, { phase: "nether_prep", reason: `supply-${label}-scout` });
 }
@@ -7955,6 +7953,35 @@ function waterSupplyCandidates(bot, maxDistance, bans) {
   return out;
 }
 
+function waterScoopStand(bot, source) {
+  const me = bot?.entity?.position?.floored?.(); let best = null, bestScore = Infinity;
+  for (let dx = -3; dx <= 3; dx += 1) for (let dz = -3; dz <= 3; dz += 1) for (let dy = -1; dy <= 1; dy += 1) {
+    if (Math.hypot(dx, dy, dz) > 2.5) continue; const p = { x: source.x + dx, y: source.y + dy, z: source.z + dz };
+    const body = blockAt(bot, p.x, p.y, p.z), head = blockAt(bot, p.x, p.y + 1, p.z), floor = blockAt(bot, p.x, p.y - 1, p.z);
+    const bad = (b) => !b || b.boundingBox !== "empty" || /water|lava|fire|bubble/.test(normalizeName(b.name)) || b.getProperties?.().waterlogged === true;
+    if (!floor || floor.boundingBox !== "block" || /^(magma_block|lava|water|fire|soul_fire)$/.test(normalizeName(floor.name)) || bad(body) || bad(head)) continue;
+    const score = me ? Math.hypot(p.x - me.x, p.z - me.z) + Math.abs(p.y - me.y) * 2 : Math.hypot(dx, dy, dz); if (score < bestScore) { bestScore = score; best = p; }
+  }
+  return best;
+}
+function waterScoopReach(bot, source) {
+  const pos = bot?.entity?.position;
+  if (!pos) return false;
+  const cx = source.x + 0.5, cy = source.y + 0.5, cz = source.z + 0.5, eye = { x: pos.x, y: pos.y + 1.62, z: pos.z };
+  const len = Math.hypot(cx - eye.x, cy - eye.y, cz - eye.z); if (Math.hypot(cx - pos.x, cy - pos.y, cz - pos.z) > 4.1 || len > 4.2) return false;
+  for (let i = 1, steps = Math.ceil(len * 2); i < steps; i += 1) {
+    const b = blockAt(bot, eye.x + ((cx - eye.x) * i) / steps, eye.y + ((cy - eye.y) * i) / steps, eye.z + ((cz - eye.z) * i) / steps);
+    if (b && b.boundingBox === "block") return false;
+  }
+  return true;
+}
+async function scoopWaterAt(bot, ctx, source) {
+  const hadLock = !!bot._toolLock;
+  bot._toolLock = true;
+  try {
+    return await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "use_block", block: "water", item: "bucket", x: source.x, y: source.y, z: source.z, maxDistance: 24 }));
+  } finally { bot._toolLock = hadLock; }
+}
 export async function dryScoopWaterForSupply(bot, ctx, state = null) {
   if (countExact(bot, "water_bucket") > 0 || countExact(bot, "bucket") < 1) return null;
   const st = state && typeof state === "object" ? state : ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
@@ -7966,10 +7993,26 @@ export async function dryScoopWaterForSupply(bot, ctx, state = null) {
   for (const source of waterSupplyCandidates(bot, 64, bans)) {
     const key = `${source.x},${source.y},${source.z}`;
     const distance = me ? Math.hypot(source.x + 0.5 - me.x, source.y + 0.5 - me.y, source.z + 0.5 - me.z) : Infinity;
-    if (distance > 24) return supplyGotoBudget(ctx) ? await shiftForSupplyScout(bot, ctx, "water", source, false) : null;
-    if (attempted >= 2 || !supplyGotoBudget(ctx)) break;
+    if (distance > 24) {
+      if (!supplyGotoBudget(ctx)) return null;
+      const shifted = await shiftForSupplyScout(bot, ctx, "water", source, false);
+      if (shifted) return shifted;
+      bans[key] = Date.now() + 60000;
+      return acted(`water source at ${key} unreachable — banned 60s, trying the next dry source`, { phase: "nether_prep", reason: "supply-water-scout" });
+    }
+    const stand = waterScoopStand(bot, source);
+    if (!stand) { bans[key] = Date.now() + 60000; attempted += 1; continue; }
+    if (!waterScoopReach(bot, source)) {
+      if (!supplyGotoBudget(ctx)) return null;
+      const moved = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: stand.x, y: stand.y, z: stand.z, range: 1, timeoutMs: 9000, allowWet: false }));
+      if (!moved?.ok || !waterScoopReach(bot, source)) {
+        bans[key] = Date.now() + 60000;
+        return acted(`water source at ${key} unreachable — banned 60s, trying the next dry source`, { phase: "nether_prep", reason: "supply-water-scout" });
+      }
+    }
+    if (attempted >= 2) break;
     attempted += 1;
-    const filled = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "use_block", block: "water", item: "bucket", x: source.x, y: source.y, z: source.z, maxDistance: 24 }));
+    const filled = await scoopWaterAt(bot, ctx, source);
     if (filled?.ok || countExact(bot, "water_bucket") > 0) return acted("filled water_bucket for the portal supply", { phase: "nether_prep", reason: "supply-water-bucket" });
     bans[key] = Date.now() + 60000;
   }
