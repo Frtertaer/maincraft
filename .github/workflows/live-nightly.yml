@@ -118,6 +118,7 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: |
+          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
           case "$SUITE" in
             paper-it) cmd=(node server-pack/scripts/paper-it.mjs --accept-eula) ;;
             director-stress) cmd=(node server-pack/scripts/director-stress.mjs --accept-eula --quick) ;;
@@ -135,7 +136,7 @@ jobs:
           OUTCOME: ${{ steps.run.outcome }}
         run: |
           mkdir -p "$RUNNER_TEMP/result"
-          seconds=$(node -e 'try { const r = require(process.argv[1]); console.log(Math.round(r.totalS ?? r.seconds ?? 0)); } catch { console.log(0); }' "$RUNNER_TEMP/$SUITE.json")
+          seconds=$(( $(date +%s) - ${T0:-$(date +%s)} ))
           ok=false
           [ "$OUTCOME" = success ] && ok=true
           printf '{"suite":"%s","attempt":%s,"ok":%s,"seconds":%s,"sha":"%s"}\n' "$SUITE" "$ATTEMPT" "$ok" "$seconds" "$GITHUB_SHA" | tee "$RUNNER_TEMP/result/live-result-$SUITE-$ATTEMPT.json"
