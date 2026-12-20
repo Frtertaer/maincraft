@@ -7,7 +7,8 @@ name: Live nightly (repeats and soak)
 # MSPT, живых и шага Системы B в каждом минутном окне, память Paper и сервиса — в отчёт.
 #
 # Расписание GitHub запускает только с ветки по умолчанию: до слияния в main прогон идёт вручную (workflow_dispatch)
-# или на PR с меткой live-nightly (метку можно снять и поставить снова — новый прогон).
+# или на PR с меткой live-nightly (метку можно снять и поставить снова — новый прогон). Метка live-nightly-alien —
+# только director-alien, 6 повторов подряд, без soak: проверить мигание охотников, не гоняя остальное.
 # Изоляция как в Linux CI: временные каталоги, 127.0.0.1, случайные порты; 25565 не трогается. --accept-eula —
 # согласие владельца с Minecraft EULA (https://aka.ms/MinecraftEULA). Секретов репозитория workflow не использует.
 
@@ -29,9 +30,36 @@ env:
   PLAYWRIGHT_VERSION: '1.63.0'
 
 jobs:
+  plan:
+    name: Suites and attempts
+    if: github.event_name != 'pull_request' || github.event.label.name == 'live-nightly' || github.event.label.name == 'live-nightly-alien'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.p.outputs.suites }}
+      attempts: ${{ steps.p.outputs.attempts }}
+      expect: ${{ steps.p.outputs.expect }}
+      soak: ${{ steps.p.outputs.soak }}
+    steps:
+      - id: p
+        env:
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          if [ "$LABEL" = live-nightly-alien ]; then
+            echo 'suites=["director-alien"]' >> "$GITHUB_OUTPUT"
+            echo 'attempts=[1,2,3,4,5,6]' >> "$GITHUB_OUTPUT"
+            echo 'expect=6' >> "$GITHUB_OUTPUT"
+            echo 'soak=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'suites=["paper-it","director-stress","director-alien","donations-e2e"]' >> "$GITHUB_OUTPUT"
+            echo 'attempts=[1,2,3]' >> "$GITHUB_OUTPUT"
+            echo 'expect=3' >> "$GITHUB_OUTPUT"
+            echo 'soak=true' >> "$GITHUB_OUTPUT"
+          fi
+
   plugin:
     name: Paper plugin jar
-    if: github.event_name != 'pull_request' || github.event.label.name == 'live-nightly'
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -67,14 +95,14 @@ jobs:
 
   live:
     name: ${{ matrix.suite }} — attempt ${{ matrix.attempt }}
-    needs: plugin
+    needs: [plan, plugin]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        suite: [paper-it, director-stress, director-alien, donations-e2e]
-        attempt: [1, 2, 3]
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
+        attempt: ${{ fromJSON(needs.plan.outputs.attempts) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -154,7 +182,8 @@ jobs:
 
   soak:
     name: Director soak — 15 minutes, every 60 s window checked
-    needs: plugin
+    needs: [plan, plugin]
+    if: needs.plan.outputs.soak == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -200,8 +229,8 @@ jobs:
           retention-days: 14
 
   flake-rate:
-    name: Flake rate per suite (3 attempts each)
-    needs: live
+    name: Flake rate per suite (all attempts)
+    needs: [plan, live]
     if: always() && needs.live.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -220,7 +249,9 @@ jobs:
           merge-multiple: true
 
       - name: Flake rate (fails if any attempt failed or is missing)
-        run: node scripts/ci-flake-rate.mjs "$RUNNER_TEMP/results/result" --expect 3 --json "$RUNNER_TEMP/flake-rate.json"
+        env:
+          EXPECT: ${{ needs.plan.outputs.expect }}
+        run: node scripts/ci-flake-rate.mjs "$RUNNER_TEMP/results/result" --expect "$EXPECT" --json "$RUNNER_TEMP/flake-rate.json"
 
       - name: Upload flake rate
         if: always()
