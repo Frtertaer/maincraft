@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 339 · функций: 3481 · рёбер вызова: 3890
+Файлов: 340 · функций: 3505 · рёбер вызова: 3937
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -2090,15 +2090,15 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ChaosDirector.constructor` | 67–92 |  |  |
+| `ChaosDirector.constructor` | 67–92 |  | `text.js:sanitizeName` |
 | `ChaosDirector.ingest` | 97–101 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
 | `ChaosDirector.ingestChat` | 103–112 | 1 | `commands.js:parseCommand` |
-| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand` |
+| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `text.js:isSafeText`, `text.js:sanitizeText` |
 | `ChaosDirector.chooseFreeform` | 162–174 | 1 |  |
 | `ChaosDirector.contribute` | 177–185 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
 | `ChaosDirector.firePool` | 188–206 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
 | `ChaosDirector.newOrder` | 211–243 | 2 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.resolveArgs` | 246–280 | 1 |  |
+| `ChaosDirector.resolveArgs` | 246–280 | 1 | `text.js:isSafeText`, `text.js:sanitizeName`, `text.js:sanitizeText` |
 | `ChaosDirector.priority` | 283–286 | 1 |  |
 | `ChaosDirector.update` | 298–364 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
 | `ChaosDirector.resolveText` | 375–397 |  | `merge` |
@@ -2295,7 +2295,7 @@ _нет функций_
 | `capFirst` | 211–211 | 1 |  |
 | `baseOfLine` | 216–220 | 2 |  |
 | `pickNoRepeat` | 222–231 | 1 | `baseOfLine`, `render` |
-| `fallbackLine` | 248–273 | 3 | `pickNoRepeat`, `rng.js:hashSeed` |
+| `fallbackLine` | 248–273 | 3 | `pickNoRepeat`, `rng.js:hashSeed`, `text.js:clip` |
 | `render` | 264–264 | 1 | `capFirst`, `fill` |
 
 ## modules/character-engine/src/llm.js · 374 строк
@@ -2525,6 +2525,16 @@ _нет функций_
 | `kolmogorovQ` | 180–191 | 1 |  |
 | `Histogram.constructor` | 195–200 |  |  |
 | `Histogram.push` | 202–209 |  |  |
+
+## modules/core/src/text.js · 58 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clip` | 13–18 | 2 |  |
+| `cc` | 20–20 |  |  |
+| `sanitizeText` | 34–40 | 4 | `clip` |
+| `isSafeText` | 43–46 | 3 |  |
+| `sanitizeName` | 52–57 | 4 | `isSafeText` |
 
 ## modules/core/src/vec3.js · 88 строк
 
@@ -2999,10 +3009,10 @@ _нет функций_
 | `touch` | 60–64 | 4 |  |
 | `Moderator.constructor` | 80–106 |  | `Moderator.scan`, `check.js:compileBanwords`, `check.js:foldNames`, `check.js:warmUp`, `policy.js:effectivePolicy`, `unique` |
 | `Moderator.scan` | 108–110 | 5 |  |
-| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide` |
+| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide`, `text.js:sanitizeName` |
 | `hide` | 121–124 | 1 |  |
 | `bad` | 131–131 | 1 | `Moderator.scan` |
-| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan` |
+| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan`, `text.js:sanitizeName` |
 | `Moderator.submit` | 152–180 |  | `Moderator.allowRate`, `Moderator.classify`, `Moderator.close`, `Moderator.count`, `Moderator.hold`, `Moderator.impersonationHits`, `Moderator.raidHits`, `Moderator.scan`, `Moderator.schedule`, `Moderator.strike` +3 |
 | `Moderator.inline` | 187–197 |  | `Moderator.impersonationHits`, `Moderator.scan`, `policy.js:decide`, `render.js:render` |
 | `Moderator.note` | 200–203 |  | `Moderator.journal` |
@@ -3088,8 +3098,8 @@ _нет функций_
 |---|---|---|---|
 | `mergeSpans` | 15–27 | 2 |  |
 | `calm` | 30–39 | 1 |  |
-| `render` | 47–66 | 3 | `calm`, `mergeSpans` |
-| `redact` | 72–88 | 1 | `mark`, `mergeSpans` |
+| `render` | 47–66 | 3 | `calm`, `mergeSpans`, `text.js:sanitizeText` |
+| `redact` | 72–88 | 1 | `mark`, `mergeSpans`, `text.js:sanitizeText` |
 | `mark` | 78–78 | 1 |  |
 
 ## modules/moderation/src/rules.js · 501 строк
@@ -3144,27 +3154,36 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/src/api.js · 371 строк
+## modules/show-service/src/api.js · 391 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `statusForAck` | 46–66 | 1 |  |
-| `send` | 68–78 | 5 |  |
+| `statusForAck` | 46–66 | 2 |  |
+| `send` | 68–78 | 9 |  |
 | `readRaw` | 81–94 | 2 | `proc-sampler.mjs:ProcSampler.resolve` |
-| `readBody` | 97–108 | 3 | `readRaw` |
-| `apiHandler` | 123–370 | 1 | `control`, `emulate`, `moderation`, `webhook` |
-| `corsFor` | 128–140 | 1 |  |
-| `auth` | 143–151 | 4 |  |
-| `allow` | 153–162 | 3 |  |
-| `health` | 165–174 | 1 |  |
-| `state` | 176–191 | 1 |  |
-| `control` | 193–221 | 2 | `allow`, `auth`, `chaos-source.js:chaosForUpstream`, `readBody`, `send`, `statusForAck` |
-| `hookAllow` | 223–230 | 1 |  |
-| `webhook` | 233–263 | 2 | `hookAllow`, `readRaw`, `send`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
-| `emulate` | 266–286 | 2 | `allow`, `auth`, `readBody`, `send`, `webhook.js:parseWebhook`, `withIds` |
-| `withIds` | 280–280 | 1 | `emulator.js:emulatedId` |
-| `moderation` | 289–311 | 2 | `allow`, `auth`, `readBody`, `send` |
-| `handler` | 313–366 | 3 | `auth`, `control`, `corsFor`, `emulate`, `health`, `moderation`, `send`, `state`, `webhook` |
+| `readBody` | 97–108 | 4 | `readRaw` |
+| `reject` | 111–111 | 10 | `send` |
+| `bodyError` | 113–113 | 5 | `reject` |
+| `corsHeaders` | 116–128 | 1 |  |
+| `authorize` | 131–139 | 1 |  |
+| `tokenBucket` | 142–154 | 2 | `take` |
+| `take` | 145–152 | 3 |  |
+| `authed` | 160–166 | 7 | `authorize`, `reject` |
+| `limited` | 169–176 | 4 | `reject`, `take`, `tokenBucket` |
+| `healthOf` | 179–190 | 1 |  |
+| `stateOf` | 192–207 | 1 |  |
+| `getState` | 209–212 |  | `authed`, `send`, `stateOf` |
+| `getEvents` | 214–222 |  | `authed`, `send` |
+| `postMode` | 225–235 |  | `authed`, `bodyError`, `limited`, `readBody`, `send`, `statusForAck` |
+| `postChaos` | 238–251 |  | `authed`, `bodyError`, `chaos-source.js:chaosForUpstream`, `limited`, `readBody`, `reject`, `send`, `statusForAck` |
+| `postWebhook` | 254–286 |  | `bodyError`, `readRaw`, `reject`, `send`, `take`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
+| `postEmulate` | 289–305 |  | `authed`, `bodyError`, `limited`, `readBody`, `reject`, `send`, `webhook.js:parseWebhook`, `withIds` |
+| `withIds` | 299–299 | 1 | `emulator.js:emulatedId` |
+| `getModeration` | 308–313 |  | `authed`, `reject`, `send` |
+| `postModeration` | 316–328 |  | `authed`, `bodyError`, `limited`, `readBody`, `reject`, `send` |
+| `apiHandler` | 357–390 | 1 | `healthOf`, `tokenBucket` |
+| `handler` | 361–386 | 3 | `corsHeaders`, `fail`, `reject` |
+| `fail` | 377–379 | 1 | `reject` |
 
 ## modules/show-service/src/chaos-source.js · 33 строк
 
@@ -3326,20 +3345,30 @@ _нет функций_
 | `RevocationList.refresh` | 55–81 |  | `RevocationList.has`, `parseRevoked` |
 | `RevocationList.status` | 83–85 |  |  |
 
-## modules/show-service/src/service.js · 268 строк
+## modules/show-service/src/service.js · 305 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startShowService` | 47–265 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` |
-| `verify` | 59–63 |  | `token.js:verifyToken` |
-| `flushSoon` | 92–96 | 2 |  |
-| `flush` | 97–105 | 1 |  |
-| `mirrorMode` | 107–115 | 1 |  |
-| `publish` | 153–157 |  | `flushSoon` |
-| `notFound` | 160–165 | 1 |  |
-| `extraState` | 166–166 |  |  |
-| `setExtraState` | 253–255 | 1 |  |
-| `close` | 256–263 | 1 |  |
+| `serviceTokens` | 42–52 | 1 |  |
+| `verify` | 46–50 |  | `token.js:verifyToken` |
+| `serviceHub` | 58–81 | 1 | `chaos-source.js:chaosForUpstream` |
+| `worldFlusher` | 84–107 | 1 | `flush`, `markDirty`, `soon` |
+| `flush` | 87–95 | 1 |  |
+| `soon` | 98–102 | 4 |  |
+| `markDirty` | 103–105 | 2 |  |
+| `upstreamHandlers` | 110–150 | 1 |  |
+| `mirrorMode` | 111–119 | 1 |  |
+| `onMessage` | 120–144 |  | `markDirty`, `mirrorMode`, `soon` |
+| `onState` | 145–148 |  |  |
+| `notFound` | 153–158 | 1 |  |
+| `donationQueue` | 161–168 | 1 |  |
+| `logDonationSetup` | 171–175 | 1 |  |
+| `revocationPoll` | 178–190 | 1 |  |
+| `startShowService` | 200–302 |  | `api.js:apiHandler`, `close`, `donationQueue`, `donations-e2e.mjs:api`, `logDonationSetup`, `notFound`, `revocationPoll`, `serviceHub`, `serviceTokens`, `setExtraState` +4 |
+| `publish` | 217–221 |  | `soon` |
+| `extraState` | 223–223 |  |  |
+| `setExtraState` | 290–292 | 1 |  |
+| `close` | 293–300 | 1 |  |
 
 ## modules/show-service/src/static.js · 90 строк
 
