@@ -1217,6 +1217,25 @@ function poolMirrorUnderSky(bot, pool) {
   }
   return open >= 2 && open * 4 >= sampled;
 }
+// m2b29: a raw/shoreOnly beacon must keep its shore or mirror open to the sky,
+// not just a cave_air pocket above the lava. Returns null when the deadline
+// expires before a verdict.
+function beaconSkyOpen(bot, beacon, deadline = Infinity) {
+  const shore = beacon?.shore;
+  if (shore) {
+    if (performance.now() > deadline) return null;
+    if (skyColumnAbove(bot, Math.floor(shore.x), Math.floor(shore.y) + 2, Math.floor(shore.z))) return true;
+  }
+  const src = beacon?.sources;
+  if (!Array.isArray(src) || src.length < 3) return false;
+  const total = Math.floor(src.length / 3), want = Math.min(16, total), stride = Math.max(1, Math.floor(total / want));
+  let open = 0, sampled = 0;
+  for (let i = 0; i < total && sampled < want; i += stride, sampled += 1) {
+    if (performance.now() > deadline) return null;
+    if (skyColumnAbove(bot, Math.floor(Number(src[i * 3])), Math.floor(Number(src[i * 3 + 1])) + 1, Math.floor(Number(src[i * 3 + 2])))) open += 1;
+  }
+  return open >= 2 && open * 4 >= sampled;
+}
 function lavaPoolNear(bot, state, maxDistance = 48, { minSources = LAVA_LAKE_MIN_SOURCES, ignoreBans = false } = {}) {
   const bans = state?._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
   const now = Date.now();
@@ -6418,6 +6437,11 @@ function liveBeaconSources(bot, beacon, deadline = Infinity) {
     if (trusted && best >= FAR_LAVA_CLUSTER_MIN) break;
   }
   if (!bestRoot) return { component: 0, count: 0, x: beacon.x, y: beacon.y, z: beacon.z };
+  if (beacon.raw === true || beacon.shoreOnly === true) {
+    const sky = beaconSkyOpen(bot, beacon, deadline);
+    if (sky === null) return null;
+    if (!sky) return { component: 0, count: 0, x: beacon.x, y: beacon.y, z: beacon.z };
+  }
   const sum = sums.get(bestRoot);
   return {
     component: best,
@@ -6438,23 +6462,27 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
   cands.sort((a, b) => b.raw.length - a.raw.length || a.d - b.d);
   const saved = state._portalLavaRawCursor && typeof state._portalLavaRawCursor === "object" ? state._portalLavaRawCursor : null;
   let start = saved ? cands.findIndex((c) => c.key === saved.key) : -1; if (start < 0) start = 0;
-  const stop = (key, i) => { state._portalLavaRawCursor = { key, i }; state._portalLavaRawPending = true; return null; };
+  const stop = (key, i, v = [], o = [], rev = undefined) => { state._portalLavaRawCursor = { key, i, rev, verified: v, open: o }; state._portalLavaRawPending = true; return null; };
   const rejects = state && typeof state === "object" ? (state._portalLavaRawRejects && typeof state._portalLavaRawRejects === "object" ? state._portalLavaRawRejects : (state._portalLavaRawRejects = {})) : null;
+  const unloadedBook = state && typeof state === "object" ? (state._portalLavaRawUnloaded && typeof state._portalLavaRawUnloaded === "object" ? state._portalLavaRawUnloaded : (state._portalLavaRawUnloaded = {})) : null;
   for (let ci = start; ci < cands.length; ci += 1) {
     const best = cands[ci];
-    if (performance.now() > deadline) return stop(best.key, saved && saved.key === best.key ? Number(saved.i) || 0 : 0);
+    const sameSaved = saved && saved.key === best.key;
+    if (performance.now() > deadline) return stop(best.key, sameSaved ? Number(saved.i) || 0 : 0, sameSaved ? saved.verified : [], sameSaved ? saved.open : [], sameSaved ? saved.rev : undefined);
     if (!book.has(best.key)) continue;
     let column = null; try { column = bot.world.getColumn(best.cx, best.cz); } catch { column = null; }
-    if (!column) { book.delete(best.key); continue; }
+    if (!column) { book.delete(best.key); if (unloadedBook) unloadedBook[best.key] = 1; continue; }
     const rev = chunkRevisionAt(bot, best.cx, best.cz);
     if (scan.deadChunks.has(best.key) || rev !== (scan.chunkRevs.get(best.key) || 0)) { book.delete(best.key); continue; }
     const rej = rejects ? rejects[best.key] : null;
     if (rej && rej.rev === rev && Number(rej.until) > now) continue;
     if (rej) delete rejects[best.key];
-    const verified = [], open = [];
-    const from = saved && saved.key === best.key ? Number(saved.i) || 0 : 0;
+    const resuming = !!(saved && saved.key === best.key && saved.rev === rev);
+    const verified = resuming && Array.isArray(saved.verified) ? saved.verified.slice() : [];
+    const open = resuming && Array.isArray(saved.open) ? saved.open.slice() : [];
+    const from = resuming ? Number(saved.i) || 0 : 0;
     for (let i = from; i < best.raw.length; i += 4) {
-      if (performance.now() > deadline) return stop(best.key, i);
+      if (performance.now() > deadline) return stop(best.key, i, verified, open, rev);
       const x = best.raw[i], y = best.raw[i + 1], z = best.raw[i + 2];
       const live = liveLavaStateVerdict(bot, column, x, y, z);
       if (live === false || !liveLevel0Lava(bot, x, y, z)) continue;
@@ -6462,23 +6490,30 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
       if (openAboveLava(bot, x, y, z)) open.push({ x, y, z });
     }
     state._portalLavaRawCursor = null;
+    if (performance.now() > deadline) return stop(best.key, best.raw.length, verified, open, rev);
     if (verified.length < LAVA_LAKE_MIN_SOURCES || open.length < LAVA_LAKE_MIN_SOURCES) continue;
     const rawOpen = Number(scan.columnSources.get(best.key)) || 0;
-    const blocks = open.map((p) => ({ name: "lava", position: new Vec3(p.x, p.y, p.z), getProperties: () => ({ level: 0 }) })); const adapter = { entity: { position: { x: me.x, y: me.y, z: me.z } }, blockAt: (v) => blockAt(bot, v.x, v.y, v.z), findBlocks: ({ matching, maxDistance } = {}) => blocks.filter((b) => (!matching || matching(b)) && dist(me, b.position) <= (Number(maxDistance) || Infinity)).slice(0, FAR_LAVA_RAW_CHUNK_CAP) };
+    let cut = false, unloaded = false;
+    const read = (x, y, z) => { if (performance.now() > deadline) { cut = true; return null; } const b = blockAt(bot, x, y, z); if (!b && verified.some((p) => Math.hypot(x - p.x, z - p.z) <= 4 && Math.abs(y - p.y) <= 4)) unloaded = true; return b; };
+    const sky = (x, fromY, z) => { for (let y = fromY; y <= fromY + 48; y += 1) { if (performance.now() > deadline) { cut = true; return false; } const b = read(x, y, z); if (!b) return false; const name = normalizeName(b.name); if (FLUID_RE.test(name)) return false; if (AIR_RE.test(name)) { if (Number(b.skyLight) >= 15) return true; continue; } if (CANOPY_RE.test(name)) continue; return false; } return false; };
+    const underSky = (pool) => { const shore = pool.shore; if (shore && sky(Math.floor(shore.x), Math.floor(shore.y) + 2, Math.floor(shore.z))) return true; if (cut) return false; const src = Array.isArray(pool.sources) ? pool.sources : []; if (!src.length) return false; const want = Math.min(16, src.length), stride = Math.max(1, Math.floor(src.length / want)); let live = 0, sampled = 0; for (let i = 0; i < src.length && sampled < want && !cut; i += stride, sampled += 1) { const s = src[i]; if (sky(Math.floor(s.x), Math.floor(s.y) + 1, Math.floor(s.z))) live += 1; } return live >= 2 && live * 4 >= sampled; };
+    const blocks = open.map((p) => ({ name: "lava", position: new Vec3(p.x, p.y, p.z), getProperties: () => ({ level: 0 }) }));
+    const adapter = { entity: { position: { x: me.x, y: me.y, z: me.z } }, blockAt: (v) => read(v.x, v.y, v.z), findBlocks: ({ matching, maxDistance } = {}) => blocks.filter((b) => (!matching || matching(b)) && dist(me, b.position) <= (Number(maxDistance) || Infinity)).slice(0, FAR_LAVA_RAW_CHUNK_CAP) };
     let pools = []; try { pools = findAccessibleLavaPools(adapter, { maxDistance: FAR_LAVA_SCAN_RADIUS, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
+    if (cut || performance.now() > deadline) return stop(best.key, best.raw.length, verified, open, rev);
     note(`[pool] far beacon raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen} verified=${verified.length} accessible=${pools[0]?.accessible ?? 0}`);
     const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {}; const bannedNear = (point) => { for (const [key, until] of Object.entries(bans)) { if (!(Number(until) > now)) continue; const [bx, bz] = String(key).replace(/^shore:/, "").split(",").map(Number); if (Number.isFinite(bx) && Number.isFinite(bz) && Math.hypot(Number(point.x) - bx * 8, Number(point.z) - bz * 8) <= FAR_LAVA_POOL_BAN_RADIUS) return true; } return false; };
-    let roofed = false;
+    let roofed = false, openSeen = false;
     for (const pool of pools) {
-      if (Number(pool.accessible) < LAVA_LAKE_MIN_SOURCES || dist(me, pool.pos) < FAR_LAVA_ARRIVE_RANGE || bannedNear(pool.pos) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now)) continue;
-      if (!shoreUnderSky(bot, pool.shore) && !poolMirrorUnderSky(bot, pool)) { roofed = true; continue; }
-      const sources = [], chunkRevs = new Map(); for (const p of pool.sources) { sources.push(p.x, p.y, p.z); const cx = Math.floor(p.x / 16), cz = Math.floor(p.z / 16); const ck = lavaChunkKey(cx, cz); if (!chunkRevs.has(ck)) chunkRevs.set(ck, chunkRevisionAt(bot, cx, cz)); }
-      note(`[pool] far beacon ${pool.key} pos=${pool.pos.x},${pool.pos.y},${pool.pos.z} n=${pool.accessible} dist=${Math.round(dist(me, pool.pos))}m raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen}`);
-      state._portalLavaRawCursor = null;
-      state._portalLavaRawPending = false;
-      return { key: pool.key, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.accessible, accessible: pool.accessible, shore: pool.shore, shoreOnly: true, sources, chunkRevs: [...chunkRevs], truncated: true, fails: 0, lateralStreak: 0, at: now, raw: true };
+      if (Number(pool.accessible) < LAVA_LAKE_MIN_SOURCES) continue;
+      const near = dist(me, pool.pos) < FAR_LAVA_ARRIVE_RANGE;
+      const banned = near || bannedNear(pool.pos) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now);
+      const skyOpen = !cut && underSky(pool);
+      if (cut || performance.now() > deadline) return stop(best.key, best.raw.length, verified, open, rev);
+      if (skyOpen) { if (banned) { openSeen = true; continue; } const sources = [], chunkRevs = new Map(); for (const p of pool.sources) { sources.push(p.x, p.y, p.z); const cx = Math.floor(p.x / 16), cz = Math.floor(p.z / 16); const ck = lavaChunkKey(cx, cz); if (!chunkRevs.has(ck)) chunkRevs.set(ck, chunkRevisionAt(bot, cx, cz)); } note(`[pool] far beacon ${pool.key} pos=${pool.pos.x},${pool.pos.y},${pool.pos.z} n=${pool.accessible} dist=${Math.round(dist(me, pool.pos))}m raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen}`); state._portalLavaRawCursor = null; state._portalLavaRawPending = false; return { key: pool.key, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.accessible, accessible: pool.accessible, shore: pool.shore, shoreOnly: true, sources, chunkRevs: [...chunkRevs], truncated: true, fails: 0, lateralStreak: 0, at: now, raw: true }; }
+      if (!banned && !unloaded) roofed = true;
     }
-    if (rejects && roofed) rejects[best.key] = { rev, until: now + FAR_LAVA_RAW_REJECT_MS };
+    if (rejects && roofed && !cut && !unloaded && !openSeen) rejects[best.key] = { rev, until: now + FAR_LAVA_RAW_REJECT_MS };
   }
   state._portalLavaRawCursor = null;
   state._portalLavaRawPending = false; return null;
@@ -6486,8 +6521,10 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
 export function farLavaBeacon(bot, state, me, log = null) {
   const now = Date.now();
   const note = (line) => { try { log?.(line); } catch { /* logging is best-effort */ } };
-  const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {};
+  const bans = state?._portalLavaBeaconBans && typeof state?._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {};
   for (const key of Object.keys(bans)) if (!(Number(bans[key]) > now)) delete bans[key];
+  const un = state?._portalLavaRawUnloaded;
+  if (un && typeof un === "object") for (const key of Object.keys(un)) { const { cx, cz } = lavaChunkKeyParts(Number(key)); let col = null; try { col = bot?.world?.getColumn(cx, cz); } catch { col = null; } if (col) { delete un[key]; state._portalLavaScan = null; state._portalLavaRawPending = true; state._portalLavaRawCursor = null; break; } }
   let beacon = state?._portalLavaBeacon && typeof state._portalLavaBeacon === "object" ? state._portalLavaBeacon : null;
   const previousKey = beacon?.key ?? null;
   if (beacon && (Number(bans[beacon.key]) > now || poolBanNear(state, beacon, now) || shorePointBanned(state, beacon, now) || dist(me, beacon) <= FAR_LAVA_ARRIVE_RANGE)) {
@@ -6500,12 +6537,14 @@ export function farLavaBeacon(bot, state, me, log = null) {
   // the fresh && !moved shortcut. map_chunk in-place and block_change leave the
   // column object identity untouched, so WeakRefs alone kept a vanished lake
   // alive and sent the bot to its stale centre.
+  let skyOk = false;
   if (beacon) {
     const live = liveBeaconSources(bot, beacon, performance.now() + 4);
     if (live === null) {
       // No verdict this beat: never walk to a beacon that could not be checked.
       return null;
     }
+    if (live && (beacon.raw === true || beacon.shoreOnly === true)) skyOk = live.component >= FAR_LAVA_CLUSTER_MIN;
     if (live && (beacon.raw === true || beacon.shoreOnly === true) && openBeaconSources(bot, beacon.sources) < LAVA_LAKE_MIN_SOURCES) {
       note(`[pool] far beacon ${beacon.key} dropped (live open sources < ${LAVA_LAKE_MIN_SOURCES})`);
       state._portalLavaBeacon = null;
@@ -6601,7 +6640,13 @@ export function farLavaBeacon(bot, state, me, log = null) {
     if (found.complete && found.candidates.length === 0) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanStart + FAR_LAVA_SCAN_STEP_BUDGET_MS); if (raw) { state._portalLavaBeacon = raw; return raw; } }
     // A live-verified raw/shoreOnly beacon is absent from the sky scan by
     // design: an empty complete pass or a budget cut must not wipe it.
-    if (beacon && (beacon.raw === true || beacon.shoreOnly === true)) return beacon;
+    if (beacon && (beacon.raw === true || beacon.shoreOnly === true)) {
+      if (skyOk || beaconSkyOpen(bot, beacon, Infinity) === true) return beacon;
+      note(`[pool] far beacon ${beacon.key} dropped (buried shore and mirror)`);
+      state._portalLavaBeacon = null;
+      state._portalLavaScan = null;
+      beacon = null;
+    }
     // A complete pass that no longer holds the active mirror is real evidence.
     if (beacon) note(`[pool] far beacon ${beacon.key} dropped (complete rescan no longer holds it)`);
     else if (found.complete && found.candidates.length) {
