@@ -130,6 +130,8 @@ export function safeSurfaceScoutCell(bot, x, y, z) {
 function sourceVisibleFromShore(bot, shore, source) {
   const from = { x: shore.x + 0.5, y: shore.y + 1.62, z: shore.z + 0.5 };
   const to = { x: source.x + 0.5, y: source.y + 0.5, z: source.z + 0.5 };
+  const roof = blockAt(bot, Math.floor(source.x), Math.floor(source.y) + 1, Math.floor(source.z));
+  if (roof && roof.boundingBox === "block") return false;
   const length = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
   const steps = Math.max(2, Math.ceil(length * 2));
   for (let i = 1; i < steps; i += 1) {

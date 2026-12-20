@@ -4092,7 +4092,7 @@ async function tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, options =
   if (foot.y < minY) return { ok: false, rotate: false, reason: "iron-band-floor", message: "iron tunnel would leave the safe descent floor", foot };
   if (foot.y > maxY) return { ok: false, rotate: false, reason: "iron-band-too-high", message: "iron tunnel would leave the safe relocation ceiling", foot };
   const now = equipmentNow(ctx);
-  if (aquiferZoneBanned(memory, foot, now)) {
+  if (aquiferZoneBanned(memory, foot, now, ctx)) {
     return { ok: false, rotate: true, reason: "aquifer-banned", message: `aquifer-banned tunnel cell ${foot.x},${foot.y},${foot.z}`, foot };
   }
   if (!options.ignoreVisited && ironTunnelCellVisited(memory, foot)) {
@@ -4681,7 +4681,7 @@ function ironDescentLadderLength(bot, ctx, cell, dir, memory, now) {
   const wet = (x, y, z) => wetBlock(blockAt(bot, x, y, z));
   for (let step = 0; step < maxSteps; step += 1) {
     const foot = ironTunnelFoot(dir, from, -1);
-    if (foot.y < IRON_TUNNEL_MIN_Y || aquiferZoneBanned(memory, foot, now) || suffocationHazardBanned(ctx, foot.x, foot.z, now) || waterHazardColumnBanned(ctx, foot.x, foot.z, now) || ironTunnelCellBanned(memory, foot, now) || !tunnelCellCheck(bot, foot).safe || descentColumnHazard(bot, foot, from) !== null) break;
+    if (foot.y < IRON_TUNNEL_MIN_Y || aquiferZoneBanned(memory, foot, now, ctx) || suffocationHazardBanned(ctx, foot.x, foot.z, now) || waterHazardColumnBanned(ctx, foot.x, foot.z, now) || ironTunnelCellBanned(memory, foot, now) || !tunnelCellCheck(bot, foot).safe || descentColumnHazard(bot, foot, from) !== null) break;
     let unsafe = false; for (let dy = -1; dy <= 3; dy += 1) unsafe = unsafe || wet(foot.x, foot.y + dy, foot.z);
     for (let dy = 0; dy <= 2 && !unsafe; dy += 1) for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { if (wet(foot.x + ox, foot.y + dy, foot.z + oz)) { unsafe = true; break; } }
     for (let dy = 2; dy >= 0 && !unsafe; dy -= 1) { const block = blockAt(bot, foot.x, foot.y + dy, foot.z); if (!block) { unsafe = true; break; } if (isAirBlock(block)) continue; const name = normalizeName(block.name); unsafe = PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name) || isGravityBlock(block) || wetBlock(block) || requiredPickTierForBlock(name) > 1 || (IRON_ORE_RE.test(name) && computeIronAndFuelPlan(bot).ironNeed <= 0); }
@@ -5582,7 +5582,7 @@ export async function ascendIronBandStep(bot, ctx, me, memory, options = {}) {
         failures.push({ reason: "water-banned", message: lastFailure.message, rotate: true });
         continue;
       }
-      if (aquiferZoneBanned(memory, foot, now)) {
+      if (aquiferZoneBanned(memory, foot, now, ctx)) {
         lastFailure = { reason: "aquifer-banned", message: `aquifer-banned ascent cell ${foot.x},${foot.y},${foot.z}` };
         failures.push({ reason: "aquifer-banned", message: lastFailure.message, rotate: true });
         continue;
@@ -5786,10 +5786,11 @@ if (!e.center) e.center = { x: Math.floor(Number(wh.x)), y: Math.floor(Number(wh
 if (submerged && !e.center) e.center = { x: Math.floor(Number(me.x)), y: Math.floor(Number(me.y)), z: Math.floor(Number(me.z)), at: now };
 if ((fresh || submerged) && e.center && aquiferDist(e.center, submerged ? me : wh) <= e.radius) { e.lowAir = (Number(e.lowAir) || 0) + 1;
 if (!e.escalatedAt && e.lowAir >= AQUIFER_LOWAIR_LIMIT) aquiferEscalateNow(ctx, memory, e, now); } return e; }
-function aquiferZoneBanned(memory, cell, now) { const e = aquiferRead(memory);
-if (!e || !e.escalatedAt || now >= (Number(e.until) || 0) || !e.center || aquiferDist(e.center, cell) > e.radius) return false;
+function aquiferZoneBanned(memory, cell, now, ctx) { const zones = [aquiferRead(memory), ctx?.state?.memory?._aquiferEscalate];
 const key = `${Math.floor(Number(cell.x))},${Math.floor(Number(cell.y))},${Math.floor(Number(cell.z))}`;
-return !!(e.oldCells && e.oldCells[key]); }
+return zones.some((e) => {
+if (!e || !e.escalatedAt || now >= (Number(e.until) || 0) || !e.center) return false;
+return aquiferDist(e.center, cell) <= (Number(e.radius) || 0) && !!(e.oldCells && e.oldCells[key]); }); }
 async function aquiferEscapeStep(bot, ctx, cur, memory, e) { const now = equipmentNow(ctx); const flooded = floodedAt(bot, cur); if (flooded) {
 const pocket = findWaterRetreatStand(bot, ctx, cur, memory, now, 1); if (pocket) {
 const moved = await directWaterRetreatWalk(bot, ctx, pocket, WATER_RETREAT_STEP_MS);
