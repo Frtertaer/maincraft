@@ -437,7 +437,12 @@ export class CombatReflex {
   _confirmedShieldInterruption(now = Date.now()) {
     const bot = this.bot;
     const qbs = Number(bot?.quickBarSlot);
-    if (Number.isFinite(qbs) && Number.isFinite(Number(this._shieldQbs)) && qbs !== Number(this._shieldQbs)) return "slotChange";
+    if (Number.isFinite(qbs) && Number.isFinite(Number(this._shieldQbs)) && qbs !== Number(this._shieldQbs)) {
+      // m2b26: an off-hand block survives a main-hand slot swap (only a real
+      // server-side stop or a main-hand shield counts as a drop).
+      if (bot?.inventory?.slots?.[45]?.name === "shield" && bot?._shieldUseActive === true && bot?.usingHeldItem !== false) this._shieldQbs = qbs;
+      else return "slotChange";
+    }
     if (this._shieldCooldownActive(now)) return "cooldown";
     const raiseAt = Math.max(Number(this._shieldUpAt || 0), Number(this._blockSince || 0));
     const recentAfterRaise = (at, windowMs = 2500) => {
@@ -456,7 +461,11 @@ export class CombatReflex {
         const fireTick = bot?.entity?.onFire === true || this._burning() === true;
         const mobHurtAt = Number(bot?._lastMobHurt?.at || 0);
         const attributed = !!(contact?.e?.id != null && bot?._lastMobHurt?.id === contact.e.id && recentAfterRaise(mobHurtAt));
-        if (contact && (!fireTick || attributed)) return "freshHurt";
+        // m2b26: a hurt flap never resets a still-warm off-hand block.
+        if (contact && (!fireTick || attributed)) {
+          if (bot?.inventory?.slots?.[45]?.name === "shield" && this._blocking && !this._shieldCooldownActive(now)) return null;
+          return "freshHurt";
+        }
       }
     }
     return null;
@@ -499,6 +508,35 @@ export class CombatReflex {
   _shieldMeleeHold(radius = 4.5) {
     const bot = this.bot; if (!bot?.entity?.position || bot?.inventory?.slots?.[45]?.name !== "shield" || this._shieldCooldownActive()) return null;
     return this._shieldThreat(radius);
+  }
+  // m2b26 P0-1: nearest close ground melee (no phantom/exploder, with LOS).
+  _groundMeleeContact(maxDistance = 4.5) {
+    const bot = this.bot, me = bot?.entity?.position;
+    if (!me) return null;
+    let best = null;
+    for (const e of Object.values(bot?.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false) continue;
+      const name = this._mobName(e);
+      if (name === "phantom" || EXPLODER.has(name) || isBossMobName(name) || NEVER_ATTACK.has(name)) continue;
+      if (name === "piglin" && !this._isHostile(e)) continue;
+      if (!(this._isHostile(e) || NETHER_MELEE_THREATS.has(name) || isHostileMobName(name))) continue;
+      const d = e.position.distanceTo(me);
+      if (!Number.isFinite(d) || d > maxDistance || Math.abs(Number(e.position.y) - Number(me.y)) > 2.4) continue;
+      if (d > 2.2 && !this._botHasLos(e.position)) continue;
+      if (!best || d < best.d) best = { e, name, d };
+    }
+    return best;
+  }
+  // m2b26 P0-3: no main-hand churn while the off-hand shield holds a close fight.
+  _weaponSwapBlocked(now = Date.now()) {
+    const bot = this.bot;
+    if (!bot?.entity?.position || (!this._blocking && bot._shieldUseActive !== true)) return false;
+    const hold = this._shieldThreat(4.5) || this._groundMeleeContact(4.5);
+    if (!hold) return false;
+    if (Number(bot?.health ?? 20) <= 12 || this._divingPhantom()) return true;
+    if (this._blocking && !this._shieldReady(now)) return true;
+    if (/_sword|_axe|trident/.test(bot.heldItem?.name || "")) return true;
+    return !(Number(hold.d ?? (hold.e?.position ? hold.e.position.distanceTo(bot.entity.position) : NaN)) <= this.cfg.meleeDistance);
   }
   _botHasLos(pos) { const bot = this.bot; if (!bot?.blockAt || !pos) return true; try { return hasLosTo(bot, pos); } catch { return true; } }
   _hasShieldSpare() { return (this.bot?.inventory?.items?.() || []).some((i) => i?.name === "shield"); }
@@ -1235,6 +1273,8 @@ export class CombatReflex {
     const bot = this.bot;
     if (!bot?.entity) return null;
     const now = Date.now();
+    // m2b26 P0-1: a close ground melee keeps target priority over a phantom.
+    const groundMelee = this._groundMeleeContact(3.5);
     // Bosses: look farther
     let maxD = options.maxDistance ?? this.cfg.engageDistance;
     const anyBoss = Object.values(bot.entities || {}).some(
@@ -1247,7 +1287,7 @@ export class CombatReflex {
     const hostiles = Object.values(bot.entities || {}).filter(
       (e) => e && e.position && e !== bot.entity
         && (this._isHostile(e) || isBossMobName(this._mobName(e)) || this._rangedDrownedEntity(e, now))
-        && (this._mobName(e) !== "phantom" || this._phantomDiveWindow(e))
+        && (this._mobName(e) !== "phantom" || (this._phantomDiveWindow(e) && !groundMelee))
     );
     // Nether ledge rule: on a rim, magma cubes and zombified piglins past
     // melee reach are never picked — the chase walks the edge. _tick holds
@@ -1564,7 +1604,7 @@ export class CombatReflex {
     this._lastEquipAt = now;
     try {
       if (this._eatLockActive()) return;
-      await equipBestWeapon(this.bot);
+      if (!this._weaponSwapBlocked(now)) await equipBestWeapon(this.bot);
       if (!this._preparedMutationValid()) return;
       if (this._eatLockActive()) return;
       const name = target ? this._mobName(target) : "";
@@ -1623,6 +1663,8 @@ export class CombatReflex {
     const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
     if (Number.isFinite(d) && d <= 3.6 && hp <= 8) return true;
     if ((threat?.name === "drowned" || this._mobName(e) === "drowned") && Number.isFinite(d) && d <= 4.5 && (freshHurt || hurtByThis || hp <= 8)) return true;
+    // m2b26 P0-2: any close melee contact cancels an in-flight bite.
+    if (this._groundMeleeContact(4.5) && (freshHurt || hurtByThis)) return true;
     return !!(Number.isFinite(d) && d <= 2.35 && (freshHurt || hurtByThis));
   }
 
@@ -1706,6 +1748,12 @@ export class CombatReflex {
     if (bot.inventory?.slots?.[45]?.name === "shield" && (this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now) || this._incomingTrident(TRIDENT_REACT_RANGE))) return false;
     if (!opts.covered && bot.inventory?.slots?.[45]?.name === "shield" && this._shieldMeleeHold()) return false;
     if (!opts.covered && this._shieldThreat(4.5)?.name === "drowned") return false;
+    if (!opts.covered) {
+      // m2b26 P0-2: no unprotected bite with any close melee (or diving phantom).
+      const dive = this._divingPhantom();
+      const diveNear = !!dive?.position && dive.position.distanceTo(bot.entity.position) <= 4.5;
+      if (this._groundMeleeContact(4.5) || diveNear) return false;
+    }
     const criticalNetherEat = this._inNether() && Number(bot.health ?? 20) <= 15 && Number(bot.food ?? 20) <= 17;
     if (this._inNether() && !opts.covered && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (this._inNether() && !opts.covered && criticalNetherEat) {
@@ -1760,7 +1808,7 @@ export class CombatReflex {
     if (!ate) return false;
     // weapon goes back only after _eating is cleared — equipping mid-bite
     // cancels the animation. Boss steps own the hotbar themselves.
-    if (!this._eatLockActive()) {
+    if (!this._eatLockActive() && !this._weaponSwapBlocked()) {
       const locked = this._lockedId != null ? bot.entities[this._lockedId] : null;
       if (!locked || !isBossMobName(this._mobName(locked))) {
         try {
@@ -3457,6 +3505,13 @@ export class CombatReflex {
       return false;
     }
     if (!this._phantomHoldSince) this._phantomHoldSince = now;
+    // m2b26 P0-1: a close ground melee owns the face; the melee lane wins.
+    const ground = this._groundMeleeContact(3.5);
+    if (ground && !(Number.isFinite(dist) && dist < ground.d - 0.05)) {
+      if (ground.e?.position) this._faceThreat(ground.e.position, ground.name);
+      await this._startBlock();
+      return false;
+    }
     if (dist <= PHANTOM_COUNTER_RANGE) this._phantomContactAt = now;
     if (now - this._phantomHoldSince > PHANTOM_HOLD_MAX_MS && (!this._phantomContactAt || now - this._phantomContactAt > PHANTOM_HOLD_MAX_MS)) {
       if (this._lockedId === target.id) this._lockedId = null;
