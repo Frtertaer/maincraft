@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 340 · функций: 3505 · рёбер вызова: 3937
+Файлов: 341 · функций: 3512 · рёбер вызова: 3942
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -3181,7 +3181,7 @@ _нет функций_
 | `withIds` | 299–299 | 1 | `emulator.js:emulatedId` |
 | `getModeration` | 308–313 |  | `authed`, `reject`, `send` |
 | `postModeration` | 316–328 |  | `authed`, `bodyError`, `limited`, `readBody`, `reject`, `send` |
-| `apiHandler` | 357–390 | 1 | `healthOf`, `tokenBucket` |
+| `apiHandler` | 357–390 | 2 | `healthOf`, `tokenBucket` |
 | `handler` | 361–386 | 3 | `corsHeaders`, `fail`, `reject` |
 | `fail` | 377–379 | 1 | `reject` |
 
@@ -3393,6 +3393,18 @@ _нет функций_
 | `Upstream.open` | 107–109 |  |  |
 | `Upstream.control` | 116–121 |  |  |
 | `Upstream.status` | 124–136 |  |  |
+
+## modules/show-service/test/api-routes.test.mjs · 126 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fakeReq` | 9–19 | 1 |  |
+| `fakeRes` | 21–40 | 1 | `end`, `writeHead` |
+| `writeHead` | 29–33 | 1 |  |
+| `end` | 34–37 | 1 |  |
+| `make` | 42–48 |  | `api.js:apiHandler` |
+| `call` | 50–58 |  | `fakeReq`, `fakeRes` |
+| `rejected` | 65–65 |  |  |
 
 ## modules/show-service/test/chaos-source.test.mjs · 26 строк
 

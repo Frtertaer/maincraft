@@ -121,7 +121,8 @@ LIBS=$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", 
 echo "   $LIBS"
 
 echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER, $JAVA_HOME)"
-(cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}")
+# без -q: в -q Gradle молчит и о том, какой тест JUnit упал (testLogging events failed)
+(cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain "${OFFLINE[@]}")
 [ -f "$JAR" ] || die "после сборки нет $JAR"
 # прежние версии jar в build/libs не оставляем: установка берёт ровно один jar
 find "$PLUGIN/build/libs" -maxdepth 1 -name 'MaincraftBridge-*.jar' ! -name "$(basename "$JAR")" -delete
