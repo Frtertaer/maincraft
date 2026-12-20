@@ -4675,6 +4675,25 @@ async function relocateIronSurfaceDryLand(bot, ctx, cur, memory) {
   return null;
 }
 
+function ironDescentLadderLength(bot, ctx, cell, dir, memory, now) {
+  if (!(Number(cell?.y) > IRON_TUNNEL_DESCENT_DONE_Y)) return 0;
+  let from = { x: cell.x, y: cell.y, z: cell.z }, length = 0; const maxSteps = Math.min(26, Math.floor(Number(cell.y)) - IRON_TUNNEL_DESCENT_DONE_Y);
+  const wet = (x, y, z) => wetBlock(blockAt(bot, x, y, z));
+  for (let step = 0; step < maxSteps; step += 1) {
+    const foot = ironTunnelFoot(dir, from, -1);
+    if (foot.y < IRON_TUNNEL_MIN_Y || aquiferZoneBanned(memory, foot, now) || suffocationHazardBanned(ctx, foot.x, foot.z, now) || waterHazardColumnBanned(ctx, foot.x, foot.z, now) || ironTunnelCellBanned(memory, foot, now) || !tunnelCellCheck(bot, foot).safe || descentColumnHazard(bot, foot, from) !== null) break;
+    let unsafe = false; for (let dy = -1; dy <= 3; dy += 1) unsafe = unsafe || wet(foot.x, foot.y + dy, foot.z);
+    for (let dy = 0; dy <= 2 && !unsafe; dy += 1) for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { if (wet(foot.x + ox, foot.y + dy, foot.z + oz)) { unsafe = true; break; } }
+    for (let dy = 2; dy >= 0 && !unsafe; dy -= 1) { const block = blockAt(bot, foot.x, foot.y + dy, foot.z); if (!block) { unsafe = true; break; } if (isAirBlock(block)) continue; const name = normalizeName(block.name); unsafe = PROBE_UNSAFE_RE.test(name) || PROBE_NO_DIG_RE.test(name) || isGravityBlock(block) || wetBlock(block) || requiredPickTierForBlock(name) > 1 || (IRON_ORE_RE.test(name) && computeIronAndFuelPlan(bot).ironNeed <= 0); }
+    if (unsafe) break;
+    length += 1; from = foot;
+  }
+  return length;
+}
+function rankIronDescendDirection(bot, ctx, cell, memory, now) {
+  return IRON_TUNNEL_DIRECTIONS.map((dir, index) => ({ index, length: ironDescentLadderLength(bot, ctx, cell, dir, memory, now) })).sort((a, b) => b.length - a.length || a.index - b.index)[0].index;
+}
+
 async function relocateIronTunnelBypass(bot, ctx, cur, memory) {
   const now = equipmentNow(ctx);
   if (now < (Number(memory.bypassCooldownUntil) || 0)) return null;
@@ -4700,7 +4719,7 @@ async function relocateIronTunnelBypass(bot, ctx, cur, memory) {
       noteIronTunnelTrail(memory, trial.foot);
     }
     if (!moved) continue;
-    memory.dirIndex = (dirIndex + 1) % IRON_TUNNEL_DIRECTIONS.length;
+    memory.dirIndex = memory.descending === true && Number(cell.y) > IRON_TUNNEL_DESCENT_DONE_Y ? rankIronDescendDirection(bot, ctx, cell, memory, now) : (dirIndex + 1) % IRON_TUNNEL_DIRECTIONS.length;
     memory.lastDirIndex = dirIndex;
     memory.moveFailures = {};
     clearIronTunnelVisitedNear(memory, cell, 3);
