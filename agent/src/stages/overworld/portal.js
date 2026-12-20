@@ -4,7 +4,7 @@ import { fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCel
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { craftEquipmentItem, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalFoodSoftBypass, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
+import { craftEquipmentItem, dryScoopWaterForSupply, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalFoodSoftBypass, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
 import { controlStepToCell } from "../../fire-utils.js";
 import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
 import { hasLosTo } from "../../insurance.js";
@@ -263,6 +263,7 @@ function exactCount(bot, name) {
   const wanted = normalizeName(name);
   return inventoryItems(bot).reduce((sum, it) => sum + (normalizeName(it?.name) === wanted ? Number(it.count) || 0 : 0), 0);
 }
+function anyBucketCount(source) { return countExact(source, "bucket") + countExact(source, "water_bucket") + countExact(source, "lava_bucket"); }
 function countAny(bot, re) { return inventoryItems(bot).reduce((sum, it) => sum + (re.test(normalizeName(it?.name)) ? Number(it.count) || 0 : 0), 0); }
 function lighterName(bot) {
   return exactCount(bot, "flint_and_steel") > 0 ? "flint_and_steel" : exactCount(bot, "fire_charge") > 0 ? "fire_charge" : null;
@@ -1749,9 +1750,11 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
   // _lavaMold (coordinates, axis and already-cast obsidian) and let the kit
   // supply path fill the bucket; the next beat resumes the same platform.
   if (cast.needsWater) {
-    // m2b3: with an empty bucket in the bag the active mold owns a safe dry
-    // refill; routing the generic kit fill here can walk into the spilled cap.
-    // Keep the site and resume the same platform on the next active beat.
+    if (state._lavaMold && exactCount(bot, "bucket") >= 1) {
+      const scooped = await dryScoopWaterForSupply(bot, ctx, state);
+      if (scooped?.reason === "supply-water-bucket") return scooped;
+      if (scooped) return waiting(`${scooped.message} — dry shore refill keeps the preserved mold`, { phase: "portal", reason: "cast-water-refill" });
+    }
     const afterPos = posOf(bot?.entity?.position);
     const stillThere = exactCount(bot, "water_bucket") <= 0 && !(beforePos && afterPos && dist(beforePos, afterPos) > 0.25);
     const fails = (Number(state._lavaMoldWaterFails) || 0) + (stillThere ? 1 : 0);
@@ -7508,6 +7511,7 @@ export function createOverworldPortalStage(deps = {}) {
     canRun(ctx) {
       if (isNetherDimension(ctx?.snapshot?.dimension)) return false;
       if (!normalizeName(ctx?.snapshot?.dimension).includes("overworld")) return false;
+      if (anyBucketCount(ctx?.snapshot || ctx?.bot || null) === 0) return false;
       const core = equipmentDeficits(ctx?.snapshot);
       if (core.coreReady !== true && !(core.coreMissing.every((m) => m === "food") && portalFoodSoftBypass(null, ctx?.snapshot, ctx?.state))) return false;
       // An active mold owns the world state (staged fluids, its chosen shore).
@@ -7522,6 +7526,7 @@ export function createOverworldPortalStage(deps = {}) {
     },
     estimate(snapshot, ctx) {
       if (isNetherDimension(snapshot?.dimension)) return { deficit: 0, cost: 1, utility: 0, goal: "done" };
+      if (anyBucketCount(snapshot) === 0) return { deficit: 8, cost: 60, utility: 0.05, goal: "armor_shield_food" };
       const core = equipmentDeficits(snapshot);
       if (core.coreReady !== true && !(core.coreMissing.every((m) => m === "food") && portalFoodSoftBypass(null, snapshot, ctx?.state))) return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
       if (activeMold(ctx?.state)) return { deficit: 8, cost: 30, utility: 0.4, goal: "enter_nether" };

@@ -7226,6 +7226,12 @@ async function craftShieldOrReport(bot, ctx) {
 async function overworldIronArmorStep(bot, ctx) {
   if (armorSoftBypassActive(bot, ctx.snapshot, ctx.state)) return null;
   const snapshot = ctx.snapshot;
+  if (strongArmorPiecesWorn(snapshot) >= 1 && count(snapshot, bot, "bucket") < PORTAL_SUPPLY_MIN.buckets && count(snapshot, bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
+    const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
+    if (crafted?.ok) return acted("crafted a bucket for the portal supply before secondary armor", { phase: "nether_prep", reason: "supply-bucket" });
+    const relocated = relocateCraftStage(crafted);
+    if (relocated) return relocated;
+  }
   const plan = computeIronAndFuelPlan(bot);
   if (!plan.missingPieces.length && plan.shieldNeed === 0) return null;
   const deficit = plan.ingotsNeeded;
@@ -7594,23 +7600,26 @@ async function ascendForSupply(bot, ctx) {
   });
 }
 
-async function shiftForSupplyScout(bot, ctx, label) {
+async function shiftForSupplyScout(bot, ctx, label, target = null, allowWet = true) {
   const me = flooredEntityPosition(bot?.entity?.position);
   if (!me) return null;
   const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
   const state = ctx.state && typeof ctx.state === "object" ? ctx.state : {};
   const idx = Math.max(0, Number(state._supplyScoutDir) || 0) % dirs.length;
   state._supplyScoutDir = (idx + 1) % dirs.length;
-  const [dx, dz] = dirs[idx];
+  const [u0, v0] = dirs[idx];
+  const u = target ? target.x - me.x : u0;
+  const v = target ? target.z - me.z : v0;
+  const len = Math.hypot(u, v) || 1;
   const moved = await withoutPathDigging(bot, () =>
     runEquipmentAction(bot, ctx, {
       type: "goto",
-      x: me.x + dx * 12,
+      x: me.x + (u / len) * 12,
       y: me.y,
-      z: me.z + dz * 12,
+      z: me.z + (v / len) * 12,
       range: 3,
       timeoutMs: 9000,
-      allowWet: true,
+      allowWet,
     })
   );
   if (!moved?.ok) return null;
@@ -7859,8 +7868,6 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
     if (collected?.ok) return acted(`gathering cobblestone for the portal reserve ${supply.cobble}/${PORTAL_SUPPLY_MIN.cobblestone}`, { phase: "nether_prep", reason: "supply-cobblestone" });
   }
 
-  // Empty buckets are their own deficit: a carried water_bucket + 3 ingots must
-  // still yield the refill bucket even though the water check is satisfied.
   if (supply.buckets < PORTAL_SUPPLY_MIN.buckets && count(snapshot, bot, "iron_ingot") >= 3 && ctx.mcData?.itemsByName?.bucket) {
     const crafted = await craftEquipmentItem(bot, ctx, "bucket", 1);
     if (crafted?.ok) return acted("crafted a bucket for the portal supply", { phase: "nether_prep", reason: "supply-bucket" });
@@ -7868,24 +7875,24 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
     if (relocated) return relocated;
   }
 
-  if (supply.waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets) {
-    if (countExact(bot, "bucket") >= 1) {
-      const source = findWaterSourceForSupply(bot, 24);
-      if (source) {
-        const filled = await runEquipmentAction(bot, ctx, {
-          type: "use_block",
-          block: "water",
-          item: "bucket",
-          x: source.x,
-          y: source.y,
-          z: source.z,
-          maxDistance: 24,
-        });
-        if (filled?.ok || countExact(bot, "water_bucket") > 0) {
-          return acted("filled water_bucket for the portal supply", { phase: "nether_prep", reason: "supply-water-bucket" });
-        }
-      }
+  const bucketIngots = count(snapshot, bot, "iron_ingot");
+  const needIron = (supply.buckets < PORTAL_SUPPLY_MIN.buckets && bucketIngots < 3) || (!supply.lighter && count(snapshot, bot, "flint") >= 1 && bucketIngots < 1);
+  if (needIron) {
+    const ironGoal = supply.buckets < PORTAL_SUPPLY_MIN.buckets ? 3 : 1;
+    const raw = rawIronInput(snapshot, bot);
+    if (raw.total > 0) {
+      const smelt = await smeltIronIfPossible(bot, ctx, ironGoal, ironGoal);
+      if (smelt && !smelt.unmet) return smelt;
+      if (smelt?.unmet === "fuel") { const coal = findSafeCoalOre(bot, 32, ctx.state); if (coal?.position) return await mineOreStep(bot, ctx, coal, "coal-ore"); }
     }
+    const ore = findSafeIronOre(bot, 32, ctx.state);
+    if (ore?.position) return await mineOreStep(bot, ctx, ore, "iron-ore");
+    if (hasIronTunnelPick(bot) || stonePickCraftPossible(bot)) { const tunnel = await ironTunnelBandStep(bot, ctx); if (tunnel) return tunnel; }
+  }
+
+  if (supply.waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets && countExact(bot, "bucket") >= 1) {
+    const filled = await dryScoopWaterForSupply(bot, ctx, ctx.state);
+    if (filled) return filled;
   }
 
   if (!supply.lighter) {
@@ -7921,17 +7928,53 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
   });
 }
 
-function findWaterSourceForSupply(bot, maxDistance = 24) {
-  try {
-    const hit = bot?.findBlock?.({ matching: (block) => isWaterSource(block), maxDistance });
+function supplyGotoBudget(ctx) {
+  const budget = ctx?.gotoBudget;
+  if (!budget) return true;
+  const used = Number(budget.count ?? budget.used ?? 0);
+  if (!(used < Number(budget.max ?? 2))) return false;
+  budget.count = budget.used = used + 1;
+  return true;
+}
+
+function waterSupplyCandidates(bot, maxDistance, bans) {
+  const now = Date.now(), seen = new Set(), out = [];
+  let hits = [];
+  try { hits = bot?.findBlocks?.({ matching: (block) => isWaterSource(block), maxDistance, count: 16 }) || []; } catch { hits = []; }
+  if (!hits.length) { try { const one = bot?.findBlock?.({ matching: (block) => isWaterSource(block), maxDistance }); if (one) hits = [one]; } catch {} }
+  for (const hit of hits) {
     const raw = hit?.position || hit;
-    if (raw && [raw.x, raw.y, raw.z].every((v) => Number.isFinite(Number(v)))) {
-      return { x: Math.floor(Number(raw.x)), y: Math.floor(Number(raw.y)), z: Math.floor(Number(raw.z)) };
-    }
-  } catch {
-    /* water scan is best-effort */
+    if (!raw || ![raw.x, raw.y, raw.z].every((value) => Number.isFinite(Number(value)))) continue;
+    const p = { x: Math.floor(Number(raw.x)), y: Math.floor(Number(raw.y)), z: Math.floor(Number(raw.z)) };
+    const key = `${p.x},${p.y},${p.z}`;
+    if (seen.has(key) || (bans && Number(bans[key]) > now)) continue;
+    seen.add(key); out.push(p);
   }
-  return null;
+  const me = bot?.entity?.position;
+  if (me) out.sort((a, b) => Math.hypot(a.x + 0.5 - me.x, a.y + 0.5 - me.y, a.z + 0.5 - me.z) - Math.hypot(b.x + 0.5 - me.x, b.y + 0.5 - me.y, b.z + 0.5 - me.z));
+  return out;
+}
+
+export async function dryScoopWaterForSupply(bot, ctx, state = null) {
+  if (countExact(bot, "water_bucket") > 0 || countExact(bot, "bucket") < 1) return null;
+  const st = state && typeof state === "object" ? state : ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
+  const bans = st ? (st._portalWaterBans && typeof st._portalWaterBans === "object" ? st._portalWaterBans : (st._portalWaterBans = {})) : {};
+  const now = Date.now();
+  for (const [key, until] of Object.entries(bans)) if (!(Number(until) > now)) delete bans[key];
+  const me = bot?.entity?.position;
+  let attempted = 0;
+  for (const source of waterSupplyCandidates(bot, 64, bans)) {
+    const key = `${source.x},${source.y},${source.z}`;
+    const distance = me ? Math.hypot(source.x + 0.5 - me.x, source.y + 0.5 - me.y, source.z + 0.5 - me.z) : Infinity;
+    if (distance > 24) return supplyGotoBudget(ctx) ? await shiftForSupplyScout(bot, ctx, "water", source, false) : null;
+    if (attempted >= 2 || !supplyGotoBudget(ctx)) break;
+    attempted += 1;
+    const filled = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "use_block", block: "water", item: "bucket", x: source.x, y: source.y, z: source.z, maxDistance: 24 }));
+    if (filled?.ok || countExact(bot, "water_bucket") > 0) return acted("filled water_bucket for the portal supply", { phase: "nether_prep", reason: "supply-water-bucket" });
+    bans[key] = Date.now() + 60000;
+  }
+  if (attempted > 0) return acted("water sources for the portal bucket were unreachable — banned 60s, trying the next dry source", { phase: "nether_prep", reason: "supply-water-scout" });
+  return supplyGotoBudget(ctx) ? await shiftForSupplyScout(bot, ctx, "water", null, false) : null;
 }
 
 export async function equipmentStep(bot, ctx) {
