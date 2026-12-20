@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 344 · функций: 3525 · рёбер вызова: 3961
+Файлов: 344 · функций: 3526 · рёбер вызова: 3962
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4982,7 +4982,7 @@ _нет функций_
 | `stopFight` | 81–81 | 1 |  |
 | `stop` | 85–109 | 1 | `paper-it.mjs:until`, `stopFight` |
 
-## server-pack/scripts/director-alien.mjs · 1041 строк
+## server-pack/scripts/director-alien.mjs · 1068 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -5005,28 +5005,29 @@ _нет функций_
 | `text` | 298–298 | 1 |  |
 | `close` | 325–328 | 3 |  |
 | `tpBot` | 333–336 | 2 | `paper-it.mjs:until` |
-| `fill` | 339–342 | 2 |  |
-| `buildHabitsArena` | 352–381 | 1 | `fill` |
-| `swimAcross` | 384–398 | 1 | `paper-it.mjs:until`, `vec3` |
-| `brainSampler` | 405–472 | 2 | `inc`, `r2` |
-| `inc` | 426–426 | 1 |  |
-| `habitsPhase` | 485–731 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate`, `fakeLlm` +13 |
-| `sec` | 490–490 | 2 | `r2` |
-| `mark` | 492–495 | 1 | `sec` |
-| `A` | 517–517 | 4 |  |
-| `counts` | 518–518 | 1 | `A` |
-| `branches` | 519–519 | 1 | `A` |
-| `stats` | 520–520 | 2 | `A` |
-| `sinceConfirmed` | 521–524 | 1 |  |
-| `readyHunter` | 609–617 | 1 |  |
-| `swimOnce` | 618–641 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
-| `waited` | 653–653 | 1 | `stats` |
-| `runSeed` | 734–994 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
-| `kill` | 737–739 |  |  |
-| `main` | 996–1035 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
-| `opt` | 998–1001 | 1 |  |
-| `vec3` | 1018–1018 | 4 |  |
-| `check` | 1022–1025 | 2 | `checks.mjs:printCheck` |
+| `fill` | 339–342 | 1 |  |
+| `buildHabitsArena` | 352–379 | 1 | `fill` |
+| `swimAcross` | 382–396 | 1 | `paper-it.mjs:until`, `vec3` |
+| `brainSampler` | 403–470 | 2 | `inc`, `r2` |
+| `inc` | 424–424 | 1 |  |
+| `habitsPhase` | 483–758 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `contacted`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
+| `sec` | 488–488 | 2 | `r2` |
+| `mark` | 490–493 | 1 | `sec` |
+| `A` | 515–515 | 4 |  |
+| `counts` | 516–516 | 1 | `A` |
+| `branches` | 517–517 | 1 | `A` |
+| `stats` | 518–518 | 2 | `A` |
+| `sinceConfirmed` | 519–522 | 2 |  |
+| `contacted` | 582–585 | 1 |  |
+| `readyHunter` | 637–645 | 1 |  |
+| `swimOnce` | 646–669 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
+| `waited` | 681–681 | 1 | `stats` |
+| `runSeed` | 761–1021 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
+| `kill` | 764–766 |  |  |
+| `main` | 1023–1062 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
+| `opt` | 1025–1028 | 1 |  |
+| `vec3` | 1045–1045 | 4 |  |
+| `check` | 1049–1052 | 2 | `checks.mjs:printCheck` |
 
 ## server-pack/scripts/director-stress.mjs · 826 строк
 

@@ -41,8 +41,8 @@
  *     в запросах к LLM — только профиль, счётчики привычек и сводка сессии без смертей игрока;
  *   - ветки check_hideouts и wait_exit открылись от поведения стримера;
  *   - место укрытия запомнено в координатах мира (у угла хижины), и после ветки охотник кладёт его в план поиска
- *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример за хижиной в глухом чулане — чтобы
- *     охотник не нашёл его по дороге и проверялась память мест, а не погоня;
+ *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример прячется за хижиной невидимым; окно, в
+ *     котором охотник нашёл стримера раньше места, не считается (до 3 окон) — проверяется память мест, а не погоня;
  *   - после ветки wait_exit охотник ближнего боя ждал у выхода из воды (exitWaits), а не плыл следом;
  *   - те же правила честности (удар только после предупреждения), TPS/MSPT, ошибок нет, CLEAN RUN.
  * Код выхода 0 — все проверки прошли.
@@ -372,8 +372,6 @@ async function buildHabitsArena(ctx, { x, y, z }) {
     // за северной стеной хижины, в 4 блоках от угла (дальше радиуса слияния мест пряток): отсюда стример не виден
     // тому, кто заходит в дверь на востоке
     behind: { x: x - 12 + 0.5, y, z: z - 6 + 0.5 },
-    // глухой чулан вокруг behind (внутри 1 × 2 воздуха): стены 3 × 4 × 3 из булыжника, без проходов
-    closet: { shell: `${x - 13} ${y - 1} ${z - 7} ${x - 11} ${y + 2} ${z - 5}`, ground: `${x - 13} ${y - 1} ${z - 7} ${x - 11} ${y - 1} ${z - 5}`, walls: `${x - 13} ${y} ${z - 7} ${x - 11} ${y + 2} ${z - 5}` },
     outside: { x: x - 2 + 0.5, y, z: z + 0.5 },
     westBank: { x: x + 5 + 0.5, y, z: z + 0.5 },
     eastBank: { x: x + 15 + 0.5, y, z: z + 0.5 },
@@ -569,34 +567,64 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     // так было на сиде 8675309 (подтверждён в 493 замерах из 923, до угла не дошёл). Проверка — про память мест,
     // а не про то, найдут ли стримера по пути.
     // Невидимости мало: ночной прогон с повторами (live-nightly, 2026-12-20) — 1 провал из 3 на сиде 20261212. Во всех
-    // трёх повторах, где стримера не нашли, охотник дошёл до угла за 22–39 с; где нашёл (подтверждён в 36–38 замерах,
-    // бой у behind), план поиска перезапускался каждые несколько секунд от свежей зацепки (в плане 36 раз) и до угла
-    // за 120 с не дошёл никто. behind лежит на обходе хижины к двери: охотник, идущий к углу с севера или запада,
-    // проходит вплотную. Поэтому на это окно стример — в глухом чулане (булыжник со всех сторон, без проходов): линии
-    // взгляда нет, а неподвижный стример в приседе не шумит. Директор по-прежнему знает, где он (район подсказки), —
-    // угол хижины в 4 блоках остаётся в круге поиска
+    // повторах, где стримера не нашли, охотник дошёл до угла за 22–39 с; где нашёл (подтверждён в 36–38 замерах, бой
+    // у behind), план поиска перезапускался от каждой свежей зацепки — сначала зацепка, потом место из памяти (в плане
+    // 36 раз), и до угла за 120 с не дошёл никто. behind лежит на обходе хижины к двери, охотник с севера или запада
+    // проходит вплотную. Глухой чулан вокруг стримера не годится: замкнутая клетка для поиска — лучшее укрытие, охотники
+    // липли к чулану, а в план место не попадало вовсе (6 из 6 провалов). Поэтому окно с контактом не считается:
+    // кто-то из охотников подтвердил стримера раньше, чем дошёл до места, — стример уходит к востоку от хижины, ждёт,
+    // пока его потеряют (15 с без подтверждения), и прячется за хижиной снова. Окон — не больше 3 в пределах фазы;
+    // окно без контакта, в котором до места не дошли, — провал
     if (branches().has("check_hideouts")) {
       const s0 = { ...stats() };
       const sample = brainSampler(host);
-      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 150 0 true`, /Applied effect|Unable to apply/i, 5000);
-      const closet = await fill(ctx, `${geo.closet.shell} minecraft:cobblestone hollow`);
-      await tpBot(ctx, geo.behind);
-      bot.setControlState("sneak", true);
-      const invSeen = await until(() => host.live.bot.invisible === true, 5000, 100);
-      const found0 = Date.now();
-      const visited = await until(() => (stats().spotsVisited ?? 0) > (s0.spotsVisited ?? 0), Math.max(5000, Math.min(120_000, deadline - Date.now())), 200);
-      bot.setControlState("sneak", false);
+      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 600 0 true`, /Applied effect|Unable to apply/i, 5000);
+      const contacted = () => {
+        const d = host.live.dir;
+        return d ? d.alien.lastConfirmedTick : -Infinity;
+      };
+      // окна — до 0.6 фазы привычек (288 с из 480): остальное — фазе воды (ей хватало ~100 с)
+      const afterDeadline = t0 + opts.habits * 600;
+      const windows = [];
+      let visited = false;
+      let invSeen = false;
+      let found0 = Date.now();
+      for (let w = 0; w < 3 && !visited && Date.now() < afterDeadline - 10_000; w++) {
+        await tpBot(ctx, geo.behind);
+        bot.setControlState("sneak", true);
+        invSeen = invSeen || !!(await until(() => host.live.bot.invisible === true, 5000, 100));
+        const c0 = contacted();
+        const v0 = stats().spotsVisited ?? 0;
+        found0 = Date.now();
+        let contactAt = null;
+        visited = !!(await until(
+          () => {
+            if ((stats().spotsVisited ?? 0) > v0) return true;
+            if (contacted() > c0) {
+              contactAt = contactAt ?? Date.now();
+              // засчитать и визит в ту же секунду: в углу охотник мог подтвердить стримера уже после места
+              return Date.now() - contactAt > 1000;
+            }
+            return false;
+          },
+          Math.max(5000, Math.min(120_000, afterDeadline - Date.now())),
+          200,
+        )) && (stats().spotsVisited ?? 0) > v0;
+        bot.setControlState("sneak", false);
+        windows.push({ s: r2((Date.now() - found0) / 1000), visited, contactS: contactAt ? r2((contactAt - found0) / 1000) : null });
+        if (visited || contactAt == null) break;
+        // окно с контактом: уйти к востоку от хижины и дождаться, пока охотники потеряют стримера
+        await tpBot(ctx, geo.outside);
+        await until(() => sinceConfirmed() >= 15, Math.max(0, Math.min(60_000, afterDeadline - Date.now() - 10_000)), 200);
+      }
       await ctx.server.query(`effect clear ${BOT} minecraft:invisibility`, /Removed effect|doesn't have/i, 5000);
       const invCleared = await until(() => host.live.bot.invisible === false, 5000, 100);
-      // чулан — только на это окно (дальше фаза воды): пол — снова трава, стены и крыша — воздух; стример стоит
-      await fill(ctx, `${geo.closet.ground} minecraft:grass_block`);
-      await fill(ctx, `${geo.closet.walls} minecraft:air`);
       out.hide.after = {
         planned: (stats().spotsPlanned ?? 0) - (s0.spotsPlanned ?? 0),
         visited: (stats().spotsVisited ?? 0) - (s0.spotsVisited ?? 0),
-        visitS: visited ? r2((Date.now() - found0) / 1000) : null,
+        visitS: visited ? windows.at(-1).s : null,
+        windows,
         invisible: { applied: !!inv && /Applied effect/i.test(inv.line), seen: !!invSeen, cleared: !!invCleared },
-        closet,
         brains: sample(),
       };
       mark("после ветки: охотник у места из памяти", out.hide.after);
@@ -705,7 +733,6 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     const ho = opened.check_hideouts;
     check("прятки: эпизоды засчитаны вживую, ветка check_hideouts открылась", !!ho && (counts().hide_spot ?? 0) >= 2 && (ho.byHabit || ho.byLlm), out.hide);
     check("прятки: место из памяти — в координатах мира, у угла хижины (≤ 2 блоков)", out.hide.spotNearCorner != null && out.hide.spotNearCorner <= 2, { spots: out.hide.spots, corner: geo.corner });
-    if (out.hide.after) check("прятки: стример на окно проверки — в глухом чулане (не найти по пути к месту)", out.hide.after.closet === true, { closet: out.hide.after.closet });
     check("прятки: ветка изменила поиск — место из памяти в плане, охотник до него дошёл", (out.hide.after?.planned ?? 0) >= 1 && (out.hide.after?.visited ?? 0) >= 1, out.hide.after ?? null);
     const wo = opened.wait_exit;
     check("вода: побеги засчитаны вживую, ветка wait_exit открылась", !!wo && (counts().water_escape ?? 0) >= 2 && (wo.byHabit || wo.byLlm), out.water);
