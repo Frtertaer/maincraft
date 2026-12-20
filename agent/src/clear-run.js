@@ -169,6 +169,10 @@ function log(...a) {
   }
 }
 
+export function pickBestPickaxe(bot) {
+  const order = ["netherite_pickaxe", "diamond_pickaxe", "iron_pickaxe", "stone_pickaxe", "golden_pickaxe", "wooden_pickaxe"], items = bot?.inventory?.items?.() || [];
+  return order.find((n) => items.some((i) => i?.name === n)) || null;
+}
 function inventorySnapshot(bot) {
   const keys = [
     "log",
@@ -211,7 +215,8 @@ function inventorySnapshot(bot) {
   ]);
   out.food_items = countItem(bot, (i) => foodNames.has(i?.name));
   // tools
-  out.bestPick = bot.inventory.items().find((i) => i.name.includes("pickaxe"))?.name || null;
+  const pickOrder = ["netherite_pickaxe", "diamond_pickaxe", "iron_pickaxe", "stone_pickaxe", "golden_pickaxe", "wooden_pickaxe"];
+  out.bestPick = pickOrder.find((n) => bot.inventory.items().some((i) => i?.name === n)) || null;
   out.bestSword = bot.inventory.items().find((i) => i.name.includes("sword"))?.name || null;
   out.dim = bot.game?.dimension || "?";
   out.hp = bot.health;

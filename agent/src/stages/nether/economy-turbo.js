@@ -142,15 +142,15 @@ async function dropJunkCore(bot, ctx, inline) {
 export async function dropJunkIfNeeded(bot, ctx) { return await dropJunkCore(bot, ctx, false); }
 export async function dropJunkInline(bot, ctx) { return await dropJunkCore(bot, ctx, true); }
 const isFurnace = (block) => FURNACE_RE.test(nameOf(block));
+const overlapsBody = (bot, x, y, z) => { const p = bot?.entity?.position; return !!p && Number(p.x) + 0.3 > x && Number(p.x) - 0.3 < x + 1 && Number(p.y) + 1.8 > y && Number(p.y) < y + 1 && Number(p.z) + 0.3 > z && Number(p.z) - 0.3 < z + 1; };
 function dryPlaceSpot(bot, x, y, z) {
   const target = blockAt(bot, x, y, z), above = blockAt(bot, x, y + 1, z), below = blockAt(bot, x, y - 1, z);
   if (!target || !above || !below || !AIR_RE.test(nameOf(target)) || !AIR_RE.test(nameOf(above))) return false;
   if (below.boundingBox !== "block" || FLUID_HOT_RE.test(nameOf(below))) return false;
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    const side = blockAt(bot, x + dx, y, z + dz);
-    if (!side || FLUID_HOT_RE.test(nameOf(side))) return false;
+    const side = blockAt(bot, x + dx, y, z + dz); if (!side || FLUID_HOT_RE.test(nameOf(side))) return false;
   }
-  return true;
+  return !overlapsBody(bot, x, y, z);
 }
 function nearbyFurnaces(bot, base, radius = 4) {
   const out = [], seen = new Set();
@@ -268,6 +268,7 @@ export async function smeltIronTurbo(bot, ctx, opts = {}) {
     for (let i = 0; i < extra && furnaces.length < desired; i += 1) {
       if (countName(bot, FURNACE_RE) <= 0) break;
       const spot = spots[i];
+      if (overlapsBody(bot, spot.x, spot.y, spot.z)) continue;
       const ok = await runAction(bot, ctx, { type: "place", item: "furnace", x: spot.x, y: spot.y, z: spot.z, face: "top" });
       const confirmed = ok?.ok ? blockAt(bot, spot.x, spot.y, spot.z) : null;
       if (!confirmed || !isFurnace(confirmed)) break;
