@@ -266,7 +266,8 @@
       - [x] ESLint в CI: `tools/lint` (eslint 9.39.5 с lockfile), шаг в задании `modules`, 27 замечаний исправлены (`d49cdc2`)
       - [x] Санитайзеры текста — `modules/core/src/text.js`, `moderation/src` в SYSTEM_B_DIRS (I2) (`641ec63`)
       - [x] `apiHandler` — таблица маршрутов (248 → 34 строки), `startShowService` по шагам (218 → 103) (`b7ad714`)
-      - [ ] `DirectorHost`: вынести `AbilityController` (способности, временные блоки), `StrikeController`, `NoiseListener`
+      - [x] `DirectorHost`: способности и временные блоки — `AbilityController` (1252 → 1072 строки) (`c0c722a`)
+      - [ ] `DirectorHost`: вынести `StrikeController` (рывок и удар) и `NoiseListener` (шумы и события мира)
     - [x] R1.h CI: живые задания по расписанию с повторами и долей мигания; режим `--soak` (`d159220`:
       `live-nightly.yml` — 4 набора × 3 повтора, `scripts/ci-flake-rate.mjs`; `director-stress --soak`)
   - [ ] Раунд 2 — новый критик на коммите после исправлений раунда 1 и M17
@@ -1117,3 +1118,22 @@
     координат, а не решение «когда ломать».
   - Проверки: `scripts/test` 47 + 11 пропусков (нет зависимостей agent/ и systemd), I1–I8.
   - Дальше — R1.g: статический анализ JS в CI, разбить `apiHandler`, `startShowService`, `DirectorHost`.
+- 2026-12-20 02:00 UTC: **Раунд 1, R1.h закрыт, R1.g — большая часть (автопилот, PR #19).**
+  - R1.g: ESLint в CI (`tools/lint`, eslint 9.39.5 с lockfile; шаг в задании `modules`), первый прогон нашёл 27
+    замечаний — неиспользуемые импорты и переменные, пустые `catch`; исправлены, намеренные случаи (управляющие символы
+    в регулярках, дыры в массиве слотов в тесте, класс невидимых символов) — с отключением в строке и причиной
+    (`d49cdc2`). Санитайзеры текста стрима — в `modules/core/src/text.js`, `moderation/src` — в I2 (`641ec63`). REST —
+    таблица маршрутов, `apiHandler` 248 → 34 строки; `startShowService` 218 → 103; исключение в обработчике — 500
+    `service_error` (`b7ad714`). `AbilityController` из `DirectorHost` (`c0c722a`): собран и прошёл JUnit в CI.
+  - R1.h (`d159220`): `live-nightly.yml` — раз в сутки paper-it, director-stress --quick, director-alien,
+    donations-e2e по 3 раза, сводка доли провалов (`scripts/ci-flake-rate.mjs`); `director-stress --soak <минут>`.
+    Первый прогон (по метке на PR #19, d159220): 11 из 12 повторов прошли; **director-alien мигает — 1 из 3**: повтор 2
+    упал на «место из памяти в плане, охотник до него дошёл» (в плане 36, дошёл 0) — то же, что на c097151. Soak 15 мин:
+    PASS 17/17, 15 окон, TPS 20, MSPT p99 3.16 мс (один тик 307 мс за 15 мин — причина не разбиралась), шаг Системы B
+    p99 0.47 мс, Paper RSS 1642 → 1671 МиБ, куча Node 52 → 58 МиБ.
+  - CI: `prod-install` на d159220 впервые прошёл сборку плагина (JDK 17 из `/etc/environment` под `sudo` виден в
+    журнале и обойдён) и упал дальше: `--uninstall --purge` не удалял пользователя службы — метка читалась после
+    удаления каталога (`4f1ad9e`). Карта кода строилась до `git add` новых файлов — I8 (`afd2ed6`); там же Gradle без
+    `-q`, чтобы было видно, какой тест JUnit упал (на 641ec63 один тест из 55 мигнул и в следующих прогонах прошёл).
+  - Дальше: мигание охотников (место из памяти), `StrikeController` и `NoiseListener`, затем раунд 2 и M17 (Rust
+    show-сервис из PR #9).
