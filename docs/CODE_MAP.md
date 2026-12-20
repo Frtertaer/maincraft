@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 339 · функций: 3486 · рёбер вызова: 3911
+Файлов: 339 · функций: 3481 · рёбер вызова: 3890
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -2090,15 +2090,15 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ChaosDirector.constructor` | 67–92 |  | `lines.js:sanitizeName` |
+| `ChaosDirector.constructor` | 67–92 |  |  |
 | `ChaosDirector.ingest` | 97–101 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
 | `ChaosDirector.ingestChat` | 103–112 | 1 | `commands.js:parseCommand` |
-| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand` |
 | `ChaosDirector.chooseFreeform` | 162–174 | 1 |  |
 | `ChaosDirector.contribute` | 177–185 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
 | `ChaosDirector.firePool` | 188–206 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
 | `ChaosDirector.newOrder` | 211–243 | 2 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.resolveArgs` | 246–280 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
+| `ChaosDirector.resolveArgs` | 246–280 | 1 |  |
 | `ChaosDirector.priority` | 283–286 | 1 |  |
 | `ChaosDirector.update` | 298–364 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
 | `ChaosDirector.resolveText` | 375–397 |  | `merge` |
@@ -2248,14 +2248,14 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `CharacterEngine.constructor` | 86–114 |  | `lines.js:sanitizeName` |
-| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `lines.js:sanitizeName`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
+| `CharacterEngine.constructor` | 86–114 |  |  |
+| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
 | `CharacterEngine.unregister` | 174–180 | 1 |  |
 | `CharacterEngine.has` | 182–184 |  |  |
 | `CharacterEngine.observe` | 187–192 | 1 |  |
 | `CharacterEngine.context` | 195–200 |  |  |
-| `CharacterEngine.rename` | 203–211 |  | `lines.js:sanitizeName` |
-| `CharacterEngine.setPlayer` | 213–217 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.rename` | 203–211 |  |  |
+| `CharacterEngine.setPlayer` | 213–217 |  |  |
 | `CharacterEngine.mutate` | 220–230 | 1 | `CharacterEngine.better`, `persona.js:mutateTraits` |
 | `CharacterEngine.update` | 235–247 |  | `CharacterEngine.step` |
 | `CharacterEngine.step` | 249–304 | 1 | `CharacterEngine.applyContext`, `CharacterEngine.better`, `CharacterEngine.emit`, `CharacterEngine.situationOf`, `CharacterEngine.speak`, `CharacterEngine.talk`, `CharacterEngine.wantsToSpeak`, `intent.js:chooseIntent`, `modulate.js:personaState` |
@@ -2287,21 +2287,16 @@ _нет функций_
 |---|---|---|---|
 | `chooseIntent` | 36–60 | 1 |  |
 
-## modules/character-engine/src/lines.js · 321 строк
+## modules/character-engine/src/lines.js · 280 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fill` | 206–208 | 1 |  |
-| `capFirst` | 210–210 | 1 |  |
-| `baseOfLine` | 215–219 | 2 |  |
-| `pickNoRepeat` | 221–230 | 1 | `baseOfLine`, `render` |
-| `fallbackLine` | 247–272 | 3 | `clip`, `pickNoRepeat`, `rng.js:hashSeed` |
-| `render` | 263–263 | 1 | `capFirst`, `fill` |
-| `clip` | 274–279 | 2 |  |
-| `cc` | 283–283 |  |  |
-| `sanitizeText` | 297–303 | 5 | `clip` |
-| `isSafeText` | 306–309 | 6 |  |
-| `sanitizeName` | 315–320 | 8 | `isSafeText` |
+| `fill` | 207–209 | 1 |  |
+| `capFirst` | 211–211 | 1 |  |
+| `baseOfLine` | 216–220 | 2 |  |
+| `pickNoRepeat` | 222–231 | 1 | `baseOfLine`, `render` |
+| `fallbackLine` | 248–273 | 3 | `pickNoRepeat`, `rng.js:hashSeed` |
+| `render` | 264–264 | 1 | `capFirst`, `fill` |
 
 ## modules/character-engine/src/llm.js · 374 строк
 
@@ -2385,7 +2380,7 @@ _нет функций_
 |---|---|---|---|
 | `level` | 49–49 | 1 |  |
 | `buildUserPrompt` | 65–93 | 1 | `level` |
-| `parseReply` | 99–117 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `parseReply` | 99–117 | 1 |  |
 
 ## modules/character-engine/test/engine.test.mjs · 291 строк
 
@@ -2462,7 +2457,7 @@ _нет функций_
 | `FixedStepClock.constructor` | 6–12 |  |  |
 | `FixedStepClock.advance` | 18–33 |  |  |
 
-## modules/core/src/index.js · 19 строк
+## modules/core/src/index.js · 20 строк
 
 _нет функций_
 
@@ -2553,7 +2548,7 @@ _нет функций_
 | `yawTo` | 85–85 |  |  |
 | `clamp` | 87–87 |  |  |
 
-## modules/core/test/core.test.mjs · 156 строк
+## modules/core/test/core.test.mjs · 180 строк
 
 _нет функций_
 
@@ -3004,10 +2999,10 @@ _нет функций_
 | `touch` | 60–64 | 4 |  |
 | `Moderator.constructor` | 80–106 |  | `Moderator.scan`, `check.js:compileBanwords`, `check.js:foldNames`, `check.js:warmUp`, `policy.js:effectivePolicy`, `unique` |
 | `Moderator.scan` | 108–110 | 5 |  |
-| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide`, `lines.js:sanitizeName` |
+| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide` |
 | `hide` | 121–124 | 1 |  |
 | `bad` | 131–131 | 1 | `Moderator.scan` |
-| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan`, `lines.js:sanitizeName` |
+| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan` |
 | `Moderator.submit` | 152–180 |  | `Moderator.allowRate`, `Moderator.classify`, `Moderator.close`, `Moderator.count`, `Moderator.hold`, `Moderator.impersonationHits`, `Moderator.raidHits`, `Moderator.scan`, `Moderator.schedule`, `Moderator.strike` +3 |
 | `Moderator.inline` | 187–197 |  | `Moderator.impersonationHits`, `Moderator.scan`, `policy.js:decide`, `render.js:render` |
 | `Moderator.note` | 200–203 |  | `Moderator.journal` |
@@ -3093,8 +3088,8 @@ _нет функций_
 |---|---|---|---|
 | `mergeSpans` | 15–27 | 2 |  |
 | `calm` | 30–39 | 1 |  |
-| `render` | 47–66 | 3 | `calm`, `lines.js:sanitizeText`, `mergeSpans` |
-| `redact` | 72–88 | 1 | `lines.js:sanitizeText`, `mark`, `mergeSpans` |
+| `render` | 47–66 | 3 | `calm`, `mergeSpans` |
+| `redact` | 72–88 | 1 | `mark`, `mergeSpans` |
 | `mark` | 78–78 | 1 |  |
 
 ## modules/moderation/src/rules.js · 501 строк
@@ -3262,14 +3257,14 @@ _нет функций_
 | `DonationHost.live` | 530–532 | 2 |  |
 | `DonationHost.cancelAll` | 534–538 | 2 | `DonationHost.flushEvents`, `DonationHost.time` |
 | `DonationHost.chaosAlive` | 540–546 | 1 |  |
-| `DonationHost.worldParams` | 549–566 | 1 | `lines.js:isSafeText` |
+| `DonationHost.worldParams` | 549–566 | 1 |  |
 | `DonationHost.send` | 568–578 | 1 | `DonationHost.onAck`, `DonationHost.worldParams` |
 | `DonationHost.onAck` | 580–593 | 1 | `DonationHost.flushEvents`, `bump` |
 | `DonationHost.owns` | 596–600 |  |  |
 | `DonationHost.flushEvents` | 604–610 | 7 | `DonationHost.donationEvent`, `DonationHost.publishChaos`, `DonationHost.publishDonation`, `DonationHost.settle` |
 | `DonationHost.donationEvent` | 612–631 | 1 | `donationTitle` |
 | `DonationHost.publishDonation` | 633–638 | 3 |  |
-| `DonationHost.publishChaos` | 640–676 | 1 | `lines.js:isSafeText` |
+| `DonationHost.publishChaos` | 640–676 | 1 |  |
 | `DonationHost.moderationView` | 681–683 |  | `DonationHost.status` |
 | `DonationHost.moderate` | 689–711 |  | `DonationHost.flushEvents`, `str` |
 | `str` | 691–691 | 1 |  |
@@ -4604,17 +4599,17 @@ _нет функций_
 |---|---|---|---|
 | `fail` | 80–83 |  |  |
 
-## scripts/check-invariants.mjs · 210 строк
+## scripts/check-invariants.mjs · 212 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rel` | 38–38 |  |  |
-| `git` | 39–39 |  |  |
-| `walk` | 41–50 |  |  |
-| `isCode` | 52–52 |  |  |
-| `stripCommentsAndStrings` | 55–60 |  |  |
-| `check` | 63–63 |  |  |
-| `runChecks` | 185–199 |  |  |
+| `rel` | 40–40 |  |  |
+| `git` | 41–41 |  |  |
+| `walk` | 43–52 |  |  |
+| `isCode` | 54–54 |  |  |
+| `stripCommentsAndStrings` | 57–62 |  |  |
+| `check` | 65–65 |  |  |
+| `runChecks` | 187–201 |  |  |
 
 ## scripts/ci-log-tail.mjs · 67 строк
 

@@ -31,7 +31,7 @@
  *   taunt {text, donor} — моб рядом с ботом передаёт насмешку.
  */
 import { Rng } from "../../core/src/rng.js";
-import { sanitizeName, sanitizeText, isSafeText } from "../../character-engine/src/lines.js";
+import { sanitizeName, sanitizeText, isSafeText } from "../../core/src/text.js";
 import { CATALOG, NEMESIS_KINDS, TRAIT_TITLES, ARCHETYPE_TITLES, CURSE_TITLES, PROTECTED_ITEMS, fillBeat } from "./catalog.js";
 import { ChaosLimiter } from "./limiter.js";
 import { parseCommand, FREE_TEXT_ARGS } from "./commands.js";

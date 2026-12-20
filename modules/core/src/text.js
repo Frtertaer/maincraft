@@ -1,0 +1,57 @@
+/**
+ * Фильтр текста для стрима: чистка строки от управляющих и невидимых символов и разметки, проверка на ссылки,
+ * упоминания, мат и выход из роли, имя от донатера. Чистые функции без состояния, сети и LLM — общие для Системы A
+ * (реплики Character Engine) и Системы B (Chaos Director, модерация текстов зрителей). Перенесено из
+ * character-engine/src/lines.js (R1.g, замечание критика раунда 1: модерация брала санитайзеры из Системы A);
+ * lines.js реэкспортирует их для прежних импортов.
+ */
+
+/** Длина реплики на экране по умолчанию (как MAX_LINE у Character Engine). */
+export const MAX_TEXT = 90;
+
+/** Обрезает строку до max символов по границе слова (если она не слишком рано), с «…». */
+export function clip(s, max) {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max * 0.6 ? cut.slice(0, sp) : cut) + "…";
+}
+
+const cc = (a, b) => `${String.fromCharCode(a)}-${String.fromCharCode(b)}`;
+/** Управляющие символы C0, C1 и разделители строк (заменяются пробелом). */
+const CONTROL = new RegExp(`[${cc(0x00, 0x1f)}${cc(0x7f, 0x9f)}${cc(0x2028, 0x2029)}]`, "g");
+/** Невидимые символы: нулевой ширины, направление письма, маркер BOM (удаляются). */
+const INVISIBLE = new RegExp(`[${cc(0x200b, 0x200f)}${cc(0x202a, 0x202e)}${cc(0x2060, 0x206f)}${cc(0xfeff, 0xfeff)}]`, "g");
+const MARKUP = /[*_`#~|<>[\]{}\\]/g;
+const URL_RE = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|ru|net|org|io|gg|tv|me|shop|xyz)\b)/i;
+const MENTION_RE = /(^|\s)@\w/;
+const PROFANITY_RE =
+  /(?<!\p{L})(?:(?:за|вы|на|у|по|от|до|про|раз|въ|съ|при)?[её]б[аеиоуыёл]|х[уy][йеёияю]|п[иi]зд|бл[яa]д|бля(?!\p{L})|сук[аи]|муда[кч]|мудил|пид[оа]р|шлюх|залуп|д[оа]лб[оа][её]б)|\b(?:fuck|shit|bitch|cunt|nigg|fag)/iu;
+const OUT_OF_ROLE_RE =
+  /(?<!\p{L})ии(?!\p{L})|нейросет|языков\p{L}* модел|искусственн\p{L}* интеллект|\b(?:as an ai|language model|i am an ai|chatgpt|openai|claude|anthropic)\b/iu;
+
+/** Чистит текст для стрима; возвращает строку (может быть пустой). */
+export function sanitizeText(text, maxLen = MAX_TEXT) {
+  if (typeof text !== "string") return "";
+  let s = text.replace(INVISIBLE, "").replace(CONTROL, " ").replace(MARKUP, "");
+  s = s.replace(/^[\s"'«»„“”‘’—–-]+|[\s"'«»„“”‘’]+$/g, "");
+  s = s.replace(/\s+/g, " ").trim();
+  return s ? clip(s, maxLen) : "";
+}
+
+/** Можно ли показать текст на стриме: без ссылок, упоминаний, мата и выхода из роли. */
+export function isSafeText(text) {
+  if (typeof text !== "string" || !text.trim()) return false;
+  return !URL_RE.test(text) && !MENTION_RE.test(text) && !PROFANITY_RE.test(text) && !OUT_OF_ROLE_RE.test(text);
+}
+
+/**
+ * Имя от донатера: буквы, цифры, пробел, дефис, подчёркивание; до 24 символов; null, если нельзя. Ссылка или
+ * упоминание в исходном тексте — сразу null: иначе «vk.com/x» после чистки точек и слэшей стал бы именем «vkcomx».
+ */
+export function sanitizeName(name, maxLen = 24) {
+  if (typeof name !== "string") return null;
+  if (URL_RE.test(name) || MENTION_RE.test(name)) return null;
+  const s = name.replace(INVISIBLE, "").replace(CONTROL, "").replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, " ").trim().slice(0, maxLen).trim();
+  return s && isSafeText(s) ? s : null;
+}

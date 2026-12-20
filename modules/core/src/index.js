@@ -16,3 +16,4 @@ export {
 } from "./stats.js";
 export { EventBus } from "./bus.js";
 export { FixedStepClock } from "./clock.js";
+export { clip, sanitizeText, isSafeText, sanitizeName, MAX_TEXT } from "./text.js";
