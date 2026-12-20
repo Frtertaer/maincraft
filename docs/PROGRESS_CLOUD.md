@@ -263,7 +263,12 @@
         сборка плагина под `sudo` с JDK 21 при JAVA_HOME=17 из `/etc/environment` — задание `prod-install` (`dedeb7a`)
     - [ ] R1.g Качество: статический анализ JS в CI; разбить `apiHandler`, `startShowService`, `DirectorHost`;
       санитайзеры в `core`, `moderation` — под I2
-    - [ ] R1.h CI: живые задания по расписанию с повторами и долей мигания; режим `--soak`
+      - [x] ESLint в CI: `tools/lint` (eslint 9.39.5 с lockfile), шаг в задании `modules`, 27 замечаний исправлены (`d49cdc2`)
+      - [x] Санитайзеры текста — `modules/core/src/text.js`, `moderation/src` в SYSTEM_B_DIRS (I2) (`641ec63`)
+      - [x] `apiHandler` — таблица маршрутов (248 → 34 строки), `startShowService` по шагам (218 → 103) (`b7ad714`)
+      - [ ] `DirectorHost`: вынести `AbilityController` (способности, временные блоки), `StrikeController`, `NoiseListener`
+    - [x] R1.h CI: живые задания по расписанию с повторами и долей мигания; режим `--soak` (`d159220`:
+      `live-nightly.yml` — 4 набора × 3 повтора, `scripts/ci-flake-rate.mjs`; `director-stress --soak`)
   - [ ] Раунд 2 — новый критик на коммите после исправлений раунда 1 и M17
 
 ### M15. Фильтр для стрим-платформ
