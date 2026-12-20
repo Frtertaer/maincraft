@@ -198,6 +198,7 @@ const FAR_LAVA_RESCAN_MS = 20000;
 const FAR_LAVA_ARRIVE_RANGE = 20;
 const FAR_LAVA_FAIL_LIMIT = 3;
 const FAR_LAVA_BAN_MS = 90000;
+const FAR_LAVA_RAW_REJECT_MS = 300000;
 // A refused hop must bend around the obstacle with a real lateral offset: the
 // full fan plus a shortened 10-14m step, never the same (0,64,18) three times
 // and never a ±1m nudge on the same blocked ray.
@@ -6406,7 +6407,9 @@ function liveBeaconSources(bot, beacon, deadline = Infinity) {
       const verdict = liveLavaStateVerdict(bot, column, sx, sy, sz);
       if (verdict === undefined) return undefined;
       if (verdict === false) continue;
-      const sky = columnSkyOpen(bot, column, sx & 15, sy, sz & 15, deadline);
+      const sky = (beacon.raw === true || beacon.shoreOnly === true)
+        ? openAboveLava(bot, sx, sy, sz)
+        : columnSkyOpen(bot, column, sx & 15, sy, sz & 15, deadline);
       if (sky === null) return null;
       if (!sky) continue;
     }
@@ -6436,13 +6439,18 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
   const saved = state._portalLavaRawCursor && typeof state._portalLavaRawCursor === "object" ? state._portalLavaRawCursor : null;
   let start = saved ? cands.findIndex((c) => c.key === saved.key) : -1; if (start < 0) start = 0;
   const stop = (key, i) => { state._portalLavaRawCursor = { key, i }; state._portalLavaRawPending = true; return null; };
+  const rejects = state && typeof state === "object" ? (state._portalLavaRawRejects && typeof state._portalLavaRawRejects === "object" ? state._portalLavaRawRejects : (state._portalLavaRawRejects = {})) : null;
   for (let ci = start; ci < cands.length; ci += 1) {
     const best = cands[ci];
     if (performance.now() > deadline) return stop(best.key, saved && saved.key === best.key ? Number(saved.i) || 0 : 0);
     if (!book.has(best.key)) continue;
     let column = null; try { column = bot.world.getColumn(best.cx, best.cz); } catch { column = null; }
     if (!column) { book.delete(best.key); continue; }
-    if (scan.deadChunks.has(best.key) || chunkRevisionAt(bot, best.cx, best.cz) !== (scan.chunkRevs.get(best.key) || 0)) { book.delete(best.key); continue; }
+    const rev = chunkRevisionAt(bot, best.cx, best.cz);
+    if (scan.deadChunks.has(best.key) || rev !== (scan.chunkRevs.get(best.key) || 0)) { book.delete(best.key); continue; }
+    const rej = rejects ? rejects[best.key] : null;
+    if (rej && rej.rev === rev && Number(rej.until) > now) continue;
+    if (rej) delete rejects[best.key];
     const verified = [], open = [];
     const from = saved && saved.key === best.key ? Number(saved.i) || 0 : 0;
     for (let i = from; i < best.raw.length; i += 4) {
@@ -6459,15 +6467,18 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
     const blocks = open.map((p) => ({ name: "lava", position: new Vec3(p.x, p.y, p.z), getProperties: () => ({ level: 0 }) })); const adapter = { entity: { position: { x: me.x, y: me.y, z: me.z } }, blockAt: (v) => blockAt(bot, v.x, v.y, v.z), findBlocks: ({ matching, maxDistance } = {}) => blocks.filter((b) => (!matching || matching(b)) && dist(me, b.position) <= (Number(maxDistance) || Infinity)).slice(0, FAR_LAVA_RAW_CHUNK_CAP) };
     let pools = []; try { pools = findAccessibleLavaPools(adapter, { maxDistance: FAR_LAVA_SCAN_RADIUS, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
     note(`[pool] far beacon raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen} verified=${verified.length} accessible=${pools[0]?.accessible ?? 0}`);
-    const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {}; const bannedNear = (point) => { for (const [key, until] of Object.entries(bans)) { if (!(Number(until) > now)) continue; const [bx, bz] = String(key).replace(/^shore:/, "").split(",").map(Number); if (Number.isFinite(bx) && Number.isFinite(bz) && Math.hypot(Number(point.x) - bx * 8, Number(point.z) - bz * 8) <= FAR_LAVA_POOL_BAN_RADIUS) return true; } return false; }; for (const pool of pools) {
+    const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {}; const bannedNear = (point) => { for (const [key, until] of Object.entries(bans)) { if (!(Number(until) > now)) continue; const [bx, bz] = String(key).replace(/^shore:/, "").split(",").map(Number); if (Number.isFinite(bx) && Number.isFinite(bz) && Math.hypot(Number(point.x) - bx * 8, Number(point.z) - bz * 8) <= FAR_LAVA_POOL_BAN_RADIUS) return true; } return false; };
+    let roofed = false;
+    for (const pool of pools) {
       if (Number(pool.accessible) < LAVA_LAKE_MIN_SOURCES || dist(me, pool.pos) < FAR_LAVA_ARRIVE_RANGE || bannedNear(pool.pos) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now)) continue;
-      if (!shoreUnderSky(bot, pool.shore) && !poolMirrorUnderSky(bot, pool)) continue;
+      if (!shoreUnderSky(bot, pool.shore) && !poolMirrorUnderSky(bot, pool)) { roofed = true; continue; }
       const sources = [], chunkRevs = new Map(); for (const p of pool.sources) { sources.push(p.x, p.y, p.z); const cx = Math.floor(p.x / 16), cz = Math.floor(p.z / 16); const ck = lavaChunkKey(cx, cz); if (!chunkRevs.has(ck)) chunkRevs.set(ck, chunkRevisionAt(bot, cx, cz)); }
       note(`[pool] far beacon ${pool.key} pos=${pool.pos.x},${pool.pos.y},${pool.pos.z} n=${pool.accessible} dist=${Math.round(dist(me, pool.pos))}m raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen}`);
       state._portalLavaRawCursor = null;
       state._portalLavaRawPending = false;
       return { key: pool.key, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.accessible, accessible: pool.accessible, shore: pool.shore, shoreOnly: true, sources, chunkRevs: [...chunkRevs], truncated: true, fails: 0, lateralStreak: 0, at: now, raw: true };
     }
+    if (rejects && roofed) rejects[best.key] = { rev, until: now + FAR_LAVA_RAW_REJECT_MS };
   }
   state._portalLavaRawCursor = null;
   state._portalLavaRawPending = false; return null;
@@ -6588,6 +6599,9 @@ export function farLavaBeacon(bot, state, me, log = null) {
   if (!pick) {
     state._portalLavaScanEmpty = null;
     if (found.complete && found.candidates.length === 0) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanStart + FAR_LAVA_SCAN_STEP_BUDGET_MS); if (raw) { state._portalLavaBeacon = raw; return raw; } }
+    // A live-verified raw/shoreOnly beacon is absent from the sky scan by
+    // design: an empty complete pass or a budget cut must not wipe it.
+    if (beacon && (beacon.raw === true || beacon.shoreOnly === true)) return beacon;
     // A complete pass that no longer holds the active mirror is real evidence.
     if (beacon) note(`[pool] far beacon ${beacon.key} dropped (complete rescan no longer holds it)`);
     else if (found.complete && found.candidates.length) {
