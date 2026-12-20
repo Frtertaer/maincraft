@@ -613,9 +613,16 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
         bot.setControlState("sneak", false);
         windows.push({ s: r2((Date.now() - found0) / 1000), visited, contactS: contactAt ? r2((contactAt - found0) / 1000) : null });
         if (visited || contactAt == null) break;
-        // окно с контактом: уйти к востоку от хижины и дождаться, пока охотники потеряют стримера
+        // окно с контактом: уйти к востоку от хижины и дождаться, пока охотники потеряют стримера. Если за это время
+        // охотник дошёл до места из памяти (стример в 10 блоках, на виду не у места), это тоже память мест: засчитано
         await tpBot(ctx, geo.outside);
+        const b0 = stats().spotsVisited ?? 0;
+        const t1 = Date.now();
         await until(() => sinceConfirmed() >= 15, Math.max(0, Math.min(60_000, afterDeadline - Date.now() - 10_000)), 200);
+        if ((stats().spotsVisited ?? 0) > b0) {
+          visited = true;
+          windows.push({ s: r2((Date.now() - t1) / 1000), visited: true, between: true });
+        }
       }
       await ctx.server.query(`effect clear ${BOT} minecraft:invisibility`, /Removed effect|doesn't have/i, 5000);
       const invCleared = await until(() => host.live.bot.invisible === false, 5000, 100);
@@ -623,6 +630,7 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
         planned: (stats().spotsPlanned ?? 0) - (s0.spotsPlanned ?? 0),
         visited: (stats().spotsVisited ?? 0) - (s0.spotsVisited ?? 0),
         visitS: visited ? windows.at(-1).s : null,
+        visitedIn: visited ? (windows.at(-1).between ? "between" : "window") : null,
         windows,
         invisible: { applied: !!inv && /Applied effect/i.test(inv.line), seen: !!invSeen, cleared: !!invCleared },
         brains: sample(),

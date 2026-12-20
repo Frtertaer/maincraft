@@ -4982,7 +4982,7 @@ _нет функций_
 | `stopFight` | 81–81 | 1 |  |
 | `stop` | 85–109 | 1 | `paper-it.mjs:until`, `stopFight` |
 
-## server-pack/scripts/director-alien.mjs · 1068 строк
+## server-pack/scripts/director-alien.mjs · 1076 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -5010,7 +5010,7 @@ _нет функций_
 | `swimAcross` | 382–396 | 1 | `paper-it.mjs:until`, `vec3` |
 | `brainSampler` | 403–470 | 2 | `inc`, `r2` |
 | `inc` | 424–424 | 1 |  |
-| `habitsPhase` | 483–758 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `contacted`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
+| `habitsPhase` | 483–766 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `contacted`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
 | `sec` | 488–488 | 2 | `r2` |
 | `mark` | 490–493 | 1 | `sec` |
 | `A` | 515–515 | 4 |  |
@@ -5019,15 +5019,15 @@ _нет функций_
 | `stats` | 518–518 | 2 | `A` |
 | `sinceConfirmed` | 519–522 | 2 |  |
 | `contacted` | 582–585 | 1 |  |
-| `readyHunter` | 637–645 | 1 |  |
-| `swimOnce` | 646–669 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
-| `waited` | 681–681 | 1 | `stats` |
-| `runSeed` | 761–1021 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
-| `kill` | 764–766 |  |  |
-| `main` | 1023–1062 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
-| `opt` | 1025–1028 | 1 |  |
-| `vec3` | 1045–1045 | 4 |  |
-| `check` | 1049–1052 | 2 | `checks.mjs:printCheck` |
+| `readyHunter` | 645–653 | 1 |  |
+| `swimOnce` | 654–677 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
+| `waited` | 689–689 | 1 | `stats` |
+| `runSeed` | 769–1029 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
+| `kill` | 772–774 |  |  |
+| `main` | 1031–1070 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
+| `opt` | 1033–1036 | 1 |  |
+| `vec3` | 1053–1053 | 4 |  |
+| `check` | 1057–1060 | 2 | `checks.mjs:printCheck` |
 
 ## server-pack/scripts/director-stress.mjs · 826 строк
 
