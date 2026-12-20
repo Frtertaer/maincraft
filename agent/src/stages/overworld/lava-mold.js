@@ -1221,7 +1221,7 @@ async function moldEnsureWaterSupply(bot, ctx, mold, options, move) {
           return { ok: true, refilled: true, message: `lava mold: refilled water_bucket from ${src.x},${src.y},${src.z} — continuing the same site` };
         }
       }
-      if (/water|wet|shallow/i.test(String(moved.why || ""))) continue;
+      if (moved.reason === "unsafe-route") return { ok: false, deferred: true, reason: "unsafe-route", why: moved.why, unsafeEdge: moved.unsafeEdge }; if (/water|wet|shallow/i.test(String(moved.why || ""))) continue;
       return { ok: false, soft: true, needsWater: true, message: `lava mold: water refill not confirmed (${moved.why || "no route"}) — site preserved` };
     }
   }
@@ -1331,7 +1331,7 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
     }
     const moved = await moldGoto(bot, ctx, retreat, move);
     if (!moved.ok || moldHitboxOverlapsCell(bot, cell)) {
-      return { ok: false, retry: true, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}${moved.why ? ` (${moved.why})` : ""}` };
+      return { ok: false, retry: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: `hitbox overlap at ${cell.x},${cell.y},${cell.z}${moved.why ? ` (${moved.why})` : ""}` };
     }
   }
   const eye = moldEye(bot);
@@ -1807,12 +1807,37 @@ function moldStopLavaGoal(bot) { try { bot?.pathfinder?.setGoal?.(null); } catch
 function moldBanEdgeStand(state, stance, srcKey = null) { if (!state || !stance) return; if (stance.shoreKey) moldBanLavaScoop(state, srcKey || stance.srcKey || null, stance.shoreKey, { standToo: true, ttl: MOLD_LAVA_EDGE_BAN_MS }); else moldBanWorkStand(state, stance, MOLD_LAVA_EDGE_BAN_MS); }
 function moldEvacCellSafe(bot, x, y, z) { return safeSurfaceScoutCell(bot, x, y, z) && !moldLavaEdgeUnsafe(bot, x, y, z); }
 
+function moldBanUnsafeRoute(state, stance, unsafeEdge, log) { if (!state || !stance) return; if (stance.shoreKey) moldBanLavaScoop(state, stance.srcKey || null, stance.shoreKey, { standToo: true, ttl: MOLD_LAVA_EDGE_BAN_MS }); else { moldBanWorkStand(state, stance); moldBanWorkApproach(state, stance); } try { log?.(`[mold] unsafe-route edge=${unsafeEdge || "-"} srcKey=${stance.srcKey || "-"} shoreKey=${stance.shoreKey || "-"}`); } catch { /* diagnostics only */ } }
 function moldStepCellBad(block, floor) {
   if (!block || block.waterlogged) return true;
   const name = normalizeName(block.name);
   if (/^(lava|flowing_lava|water|flowing_water|fire|soul_fire|magma_block|campfire|bubble_column)$/.test(name)) return true;
   return floor ? !moldCellIsSolid(block) : moldCellIsSolid(block);
 }
+function moldPathCellBad(bot, x, y, z) { const f = blockAt(bot, x, y - 1, z), a = blockAt(bot, x, y, z), h = blockAt(bot, x, y + 1, z); return !f || !a || !h ? "unknown" : moldStepCellBad(f, true) ? "floor" : moldStepCellBad(a, false) || moldStepCellBad(h, false) ? "body" : null; }
+function moldPathUnsafeEdge(bot, path) { const p = bot?.entity?.position; if (!p || !Array.isArray(path)) return null;
+  let px = Math.floor(Number(p.x)), py = Math.floor(Number(p.y)), pz = Math.floor(Number(p.z)); const startWhy = moldPathCellBad(bot, px, py, pz); if (startWhy) return `${px},${py},${pz} start ${startWhy}`;
+  for (const node of path) { const tb = Array.isArray(node?.toBreak) ? node.toBreak : [], tp = Array.isArray(node?.toPlace) ? node.toPlace : [];
+    const x = Math.floor(Number(node?.x)), y = Math.floor(Number(node?.y)), z = Math.floor(Number(node?.z)), edge = `${px},${py},${pz}->${x},${y},${z}`;
+    if (![x, y, z].every(Number.isFinite)) return `${px},${py},${pz}->invalid`; if (tb.length > 0 || tp.length > 0) return `${edge} toBreak/toPlace`;
+    const dx = x - px, dy = y - py, dz = z - pz; if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || Math.abs(dy) > 1) return `${edge} parkour/leap`;
+    if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[x, pz], [px, z]]) { const why = moldPathCellBad(bot, sx, y, sz) || moldPathCellBad(bot, sx, py, sz); if (why) return `${edge} side ${sx},${sz} ${why}`; }
+    const why = moldPathCellBad(bot, x, y, z); if (why) return `${edge} ${why}`; px = x; py = y; pz = z; }
+  return null; }
+async function moldGuardedGoto(bot, ctx, exec, args) { let unsafeEdge = null, cancel = null;
+  const stopped = new Promise((resolve) => { cancel = resolve; }), onPath = (r) => { if (!r || !Array.isArray(r.path) || r.path.length === 0) return;
+    const bad = moldPathUnsafeEdge(bot, r.path); if (!bad) return; r.path.length = 0; moldStopLavaGoal(bot); unsafeEdge = bad;
+    cancel?.({ ok: false, reason: "unsafe-route", message: `unsafe path ${bad}`, unsafeEdge: bad }); };
+  if (typeof bot?.on === "function") bot.on("path_update", onPath);
+  try { const run = Promise.resolve().then(() => exec(bot, args, ctx?.mcData)).catch((err) => ({ ok: false, message: err?.message || String(err) })); const result = await Promise.race([run, stopped]);
+    return result?.unsafeEdge ? result : unsafeEdge ? { ok: false, reason: "unsafe-route", message: `unsafe path ${unsafeEdge}`, unsafeEdge } : result; } finally { if (typeof bot?.removeListener === "function") bot.removeListener("path_update", onPath); } }
+function moldAheadHazard(bot, includeCurrent = true) { const p = bot?.entity?.position; if (!p) return "no position"; const v = bot?.entity?.velocity || {};
+  const selx = Math.floor(Number(p.x)), selz = Math.floor(Number(p.z)), x = Math.floor(Number(p.x) + Number(v.x || 0)), z = Math.floor(Number(p.z) + Number(v.z || 0)), by = Math.floor(Number(p.y));
+  if (!includeCurrent && x === selx && z === selz) return null; let fy = null;
+  for (let y = by; y >= by - 2; y -= 1) { const b = blockAt(bot, x, y, z); if (!b) return `unknown ${x},${y},${z}`; if (moldHot(b) || moldFluid(b)) return `lava ${x},${y},${z}`; if (moldCellIsSolid(b)) { fy = y; break; } }
+  if (fy == null) return `void ${x},${by},${z}`;
+  for (const y of [fy + 1, fy + 2]) { const b = blockAt(bot, x, y, z); if (!b) return `unknown ${x},${y},${z}`; if (moldHot(b) || moldFluid(b)) return `lava ${x},${y},${z}`; if (moldStepCellBad(b, false)) return `blocked ${x},${y},${z}`; }
+  for (let y = fy - 1; y >= fy - 4; y -= 1) { const b = blockAt(bot, x, y, z); if (!b) return `unknown ${x},${y},${z}`; if (moldHot(b) || moldFluid(b)) return `lava under ${x},${y},${z}`; if (moldCellIsSolid(b)) break; } return null; }
 
 function moldLocalPathSafe(bot, stance, { edgeGuard = true, relaxStart = false } = {}) {
   const p = bot?.entity?.position;
@@ -1820,7 +1845,7 @@ function moldLocalPathSafe(bot, stance, { edgeGuard = true, relaxStart = false }
   if (!p || ![tx, Number(stance?.y), tz].every(Number.isFinite)) return false;
   const sx = Number(p.x), sz = Number(p.z), dx = tx - sx, dz = tz - sz;
   const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.4));
-  let curY = Math.floor(Number(p.y)), prev = null;
+  let curY = Math.floor(Number(p.y)), prev = [Math.floor(sx), Math.floor(sz)];
   const check = (cx, cz, fixed) => {
     for (const y of fixed === undefined ? [curY, curY + 1, curY - 1] : [fixed]) {
       if (Math.abs(y - curY) > 1) continue;
@@ -1846,34 +1871,27 @@ function moldLocalPathSafe(bot, stance, { edgeGuard = true, relaxStart = false }
 
 async function moldManualLocalStep(bot, ctx, stance, opts = {}) {
   if (!moldLocalDestSafe(bot, stance) || moldLavaEdgeUnsafe(bot, stance?.x, stance?.y, stance?.z) || !moldLocalPathSafe(bot, stance, opts)) return { ok: false, why: "local step unsafe" };
-  const p0 = bot?.entity?.position;
-  if (!p0) return { ok: false, why: "no position" };
+  const p0 = bot?.entity?.position; if (!p0) return { ok: false, why: "no position" };
   const start = { x: Number(p0.x), y: Number(p0.y), z: Number(p0.z) };
+  const badStep = (h) => ({ ok: false, why: `local step hazard: ${h}`, unsafe: true });
+  const stopCtl = () => { try { bot.setControlState?.("forward", false); bot.setControlState?.("jump", false); } catch { /* controls absent in a mock */ } };
+  const startSafe = moldLocalFootingSafe(bot, { x: Math.floor(Number(p0.x)), y: Math.floor(Number(p0.y)), z: Math.floor(Number(p0.z)) });
   for (let pulse = 0; pulse < 2; pulse += 1) {
-    const p = bot.entity.position;
-    const dy = Number(stance.y) - Number(p.y);
-    const remaining = Math.hypot(Number(stance.x) - Number(p.x), Number(stance.z) - Number(p.z));
-    const pulseMs = Math.max(250, Math.min(450, Math.round((remaining / 4.317) * 1000) || 250));
+    let hazard = moldAheadHazard(bot, startSafe); if (hazard) return badStep(hazard);
+    const p = bot.entity.position, dy = Number(stance.y) - Number(p.y);
+    const pulseMs = Math.max(250, Math.min(450, Math.round((Math.hypot(Number(stance.x) - Number(p.x), Number(stance.z) - Number(p.z)) / 4.317) * 1000) || 250));
+    let release = null; const aborted = new Promise((resolve) => { release = resolve; });
+    const watch = () => { if (hazard) return; hazard = moldAheadHazard(bot, startSafe); if (!hazard) return; stopCtl(); release?.(); };
+    if (typeof bot?.on === "function") bot.on("physicsTick", watch);
     try {
-      await bot.lookAt?.(new Vec3(Number(stance.x), Number(stance.y) + 1.2, Number(stance.z)), true);
-    } catch {
-      /* look is best-effort */
-    }
-    try {
-      bot.setControlState?.("forward", true);
-      if (dy > 0.4) bot.setControlState?.("jump", true);
-      else bot.setControlState?.("jump", false);
-    } catch {
-      /* controls absent in a mock */
-    }
-    await moldSleep(ctx, null, pulseMs);
-    try {
-      bot.setControlState?.("forward", false);
-      bot.setControlState?.("jump", false);
-    } catch {
-      /* controls absent in a mock */
-    }
+      try { await bot.lookAt?.(new Vec3(Number(stance.x), Number(stance.y) + 1.2, Number(stance.z)), true); } catch { /* look is best-effort */ }
+      if (hazard) return badStep(hazard);
+      try { bot.setControlState?.("forward", true); bot.setControlState?.("jump", dy > 0.4); } catch { /* controls absent in a mock */ }
+      await Promise.race([moldSleep(ctx, null, pulseMs), aborted]);
+    } finally { stopCtl(); if (typeof bot?.removeListener === "function") bot.removeListener("physicsTick", watch); }
+    if (hazard) return badStep(hazard);
     if (moldStanceNear(bot, stance, 0.35)) return { ok: true };
+    hazard = moldAheadHazard(bot, startSafe); if (hazard) return badStep(hazard);
   }
   const moved = Math.hypot(Number(bot.entity.position.x) - start.x, Number(bot.entity.position.z) - start.z);
   return { ok: false, why: moved > 0.2 ? "manual local step short" : "manual local step blocked" };
@@ -1918,7 +1936,7 @@ async function moldMoveToStand(bot, ctx, stance, move) {
   const dy = p ? Math.abs(Number(stance.y) - Number(p.y)) : 99;
   if (flat <= 4 && dy <= 1 && moldLocalDestSafe(bot, { x: Math.floor(Number(stance.x)), y: Math.floor(Number(stance.y)), z: Math.floor(Number(stance.z)) })) {
     const direct = await moldManualLocalStep(bot, ctx, stance);
-    if (direct.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
+    if (direct.unsafe) { moldBanUnsafeRoute(ctx?.state, stance, direct.why, ctx?.log); return { ok: false, deferred: true, reason: "unsafe-route", why: direct.why, unsafeEdge: direct.why }; } if (direct.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
   }
   return await moldGoto(bot, ctx, stance, move);
 }
@@ -1953,37 +1971,46 @@ async function moldGoto(bot, ctx, stance, move) {
   // m2b3: a wet stance is not a footing. Refuse the walk before the body can
   // enter deep water; the site survives and the next selection stays dry.
   const workStand = !target.shoreKey && target.kind !== "shore" && !moldShoreishStance(ctx?.state, target);
-  if ((target.shoreKey || target.kind === "shore" || target.kind === "evac") && moldLavaEdgeUnsafe(bot, target.x, target.y, target.z)) { moldBanEdgeStand(ctx?.state, target); return { ok: false, deferred: true, reason: "lava-edge", why: "destination stance is at a lava edge" }; }
+  if ((target.shoreKey || target.kind === "shore" || target.kind === "evac") && moldLavaEdgeUnsafe(bot, target.x, target.y, target.z)) { moldBanUnsafeRoute(ctx?.state, target, `${moldStandKey(target)} lava-edge`, ctx?.log); return { ok: false, deferred: true, reason: "unsafe-route", why: "destination stance is at a lava edge" }; }
   if (!moldLocalDestSafe(bot, { x: Math.floor(Number(target.x)), y: Math.floor(Number(target.y)), z: Math.floor(Number(target.z)) })) {
     moldBanWetStance(ctx?.state, target);
     return { ok: false, deferred: true, reason: "wet-stance", why: "destination stance is not dry" };
   }
-  const result = await action(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs }, ctx?.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }));
+  const result = await moldGuardedGoto(bot, ctx, action, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs });
+  if (result?.unsafeEdge) { moldStopLavaGoal(bot); moldBanUnsafeRoute(ctx?.state, target, result.unsafeEdge, ctx?.log); return { ok: false, deferred: true, reason: "unsafe-route", why: `unsafe path ${result.unsafeEdge}`, unsafeEdge: result.unsafeEdge }; }
   if (result && result.ok === false) {
     const why = result.message || "goto refused";
-    const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why); const posNow = bot?.entity?.position;
-    if ((timedOut || /goal superseded|no path|no route/i.test(why)) && (moldInLavaContact(bot) || (posNow && moldLavaEdgeUnsafe(bot, posNow.x, posNow.y, posNow.z)) || moldLavaEdgeUnsafe(bot, target.x, target.y, target.z))) {
-      moldStopLavaGoal(bot); moldBanEdgeStand(ctx?.state, target);
-      return { ok: false, deferred: true, reason: "lava-edge", why: `${why} at a lava edge`, timeout: timedOut };
+    const timedOut = result.reason === "pathfinder_timeout" || /timeout/i.test(why);
+    const posNow = bot?.entity?.position;
+    const rough = timedOut || /goal superseded|no path|no route/i.test(why);
+    const dangerous = moldInLavaContact(bot) || (posNow && moldLavaEdgeUnsafe(bot, posNow.x, posNow.y, posNow.z)) || moldLavaEdgeUnsafe(bot, target.x, target.y, target.z);
+    const shoreStance = !!target.shoreKey || target.kind === "shore" || target.kind === "evac";
+    if (dangerous || (rough && shoreStance)) {
+      moldStopLavaGoal(bot);
+      const edge = `${posNow ? `${Math.floor(posNow.x)},${Math.floor(posNow.y)},${Math.floor(posNow.z)}` : "-"}->${moldStandKey(target)}${dangerous ? " lava-edge" : " timeout"}`;
+      if (dangerous) moldBanUnsafeRoute(ctx?.state, target, edge, ctx?.log);
+      else if (target.shoreKey) { moldBanLavaScoop(ctx?.state, target.srcKey || null, target.shoreKey, { ttl: MOLD_LAVA_EDGE_BAN_MS }); try { ctx?.log?.(`[mold] unsafe-route edge=${edge} srcKey=${target.srcKey || "-"} shoreKey=${target.shoreKey || "-"}`); } catch { /* diagnostics only */ } }
+      else moldBanUnsafeRoute(ctx?.state, target, edge, ctx?.log);
+      return { ok: false, deferred: true, reason: "unsafe-route", why: `${why} at a lava edge`, timeout: timedOut };
     }
     if (/deep water|wet|shallow/i.test(why)) {
       if (local || (workStand && flat <= 4 && dy <= 1)) {
         const manual = await moldManualLocalStep(bot, ctx, target);
-        if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
+        if (manual.unsafe) { moldBanUnsafeRoute(ctx?.state, target, manual.why, ctx?.log); return { ok: false, deferred: true, reason: "unsafe-route", why: manual.why, unsafeEdge: manual.why }; } if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
       }
       moldBanWetStance(ctx?.state, target);
       return { ok: false, deferred: true, reason: "wet-route", why };
     }
     if (local || (timedOut && flat <= 4 && dy <= 2) || (workStand && flat <= 4 && dy <= 1)) {
       const manual = await moldManualLocalStep(bot, ctx, target);
-      if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
+      if (manual.unsafe) { moldBanUnsafeRoute(ctx?.state, target, manual.why, ctx?.log); return { ok: false, deferred: true, reason: "unsafe-route", why: manual.why, unsafeEdge: manual.why }; } if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
     }
     if ((timedOut || /no path|no route|goal superseded/i.test(why)) && (workStand || target.shoreKey || target.kind === "shore" || moldShoreishStance(ctx?.state, target))) {
       moldStopLavaGoal(bot);
       if (workStand) {
         moldBanWorkStand(ctx?.state, target);
         moldBanWorkApproach(ctx?.state, target);
-      } else if (flat <= 7 && target.shoreKey) {
+      } else if (target.shoreKey) {
         moldBanLavaScoop(ctx?.state, target.srcKey || null, target.shoreKey, { standToo: true });
       }
     }
@@ -1992,7 +2019,7 @@ async function moldGoto(bot, ctx, stance, move) {
   if (!moldStanceNear(bot, target, Number(target?.tol) || 0.8)) {
     if (local) {
       const manual = await moldManualLocalStep(bot, ctx, target);
-      if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
+      if (manual.unsafe) { moldBanUnsafeRoute(ctx?.state, target, manual.why, ctx?.log); return { ok: false, deferred: true, reason: "unsafe-route", why: manual.why, unsafeEdge: manual.why }; } if (manual.ok) { move.moved = true; return { ok: true, moved: true, manual: true }; }
     }
     return { ok: false, blocked: true, why: "goto did not land on the stance" };
   }
@@ -2161,7 +2188,7 @@ async function moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used,
     if (!stance) continue;
     if (!stance.current && !moldStanceCurrent(bot, stance)) {
       const moved = await moldGoto(bot, ctx, stance, move);
-      if (!moved.ok) return { state: moved.reason === "goto-budget" ? "budget" : "blocked", why: moved.why };
+      if (!moved.ok) return { state: moved.reason === "unsafe-route" ? "unsafe" : moved.reason === "goto-budget" ? "budget" : "blocked", why: moved.why, unsafeEdge: moved.unsafeEdge };
       return { state: "moved" };
     }
     const item = moldScaffoldItem(bot);
@@ -2257,7 +2284,7 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
       const scaf = await moldPlaceScoopScaffold(bot, ctx, mold, options, move, live, used, stands);
       if (scaf.state === "placed") return { ok: false, deferred: true, why: "placed a dry scoop scaffold at the lake edge" };
       if (scaf.state === "moved") return { ok: false, deferred: true, why: "moved to place a dry scoop scaffold" };
-      if (scaf.state === "blocked") return { ok: false, deferred: true, why: scaf.why || "scoop scaffold blocked" };
+      if (scaf.state === "unsafe") return { ok: false, deferred: true, reason: "unsafe-route", why: scaf.why, unsafeEdge: scaf.unsafeEdge }; if (scaf.state === "blocked") return { ok: false, deferred: true, why: scaf.why || "scoop scaffold blocked" };
       if (scaf.state === "budget") return { ok: false, deferred: true, why: "goto budget spent" };
       break;
     }
@@ -2281,7 +2308,7 @@ async function moldScoopSource(bot, ctx, mold, options, move) {
         }
         moldCommit(ctx, mold);
       }
-      return { ok: false, deferred: true, reason: moved.reason, why: moved.why || "scoop stance" };
+      return { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why || "scoop stance" };
     }
     const after = bot?.entity?.position;
     const disp = p0 && after ? Math.hypot(Number(after.x) - p0.x, Number(after.y) - p0.y, Number(after.z) - p0.z) : 0;
@@ -2670,7 +2697,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
       }
       return moved.ok
         ? { ok: true, deferred: true, message: moved.moved ? "moved to a terrain grading stance" : null }
-        : { ok: false, deferred: true, why: moved.why };
+        : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
     }
     let dug;
     if (moldSoft(live)) {
@@ -2720,7 +2747,7 @@ async function moldPrepare(bot, ctx, mold, options, move) {
       const moved = await moldGoto(bot, ctx, stance, move);
       return moved.ok
         ? { ok: true, deferred: true, message: moved.moved ? "moved to a support fill stance" : null }
-        : { ok: false, deferred: true, why: moved.why };
+        : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
     }
     const item = moldScaffoldItem(bot);
     if (!item) return { ok: false, fail: "no cobblestone for the terrain support" };
@@ -2794,7 +2821,7 @@ async function moldBuildStair(bot, ctx, mold, options, move) {
   if (!stance) return { ok: false, fail: `no standable stair stance for layer v=${phase.v}` };
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? `moved to stair layer v=${phase.v}` : null } : { ok: false, deferred: true, why: moved.why };
+    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? `moved to stair layer v=${phase.v}` : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
   }
   const item = moldScaffoldItem(bot);
   if (!item) return { ok: false, fail: "no cobblestone for the stair" };
@@ -2869,7 +2896,7 @@ async function moldBuildWall(bot, ctx, mold, options, move, phase = null) {
           if (moved.reason === "goto-budget" || move.moved) {
             return { ok: true, deferred: true, message: `moved for the back wall at ${cell.x},${cell.y},${cell.z}` };
           }
-          return { ok: false, deferred: true, why: moved.why };
+          return { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
         }
       }
       const item = moldScaffoldItem(bot);
@@ -2913,7 +2940,7 @@ async function moldBuildWall(bot, ctx, mold, options, move, phase = null) {
   if (!cornerStance) return { ok: false, fail: "no standable stance for the bottom corners" };
   if (!moldStanceCurrent(bot, cornerStance)) {
     const moved = await moldGoto(bot, ctx, cornerStance, move);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the bottom corners" : null } : { ok: false, deferred: true, why: moved.why };
+    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the bottom corners" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
   }
   const item = moldScaffoldItem(bot);
   if (!item) return { ok: false, fail: "no cobblestone for the back wall" };
@@ -2944,7 +2971,7 @@ async function moldEnsureSupportBlock(bot, ctx, mold, u, v, options, move) {
   if (!stance) return { ok: false, fail: `no stance for temporary support ${cell.x},${cell.y},${cell.z}` };
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the temporary support" : null } : { ok: false, deferred: true, why: moved.why };
+    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the temporary support" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
   }
   const item = moldScaffoldItem(bot);
   if (!item) return { ok: false, fail: "no cobblestone for the temporary support" };
@@ -2983,7 +3010,7 @@ async function moldRotateBlockedFace(bot, ctx, mold, move, u, v, stance, why, co
   const alt = moldPickStance(bot, mold, u, v, { planned: false, lineOfSight: true, state: ctx?.state, pour: true, cool });
   if (!alt) return { ok: false, deferred: true, reason: "pour-stance", why: `${why} — no alternative dry stance for ${u},${v}` };
   const moved = await moldGoto(bot, ctx, alt, move);
-  if (!moved.ok) { moldStopLavaGoal(bot); return { ok: false, deferred: true, reason: "pour-stance", why: `${why} — alternative stance blocked: ${moved.why || "no route"}` }; }
+  if (!moved.ok) { moldStopLavaGoal(bot); return { ok: false, deferred: true, reason: moved.reason === "unsafe-route" ? "unsafe-route" : "pour-stance", why: `${why} — alternative stance blocked: ${moved.why || "no route"}`, unsafeEdge: moved.unsafeEdge }; }
   return { ok: true, deferred: true, message: `${why} — rotated to an alternative dry stance for ${u},${v}` };
 }
 async function moldPourLava(bot, ctx, mold, pour, options, move) {
@@ -3018,7 +3045,7 @@ async function moldPourLava(bot, ctx, mold, pour, options, move) {
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
     if (!moved.ok) moldStopLavaGoal(bot);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the lava pour" : null } : { ok: false, deferred: true, why: moved.why };
+    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the lava pour" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
   }
   const verified = await moldVerifyStanceFace(bot, mold, stance, pour.u, pour.v);
   if (!verified.ok) return await moldRotateBlockedFace(bot, ctx, mold, move, pour.u, pour.v, stance, `pour face ${pour.u},${pour.v}: ${verified.why}`, cool);
@@ -3056,14 +3083,14 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
         const supply = await moldEnsureWaterSupply(bot, ctx, mold, options, move);
         if (supply.moved) return { ...supply, deferred: true };
         if (!supply.ok || supply.soft) {
-          return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
+          return supply.reason === "unsafe-route" ? supply : { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
         }
       }
       const stance = moldPickStance(bot, mold, cool.u, cool.v, { planned: false, lineOfSight: true, state: ctx?.state, pour: true });
       if (!stance) return { ok: false, deferred: true, reason: "pour-stance", why: `no verified cooling stance for ${cool.u},${cool.v}` };
       if (!moldStanceCurrent(bot, stance)) {
         const moved = await moldGoto(bot, ctx, stance, move);
-        return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the water cap" : null } : { ok: false, deferred: true, why: moved.why };
+        return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the water cap" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
       }
       const verified = await moldVerifyStanceFace(bot, mold, stance, cool.u, cool.v);
       if (!verified.ok) return await moldRotateBlockedFace(bot, ctx, mold, move, cool.u, cool.v, stance, `cooling face ${cool.u},${cool.v}: ${verified.why}`);
@@ -3073,7 +3100,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
         const supply = await moldEnsureWaterSupply(bot, ctx, mold, options, move);
         if (supply.moved) return { ...supply, deferred: true };
         if (!supply.ok || supply.soft || !(await moldEquip(bot, "water_bucket", ctx, options))) {
-          return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket missing for the cap — site preserved" };
+          return supply.reason === "unsafe-route" ? supply : { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket missing for the cap — site preserved" };
         }
       }
       await moldSleep(ctx, options, Number(options?.aimSettleMs) || 45);
@@ -3103,7 +3130,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
         if (!stance) return { ok: false, fail: `no verified water-scoop stance for ${cool.u},${cool.v}` };
         if (!moldStanceCurrent(bot, stance)) {
           const moved = await moldGoto(bot, ctx, stance, move);
-          return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the water scoop" : null } : { ok: false, deferred: true, why: moved.why };
+          return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the water scoop" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
         }
         const scooped = await moldScoopWaterCell(bot, ctx, options, coolCell);
         if (!scooped.ok) {
@@ -3114,7 +3141,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
           const supply = await moldEnsureWaterSupply(bot, ctx, mold, options, move);
           if (supply.moved) return { ...supply, deferred: true };
           if (!supply.ok || supply.soft) {
-            return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
+            return supply.reason === "unsafe-route" ? supply : { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
           }
         }
         if (moldFluid(blockAt(bot, coolCell.x, coolCell.y, coolCell.z))) {
@@ -3125,7 +3152,7 @@ async function moldCoolAndScoop(bot, ctx, mold, pour, options, move) {
         const supply = await moldEnsureWaterSupply(bot, ctx, mold, options, move);
         if (supply.moved) return { ...supply, deferred: true };
         if (!supply.ok || supply.soft) {
-          return { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
+          return supply.reason === "unsafe-route" ? supply : { ok: false, needsWater: true, message: supply.message || "lava mold: water_bucket refill needed — site preserved" };
         }
         if (moldCount(bot, "water_bucket") <= 0) {
           return { ok: false, needsWater: true, message: "lava mold: water_bucket missing after the cap scoop — site preserved" };
@@ -3160,7 +3187,7 @@ async function moldCleanInterior(bot, ctx, mold, options, move) {
     if (!stance) return { ok: false, fail: `no interior-clean stance for ${u},${v}` };
     if (!moldStanceCurrent(bot, stance)) {
       const moved = await moldGoto(bot, ctx, stance, move);
-      return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the doorway cleanup" : null } : { ok: false, deferred: true, why: moved.why };
+      return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved for the doorway cleanup" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
     }
     const dug = await moldDigInterior(bot, cell, ctx, options);
     moldCommit(ctx, mold);
@@ -3189,7 +3216,7 @@ async function moldReadyFrame(bot, ctx, mold, options, move) {
   if (!stance) return { ok: false, fail: "no standable lighting stance" };
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved to the lighting stance" : null } : { ok: false, deferred: true, why: moved.why };
+    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved to the lighting stance" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
   }
   return { ok: true, done: true, message: "frame is complete and the lighting stance is ready" };
 }
@@ -3205,7 +3232,7 @@ async function moldLightFrame(bot, ctx, mold, options, move) {
   if (!stance) return { ok: false, fail: "no lighting stance" };
   if (!moldStanceCurrent(bot, stance)) {
     const moved = await moldGoto(bot, ctx, stance, move);
-    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved to ignite the frame" : null } : { ok: false, deferred: true, why: moved.why };
+    return moved.ok ? { ok: true, deferred: true, message: moved.moved ? "moved to ignite the frame" : null } : { ok: false, deferred: true, reason: moved.reason, unsafeEdge: moved.unsafeEdge, why: moved.why };
   }
   const lighter = moldCount(bot, "flint_and_steel") > 0 ? "flint_and_steel" : moldCount(bot, "fire_charge") > 0 ? "fire_charge" : null;
   if (!lighter) return { ok: false, fail: "no flint_and_steel for the frame" };
@@ -3956,8 +3983,8 @@ async function moldLavaEvacuate(bot, ctx, move) {
   try {
     bot._toolLock = true; moldStopLavaGoal(bot);
     const stance = { x: p.x + 0.5, y: p.y, z: p.z + 0.5, tol: 0.7 };
-    let moved = p.flat <= 4 && p.ady <= 1 && !!(await moldManualLocalStep(bot, ctx, stance, { edgeGuard: false, relaxStart: true })).ok;
-    if (!moved && moldSpendGoto(ctx)) { const exec = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction; moved = (await exec(bot, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 2500 }, ctx?.mcData).catch(() => ({ ok: false })))?.ok !== false; }
+    const man = p.flat <= 4 && p.ady <= 1 ? await moldManualLocalStep(bot, ctx, stance, { edgeGuard: false, relaxStart: true }) : null; if (man?.unsafe) return { ok: false, deferred: true, reason: "unsafe-route", why: man.why, unsafeEdge: man.why }; let moved = !!man?.ok;
+    if (!moved && moldSpendGoto(ctx)) { const exec = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction; const res = await moldGuardedGoto(bot, ctx, exec, { type: "goto", x: stance.x, y: stance.y, z: stance.z, range: 0.7, timeoutMs: 2500 }); if (res?.unsafeEdge) return { ok: false, deferred: true, reason: "unsafe-route", why: `lava evacuation path unsafe ${res.unsafeEdge}`, unsafeEdge: res.unsafeEdge }; moved = res?.ok !== false; }
     if (!moved) return { ok: false, deferred: true, reason: "lava-contact", why: "lava contact — dry stance unreachable" };
     move.moved = true; return { ok: true, deferred: true, message: `lava mold: evacuated to dry stance ${p.x},${p.y},${p.z}` };
   } finally { bot._toolLock = had; }
@@ -4077,7 +4104,7 @@ function moldDryApproachCell(bot, pool, sources) {
 
 async function moldRecoverDryFooting(bot, ctx, mold, options, move) {
   const feet = moldFeet(bot); if (!feet || moldLocalFootingSafe(bot, feet)) return { ok: true, moved: false };
-  const geom = moldGeometry(mold), seen = new Set(), picks = [];
+  const geom = moldGeometry(mold), seen = new Set(), picks = []; let unsafe = null;
   const add = (cell, bias = 0) => { const k = cellKey(cell); if (seen.has(k) || !moldLocalFootingSafe(bot, cell) || moldLavaEdgeUnsafe(bot, cell.x, cell.y, cell.z) || (geom && moldProtectedAuxCell(geom, cell)) || !moldLocalPathSafe(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, { edgeGuard: true, relaxStart: true })) return; seen.add(k); picks.push({ x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, d: Math.hypot(cell.x - feet.x, cell.z - feet.z) + Math.abs(cell.y - feet.y) * 1.5 + bias }); };
   if (mold) { const e = moldStairEntry(bot, mold, ctx?.state); if (e) add({ x: Math.floor(e.x), y: Math.floor(e.y), z: Math.floor(e.z) }, -1); for (const s of moldStanceCandidates(mold, { planned: false, bot })) if (s.kind !== "frame") add({ x: Math.floor(s.x), y: Math.floor(s.y), z: Math.floor(s.z) }); }
   for (let dx = -4; dx <= 4; dx += 1) for (let dz = -4; dz <= 4; dz += 1) if (Math.hypot(dx, dz) <= 4.2) for (const dy of [0, 1, -1, 2]) add({ x: feet.x + dx, y: feet.y + dy, z: feet.z + dz });
@@ -4085,12 +4112,12 @@ async function moldRecoverDryFooting(bot, ctx, mold, options, move) {
   try {
     bot._toolLock = true;
     for (const p of picks.slice(0, 6)) {
-      let moved = Math.hypot(p.x - feet.fx, p.z - feet.fz) <= 3.2 && Math.abs(p.y - feet.fy) <= 1.2 && !!(await moldManualLocalStep(bot, ctx, p, { edgeGuard: true, relaxStart: true })).ok;
-      if (!moved && moldSpendGoto(ctx)) { const action = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction; moved = (await action(bot, { type: "goto", x: p.x, y: p.y, z: p.z, range: 0.7, timeoutMs: 2500 }, ctx?.mcData).catch(() => ({ ok: false })))?.ok !== false; }
+      const man = Math.hypot(p.x - feet.fx, p.z - feet.fz) <= 3.2 && Math.abs(p.y - feet.fy) <= 1.2 ? await moldManualLocalStep(bot, ctx, p, { edgeGuard: true, relaxStart: true }) : null; if (man?.unsafe) { unsafe = man.why; break; } let moved = !!man?.ok;
+      if (!moved && moldSpendGoto(ctx)) { const action = typeof ctx?.executeAction === "function" ? ctx.executeAction : liveExecuteAction; const res = await moldGuardedGoto(bot, ctx, action, { type: "goto", x: p.x, y: p.y, z: p.z, range: 0.7, timeoutMs: 2500 }); if (res?.unsafeEdge) { unsafe = res.unsafeEdge; break; } moved = res?.ok !== false; }
       const now = moldFeet(bot); if (moved && now && moldLocalFootingSafe(bot, now) && !moldLavaEdgeUnsafe(bot, now.x, now.y, now.z)) { move.moved = true; return { ok: true, moved: true, message: `lava mold: recovered dry footing to ${now.x},${now.y},${now.z}` }; }
     }
     const item = moldScaffoldItem(bot);
-    if (item) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [-1, 0]) {
+    if (!unsafe && item) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [-1, 0]) {
       const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz }, uv = geom ? moldFrameUV(geom, cell) : null; if (geom && (!uv || WATER_CHANNEL.has(`${uv.u},${uv.v}`))) continue;
       const at = blockAt(bot, cell.x, cell.y, cell.z), st = { x: cell.x, y: cell.y + 1, z: cell.z }, f = blockAt(bot, st.x, st.y, st.z), h = blockAt(bot, st.x, st.y + 1, st.z);
       if (!at || !(moldAir(at) || moldSoft(at)) || moldFluid(at) || moldHot(at) || !f || !h || !(moldAir(f) || moldSoft(f)) || !(moldAir(h) || moldSoft(h)) || moldFluid(f) || moldHot(f) || moldFluid(h) || moldHot(h)) continue;
@@ -4101,7 +4128,7 @@ async function moldRecoverDryFooting(bot, ctx, mold, options, move) {
       move.moved = true; return { ok: true, moved: true, message: `lava mold: placed dry footing at ${cell.x},${cell.y},${cell.z}` };
     }
   } finally { bot._toolLock = had; }
-  return { ok: false, moved: false };
+  return unsafe ? { ok: false, moved: false, unsafeEdge: unsafe, why: `recovery path unsafe ${unsafe}` } : { ok: false, moved: false };
 }
 
 export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
@@ -4114,7 +4141,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const urgentLava = () => moldInLavaContact(bot) || Number(bot?.health ?? 20) <= 14 || Number(bot?.health ?? 20) <= hpStart - 4;
   if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return evac; }
   const preFeet = moldFeet(bot);
-  if (preFeet && !moldLocalFootingSafe(bot, preFeet)) { const rec = await moldRecoverDryFooting(bot, ctx, state._lavaMold || null, options, move); if (rec.moved) return { ok: true, deferred: true, message: rec.message, i: Number(state._lavaMold?.i) || 0, wet: Number(state._lavaMold?.wet) || 0, pit: Number(state._lavaMold?.pit) || 0 }; }
+  if (preFeet && !moldLocalFootingSafe(bot, preFeet)) { const rec = await moldRecoverDryFooting(bot, ctx, state._lavaMold || null, options, move); if (rec.unsafeEdge) return { ok: false, deferred: true, reason: "unsafe-route", message: rec.why, unsafeEdge: rec.unsafeEdge }; if (rec.moved) return { ok: true, deferred: true, message: rec.message, i: Number(state._lavaMold?.i) || 0, wet: Number(state._lavaMold?.wet) || 0, pit: Number(state._lavaMold?.pit) || 0 }; }
   const startPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
   let mold = state._lavaMold;
   if (mold && mold.v !== 2) {
@@ -4167,7 +4194,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
         const target = moldDryApproachCell(bot, pool, sources);
         if (target) {
           const moved = await moldGoto(bot, ctx, { x: target.x + 0.5, y: target.y, z: target.z + 0.5 }, move);
-          if (moved.ok && moved.moved) {
+          if (moved.reason === "unsafe-route") return { ok: true, deferred: true, reason: "unsafe-route", message: moved.why || "unsafe route", unsafeEdge: moved.unsafeEdge, i: 0, wet: 0, pit: 0 }; if (moved.ok && moved.moved) {
             // One dry approach, then an extended search around pool.center.
             site = await chooseLavaMoldSite(bot, ctx, pool, { ...options, diagnostics, extended: true });
             if (!site) {
@@ -4305,8 +4332,9 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     result = { ok: false, fail: err?.message || String(err) };
   }
   if (!result) result = { ok: false, fail: "step produced no result" };
-  if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
+  if (urgentLava() && result?.reason !== "unsafe-route") { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
   noteProgress();
+  if (result.ok === false && result.reason === "unsafe-route") return { ok: true, deferred: true, reason: "unsafe-route", message: result.why || "unsafe route", unsafeEdge: result.unsafeEdge, i: Number(mold?.i) || 0, wet: Number(mold?.wet) || 0, pit: Number(mold?.pit) || 0 };
   if (result.ok === false && result.needsWater) {
     moldCommit(ctx, mold);
     return {

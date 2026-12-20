@@ -302,6 +302,114 @@ export function shouldBlockShelterInWater(bot) {
   return wet(at(Math.floor(p.y))) || wet(at(Math.floor(p.y + 1.62)));
 }
 
+const LAVA_BLOCK_RE = /^(?:lava|flowing_lava)$/;
+const LAVA_HALF = 0.5, LAVA_LOOK_Y = 0.6, LAVA_EYE_H = 1.62, LAVA_UP = 1;
+function lavaNorm(b) { return String(b?.name || "").replace(/^minecraft:/, ""); }
+function lavaHot(b) { return /^(?:lava|flowing_lava|fire|soul_fire|magma_block)$/.test(lavaNorm(b)); }
+function lavaSolid(b) { return !!b && b.boundingBox === "block" && !lavaHot(b) && !/^(?:water|flowing_water)$/.test(lavaNorm(b)) && b.waterlogged !== true; }
+function lavaFree(b) { return !!b && b.boundingBox !== "block" && !lavaHot(b) && b.waterlogged !== true; }
+function lavaVec(p, x, y, z) { return typeof p?.offset === "function" ? p.offset(x - Number(p.x), y - Number(p.y), z - Number(p.z)) : { x, y, z }; }
+function lavaAt(bot, p, x, y, z) { try { return bot?.blockAt?.(lavaVec(p, x, y, z)) || null; } catch { return null; } }
+function lavaAimPoint(t) { return typeof t?.offset === "function" ? t.offset(LAVA_HALF, LAVA_LOOK_Y, LAVA_HALF) : { x: Number(t.x) + LAVA_HALF, y: Number(t.y) + LAVA_LOOK_Y, z: Number(t.z) + LAVA_HALF }; }
+export function lavaBodyDry(bot, p, x, y, z) { return lavaSolid(lavaAt(bot, p, x, y - 1, z)) && lavaFree(lavaAt(bot, p, x, y, z)) && lavaFree(lavaAt(bot, p, x, y + 1, z)); }
+export function isOverworldLavaContact(bot) { const dim = String(bot?.game?.dimension || "minecraft:overworld").toLowerCase(), p = bot?.entity?.position; if (!dim.includes("overworld") || !p) return false;
+  const f = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) }, along = (y) => LAVA_BLOCK_RE.test(lavaNorm(lavaAt(bot, p, f.x, y, f.z))); return bot.entity.isInLava === true || along(f.y) || along(f.y - 1) || along(f.y + 1); }
+export function lavaColumnTop(bot, p) { const f = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) }; const isLava = (y) => LAVA_BLOCK_RE.test(lavaNorm(lavaAt(bot, p, f.x, y, f.z)));
+  const base = [f.y, f.y - 1, f.y + 1].find(isLava); if (base === undefined) return null; let top = base; while (top < base + 4 && isLava(top + 1)) top += 1; return { f, base, top }; }
+export function lavaCorridorFree(bot, p, fx, fz, tx, tz, y) { const steps = Math.max(1, Math.ceil(Math.hypot(tx - fx, tz - fz)));
+  for (let i = 0; i <= steps; i += 1) { const x = Math.round(fx + ((tx - fx) * i) / steps), z = Math.round(fz + ((tz - fz) * i) / steps); if (!lavaFree(lavaAt(bot, p, x, y, z)) || !lavaFree(lavaAt(bot, p, x, y + 1, z))) return false; } return true; }
+export function pickLavaShore(bot, p, lavaTop) { if (!p || !Number.isFinite(lavaTop)) return null; const f = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) }; let best = null, bs = -Infinity;
+  for (let dx = -6; dx <= 6; dx += 1) for (let dz = -6; dz <= 6; dz += 1) { if (!dx && !dz) continue; const x = f.x + dx, z = f.z + dz, ty = lavaTop + 1;
+    if (!lavaBodyDry(bot, p, x, ty, z) || !lavaCorridorFree(bot, p, f.x, f.z, x, z, ty)) continue; const s = 100 - Math.hypot(dx, dz) * 10 - Math.abs(ty - Number(p.y)) * 3; if (s > bs) { bs = s; best = { x, y: ty, z }; } }
+  return best ? lavaVec(p, best.x, best.y, best.z) : null; }
+export function lavaWaterAim(bot, p) { if (!bot?.entity?.position || !p) return null; const f = { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) }, eye = p.offset(0, LAVA_EYE_H, 0);
+  const dirs = ["D", "E", "W", "S", "N", "U"];
+  for (const ly of [f.y + 2, f.y + 1, f.y, f.y - 1]) { const lb = lavaAt(bot, p, f.x, ly, f.z); if (!LAVA_BLOCK_RE.test(lavaNorm(lb)) && !lavaFree(lb)) continue;
+    for (const d of dirs) { const dx = d === "E" ? 1 : d === "W" ? -1 : 0, dy = d === "D" ? -1 : d === "U" ? 1 : 0, dz = d === "S" ? 1 : d === "N" ? -1 : 0; const rx = f.x + dx, ry = ly + dy, rz = f.z + dz; if (!lavaSolid(lavaAt(bot, p, rx, ry, rz))) continue;
+      const fx = rx + LAVA_HALF - dx * LAVA_HALF, fy = ry + LAVA_HALF - dy * LAVA_HALF, fz = rz + LAVA_HALF - dz * LAVA_HALF; if (Math.hypot(eye.x - fx, eye.y - fy, eye.z - fz) > 4.5) continue; let clear = true;
+      for (let t = 0.08; t < 0.92 && clear; t += 0.08) { const sx = Math.floor(eye.x + (fx - eye.x) * t), sy = Math.floor(eye.y + (fy - eye.y) * t), sz = Math.floor(eye.z + (fz - eye.z) * t); if (sx === rx && sy === ry && sz === rz) continue; const sb = lavaAt(bot, p, sx, sy, sz); if (!sb || (sb.boundingBox === "block" && !lavaHot(sb))) clear = false; }
+      if (clear) return { target: lavaVec(p, f.x, ly, f.z), face: lavaVec(p, fx, fy, fz), faceCell: { x: rx, y: ry, z: rz } }; } }
+  return null; }
+export function createLavaReflex({ bot, combat = null, state = null, log = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+  let active = null, attached = false, offEnd = null, offDeath = null;
+  const hold = async (work, ms) => { if (!work || !(ms > 0)) return null; let timer = null; try { return await Promise.race([Promise.resolve(work).catch(() => null), new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); })]); } finally { clearTimeout(timer); } };
+  const invCount = (name) => { try { return (bot?.inventory?.items?.() || []).filter((i) => lavaNorm(i) === name).reduce((n, i) => n + (Number(i.count) || 0), 0); } catch { return 0; } };
+  async function rescue(hadPaused, hadMode, hadLock, hadHold) {
+    const t0 = now(), deadline = t0 + 600, endAt = t0 + 8000;
+    let result = { ok: false, out: false, reason: "no-dry-exit" }, poured = false;
+    try {
+      bot._toolLock = true; bot._lavaHoldUntil = Math.max(hadHold, t0 + 1200);
+      log(`[reflex] in lava — immediate water save and verified shore`);
+      const startCol = bot.entity?.position ? lavaColumnTop(bot, bot.entity.position) : null;
+      let lavaTop = startCol ? startCol.top : bot.entity?.position ? Math.floor(Number(bot.entity.position.y)) : null;
+      if (startCol) bot._lavaTop = startCol.top;
+      const wb = (() => { try { return (bot.inventory?.items?.() || []).find((i) => lavaNorm(i) === "water_bucket") || null; } catch { return null; } })();
+      if (wb) {
+        const wbBefore = invCount("water_bucket"), bucketBefore = invCount("bucket");
+        if (now() < deadline && typeof bot.equip === "function") await hold(Promise.resolve().then(() => bot.equip(wb, "hand")), deadline - now());
+        if (now() < deadline && bot.entity && (bot.health ?? 20) > 0 && lavaNorm(bot.heldItem) === "water_bucket") {
+          const aim = lavaWaterAim(bot, bot.entity.position);
+          if (aim) {
+            if (now() < deadline && typeof bot.lookAt === "function") await hold(Promise.resolve().then(() => bot.lookAt(aim.face, true)), deadline - now());
+            const aim2 = now() < deadline && bot.entity && (bot.health ?? 20) > 0 && lavaNorm(bot.heldItem) === "water_bucket" ? lavaWaterAim(bot, bot.entity.position) : null;
+            const same = aim2 && aim2.target.x === aim.target.x && aim2.target.y === aim.target.y && aim2.target.z === aim.target.z && Math.hypot(aim2.face.x - aim.face.x, aim2.face.y - aim.face.y, aim2.face.z - aim.face.z) < 1e-6;
+            if (same && typeof bot.activateItem === "function") {
+              try { bot.activateItem(); } catch { /* ignore */ }
+              let confirmed = false;
+              while (now() < deadline && bot.entity && (bot.health ?? 20) > 0) {
+                const bp = bot.entity.position, fx = Math.floor(Number(bp.x)), fy = Math.floor(Number(bp.y)), fz = Math.floor(Number(bp.z)), wetNow = (x, y, z) => /^(?:water|flowing_water)$/.test(lavaNorm(lavaAt(bot, bp, x, y, z)));
+                const swapped = lavaNorm(bot.heldItem) === "bucket" || invCount("bucket") > bucketBefore || invCount("water_bucket") < wbBefore;
+                if ((wetNow(aim.target.x, aim.target.y, aim.target.z) || wetNow(fx, fy, fz) || wetNow(fx, fy + 1, fz)) && swapped) { confirmed = true; break; }
+                await hold(sleep(40), deadline - now());
+              }
+              poured = confirmed; log(`[reflex] water save ${confirmed ? "confirmed" : "not confirmed"} within ${deadline - t0}ms`);
+            }
+          }
+        }
+      }
+      let safelyOut = false;
+      while (bot.entity && (bot.health ?? 20) > 0 && now() < endAt) {
+        const pos = bot.entity.position, f = { x: Math.floor(Number(pos.x)), y: Math.floor(Number(pos.y)), z: Math.floor(Number(pos.z)) };
+        if (bot.entity.onGround === true && lavaBodyDry(bot, pos, f.x, f.y, f.z)) { safelyOut = true; break; }
+        const col = lavaColumnTop(bot, pos); if (col) lavaTop = col.top;
+        let t = bot._lavaT;
+        if (!t || t.y !== lavaTop + 1 || !lavaBodyDry(bot, pos, Math.floor(t.x), Math.floor(t.y), Math.floor(t.z)) || !lavaCorridorFree(bot, pos, f.x, f.z, Math.floor(t.x), Math.floor(t.z), t.y)) { bot._lavaT = null; t = Number.isFinite(lavaTop) ? pickLavaShore(bot, pos, lavaTop) : null; if (t) bot._lavaT = t; }
+        if (t) {
+          if (typeof bot.lookAt === "function") await hold(Promise.resolve().then(() => bot.lookAt(lavaAimPoint(t), true)), 120);
+          const p2 = bot.entity?.position, f2 = p2 && { x: Math.floor(Number(p2.x)), y: Math.floor(Number(p2.y)), z: Math.floor(Number(p2.z)) }; if (f2 && bot.entity.onGround === true && lavaBodyDry(bot, p2, f2.x, f2.y, f2.z)) { safelyOut = true; break; }
+          if (bot.entity && (bot.health ?? 20) > 0) try { bot.setControlState?.("jump", true); bot.setControlState?.("sprint", false); bot.setControlState?.("forward", true); } catch { /* ignore */ }
+        } else try { bot.setControlState?.("forward", false); bot.setControlState?.("sprint", false); bot.setControlState?.("jump", true); } catch { /* ignore */ }
+        await hold(sleep(120), Math.max(0, endAt - now()));
+      }
+      if (safelyOut) {
+        try { bot.clearControlStates?.(); bot.setControlState?.("sneak", true); } catch { /* ignore */ }
+        bot._lavaSince = 0; bot._lavaT = null; bot._lavaDryUntil = now() + 900;
+        await hold(sleep(900), 1000);
+        try { bot.setControlState?.("sneak", false); } catch { /* ignore */ }
+        result = { ok: true, out: true, poured }; log(`[reflex] out of lava${poured ? " (water save confirmed)" : ""}`);
+      } else { result = { ok: false, out: false, poured, reason: "no-dry-exit" }; log(`[reflex] lava save failed — no verified dry exit`); }
+      return result;
+    } finally {
+      try { bot.clearControlStates?.(); bot.setControlState?.("sneak", false); } catch { /* ignore */ }
+      bot._toolLock = hadLock; bot._lavaHoldUntil = hadHold; bot._lavaRescueActive = hadPaused;
+      bot._lavaReflexCooldownUntil = result.ok ? 0 : now() + 1500;
+      try { combat?.setMode?.(hadMode); } catch { /* ignore */ }
+    }
+  }
+  const run = () => { if (active) return active; const had = !!bot?._lavaRescueActive, hadMode = combat?.mode ?? combat?.getStats?.().mode ?? "auto", hadLock = !!bot?._toolLock, hadHold = Number(bot?._lavaHoldUntil) || 0;
+    if (bot) { bot._lavaRescueActive = true; bot._toolLock = true; } try { cancelSteps(bot); } catch { /* ignore */ } try { combat?.setMode?.("off"); } catch { /* ignore */ }
+    active = Promise.resolve().then(() => rescue(had, hadMode, hadLock, hadHold)).catch((err) => ({ ok: false, out: false, reason: String(err?.message || err) })).finally(() => { active = null; }); return active; };
+  const onPhysicsTick = () => { if (!attached || active || now() < (bot?._lavaReflexCooldownUntil || 0)) return;
+    if (!isOverworldLavaContact(bot)) { if (bot) bot._lavaReflexLatch = false; return; }
+    if (bot?._lavaReflexLatch || (bot?.health ?? 20) <= 0) return; if (bot) bot._lavaReflexLatch = true; run(); };
+  const dispose = () => { if (!attached) return api; attached = false; try { bot?.removeListener?.("physicsTick", onPhysicsTick); } catch { /* ignore */ }
+    for (const [ev, fn] of [["end", offEnd], ["death", offDeath]]) try { if (fn) bot?.removeListener?.(ev, fn); } catch { /* ignore */ } offEnd = offDeath = null; return api; };
+  const attach = () => { if (attached) return api; attached = true;
+    if (typeof bot?.on === "function") { bot.on("physicsTick", onPhysicsTick); offEnd = () => dispose(); offDeath = () => dispose(); bot.on("end", offEnd); bot.on("death", offDeath); } return api; };
+  const api = { attach, dispose, onPhysicsTick, run, isActive: () => !!active, isContact: () => isOverworldLavaContact(bot) };
+  return api;
+}
+
 async function main() {
   const seeded = seedStrategyFromLog(LOG_PATH);
   try {
@@ -464,6 +572,7 @@ async function main() {
       connectionDead = true;
       fireConnLost();
       utilityPlanner?.handleDisconnect();
+      nb._lavaReflex?.dispose?.();
       try {
         cancelSteps(nb);
       } catch {
@@ -489,6 +598,8 @@ async function main() {
     connectionGeneration += 1;
     utilityPlanner?.attach({ bot: nb, mcData, state, combat, generation: connectionGeneration, phase: state.phase });
     installStepGuards(nb);
+    nb._lavaReflex = createLavaReflex({ bot: nb, combat, state, log });
+    nb._lavaReflex.attach();
     // Same drowning reflex as the other runner. A food hunt stays inside one
     // step, so the governor never sees the lake until the bot is already dead.
     // Vanilla air lasts 15s; 7s under water cancels the step and swims up.
@@ -518,127 +629,44 @@ async function main() {
               }
             }
           }
-          // lava contact burns ~1.5hp/s — the 7s water reflex below would
-          // wake up only in time to watch the death message. A scoop/pour
-          // approach that ends IN the pool gets cancelled on the spot and
-          // the bot swims for the closest shore cell with jump held.
+          if (nb._lavaRescueActive) return;
           const feetNow = nb.entity.position.floored();
           const inLava = nb.entity.isInLava || nb.blockAt(feetNow)?.name === "lava";
           if (!inLava && nb._lavaDryUntil) {
-            if (now < nb._lavaDryUntil) {
-              nb.setControlState("jump", false);
-              nb.setControlState("sprint", false);
-              nb.setControlState("forward", false);
-              nb.setControlState("sneak", true);
-              return;
-            }
-            nb._lavaDryUntil = 0;
-            nb.setControlState("sneak", false);
+            if (now < nb._lavaDryUntil) { nb.setControlState("jump", false); nb.setControlState("sprint", false); nb.setControlState("forward", false); nb.setControlState("sneak", true); return; }
+            nb._lavaDryUntil = 0; nb.setControlState("sneak", false);
           }
           if (inLava) {
-            // lavaEscape's self-douse holds the controls for its ~3s
-            // aim+pour — without the hold this interval re-aims at the
-            // shore every tick and the water lands where the swim points,
-            // never on the feet cell (run_20261120_034436: three aims, all
-            // drifted, death while swimming a mid-lake).
+            if (isOverworldLavaContact(nb)) { nb._lavaReflex?.onPhysicsTick?.(); return; }
             if (now < (nb._lavaHoldUntil || 0)) return;
             if (!nb._lavaSince) {
-              nb._lavaSince = now;
-              nb._lavaT = nb._lastDry || null;
+              nb._lavaSince = now; nb._lavaT = nb._lastDry || null;
               log(`[reflex] in lava — swimming for shore`);
-              if (now - (nb._lavaCancelAt || 0) > 10000) {
-                nb._lavaCancelAt = now;
-                cancelSteps(nb);
-              }
+              if (now - (nb._lavaCancelAt || 0) > 10000) { nb._lavaCancelAt = now; cancelSteps(nb); }
             }
-            let lavaBase = null;
-            if (nb.blockAt(feetNow)?.name === "lava") lavaBase = feetNow.y;
-            else if (nb.blockAt(feetNow.offset(0, -1, 0))?.name === "lava") lavaBase = feetNow.y - 1;
-            else if (nb.blockAt(feetNow.offset(0, 1, 0))?.name === "lava") lavaBase = feetNow.y + 1;
-            let lavaTop = lavaBase ?? feetNow.y;
-            if (lavaBase != null) {
-              for (let yy = lavaBase + 1; yy <= lavaBase + 4; yy++) {
-                if (nb.blockAt(feetNow.offset(0, yy - feetNow.y, 0))?.name !== "lava") break;
-                lavaTop = yy;
-              }
-            }
-            const maxDirectShoreY = lavaTop + 1;
-            if (nb._lavaT && nb._lavaT.y > maxDirectShoreY) nb._lavaT = null;
-            if (now - (nb._lavaAimAt || 0) > 600) {
-              nb._lavaAimAt = now;
-              let best = null, bs = -1e9;
-              for (let dx = -6; dx <= 6; dx++) {
-                for (let dy = -4; dy <= 3; dy++) {
-                  for (let dz = -6; dz <= 6; dz++) {
-                    if (!dx && !dy && !dz) continue;
-                    const c = feetNow.offset(dx, dy, dz);
-                    const b = nb.blockAt(c);
-                    if (!b || b.name === "lava") continue;
-                    const below = nb.blockAt(c.offset(0, -1, 0));
-                    const shore =
-                      b.name === "water" ||
-                      (b.boundingBox !== "block" && below && below.name !== "lava" && (below.boundingBox === "block" || below.name === "water"));
-                    if (!shore) continue;
-                    // Do not aim the burn reflex at a two-block wall above
-                    // the lava surface; it can only bob, release, and fall
-                    // back. Reachable shore is lavaTop+1 or lower.
-                    if (c.y > maxDirectShoreY) continue;
-                    const d = Math.hypot(dx, dy, dz);
-                    const s = 100 - d * 10 + (b.name === "water" ? 6 : 0) - Math.abs(dy) * 3;
-                    if (s > bs) { bs = s; best = c; }
-                  }
-                }
-              }
-              if (best) nb._lavaT = best;
-            }
+            const col = lavaColumnTop(nb, nb.entity.position), lavaTop = col ? col.top : Math.floor(feetNow.y);
+            const fx = Math.floor(feetNow.x), fz = Math.floor(feetNow.z);
+            const validT = (t) => !!t && t.y === lavaTop + 1 && lavaBodyDry(nb, nb.entity.position, Math.floor(t.x), t.y, Math.floor(t.z)) && lavaCorridorFree(nb, nb.entity.position, fx, fz, Math.floor(t.x), Math.floor(t.z), t.y);
+            if (!validT(nb._lavaT)) { nb._lavaT = null; nb._lavaAimAt = 0; }
+            if (!nb._lavaT && now - (nb._lavaAimAt || 0) > 600) { nb._lavaAimAt = now; nb._lavaT = pickLavaShore(nb, nb.entity.position, lavaTop); }
             const lt = nb._lavaT;
-            if (lt) {
-              nb.lookAt(lt.offset(0.5, 0.6, 0.5), true).catch(() => {});
-              nb.setControlState("jump", true);
-              nb.setControlState("sprint", true);
-              nb.setControlState("forward", true);
-            }
+            if (lt) { nb.lookAt(lavaAimPoint(lt), true).catch(() => {}); nb.setControlState("jump", true); nb.setControlState("sprint", false); nb.setControlState("forward", true); }
             return;
           }
           if (nb._lavaSince) {
-            const feetBlock = nb.blockAt(feetNow);
-            const headBlock = nb.blockAt(feetNow.offset(0, 1, 0));
-            const belowBlock = nb.blockAt(feetNow.offset(0, -1, 0));
-            const hotName = (b) => /^(lava|flowing_lava)$/.test(String(b?.name || ""));
+            const feetBlock = nb.blockAt(feetNow), headBlock = nb.blockAt(feetNow.offset(0, LAVA_UP, 0)), hotName = (b) => /^(lava|flowing_lava)$/.test(String(b?.name || ""));
             let overHot = hotName(feetBlock) || hotName(headBlock);
-            for (let oy = 1; oy <= 3 && !overHot; oy++) {
-              const probe = nb.blockAt(feetNow.offset(0, -oy, 0));
-              if (hotName(probe)) overHot = true;
-              else if (probe && probe.boundingBox === "block") break;
-            }
-            const dryFooting =
-              nb.entity.onGround === true &&
-              !hotName(feetBlock) &&
-              !hotName(headBlock) &&
-              belowBlock &&
-              belowBlock.boundingBox === "block" &&
-              !hotName(belowBlock);
-            // Breaking the surface while still over the lava column is only
-            // buoyancy, not shore. Keep jump+forward owned by the escape until
-            // the boots are truly on solid ground; the old clearControlStates
-            // here is what dropped run-93 straight back into the sea.
+            for (let oy = 1; oy <= 3 && !overHot; oy++) { const probe = nb.blockAt(feetNow.offset(0, -oy, 0)); if (hotName(probe)) overHot = true; else if (probe && probe.boundingBox === "block") break; }
+            const dryFooting = nb.entity.onGround === true && lavaBodyDry(nb, nb.entity.position, Math.floor(feetNow.x), Math.floor(feetNow.y), Math.floor(feetNow.z));
             if (!dryFooting && overHot) {
               const lt = nb._lavaT;
-              if (lt) nb.lookAt(lt.offset(0.5, 0.6, 0.5), true).catch(() => {});
+              if (lt) nb.lookAt(lavaAimPoint(lt), true).catch(() => {});
               nb.setControlState("jump", true);
-              if (lt) {
-                nb.setControlState("sprint", true);
-                nb.setControlState("forward", true);
-              }
+              if (lt) { nb.setControlState("sprint", false); nb.setControlState("forward", true); }
               return;
             }
-            nb._lavaSince = 0;
-            nb._lavaT = null;
-            nb.clearControlStates?.();
-            if (dryFooting) {
-              nb.setControlState("sneak", true);
-              nb._lavaDryUntil = now + 900;
-            }
+            nb._lavaSince = 0; nb._lavaT = null; nb.clearControlStates?.();
+            if (dryFooting) { nb.setControlState("sneak", true); nb._lavaDryUntil = now + 900; }
             log(`[reflex] out of lava`);
           }
           // dry footing memory — the swim-back target when a lava step-in
@@ -752,6 +780,7 @@ async function main() {
       log(`RESPAWN phase=${detectPhase(nb)}`);
       state._spawnedAt = Date.now();
       nb._spawnHp = null;
+      nb._lavaReflex?.attach?.();
     });
   }
 
@@ -920,6 +949,7 @@ async function main() {
     }
     act("loopGov");
     if (harness.tick()) break; // split timeout / stall / death limit
+    if (bot._lavaRescueActive) { await sleep(100); continue; }
     if (!bot.entity) {
       await sleep(1000);
       continue;
