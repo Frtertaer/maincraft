@@ -125,3 +125,50 @@ test("--check с хешом исходников: время файлов не �
   assert.match(r.out, /плагин 9\.9\.2 не собран/);
   assert.ok(statSync(tree.jar).isFile(), "--check ничего не удаляет");
 });
+
+/** Поддельный JDK: bin/javac печатает версию (как настоящий — в stderr), bin/java есть. */
+function fakeJdk(root, name, version) {
+  const home = join(root, name);
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(join(home, "bin/javac"), `#!/bin/sh\necho "Picked up JAVA_TOOL_OPTIONS: -Dx=1" >&2\necho "javac ${version}" >&2\n`, { mode: 0o755 });
+  writeFileSync(join(home, "bin/java"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return home;
+}
+
+/** Дерево с поддельными fetch-paper.mjs и gradlew: gradlew пишет в jar тот JAVA_HOME, с которым его запустили. */
+function buildableTree() {
+  const tree = fakeTree();
+  const libs = join(tree.dir, "libs");
+  mkdirSync(libs);
+  mkdirSync(join(tree.dir, "server-pack/scripts"), { recursive: true });
+  writeFileSync(join(tree.dir, "server-pack/scripts/fetch-paper.mjs"), `console.log(JSON.stringify({ libraries: ${JSON.stringify(libs)} }));\n`);
+  writeFileSync(join(tree.plugin, "gradlew"), '#!/bin/sh\nprintf "%s\\n" "$JAVA_HOME" > build/libs/MaincraftBridge-9.9.1.jar\n', { mode: 0o755 });
+  return tree;
+}
+
+function runEnv(t, env, ...args) {
+  const r = spawnSync("bash", [join(t.dir, "scripts/build-plugin.sh"), ...args], { encoding: "utf8", timeout: 30_000, env: { ...process.env, ...env } });
+  return { code: r.status, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+
+test("JDK для Gradle: JAVA_HOME старше 21 (как под sudo с /etc/environment) — берётся JDK javac из PATH", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = buildableTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const jdk17 = fakeJdk(tree.dir, "jdk17", "17.0.9");
+  const jdk21 = fakeJdk(tree.dir, "jdk21", "21.0.5");
+  const PATH = `${join(jdk21, "bin")}:${process.env.PATH}`;
+  let r = runEnv(tree, { JAVA_HOME: jdk17, PATH }, "--skip-tests");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.err, /JAVA_HOME=.*jdk17 — JDK 17\.0\.9, нужен 21\+; беру javac из PATH/);
+  assert.equal(readFileSync(tree.jar, "utf8").trim(), jdk21, "Gradle запущен с JDK 21 из PATH");
+  assert.match(r.out, /gradlew assemble \(JDK 21\.0\.5, .*jdk21\)/);
+  // заданный JAVA_HOME с JDK 21+ уважается, даже если в PATH другой javac
+  const jdk22 = fakeJdk(tree.dir, "jdk22", "22.0.1");
+  r = runEnv(tree, { JAVA_HOME: jdk22, PATH }, "--skip-tests");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.equal(readFileSync(tree.jar, "utf8").trim(), jdk22);
+  // ни JAVA_HOME, ни PATH не дают 21+ — отказ до Gradle
+  r = runEnv(tree, { JAVA_HOME: jdk17, PATH: `${join(jdk17, "bin")}:${process.env.PATH}` }, "--skip-tests");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /нужен JDK 21\+, сейчас javac 17\.0\.9/);
+});

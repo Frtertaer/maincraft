@@ -83,10 +83,33 @@ if [ "$CHECK" = 1 ]; then
   if check_jar; then exit 0; else exit 1; fi
 fi
 
-command -v javac > /dev/null 2>&1 || die "нужен JDK 21 (javac), например apt install openjdk-21-jdk-headless"
-# «Picked up JAVA_TOOL_OPTIONS…» JVM печатает тем же потоком раньше версии: берём строку «javac <версия>»
-JAVAC_VER=$(javac -version 2>&1 | awk '$1 == "javac" {print $2; exit}')
-[[ "${JAVAC_VER%%.*}" =~ ^[0-9]+$ ]] && [ "${JAVAC_VER%%.*}" -ge 21 ] || die "нужен JDK 21+, сейчас javac ${JAVAC_VER:-?}"
+# версия javac: «Picked up JAVA_TOOL_OPTIONS…» JVM печатает тем же потоком раньше версии — берём строку «javac <версия>»
+javac_version() { "$1" -version 2>&1 | awk '$1 == "javac" {print $2; exit}'; }
+jdk_ok() { [[ "${1%%.*}" =~ ^[0-9]+$ ]] && [ "${1%%.*}" -ge 21 ]; }
+
+# JDK для Gradle. gradlew берёт JAVA_HOME раньше PATH, а под sudo JAVA_HOME приходит из /etc/environment (pam_env)
+# и может указывать на JDK старше, чем javac в PATH: на раннерах GitHub это JDK 17, и сборка падала с
+# «release version 21 not supported», хотя проверка выше видела javac 21. Поэтому JAVA_HOME выбирается здесь: сначала
+# заданный (если в нём JDK 21+), иначе JDK того javac, что в PATH. Gradle получает ровно проверенный JDK.
+JAVA_PICKED=""
+JAVAC_VER=""
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+  v=$(javac_version "$JAVA_HOME/bin/javac")
+  if jdk_ok "$v"; then
+    JAVA_PICKED=$JAVA_HOME
+    JAVAC_VER=$v
+  else
+    printf 'build-plugin: JAVA_HOME=%s — JDK %s, нужен 21+; беру javac из PATH\n' "$JAVA_HOME" "${v:-?}" >&2
+  fi
+fi
+if [ -z "$JAVA_PICKED" ]; then
+  command -v javac > /dev/null 2>&1 || die "нужен JDK 21 (javac), например apt install openjdk-21-jdk-headless"
+  JAVAC_VER=$(javac_version javac)
+  jdk_ok "$JAVAC_VER" || die "нужен JDK 21+, сейчас javac ${JAVAC_VER:-?}"
+  JAVA_PICKED=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+  [ -x "$JAVA_PICKED/bin/java" ] || die "у javac из PATH нет рядом java: $JAVA_PICKED/bin"
+fi
+export JAVA_HOME=$JAVA_PICKED
 command -v node > /dev/null 2>&1 || die "нужен Node.js 22+ (fetch-paper.mjs)"
 [ "$(node -e 'console.log(process.versions.node.split(".")[0])')" -ge 22 ] || die "нужен Node.js 22+, сейчас $(node -v)"
 
@@ -97,7 +120,7 @@ LIBS=$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", 
 [ -d "$LIBS" ] || die "fetch-paper.mjs не разложил библиотеки Paper: $LIBS"
 echo "   $LIBS"
 
-echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER)"
+echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER, $JAVA_HOME)"
 (cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}")
 [ -f "$JAR" ] || die "после сборки нет $JAR"
 # прежние версии jar в build/libs не оставляем: установка берёт ровно один jar
