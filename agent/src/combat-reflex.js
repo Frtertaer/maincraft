@@ -488,6 +488,7 @@ export class CombatReflex {
       if (!e?.position || e === this.bot.entity || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) continue;
       const name = this._mobName(e), d = e.position.distanceTo(me), dy = Math.abs(Number(e.position.y) - Number(me.y));
       if (!Number.isFinite(d) || d > radius || dy > 3.0 || EXPLODER.has(name) || isBossMobName(name) || NEVER_ATTACK.has(name)) continue;
+      if (name === "drowned" && !this._botHasLos(e.position)) continue;
       if (name === "enderman" && !this._endermanAggro(e, d)) continue;
       if (name === "piglin" && !this._isHostile(e)) continue;
       if (!(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze")) continue;
@@ -499,6 +500,17 @@ export class CombatReflex {
     const bot = this.bot; if (!bot?.entity?.position || bot?.inventory?.slots?.[45]?.name !== "shield" || this._shieldCooldownActive()) return null;
     return this._shieldThreat(radius);
   }
+  _botHasLos(pos) { const bot = this.bot; if (!bot?.blockAt || !pos) return true; try { return hasLosTo(bot, pos); } catch { return true; } }
+  _hasShieldSpare() { return (this.bot?.inventory?.items?.() || []).some((i) => i?.name === "shield"); }
+  _reconcileBrokenShield() {
+    const bot = this.bot; if (!bot || bot.inventory?.slots?.[45]?.name === "shield" || this._hasShieldSpare()) return false;
+    if (!this._blocking && bot._shieldUseActive !== true && bot.usingHeldItem !== true) return false;
+    if (this._blocking) this._stopBlock(); else deactivateShieldUse(bot); return true;
+  }
+  _threatStillLive(threat, radius = 4.5) {
+    const e = threat?.e, me = this.bot?.entity?.position; if (!e?.position || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) return false;
+    try { return !!me && e.position.distanceTo(me) <= radius; } catch { return false; }
+  }
   _wetName(b) { return /(?:^|:)(?:water|flowing_water|bubble_column|kelp|seagrass)$/.test(String(b?.name || "")); }
   _isInWater(bot = this.bot) {
     const e = bot?.entity, p = e?.position; if (!e || !p) return false;
@@ -507,13 +519,20 @@ export class CombatReflex {
   }
   _isSubmerged(bot = this.bot) { const p = bot?.entity?.position; if (!p) return false; try { return this._wetName(bot.blockAt?.(p.offset(0, 1.62, 0).floored())); } catch { return false; } }
   async _ensureShieldOffhand(now = Date.now()) {
-    const bot = this.bot, offhand = bot?.inventory?.slots?.[45]?.name === "shield";
-    if (!bot || offhand) return offhand;
+    const bot = this.bot; if (!bot) return false;
+    if (bot.inventory?.slots?.[45]?.name === "shield") return true;
     if (this._shieldEquipInFlight || now < Number(this._shieldOffhandRetryAt || 0) || this._eatLockActive() || bot._placingTower) return false;
     const shield = (bot.inventory?.items?.() || []).find((i) => i?.name === "shield"); if (!shield) return false;
-    const prevLock = bot._toolLock; this._shieldEquipInFlight = true;
-    try { bot._toolLock = false; await bot.equip(shield, "off-hand"); this._lastShieldOffhandAt = now; this._shieldOffhandRetryAt = 0; return true; }
+    const prevLock = bot._toolLock; this._shieldEquipInFlight = true; this._lastShieldOffhandAt = now;
+    try { bot._toolLock = false; await bot.equip(shield, "off-hand"); if (bot.inventory?.slots?.[45]?.name !== "shield") return false; this._shieldOffhandRetryAt = 0; return true; }
     catch { this._shieldOffhandRetryAt = now + 1200; return false; } finally { bot._toolLock = prevLock; this._shieldEquipInFlight = false; }
+  }
+  _dryStrafeSafe(target = null) {
+    const bot = this.bot, me = bot?.entity?.position; if (!me || !bot?.blockAt || this._isInWater(bot)) return true;
+    const tp = target?.position; let ux = 0, uz = 0; if (tp) { const dx = Number(tp.x) - Number(me.x), dz = Number(tp.z) - Number(me.z), l = Math.hypot(dx, dz); if (Number.isFinite(l) && l > 1e-3) { ux = -dz / l; uz = dx / l; } }
+    if (!ux && !uz) ux = 1;
+    for (const s of [-1, 1]) for (const y of [0, 1]) { try { if (this._wetName(bot.blockAt(me.offset(ux * s, y, uz * s)))) return false; } catch { return true; } }
+    return true;
   }
   _swimUpOut(threat = null) {
     const bot = this.bot, p = bot.entity.position;
@@ -524,23 +543,42 @@ export class CombatReflex {
       const d = Math.hypot(dx, dz); if (shore && d >= shore.d) continue;
       for (const dy of [0, 1, -1]) { const f = at(fx + dx, fy + dy, fz + dz), h = at(fx + dx, fy + dy + 1, fz + dz), u = at(fx + dx, fy + dy - 1, fz + dz); if (f && h && u && f.boundingBox !== "block" && h.boundingBox !== "block" && u.boundingBox === "block" && !this._wetName(f) && !this._wetName(h) && !this._wetName(u)) { shore = { x: fx + dx, z: fz + dz, d }; break; } }
     }
-    if (!shore) { if (threat) this._faceThreat(threat.e?.position || threat.position, threat.name); return; }
-    if (!threat) { this._faceThreat(new Vec3(shore.x + 0.5, p.y, shore.z + 0.5), "shore"); try { bot.setControlState("forward", true); this._waterForward = true; } catch {} return; }
-    const yawShore = Math.atan2(-(shore.x + 0.5 - p.x), -(shore.z + 0.5 - p.z));
-    const rel = Math.atan2(Math.sin(yawShore - Number(bot.entity.yaw || 0)), Math.cos(yawShore - Number(bot.entity.yaw || 0))) * 180 / Math.PI;
-    try { bot.setControlState("forward", Math.abs(rel) <= 45); bot.setControlState("back", Math.abs(rel) >= 135); bot.setControlState("left", rel > 45 && rel < 135); bot.setControlState("right", rel < -45 && rel > -135); this._waterForward = true; } catch {}
+    if (!shore) { if (threat) this._faceThreat(threat.e?.position || threat.position, threat.name); try { for (const k of ["forward", "back", "left", "right"]) bot.setControlState(k, false); } catch {} return; }
+    this._faceThreat(new Vec3(shore.x + 0.5, p.y, shore.z + 0.5), "shore");
+    try { bot.setControlState("forward", true); for (const k of ["back", "left", "right"]) bot.setControlState(k, false); this._waterForward = true; } catch {}
   }
   async _waterSurvivalTick(now = Date.now(), hp = Number(this.bot?.health ?? 20)) {
     const bot = this.bot; if (!bot?.entity) return false;
     if (bot._inShelter || bot._burrowActive) { try { bot._inShelter = false; bot._burrowActive = false; } catch {} }
-    const lowAir = this._isSubmerged(bot) || Number(bot?.oxygenLevel ?? 20) < 14, threat = this._shieldThreat(4.5);
-    if (!threat && !lowAir && !this._blocking && !this._waterSwim && hp > 12) return false;
-    if (threat && !this._shieldCooldownActive(now) && (bot.inventory?.slots?.[45]?.name === "shield" || await this._ensureShieldOffhand(now))) {
-      if (threat.e?.position) this._faceThreat(threat.e.position, threat.name);
-      await this._startBlock();
-      if (hp > 12 && !lowAir && threat.d <= this.cfg.meleeDistance && this._isArmed()) { await this._meleeHit(threat.e, { plain: true, reblock: true }); if (!this._blocking) await this._startBlock(); }
-    } else if (!threat && this._blocking) this._stopBlock();
-    if (lowAir || (threat && hp <= 12) || (!threat && this._waterSwim)) this._swimUpOut(threat);
+    this._reconcileBrokenShield(); if (this._shieldCooldownActive(now) && this._blocking) this._stopBlock();
+    const lowAirNow = () => this._isSubmerged(bot) || Number(bot?.oxygenLevel ?? 20) < 14;
+    const eatThreat = this._eatLockActive(now) ? this._shieldThreat(4.5) : null;
+    if (eatThreat && this._criticalEatInterrupt(eatThreat, now)) this._abortEatForMeleeDefense(eatThreat);
+    let lowAir = lowAirNow(), threat = this._shieldThreat(4.5);
+    const tridentHold = !!this._rangedDrownedThreat(TRIDENT_HOLD_RANGE, now);
+    if (!threat && !lowAir && !this._blocking && !this._waterSwim && !tridentHold && hp > 12) return false;
+    if (threat && !this._shieldCooldownActive(now)) {
+      const wasLowAir = lowAir;
+      if (bot.inventory?.slots?.[45]?.name === "shield") {
+        if (!this._eatLockActive(now)) { if (threat.e?.position) this._faceThreat(threat.e.position, threat.name); await this._startBlock(); }
+      } else if (this._hasShieldSpare()) {
+        const got = await this._ensureShieldOffhand(now);
+        if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(threat, 4.5) || !got || bot.inventory?.slots?.[45]?.name !== "shield") { if (this._blocking) this._stopBlock(); return true; }
+        const lowAfter = lowAirNow();
+        if (lowAfter && !wasLowAir) { if (this._blocking) this._stopBlock(); this._swimUpOut(threat); return true; }
+        lowAir = lowAfter;
+        if (threat.e?.position) this._faceThreat(threat.e.position, threat.name);
+        await this._startBlock();
+        if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(threat, 4.5)) { if (this._blocking) this._stopBlock(); return true; }
+      }
+    }
+    const hpNow = Number(bot?.health ?? hp);
+    if (threat && !lowAir && hpNow > 12 && Number(threat.d) <= this.cfg.meleeDistance && this._isArmed() && !this._eatLockActive(now)) {
+      const hasShield = bot.inventory?.slots?.[45]?.name === "shield";
+      if (!hasShield || (this._blocking && this._shieldReady(Date.now()))) { await this._meleeHit(threat.e, { plain: true, reblock: hasShield }); if (hasShield && !this._blocking && !this._shieldCooldownActive(Date.now()) && this._threatStillLive(threat, 4.5)) await this._startBlock(); }
+    }
+    if (!threat && !tridentHold && this._blocking) this._stopBlock();
+    if (lowAir || (threat && hpNow <= 12) || (!threat && this._waterSwim)) this._swimUpOut(threat);
     return true;
   }
 
@@ -1584,6 +1622,7 @@ export class CombatReflex {
     const freshHurt = hurtAt > 0 && now - hurtAt < 1600;
     const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
     if (Number.isFinite(d) && d <= 3.6 && hp <= 8) return true;
+    if ((threat?.name === "drowned" || this._mobName(e) === "drowned") && Number.isFinite(d) && d <= 4.5 && (freshHurt || hurtByThis || hp <= 8)) return true;
     return !!(Number.isFinite(d) && d <= 2.35 && (freshHurt || hurtByThis));
   }
 
@@ -1592,6 +1631,7 @@ export class CombatReflex {
     if (!this._eatLockActive()) return false;
     if (!this._criticalEatInterrupt(threat)) return false;
     deactivateShieldUse(bot);
+    if (this._blocking) { this._blocking = false; this._resetShieldReadiness("eat"); }
     this._clearEatLock();
     try {
       bot._lastEatFailureReason = { reason: "blocked-by-melee", at: Date.now() };
@@ -1665,6 +1705,7 @@ export class CombatReflex {
     // drowned at 9.5m; using went 1->0 before the killing trident).
     if (bot.inventory?.slots?.[45]?.name === "shield" && (this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now) || this._incomingTrident(TRIDENT_REACT_RANGE))) return false;
     if (!opts.covered && bot.inventory?.slots?.[45]?.name === "shield" && this._shieldMeleeHold()) return false;
+    if (!opts.covered && this._shieldThreat(4.5)?.name === "drowned") return false;
     const criticalNetherEat = this._inNether() && Number(bot.health ?? 20) <= 15 && Number(bot.food ?? 20) <= 17;
     if (this._inNether() && !opts.covered && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (this._inNether() && !opts.covered && criticalNetherEat) {
@@ -1736,6 +1777,7 @@ export class CombatReflex {
     if (!this._preparedMutationValid()) return;
     const bot = this.bot;
     const now = Date.now();
+    if (this._shieldCooldownActive(now)) { if (this._blocking) this._stopBlock(); return; }
     const dropState = this._shieldDropState(now);
     const shieldActive = dropState.active;
     const stampLiveAdoption = () => {
@@ -3217,6 +3259,7 @@ export class CombatReflex {
   _strafeAround(target) {
     if (!this.cfg.strafe) return;
     const bot = this.bot;
+    if (!this._dryStrafeSafe(target)) { try { bot.setControlState("left", false); bot.setControlState("right", false); } catch {} return; }
     const now = Date.now();
     if (now > this._strafeFlipAt) {
       this._strafeDir *= -1;
@@ -3714,10 +3757,7 @@ export class CombatReflex {
   async _tickImpl() {
     const bot = this.bot;
     if (!bot?.entity || bot.health == null) return;
-    if (this.mode === "off" || !this.cfg.enabled) {
-      if (this.mode === "off" && this.cfg.enabled && this._isInWater(bot) && (this._isSubmerged(bot) || Number(bot.oxygenLevel ?? 20) < 14)) await this._waterSurvivalTick(Date.now(), Number(bot.health));
-      return;
-    }
+    if (this.mode === "off" || !this.cfg.enabled) return;
 
     // A prepared fight is valid only while the stage still owns the exact
     // planner token. Validate on every combat tick, before any target scan or
@@ -3728,9 +3768,37 @@ export class CombatReflex {
     // the bot exclusively or we'd stomp its gear and control states.
     if (this._bossState?._tickBusy) return;
 
+    const now = Date.now();
     const inWater = this._isInWater(bot);
     if (!inWater && this._waterSwim) { this._waterSwim = this._waterForward = false; try { for (const k of ["jump", "forward", "back", "left", "right"]) bot.setControlState(k, false); } catch {} }
-    if (inWater && await this._waterSurvivalTick(Date.now(), Number(bot.health))) return;
+    this._reconcileBrokenShield();
+    if (this._shieldCooldownActive(now) && this._blocking) this._stopBlock();
+    this._updatePhantomTracks(now);
+    this._pruneAggroPiglins(now);
+    if (this._eatLockActive(now)) {
+      const eatThreat = this._shieldThreat(4.5);
+      if (eatThreat && this._criticalEatInterrupt(eatThreat, now)) this._abortEatForMeleeDefense(eatThreat);
+    }
+    if (this._burning() && await this._burnTick(now)) return;
+    const earlyPhantom = this._divingPhantom();
+    if (earlyPhantom?.position && await this._phantomTactic(earlyPhantom, earlyPhantom.position.distanceTo(bot.entity.position), now)) return;
+    const tridentThreat = this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now);
+    if (tridentThreat) {
+      bot._combatReflexUntil = now + 400;
+      const currentTarget = this._lockedId != null ? bot.entities[this._lockedId] : null;
+      if ((!currentTarget || currentTarget.isValid === false) && tridentThreat.name === "drowned" && tridentThreat.e?.id != null) {
+        this._lockedId = tridentThreat.e.id;
+        this._engagedUntil = Math.max(this._engagedUntil, now + 2000);
+        this._stats.lastTarget = "drowned";
+      }
+      const meleeContact = this._hostileContactWithin(4.5);
+      const otherMelee = meleeContact && meleeContact.e?.id !== tridentThreat.e?.id;
+      if (!otherMelee) this._faceThreat(tridentThreat.position, tridentThreat.name);
+      await this._startBlock();
+      this._interruptPhaseForTrident(`ranged-${tridentThreat.name}`);
+    }
+    const hp = Number(bot.health);
+    if (inWater && await this._waterSurvivalTick(Date.now(), hp)) return;
 
     // Sheltered (sealed burrow pocket / night pillar): hostiles are behind
     // walls we can't path to — engaging only pathfinds against the seal or
@@ -3744,10 +3812,6 @@ export class CombatReflex {
       return;
     }
 
-    const now = Date.now();
-    this._updatePhantomTracks(now);
-    this._pruneAggroPiglins(now);
-    const hp = Number(bot.health);
     if (hp > 16) this._coverSteps = 0;
     if (Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) > 0 && now - Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) <= 4000) this._logCombatHurt(now);
 
@@ -3756,12 +3820,18 @@ export class CombatReflex {
       if (closeShield.e?.position) this._faceThreat(closeShield.e.position, closeShield.name);
       await this._startBlock();
     }
-    if (bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now)) { const holdThreat = this._shieldThreat(); if (holdThreat && await this._ensureShieldOffhand(now)) { if (holdThreat.e?.position) this._faceThreat(holdThreat.e.position, holdThreat.name); await this._startBlock(); } }
-
-    // On fire beats every combat branch: they all move blind (flee
-    // back-step, strafe, chase), and fire ticks keep inviting them via
-    // entityHurt — retreat from the heat, then stand it out.
-    if (await this._burnTick(now)) return;
+    if (bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now)) {
+      const holdThreat = this._shieldThreat();
+      if (holdThreat) {
+        const equipped = await this._ensureShieldOffhand(now);
+        if (this.mode === "off" || !this._preparedMutationValid()) return;
+        if (!this._threatStillLive(holdThreat, 4.5)) return;
+        if (equipped && bot.inventory?.slots?.[45]?.name === "shield") {
+          if (holdThreat.e?.position) this._faceThreat(holdThreat.e.position, holdThreat.name);
+          await this._startBlock();
+        }
+      }
+    }
 
     const swarmPin = this._blazeSwarmPinInfo();
     if (swarmPin.active) {
@@ -3779,27 +3849,6 @@ export class CombatReflex {
     if (closeBlaze && !liveContactAtEntry) {
       this._faceThreat(closeBlaze.position, "blaze");
       void this._startBlock();
-    }
-
-    // Trident-drowned: a ranged threat that must take the yaw and the shield
-    // before the eat/flee lanes (a bite drops the block for ~2s). Face it,
-    // hold the block up between throws, and stop the scavenging goto.
-    const tridentThreat = this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now);
-    if (tridentThreat) {
-      bot._combatReflexUntil = now + 400;
-      const currentTarget = this._lockedId != null ? bot.entities[this._lockedId] : null;
-      if ((!currentTarget || currentTarget.isValid === false) && tridentThreat.name === "drowned" && tridentThreat.e?.id != null) {
-        this._lockedId = tridentThreat.e.id;
-        this._engagedUntil = Math.max(this._engagedUntil, now + 2000);
-        this._stats.lastTarget = "drowned";
-      }
-      // Never turn the head away from a mob already inside melee reach: the
-      // shield still goes up, and the melee lane keeps its own target.
-      const meleeContact = this._hostileContactWithin(4.5);
-      const otherMelee = meleeContact && meleeContact.e?.id !== tridentThreat.e?.id;
-      if (!otherMelee) this._faceThreat(tridentThreat.position, tridentThreat.name);
-      await this._startBlock();
-      this._interruptPhaseForTrident(`ranged-${tridentThreat.name}`);
     }
 
     if (closeBlaze) bot._combatReflexUntil = now + 400;
@@ -4495,7 +4544,7 @@ export class CombatReflex {
       } catch {
         /* ignore */
       }
-      this._strafeAround(target);
+      if (this._dryStrafeSafe(target)) this._strafeAround(target);
     }
     void this._meleeHit(target);
   }
