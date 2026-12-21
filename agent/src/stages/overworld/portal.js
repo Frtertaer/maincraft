@@ -2212,6 +2212,27 @@ async function withoutPathDigging(bot, run) {
     if (movements && previous !== undefined) movements.canDig = previous;
   }
 }
+// m2b37: kill diagonal moves upstream so pathfinder builds orthogonal routes.
+async function withoutScoutDiagonals(bot, run) {
+  const pf = bot?.pathfinder;
+  if (!pf) return await run();
+  const patched = [], noop = () => undefined;
+  const mute = (m) => {
+    if (!m || typeof m.getMoveDiagonal !== "function" || patched.some((p) => p.m === m)) return;
+    const desc = Object.getOwnPropertyDescriptor(m, "getMoveDiagonal");
+    try { Object.defineProperty(m, "getMoveDiagonal", { value: noop, writable: true, configurable: true, enumerable: !!desc?.enumerable }); patched.push({ m, desc }); } catch { /* frozen/non-configurable */ }
+  };
+  mute(pf.movements);
+  let setDesc, origSet, hooked = false;
+  if (typeof pf.setMovements === "function") {
+    setDesc = Object.getOwnPropertyDescriptor(pf, "setMovements"); origSet = pf.setMovements;
+    try { Object.defineProperty(pf, "setMovements", { value: function (m) { mute(m); const r = origSet.call(pf, m); mute(pf.movements); return r; }, writable: true, configurable: true, enumerable: !!setDesc?.enumerable }); hooked = true; } catch { /* frozen pathfinder */ }
+  }
+  try { return await run(); } finally {
+    for (let i = patched.length - 1; i >= 0; i--) { const { m, desc } = patched[i]; try { if (desc) Object.defineProperty(m, "getMoveDiagonal", desc); else delete m.getMoveDiagonal; } catch { /* best effort */ } }
+    if (hooked) try { if (setDesc) Object.defineProperty(pf, "setMovements", setDesc); else delete pf.setMovements; } catch { /* best effort */ }
+  }
+}
 // m2i: a failed top-up craft is not a route closure when a working pick can
 // still finish the climb. Run #15 blocked enter_nether at y=60 with 59 uses
 // left because the 160-use reserve tried a 3x3 craft without a table.
@@ -4125,7 +4146,7 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
   };
   if (typeof bot?.on === "function") bot.on("path_update", onPath);
   try {
-    const run = Promise.resolve().then(() => withoutPathDigging(bot, () => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound })));
+    const run = Promise.resolve().then(() => withoutPathDigging(bot, () => withoutScoutDiagonals(bot, () => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound }))));
     const result = await Promise.race([
       run,
       new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "scout hop timeout" }), bound + 250); }),
