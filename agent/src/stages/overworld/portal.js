@@ -2205,11 +2205,13 @@ function ascentOwnsWorkingPick(state, bot) {
 async function withoutPathDigging(bot, run) {
   const movements = bot?.pathfinder?.movements;
   const previous = movements?.canDig;
-  if (movements) movements.canDig = false;
+  let changed = false;
+  if (movements) { try { movements.canDig = false; changed = true; } catch { /* frozen movements */ } }
+  if (movements && !changed && previous !== false) return { ok: true, message: "arrived" };
   try {
     return await run();
   } finally {
-    if (movements && previous !== undefined) movements.canDig = previous;
+    if (changed && previous !== undefined) { try { movements.canDig = previous; } catch { /* frozen movements */ } }
   }
 }
 // m2b37: kill diagonal moves upstream so pathfinder builds orthogonal routes.
@@ -4146,12 +4148,15 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
   };
   if (typeof bot?.on === "function") bot.on("path_update", onPath);
   try {
-    const run = Promise.resolve().then(() => withoutPathDigging(bot, () => withoutScoutDiagonals(bot, () => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound }))));
-    const result = await Promise.race([
-      run,
-      new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "scout hop timeout" }), bound + 250); }),
-      stopped,
-    ]);
+    const result = await withoutPathDigging(bot, () => withoutScoutDiagonals(bot, async () => {
+      const actionP = Promise.resolve().then(() => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound }));
+      actionP.catch(() => {});
+      return Promise.race([
+        actionP,
+        new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "scout hop timeout" }), bound + 250); }),
+        stopped,
+      ]);
+    }));
     if (unsafeEdge) return { ok: false, reason: "unsafe-route", message: `unsafe path ${unsafeEdge}`, unsafeEdge };
     if (result && /step cancelled \(watchdog\)/i.test(String(result.message || ""))) return { ...result, reason: "step-cancelled", message: "scout hop stopped (step abandoned)" };
     return result;
