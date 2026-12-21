@@ -15,7 +15,11 @@ version = "0.6.1"
 val paperApi = "io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT"
 val paperLibs: String? = providers.gradleProperty("paperLibs").orNull
 
+// Зеркало Maven Central (-PmavenMirror=URL): scripts/build-plugin.sh включает его, когда Central отвечает 429.
+val mavenMirror: String? = providers.gradleProperty("mavenMirror").orNull
+
 repositories {
+    if (!mavenMirror.isNullOrBlank()) maven(mavenMirror)
     mavenCentral()
     if (paperLibs == null) maven("https://repo.papermc.io/repository/maven-public/")
 }

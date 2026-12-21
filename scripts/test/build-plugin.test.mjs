@@ -179,10 +179,11 @@ test("сетевой сбой Gradle (429 от Maven Central) — повтор; 
   const jdk21 = fakeJdk(tree.dir, "jdk21", "21.0.5");
   const env = { JAVA_HOME: jdk21, BUILD_PLUGIN_RETRY_PAUSE: "0" };
   const counter = join(tree.dir, "runs");
-  // первый запуск — 429, второй — успех
+  const args = join(tree.dir, "args");
+  // первый запуск — 429, второй — успех; параметры каждого запуска — в args
   writeFileSync(
     join(tree.plugin, "gradlew"),
-    `#!/bin/sh\nn=$(cat "${counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${counter}"\n` +
+    `#!/bin/sh\nn=$(cat "${counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${counter}"\necho "$n $*" >> "${args}"\n` +
       `if [ $n -eq 1 ]; then echo "> Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server: Too Many Requests"; exit 1; fi\n` +
       `printf "%s\\n" "$JAVA_HOME" > build/libs/MaincraftBridge-9.9.1.jar\n`,
     { mode: 0o755 },
@@ -191,6 +192,17 @@ test("сетевой сбой Gradle (429 от Maven Central) — повтор; 
   assert.equal(r.code, 0, r.err + r.out);
   assert.equal(readFileSync(counter, "utf8").trim(), "2");
   assert.match(r.err, /сетевой сбой при скачивании зависимостей — повтор/);
+  // первая попытка — без зеркала, повтор — с зеркалом Maven Central
+  const runs = readFileSync(args, "utf8").trim().split("\n");
+  assert.doesNotMatch(runs[0], /mavenMirror/);
+  assert.match(runs[1], /-PmavenMirror=https:\/\/maven-central\.storage-download\.googleapis\.com\/maven2\//);
+  // пустое BUILD_PLUGIN_MAVEN_MIRROR — повтор без зеркала
+  writeFileSync(counter, "0");
+  rmSync(args, { force: true });
+  rmSync(tree.jar, { force: true });
+  r = runEnv(tree, { ...env, BUILD_PLUGIN_MAVEN_MIRROR: "" }, "--skip-tests");
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.doesNotMatch(readFileSync(args, "utf8"), /mavenMirror/);
   // ошибка компиляции — сразу отказ, один запуск
   writeFileSync(counter, "0");
   rmSync(tree.jar, { force: true });

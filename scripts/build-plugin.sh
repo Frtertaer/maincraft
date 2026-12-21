@@ -124,16 +124,21 @@ echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER, $JAVA_HOME)"
 # без -q: в -q Gradle молчит и о том, какой тест JUnit упал (testLogging events failed).
 # Сетевой сбой при скачивании зависимостей (Maven Central отвечает раннерам CI 429 Too Many Requests, обрыв, тайм-аут)
 # — до трёх повторов с паузой 60, 120 и 240 с (кеш Gradle в CI для веток не сохраняется, и 429 держится минутами);
-# провал сборки или тестов не повторяется.
+# провал сборки или тестов не повторяется. С второй попытки Gradle берёт зависимости сначала из зеркала Maven Central
+# (BUILD_PLUGIN_MAVEN_MIRROR, по умолчанию зеркало Google; пустое значение — без зеркала): 429 от Central держался
+# все четыре попытки (21.12, три прогона CI подряд), а нужен один jar аннотаций. Не нашлось в зеркале — Central.
+MIRROR=${BUILD_PLUGIN_MAVEN_MIRROR-https://maven-central.storage-download.googleapis.com/maven2/}
 GRADLE_LOG=$(mktemp)
 trap 'rm -f -- "$GRADLE_LOG"' EXIT
 for attempt in 1 2 3 4; do
-  if (cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain "${OFFLINE[@]}") 2>&1 | tee "$GRADLE_LOG"; then
+  MIRROR_ARG=()
+  [ "$attempt" -gt 1 ] && [ -n "$MIRROR" ] && MIRROR_ARG=("-PmavenMirror=$MIRROR")
+  if (cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" "${MIRROR_ARG[@]}" --no-daemon --console=plain "${OFFLINE[@]}") 2>&1 | tee "$GRADLE_LOG"; then
     break
   fi
   if [ "$attempt" -lt 4 ] && grep -Eq 'status code (429|5[0-9][0-9])|Could not (GET|HEAD) |Connection reset|Read timed out|Connect timed out|Remote host terminated' "$GRADLE_LOG"; then
     pause=$(((1 << (attempt - 1)) * ${BUILD_PLUGIN_RETRY_PAUSE:-60}))
-    printf 'build-plugin: сетевой сбой при скачивании зависимостей — повтор через %s с (%s из 4)\n' "$pause" "$((attempt + 1))" >&2
+    printf 'build-plugin: сетевой сбой при скачивании зависимостей — повтор через %s с (%s из 4)%s\n' "$pause" "$((attempt + 1))" "${MIRROR:+, сначала зеркало $MIRROR}" >&2
     sleep "$pause"
     continue
   fi
