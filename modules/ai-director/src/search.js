@@ -48,7 +48,8 @@ export const SEARCH = Object.freeze({
   /** Широкий моб упёрся (столько тиков ни на progress ближе) в радиусе arriveRadius — дошёл, а не застрял. */
   blockedTicks: 20,
   poiMaxTicks: 600,
-  /** Перезапуск плана той же зацепкой: зацепка сдвинулась дальше, блоков, или постарела, тиков. */
+  /** Новый план по своей зацепке — если она сдвинулась дальше moved блоков. Зацепка там же, но свежее на stale тиков,
+   * план не перезапускает (только освежает): иначе мелькание на одном месте держит моба у самой зацепки. */
   moved: 3,
   stale: 40,
 });
@@ -207,10 +208,17 @@ export function searchStep(c) {
   let p = b.bb.plan;
   const k = mem.confidence(now);
   if (k >= SENSE.knownMin && mem.tick > (p?.clueTick ?? -1e9)) {
-    const stale = !p || p.source !== "memory" || p.done || Math.hypot(mem.x - p.cx, mem.z - p.cz) > SEARCH.moved || mem.tick - p.clueTick > SEARCH.stale;
-    if (stale) {
+    const moved = !p || Math.hypot(mem.x - p.cx, mem.z - p.cz) > SEARCH.moved;
+    const restart = !p || p.source !== "memory" || p.done || moved;
+    if (restart) {
       p = b.bb.plan = newPlan(c, mem.x, mem.z, radiusFor(k), "memory", mem.tick);
       b.stats.searchPlans = (b.stats.searchPlans ?? 0) + 1;
+    } else if (mem.tick - p.clueTick > SEARCH.stale) {
+      // свежая зацепка там же, где старая: план продолжается. Перезапуск вёл бы моба снова к зацепке, а мелькание
+      // невидимого игрока на одном месте (зрение без подтверждения) обновляет её каждый тик — моб, идущий от неё к
+      // месту из памяти, разворачивался каждые stale тиков и не доходил до места (вживую — 112 планов за 100 с)
+      p.clueTick = mem.tick;
+      b.stats.searchRefresh = (b.stats.searchRefresh ?? 0) + 1;
     }
   } else if (!p || p.done) {
     const area = c.d.searchArea(b);

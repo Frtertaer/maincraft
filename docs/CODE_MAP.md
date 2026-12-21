@@ -1559,19 +1559,19 @@ _нет функций_
 | `ruleProfile` | 138–156 | 1 | `clampProfile`, `step` |
 | `step` | 139–139 | 1 |  |
 
-## modules/ai-director/src/search.js · 282 строк
+## modules/ai-director/src/search.js · 290 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `arriveRadius` | 30–32 | 1 |  |
-| `radiusFor` | 57–59 | 1 |  |
-| `hideScore` | 62–73 | 1 |  |
-| `enclosure` | 81–96 | 1 |  |
-| `newPlan` | 99–105 | 5 | `planRound` |
-| `planRound` | 108–193 | 2 | `enclosure`, `hideScore`, `nextPoi` |
-| `nextPoi` | 196–200 | 2 |  |
-| `searchStep` | 203–225 | 5 | `followPlan`, `newPlan`, `radiusFor` |
-| `followPlan` | 227–281 | 1 | `arriveRadius`, `nextPoi`, `planRound` |
+| `radiusFor` | 58–60 | 1 |  |
+| `hideScore` | 63–74 | 1 |  |
+| `enclosure` | 82–97 | 1 |  |
+| `newPlan` | 100–106 | 5 | `planRound` |
+| `planRound` | 109–194 | 2 | `enclosure`, `hideScore`, `nextPoi` |
+| `nextPoi` | 197–201 | 2 |  |
+| `searchStep` | 204–233 | 5 | `followPlan`, `newPlan`, `radiusFor` |
+| `followPlan` | 235–289 | 1 | `arriveRadius`, `nextPoi`, `planRound` |
 
 ## modules/ai-director/src/squad.js · 173 строк
 
@@ -1614,7 +1614,7 @@ _нет функций_
 | `lateTaken` | 211–211 |  |  |
 | `share` | 331–345 |  | `search.js:newPlan`, `searchRig` |
 
-## modules/ai-director/test/branches.test.mjs · 363 строк
+## modules/ai-director/test/branches.test.mjs · 395 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1622,15 +1622,15 @@ _нет функций_
 | `searchRig` | 30–63 | 3 | `noteSpots`, `search.js:searchStep` |
 | `noteSpots` | 38–40 | 1 |  |
 | `at` | 100–100 |  |  |
-| `run` | 140–158 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
-| `run` | 175–192 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
-| `inside` | 222–222 | 1 |  |
-| `share` | 223–235 |  | `inside`, `search.js:newPlan`, `searchRig` |
-| `pondCrossing` | 264–324 |  |  |
-| `policy` | 270–297 |  | `act` |
-| `act` | 271–296 | 1 | `bot.js:visibleMobs` |
-| `med` | 341–341 |  |  |
-| `waits` | 349–355 |  |  |
+| `run` | 172–190 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
+| `run` | 207–224 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
+| `inside` | 254–254 | 1 |  |
+| `share` | 255–267 |  | `inside`, `search.js:newPlan`, `searchRig` |
+| `pondCrossing` | 296–356 |  |  |
+| `policy` | 302–329 |  | `act` |
+| `act` | 303–328 | 1 | `bot.js:visibleMobs` |
+| `med` | 373–373 |  |  |
+| `waits` | 381–387 |  |  |
 
 ## modules/ai-director/test/chaos-hooks.test.mjs · 150 строк
 
