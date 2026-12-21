@@ -4174,8 +4174,10 @@ async function pitEscapeStep(bot, ctx, course, budget) {
   }
   const cap = Number(budget?.max ?? 2), used = Number(budget?.count ?? budget?.used ?? 0);
   if (used < cap && spendGotoBudget(budget)) {
-    const res = await scoutGoto(bot, ctx, { x: rim.x, y: rim.y, z: rim.z, range: 0.7, timeoutMs: SCOUT_TIMEOUT_MS }), pos = posOf(bot?.entity?.position) || me;
-    if (res?.ok === true || Math.floor(pos.y) > feet.y || Math.floor(pos.x) !== feet.x || Math.floor(pos.z) !== feet.z) { clear(); if (state) state._portalScoutStuck = 0; course.scoutNoPath = 0; return acted(`pit escape: stepped out to rim ${rim.x},${rim.y},${rim.z}`, { reason: "pit-escape-exit", ok: true, acted: true }); }
+    const pre = posOf(bot?.entity?.position) || me, preGotoX = Math.floor(pre.x), preGotoY = Math.floor(pre.y), preGotoZ = Math.floor(pre.z);
+    const res = await scoutGoto(bot, ctx, { x: rim.x, y: rim.y, z: rim.z, range: 0.7, timeoutMs: SCOUT_TIMEOUT_MS }), pos = posOf(bot?.entity?.position) || pre;
+    const onRimOrMoved = Math.floor(pos.x) !== preGotoX || Math.floor(pos.y) !== preGotoY || Math.floor(pos.z) !== preGotoZ || (Math.floor(pos.x) === Math.floor(rim.x) && Math.floor(pos.y) === Math.floor(rim.y) && Math.floor(pos.z) === Math.floor(rim.z));
+    if (res?.ok === true && onRimOrMoved) { clear(); if (state) state._portalScoutStuck = 0; course.scoutNoPath = 0; return acted(`pit escape: stepped out to rim ${rim.x},${rim.y},${rim.z}`, { reason: "pit-escape-exit", ok: true, acted: true }); }
   }
   if (pillar) return pillar; fail(); return null;
 }
