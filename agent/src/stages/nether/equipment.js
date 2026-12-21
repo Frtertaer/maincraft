@@ -2885,6 +2885,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
     if (dug.result) return dug.result;
     if (
       !dug.ok &&
+      !(mined > 0 && dug.reason === "pick-not-in-hand") &&
       dug.reason !== "wet-stand" &&
       dug.reason !== "neighbor-lava" &&
       dug.reason !== "not-grounded" &&
@@ -2904,6 +2905,7 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
       }
     }
     if (!dug.ok) {
+      if (mined > 0 && dug.reason === "pick-not-in-hand") break;
       if (dug.reason === "wet-stand") {
         wetRefusal = dug.message;
         break;
@@ -3140,6 +3142,7 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
   const snapshot = ctx.snapshot;
   const input = rawIronInput(snapshot, bot);
   const ingots = count(snapshot, bot, "iron_ingot");
+  if (input.total < 1 && ctx.state) delete ctx.state._ironBankWait;
   if (input.total < 1 || ingots >= deficit) return null;
   // m2k #1: the batch may only start when it can carry a planned piece (or is
   // the exact tail of the deficit). 4 ore against a 14-ore gap used to cook as
@@ -3210,6 +3213,7 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
     });
     if (turbo?.handled) {
       if (turbo.ok && temporaryAtPos && turbo.reclaimed) delete ctx.state._plannerTemporaryFurnace;
+      if (turbo.ok && ctx.state) delete ctx.state._ironBankWait;
       if (!turbo.ok) return blocked(`iron smelt failed: ${turbo.message || "no result"}`, { reason: "iron-smelt-failed" });
       return acted(`${turbo.message}${turbo.reclaimed ? "; furnaces reclaimed" : ""}`, {
         phase: "nether_prep",
@@ -3239,6 +3243,7 @@ async function smeltIronIfPossible(bot, ctx, deficit, nextCost = 1, plan = null)
     if (reclaimed && temporaryAtPos) delete ctx.state._plannerTemporaryFurnace;
   }
   if (smelted?.ok) {
+    if (ctx.state) delete ctx.state._ironBankWait;
     return acted(`${smelted.message || `smelted ${input.name}`}${reclaimed ? "; furnace reclaimed" : ""}`, {
       phase: "nether_prep",
       reason: "smelt-iron",
@@ -7264,7 +7269,11 @@ async function overworldIronArmorStep(bot, ctx) {
   // m2k #1: a ready craft outranks every supply hunt. Run #17 @24:02 held 8
   // ingots and walked to coal instead of making the chestplate; the craft and
   // the equip now happen before coal, iron or a smelt is even considered.
-  const piece = craftableArmorPiece(bot, snapshot);
+  let piece = craftableArmorPiece(bot, snapshot);
+  if (!isNetherDimension(snapshot?.dimension) && (Number(snapshot?.armor?.points) || 0) === 0 && plan.missingPieces.length === 2 && plan.shieldNeed === 0 && ctx.mcData?.itemsByName?.iron_chestplate) {
+    const gap = ARMOR_COST.chestplate - ingots;
+    if (gap > 0) { piece = null; plan.minStart = Math.min(plan.minStart, gap); }
+  }
   if (piece && ctx.mcData?.itemsByName?.[piece.name]) {
     const crafted = await craftEquipmentItem(bot, ctx, piece.name, 1);
     if (crafted?.ok) {
