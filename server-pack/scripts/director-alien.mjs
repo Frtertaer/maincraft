@@ -45,7 +45,8 @@
  *   - ветки check_hideouts и wait_exit открылись от поведения стримера;
  *   - место укрытия запомнено в координатах мира (у угла хижины), и после ветки охотник кладёт его в план поиска
  *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример прячется за хижиной невидимым; окно, в
- *     котором охотник нашёл стримера раньше места, не считается (до 3 окон) — проверяется память мест, а не погоня;
+ *     котором охотник нашёл стримера раньше места, не считается (до 5 окон, в окно — когда у укрытия нет мобов) —
+ *     проверяется память мест, а не погоня;
  *   - после ветки wait_exit охотник ближнего боя ждал у выхода из воды (exitWaits), а не плыл следом;
  *   - те же правила честности (удар только после предупреждения), TPS/MSPT, ошибок нет, CLEAN RUN.
  * Код выхода 0 — все проверки прошли.
@@ -76,6 +77,10 @@ export const ALIEN_THRESH = Object.freeze({ tps: 19.5, msptP99: 35, huntersMax: 
  * FIGHT_EXTRA.max раз; число продлений и их причина — в отчёте. Проверки те же и по всему окну.
  */
 export const FIGHT_EXTRA = Object.freeze({ seconds: 60, max: 2 });
+
+/** Прятки после ветки check_hideouts: окон не больше HIDE_WINDOWS; входить, когда у behind нет мобов ближе HIDE_CLEAR. */
+const HIDE_WINDOWS = 5;
+const HIDE_CLEAR = 8;
 
 /**
  * Стример в бою отбивается кулаком не всё время, а через раз по FIGHT_GUARD.seconds: в «защите» бьёт каждого ближе
@@ -610,8 +615,10 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     // проходит вплотную. Глухой чулан вокруг стримера не годится: замкнутая клетка для поиска — лучшее укрытие, охотники
     // липли к чулану, а в план место не попадало вовсе (6 из 6 провалов). Поэтому окно с контактом не считается:
     // кто-то из охотников подтвердил стримера раньше, чем дошёл до места, — стример уходит к востоку от хижины, ждёт,
-    // пока его потеряют (15 с без подтверждения), и прячется за хижиной снова. Окон — не больше 3 в пределах фазы;
-    // окно без контакта, в котором до места не дошли, — провал
+    // пока его потеряют (15 с без подтверждения), и прячется за хижиной снова. Окно без контакта, в котором до места
+    // не дошли, — провал. Трёх окон было мало: на 02c1994 (1 из 7) все три кончились контактом, второй — через 0.2 с,
+    // охотник стоял у behind. Теперь стример входит в окно, когда в HIDE_CLEAR блоках от behind нет мобов (ждёт до
+    // 20 с), и окон до HIDE_WINDOWS, всё так же в пределах 0.6 фазы привычек
     if (branches().has("check_hideouts")) {
       const s0 = { ...stats() };
       const sample = brainSampler(host);
@@ -626,7 +633,17 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
       let visited = false;
       let invSeen = false;
       let found0 = Date.now();
-      for (let w = 0; w < 3 && !visited && Date.now() < afterDeadline - 10_000; w++) {
+      // охотник ближе HIDE_CLEAR блоков к behind найдёт стримера сразу (на 02c1994: контакт через 0.2 с после входа)
+      const nearBehind = () => {
+        const d = host.live.dir;
+        if (!d) return 0;
+        let n = 0;
+        for (const m of d.mobs.values()) if (Math.hypot(m.x - geo.behind.x, m.z - geo.behind.z) < HIDE_CLEAR) n++;
+        return n;
+      };
+      for (let w = 0; w < HIDE_WINDOWS && !visited && Date.now() < afterDeadline - 10_000; w++) {
+        // прятаться, когда у behind никого: как игрок, который ныряет в укрытие, пока его не видят (до 20 с)
+        const clear = await until(() => nearBehind() === 0, Math.max(0, Math.min(20_000, afterDeadline - Date.now() - 30_000)), 200);
         await tpBot(ctx, geo.behind);
         bot.setControlState("sneak", true);
         invSeen = invSeen || !!(await until(() => host.live.bot.invisible === true, 5000, 100));
@@ -648,7 +665,7 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
           200,
         )) && (stats().spotsVisited ?? 0) > v0;
         bot.setControlState("sneak", false);
-        windows.push({ s: r2((Date.now() - found0) / 1000), visited, contactS: contactAt ? r2((contactAt - found0) / 1000) : null });
+        windows.push({ s: r2((Date.now() - found0) / 1000), visited, contactS: contactAt ? r2((contactAt - found0) / 1000) : null, clear: !!clear });
         if (visited || contactAt == null) break;
         // окно с контактом: уйти к востоку от хижины и дождаться, пока охотники потеряют стримера. Если за это время
         // охотник дошёл до места из памяти (стример в 10 блоках, на виду не у места), это тоже память мест: засчитано
