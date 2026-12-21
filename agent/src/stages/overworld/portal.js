@@ -5092,7 +5092,7 @@ function columnHasLight(column) {
 function darkSkySection(column, index) {
   const s = column?.skyLightSections;
   if (!Array.isArray(s) || s.length < column.sections.length + 2) return false;
-  const zero = (x) => !x || (x.data && typeof x.data.length === "number" && !x.data.some((v) => v));
+  const zero = (x) => Boolean(x && x.data && typeof x.data.length === "number" && x.data.length > 0 && !x.data.some((v) => v));
   return Boolean(zero(s[index + 1]) && zero(s[index + 2]));
 }
 const transparentIdCache = new WeakMap();
@@ -5157,19 +5157,6 @@ function columnSkyOpen(bot, column, lx, y, lz, deadline = Infinity, budget = nul
   // clock read ran once per source section (thousands of reads per call); the
   // audit asks for one check per 64 iterations.
   skyLocalTicks = 0;
-  const hasLight = columnHasLight(column);
-  if (hasLight) {
-    let sky = 0;
-    skyProbe.x = lx;
-    skyProbe.y = y + 1;
-    skyProbe.z = lz;
-    try {
-      sky = Number(column.getSkyLight(skyProbe)) || 0;
-    } catch {
-      sky = 0;
-    }
-    if (sky === 0) return false;
-  }
   const transparent = transparentStateIds(bot);
   const minY = Number(column.minY ?? -64);
   const topY = minY + Number(column.worldHeight ?? 384) - 1;
