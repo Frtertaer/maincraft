@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 344 · функций: 3527 · рёбер вызова: 3963
+Файлов: 344 · функций: 3528 · рёбер вызова: 3964
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4898,7 +4898,7 @@ _нет функций_
 | `item` | 26–27 |  | `ench` |
 | `block` | 28–32 |  |  |
 
-## scripts/test/director-alien-tap.test.mjs · 106 строк
+## scripts/test/director-alien-tap.test.mjs · 120 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -4982,53 +4982,54 @@ _нет функций_
 | `stopFight` | 81–81 | 1 |  |
 | `stop` | 85–109 | 1 | `paper-it.mjs:until`, `stopFight` |
 
-## server-pack/scripts/director-alien.mjs · 1112 строк
+## server-pack/scripts/director-alien.mjs · 1126 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fightShort` | 83–89 | 1 |  |
-| `r2` | 99–99 | 6 |  |
-| `span` | 100–100 | 1 | `stats.js:percentile` |
-| `tapDirector` | 106–207 | 2 | `episodes`, `latest`, `restore`, `summary` |
-| `latest` | 111–111 | 1 |  |
-| `restore` | 159–161 | 3 |  |
-| `summary` | 163–179 | 3 | `r2`, `span` |
-| `episodes` | 184–205 | 2 | `late`, `touched` |
-| `touched` | 189–189 | 1 |  |
-| `late` | 191–191 | 1 |  |
-| `nearestHunter` | 210–222 | 1 |  |
-| `streamer` | 225–241 | 1 | `arm`, `paper-it.mjs:connectBot` |
-| `arm` | 227–230 | 1 |  |
-| `placeBeside` | 244–270 | 1 | `vec3` |
-| `lightUp` | 277–298 | 1 | `vec3` |
-| `ring` | 281–285 |  |  |
-| `fakeLlm` | 305–353 | 1 | `close`, `text` |
-| `text` | 321–321 | 1 |  |
-| `close` | 348–351 | 3 |  |
-| `tpBot` | 356–359 | 2 | `paper-it.mjs:until` |
-| `fill` | 362–365 | 1 |  |
-| `buildHabitsArena` | 375–402 | 1 | `fill` |
-| `swimAcross` | 405–419 | 1 | `paper-it.mjs:until`, `vec3` |
-| `brainSampler` | 426–493 | 2 | `inc`, `r2` |
-| `inc` | 447–447 | 1 |  |
-| `habitsPhase` | 506–789 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `contacted`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
-| `sec` | 511–511 | 2 | `r2` |
-| `mark` | 513–516 | 1 | `sec` |
-| `A` | 538–538 | 4 |  |
-| `counts` | 539–539 | 1 | `A` |
-| `branches` | 540–540 | 1 | `A` |
-| `stats` | 541–541 | 2 | `A` |
-| `sinceConfirmed` | 542–545 | 2 |  |
-| `contacted` | 605–608 | 1 |  |
-| `readyHunter` | 668–676 | 1 |  |
-| `swimOnce` | 677–700 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
-| `waited` | 712–712 | 1 | `stats` |
-| `runSeed` | 792–1065 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +15 |
-| `kill` | 795–797 |  |  |
-| `main` | 1067–1106 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
-| `opt` | 1069–1072 | 1 |  |
-| `vec3` | 1089–1089 | 4 |  |
-| `check` | 1093–1096 | 2 | `checks.mjs:printCheck` |
+| `guarding` | 89–91 | 1 |  |
+| `fightShort` | 97–103 | 1 |  |
+| `r2` | 113–113 | 6 |  |
+| `span` | 114–114 | 1 | `stats.js:percentile` |
+| `tapDirector` | 120–221 | 2 | `episodes`, `latest`, `restore`, `summary` |
+| `latest` | 125–125 | 1 |  |
+| `restore` | 173–175 | 3 |  |
+| `summary` | 177–193 | 3 | `r2`, `span` |
+| `episodes` | 198–219 | 2 | `late`, `touched` |
+| `touched` | 203–203 | 1 |  |
+| `late` | 205–205 | 1 |  |
+| `nearestHunter` | 224–236 | 1 |  |
+| `streamer` | 239–255 | 1 | `arm`, `paper-it.mjs:connectBot` |
+| `arm` | 241–244 | 1 |  |
+| `placeBeside` | 258–284 | 1 | `vec3` |
+| `lightUp` | 291–312 | 1 | `vec3` |
+| `ring` | 295–299 |  |  |
+| `fakeLlm` | 319–367 | 1 | `close`, `text` |
+| `text` | 335–335 | 1 |  |
+| `close` | 362–365 | 3 |  |
+| `tpBot` | 370–373 | 2 | `paper-it.mjs:until` |
+| `fill` | 376–379 | 1 |  |
+| `buildHabitsArena` | 389–416 | 1 | `fill` |
+| `swimAcross` | 419–433 | 1 | `paper-it.mjs:until`, `vec3` |
+| `brainSampler` | 440–507 | 2 | `inc`, `r2` |
+| `inc` | 461–461 | 1 |  |
+| `habitsPhase` | 520–803 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `contacted`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
+| `sec` | 525–525 | 2 | `r2` |
+| `mark` | 527–530 | 1 | `sec` |
+| `A` | 552–552 | 4 |  |
+| `counts` | 553–553 | 1 | `A` |
+| `branches` | 554–554 | 1 | `A` |
+| `stats` | 555–555 | 2 | `A` |
+| `sinceConfirmed` | 556–559 | 2 |  |
+| `contacted` | 619–622 | 1 |  |
+| `readyHunter` | 682–690 | 1 |  |
+| `swimOnce` | 691–714 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
+| `waited` | 726–726 | 1 | `stats` |
+| `runSeed` | 806–1079 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +16 |
+| `kill` | 809–811 |  |  |
+| `main` | 1081–1120 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
+| `opt` | 1083–1086 | 1 |  |
+| `vec3` | 1103–1103 | 4 |  |
+| `check` | 1107–1110 | 2 | `checks.mjs:printCheck` |
 
 ## server-pack/scripts/director-stress.mjs · 826 строк
 

@@ -3,7 +3,7 @@
 // заходу, открытому до кадра, даже если в этом кадре мобу уже дан новый windup.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tapDirector, fightShort, FIGHT_EXTRA } from "../../server-pack/scripts/director-alien.mjs";
+import { tapDirector, fightShort, FIGHT_EXTRA, guarding, FIGHT_GUARD } from "../../server-pack/scripts/director-alien.mjs";
 
 /** Поддельный upstream: ack каждого вызова — следующий из очереди. */
 function fakeUpstream(acks) {
@@ -102,4 +102,18 @@ test("окно боя продлевается, только когда захо
   assert.equal(fightShort({ windups: 0, lunges: 0 }, 0), "windups+lunges+hits");
   assert.equal(fightShort(undefined, undefined), "windups+lunges+hits");
   assert.deepEqual(FIGHT_EXTRA, { seconds: 60, max: 2 });
+});
+
+test("стример отбивается через раз по FIGHT_GUARD, начиная с защиты", () => {
+  const g = FIGHT_GUARD.seconds;
+  assert.equal(guarding(0), true);
+  assert.equal(guarding(g - 0.1), true);
+  assert.equal(guarding(g), false);
+  assert.equal(guarding(2 * g - 0.1), false);
+  assert.equal(guarding(2 * g), true);
+  assert.equal(guarding(-1), true);
+  // за окно 120 с — поровну защиты и затишья
+  let on = 0;
+  for (let s = 0; s < 120; s += 0.25) if (guarding(s)) on++;
+  assert.equal(on, 240);
 });
