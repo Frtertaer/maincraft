@@ -4139,6 +4139,46 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
     try { bot?.pathfinder?.setGoal?.(null); } catch { /* ignore */ } try { bot?.clearControlStates?.(); } catch { /* ignore */ }
   }
 }
+const PIT_BLOCKS = ["cobblestone", "cobbled_deepslate", "blackstone", "stone", "dirt", "deepslate", "netherrack", "andesite", "diorite", "granite"]; function pitCell(bot, x, y, z, kind = null) { const b = blockAt(bot, x, y, z); if (!b || isBlockWaterlogged(b) || FLUID_RE.test(normalizeName(b.name))) return false; if (kind === "floor") return b.boundingBox === "block"; if (kind === "free") return b.boundingBox !== "block"; if (kind === "air") return AIR_RE.test(normalizeName(b.name)); return true; }
+// m2b36: a 1x1 open-sky well/shaft with 3+ walls and no dry |ΔY|<=1 skyExit step out.
+function pitTrapped(bot, feet) {
+  if (!feet) return false; const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z), dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  if (!skyExit(bot, feet) || !surfaceStandable(bot, fx, fy, fz) || !pitCell(bot, fx, fy - 1, fz, "floor") || !pitCell(bot, fx, fy, fz, "free") || !pitCell(bot, fx, fy + 1, fz, "free")) return false;
+  for (let dy = -1; dy <= 3; dy += 1) if (!pitCell(bot, fx, fy + dy, fz)) return false; for (const [dx, dz] of dirs) for (let dy = 0; dy <= 2; dy += 1) if (!pitCell(bot, fx + dx, fy + dy, fz + dz)) return false;
+  const exit = (dx, dz, dy) => { const nx = fx + dx, nz = fz + dz, ny = fy + dy; if (!pitCell(bot, nx, ny - 1, nz, "floor") || !pitCell(bot, nx, ny, nz, "free") || !pitCell(bot, nx, ny + 1, nz, "free") || !pitCell(bot, nx, ny + 2, nz, "free")) return false; if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[nx, fz], [fx, nz]]) { const lo = Math.min(fy, ny), hi = Math.max(fy, ny); if (!pitCell(bot, sx, lo - 1, sz, "floor") || !pitCell(bot, sx, lo, sz, "free") || !pitCell(bot, sx, lo + 1, sz, "free") || !pitCell(bot, sx, hi + 2, sz, "free")) return false; } return skyExit(bot, { x: nx, y: ny, z: nz }); };
+  for (const [dx, dz] of [...dirs, [1, 1], [1, -1], [-1, 1], [-1, -1]]) for (let dy = -1; dy <= 1; dy += 1) if (exit(dx, dz, dy)) return false; return dirs.filter(([dx, dz]) => !pitCell(bot, fx + dx, fy, fz + dz, "free") || !pitCell(bot, fx + dx, fy + 1, fz + dz, "free")).length >= 3; }
+function findDryPitRim(bot, feet) { if (!feet) return null;
+  const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z), cands = [];
+  for (let dx = -2; dx <= 2; dx += 1) for (let dz = -2; dz <= 2; dz += 1) if (dx || dz) cands.push({ dx, dz, d: Math.max(Math.abs(dx), Math.abs(dz)) * 10 + Math.hypot(dx, dz) }); cands.sort((a, b) => a.d - b.d);
+  for (const { dx, dz } of cands) for (let y = fy + 1; y <= fy + 5; y += 1) {
+    if (!pitCell(bot, fx + dx, y - 1, fz + dz, "floor") || !pitCell(bot, fx + dx, y, fz + dz, "free") || !pitCell(bot, fx + dx, y + 1, fz + dz, "free") || !skyExit(bot, { x: fx + dx, y, z: fz + dz })) continue;
+    const sx = Math.sign(dx), sz = Math.sign(dz), mids = Math.max(Math.abs(dx), Math.abs(dz)) === 2 ? (Math.abs(dx) === 2 ? [[sx, 0], sz ? [sx, sz] : null] : [[0, sz], sx ? [sx, sz] : null]) : (dx && dz ? [[sx, 0], [0, sz]] : []); if (mids.some((m) => m && [y - 1, y, y + 1].some((yy) => !pitCell(bot, fx + m[0], yy, fz + m[1])))) continue;
+    return { x: fx + dx, y, z: fz + dz };
+  } return null; }
+async function pitEscapeStep(bot, ctx, course, budget) {
+  const me = posOf(bot?.entity?.position), feet = me ? { x: Math.floor(me.x), y: Math.floor(me.y), z: Math.floor(me.z) } : null;
+  if (!feet || !course || typeof course !== "object" || !pitTrapped(bot, feet)) return null;
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null, memory = ctx?.memory && typeof ctx.memory === "object" ? ctx.memory : null;
+  if (state?._forceTunnelRelocate || state?.memory?._forceTunnelRelocate || memory?._forceTunnelRelocate) { if (state) state._forceTunnelRelocate = false; if (state?.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; if (memory) memory._forceTunnelRelocate = false; course.scoutNoPath = 0; }
+  const key = `${feet.x},${feet.y},${feet.z}`, fail = () => { course.pitFail = { key, n: (Number(course.pitFail?.n) || 0) + 1 }; }, clear = () => { course.pitFail = { key: "", n: 0 }; };
+  if (!course.pitFail || course.pitFail.key !== key) course.pitFail = { key, n: 0 }; if (course.pitFail.n >= 3) return null;
+  const rim = findDryPitRim(bot, feet); if (!rim) { fail(); return null; }
+  let curY = feet.y, pillar = null;
+  if (feet.y < rim.y - 1) {
+    const blockName = pitCell(bot, feet.x, feet.y + 2, feet.z, "air") ? PIT_BLOCKS.find((n) => exactCount(bot, n) > 0) : null; if (!blockName) { fail(); return null; }
+    const item = inventoryItems(bot).find((it) => normalizeName(it?.name) === blockName), had = !!bot._toolLock;
+    try { bot._toolLock = true; try { if (typeof bot.equip === "function") await bot.equip(item, "hand"); } catch { /* mock equip */ } bot.setControlState?.("jump", true); await sleep(ASCENT_JUMP_MS); try { bot.setControlState?.("jump", false); } catch { /* mock controls */ } await runAction(bot, ctx, { type: "place", item: blockName, x: feet.x, y: feet.y, z: feet.z, face: "top" }); } finally { try { bot.setControlState?.("jump", false); } catch { /* mock controls */ } bot._toolLock = had; }
+    const after = posOf(bot?.entity?.position); curY = Math.floor(after?.y ?? feet.y); if (curY <= feet.y) { fail(); return null; }
+    pillar = acted(`pit escape: pillared y=${feet.y}->${curY} with ${blockName}`, { reason: "pit-escape-pillar", ok: true, acted: true });
+    if (rim.y - curY > 1) { clear(); return pillar; }
+  }
+  const cap = Number(budget?.max ?? 2), used = Number(budget?.count ?? budget?.used ?? 0);
+  if (used < cap && spendGotoBudget(budget)) {
+    const res = await scoutGoto(bot, ctx, { x: rim.x, y: rim.y, z: rim.z, range: 0.7, timeoutMs: SCOUT_TIMEOUT_MS }), pos = posOf(bot?.entity?.position) || me;
+    if (res?.ok === true || Math.floor(pos.y) > feet.y || Math.floor(pos.x) !== feet.x || Math.floor(pos.z) !== feet.z) { clear(); if (state) state._portalScoutStuck = 0; course.scoutNoPath = 0; return acted(`pit escape: stepped out to rim ${rim.x},${rim.y},${rim.z}`, { reason: "pit-escape-exit", ok: true, acted: true }); }
+  }
+  if (pillar) return pillar; fail(); return null;
+}
 // A sector is explored only after the bot actually stood there. Reserving it
 // before the walk treated repeated one-metre dithering as coverage.
 function noteScoutReached(course, target, now = Date.now()) {
@@ -7114,6 +7154,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: true, minUses: 1 });
   if (pick) return pick;
   const course = portalCourse(state, me);
+  const pit = await pitEscapeStep(bot, ctx, course, gotoBudget);
+  if (pit) return pit;
   noteCover(course, me.x, me.z);
   // m2j5: the pending sector's control point is validated BEFORE the arrival
   // check. A bot at (23,64,0) within 5m of a control point at (28,64,0) whose
