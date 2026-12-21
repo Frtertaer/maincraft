@@ -6573,8 +6573,10 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
   state._portalLavaRawCursor = null;
   state._portalLavaRawPending = false; return null;
 }
-export function farLavaBeacon(bot, state, me, log = null) {
+export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
   const now = Date.now();
+  const scanStart = performance.now();
+  const scanEnd = scanDeadline == null ? scanStart + FAR_LAVA_SCAN_STEP_BUDGET_MS : Math.min(scanStart + FAR_LAVA_SCAN_STEP_BUDGET_MS, Number(scanDeadline));
   const note = (line) => { try { log?.(line); } catch { /* logging is best-effort */ } };
   const bans = state?._portalLavaBeaconBans && typeof state?._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {};
   for (const key of Object.keys(bans)) if (!(Number(bans[key]) > now)) delete bans[key];
@@ -6630,7 +6632,7 @@ export function farLavaBeacon(bot, state, me, log = null) {
   const scan = state?._portalLavaScan;
   const fresh = scan && now - Number(scan.at || 0) < FAR_LAVA_RESCAN_MS;
   const moved = !scan?.pos || Math.hypot(Number(me.x) - Number(scan.pos.x), Number(me.z) - Number(scan.pos.z)) >= FAR_LAVA_RESCAN_MOVE;
-  if (fresh && !moved) { if (!beacon && state._portalLavaRawPending) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, performance.now() + FAR_LAVA_SCAN_STEP_BUDGET_MS); if (raw) { state._portalLavaBeacon = raw; return raw; } } return beacon; }
+  if (fresh && !moved) { if (!beacon && state._portalLavaRawPending) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanEnd); if (raw) { state._portalLavaBeacon = raw; return raw; } } return beacon; }
   // m2j7: strictly one scanner call per beat. The old three-slice loop stacked
   // up to 3x5ms of scan work plus the active-beacon verification in one
   // farLavaBeacon call (the audit's 20.99-22.06ms). A short cursor resumes on
@@ -6639,13 +6641,15 @@ export function farLavaBeacon(bot, state, me, log = null) {
   // The cursor still resumes across beats, but a loaded 225-chunk window now
   // reaches its lake in <=6 beats instead of 14; the per-slice work stays
   // bounded, so no single measured call can stack three full 4.5ms slices.
-  const scanStart = performance.now();
-  const sliceBudget = () => Math.max(0.001, Math.min(FAR_LAVA_SCAN_SLICE_BUDGET_MS, FAR_LAVA_SCAN_STEP_BUDGET_MS - (performance.now() - scanStart)));
-  let found = farSurfaceLavaBeacons(bot, me, { budgetMs: sliceBudget(), state });
-  let slices = 1;
-  while (!found.complete && slices < FAR_LAVA_SCAN_SLICES && performance.now() - scanStart < FAR_LAVA_SCAN_STEP_BUDGET_MS) {
+  const sliceBudget = () => Math.max(0.001, Math.min(FAR_LAVA_SCAN_SLICE_BUDGET_MS, scanEnd - performance.now()));
+  let found = { complete: false, candidates: [] };
+  if (scanEnd > scanStart) {
     found = farSurfaceLavaBeacons(bot, me, { budgetMs: sliceBudget(), state });
-    slices += 1;
+    let slices = 1;
+    while (!found.complete && slices < FAR_LAVA_SCAN_SLICES && performance.now() < scanEnd) {
+      found = farSurfaceLavaBeacons(bot, me, { budgetMs: sliceBudget(), state });
+      slices += 1;
+    }
   }
   // A budget-cut scan is not evidence of absence: keep it retryable.
   const scanDiag = found.complete ? lavaScanDiagnostics(bot) : null;
@@ -6694,7 +6698,7 @@ export function farLavaBeacon(bot, state, me, log = null) {
     );
   if (!pick) {
     state._portalLavaScanEmpty = null;
-    if (found.complete && found.candidates.length === 0) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanStart + FAR_LAVA_SCAN_STEP_BUDGET_MS); if (raw) { state._portalLavaBeacon = raw; return raw; } }
+    if (found.complete && found.candidates.length === 0) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanEnd); if (raw) { state._portalLavaBeacon = raw; return raw; } }
     // A live-verified raw/shoreOnly beacon is absent from the sky scan by
     // design: an empty complete pass or a budget cut must not wipe it.
     if (beacon && (beacon.raw === true || beacon.shoreOnly === true)) {
@@ -7150,6 +7154,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   if (state._portalLavaBeacon) course.scoutWindow = null;
   else if (noteScoutProgress(course, me)) ctx.log?.(`[scout] no net progress over ${SCOUT_OSC_WINDOW} hops — pocket and trapped bearing banned ${Math.round(SCOUT_OSC_BAN_MS / 1000)}s, rotating to an outer vector`);
   const maxAttempts = Math.max(1, Math.min(2, Number(opts.maxAttempts) || 2));
+  const farScanDeadline = performance.now() + FAR_LAVA_SCAN_STEP_BUDGET_MS;
   let lastMessage = "no reachable lava scout bearing";
   let retryTarget = null;
   let wetReroute = false;
@@ -7164,7 +7169,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // m2j: a loaded surface mirror beyond the 48m findBlocks window is the real
     // goal. One 14-18m dry hop per beat, bending ±30/±60/±90 and shortening to
     // 8-12m around banks; the near pool scan hands the shore over at 20m.
-    let beacon = farLavaBeacon(bot, state, at, ctx.log)
+    let beacon = farLavaBeacon(bot, state, at, ctx.log, farScanDeadline)
       || ((Number(course.scoutNoPath) >= 2 || course.shoreHandoff) ? shoreLakeWithin80(bot, state, at) : null);
     noteScanEmpty(course, state._portalLavaScanEmpty);
     if (beacon) {
@@ -7540,6 +7545,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         }
       }
     }
+    if (goal && gotoBudget && Number(gotoBudget.count ?? gotoBudget.used ?? 0) >= gotoBudget.max) {
+      lastMessage = "lava scout goto budget spent";
+      break;
+    }
     // Every attempted endpoint joins the short hop memory, fan/sweep included:
     // a repeated ring radius must not re-walk the same compass cell.
     if (goal) noteScoutHop(course, goal);
@@ -7611,7 +7620,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     const terrainSweep = !!goal?.sweep;
     const localOk = !localGoal || (result?.ok === true && movedXZ >= SCOUT_PROGRESS_MIN);
     const reached = !!goal && !!afterScout && Math.hypot(afterScout.x - goal.x, afterScout.z - goal.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - goal.y) <= 2 && localOk;
-    if (reached || movedDist >= SCOUT_PROGRESS_MIN) course.scoutNoPath = 0;
+    if (localOk && (reached || movedDist >= SCOUT_PROGRESS_MIN)) course.scoutNoPath = 0;
     else if (!timedOut && /no path|route blocked|no route|no dry short hop/i.test(String(result?.message || ""))) course.scoutNoPath = (Number(course.scoutNoPath) || 0) + 1;
     if (reached) {
       noteScoutHopOutcome(course, { timedOut, moved: movedDist, clean: result?.ok === true });
