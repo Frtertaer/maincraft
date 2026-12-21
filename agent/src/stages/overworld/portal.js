@@ -219,6 +219,8 @@ const BOOMERANG_SECTOR_LIMIT = 1;
 const PORTAL_SCAN_COUNT = 32;
 const RECOVERY_FLANK_DEG = [0, 30, -30, 60, -60, 90, -90];
 const RECOVERY_STEPS = [18, 16, 14, 12, 10, 8];
+const BEACON_WIDE_DEG = BEACON_FLANK_DEG.concat([120, -120], [150, -150]);
+const BEACON_WIDE_STEPS = RECOVERY_STEPS.concat([6]);
 const COVER_CELL = 24;
 const COVER_RING_RADII = [28, 56, 72];
 const COVER_ARRIVE = 6;
@@ -4015,8 +4017,8 @@ function noteScanEmpty(course, empty) {
   history.push({ x, z, radius: Number(next.radius), at: Number(next.at) || Date.now() });
   if (history.length > SCOUT_EMPTY_HISTORY_LIMIT) history.splice(0, history.length - SCOUT_EMPTY_HISTORY_LIMIT);
 }
-function pocketBanned(course, point, now = Date.now()) {
-  return (Array.isArray(course?.scoutPockets) ? course.scoutPockets : []).some((p) => Number(p?.until) > now && Math.hypot(Number(point?.x) - Number(p.x), Number(point?.z) - Number(p.z)) <= Number(p.radius));
+function pocketBanned(course, point, now = Date.now(), staleBefore = 0) {
+  return (Array.isArray(course?.scoutPockets) ? course.scoutPockets : []).some((p) => Number(p?.until) > now && !(staleBefore && (!Number.isFinite(staleBefore) || (Number.isFinite(Number(p?.at)) ? Number(p.at) : Number(p?.until) - SCOUT_OSC_BAN_MS) < staleBefore)) && Math.hypot(Number(point?.x) - Number(p.x), Number(point?.z) - Number(p.z)) <= Number(p.radius));
 }
 function noteScoutProgress(course, me, now = Date.now()) {
   if (!course || !me) return false;
@@ -4115,7 +4117,17 @@ function cellTerrainScore(bot, cell, me = null) {
   }
   return terrainScore(y, slope) + (me ? Math.abs(y - (Number(me.y) || y)) * 0.1 : 0);
 }
-const scoutPathCellBad = (bot, x, y, z, floor = false) => { const b = blockAt(bot, x, y, z); if (!b || isBlockWaterlogged(b) || FLUID_RE.test(normalizeName(b.name))) return true; return floor ? b.boundingBox !== "block" : b.boundingBox === "block"; };
+const scoutPathCellBad = (bot, x, y, z, floor = false) => {
+  const b = blockAt(bot, x, y, z); if (!b || isBlockWaterlogged(b) || FLUID_RE.test(normalizeName(b.name))) return true;
+  const name = normalizeName(b.name), hazard = HOT_RE.test(name) || /^(cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose)$/.test(name);
+  if (floor && hazard) return true;
+  if (floor && b.boundingBox !== "block") {
+    const below = blockAt(bot, x, y - 1, z), belowName = below ? normalizeName(below.name) : "";
+    if (AIR_RE.test(name)) return true;
+    return !below || below.boundingBox !== "block" || isBlockWaterlogged(below) || FLUID_RE.test(belowName) || HOT_RE.test(belowName) || /^(cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose)$/.test(belowName);
+  }
+  return floor ? b.boundingBox !== "block" : b.boundingBox === "block";
+};
 function scoutPathUnsafe(bot, path) {
   const p = bot?.entity?.position; if (!p || !Array.isArray(path)) return null; let px = Math.floor(Number(p.x)), py = Math.floor(Number(p.y)), pz = Math.floor(Number(p.z));
   const badCell = (x, y, z) => scoutPathCellBad(bot, x, y - 1, z, true) || scoutPathCellBad(bot, x, y, z) || scoutPathCellBad(bot, x, y + 1, z);
@@ -4657,10 +4669,11 @@ function noteScoutHopArea(course, cell, radius = BEACON_HOP_BAN_RADIUS) {
   course.hopAreas = course.hopAreas.filter((area) => Number(area?.until) > now).slice(-32);
   trimScoutMemory(course);
 }
-function hopAreaBanned(course, x, y, z, now = Date.now()) {
+function hopAreaBanned(course, x, y, z, now = Date.now(), staleBefore = 0) {
   const areas = Array.isArray(course?.hopAreas) ? course.hopAreas : [];
   for (const area of areas) {
     if (!(Number(area?.until) > now)) continue;
+    if (staleBefore && (!Number.isFinite(staleBefore) || (Number.isFinite(Number(area?.at)) ? Number(area.at) : Number(area.until) - SCOUT_FAIL_TTL_MS) < staleBefore)) continue;
     if (Math.abs(Number(x) - Number(area.x)) > Number(area.radius)) continue;
     if (Math.abs(Number(z) - Number(area.z)) > Number(area.radius)) continue;
     if (Math.abs(Number(y) - Number(area.y)) > 3) continue;
@@ -4668,8 +4681,8 @@ function hopAreaBanned(course, x, y, z, now = Date.now()) {
   }
   return false;
 }
-function scoutHopBanned(course, x, y, z, now = Date.now()) {
-  return Number(course?.hops?.[`${x},${y},${z}`]) > now || hopAreaBanned(course, x, y, z, now);
+function scoutHopBanned(course, x, y, z, now = Date.now(), staleBefore = 0) {
+  return Number(course?.hops?.[`${x},${y},${z}`]) > now || hopAreaBanned(course, x, y, z, now, staleBefore);
 }
 // The approach rays that just refused a hop are banned from the same stance.
 // m2j4: bans accumulate instead of overwriting — 0° then -30° must both stay
@@ -4910,7 +4923,7 @@ function coveredElsewhere(course, me, cell) {
 // A dry standable cell for a short hop. Mirrors shortScoutHop's five-offset
 // rounding probe, plus the drowned/threat filters and the hop memory: a cell a
 // previous beat already failed must not be re-walked.
-function dryScoutCell(bot, course, x, z, hint) {
+function dryScoutCell(bot, course, x, z, hint, relax = 0) {
   const now = Date.now();
   for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const px = x + ox;
@@ -4918,8 +4931,8 @@ function dryScoutCell(bot, course, x, z, hint) {
     const y = projectSurfaceStand(bot, px, pz, hint);
     if (y == null) continue;
     if (!dryLowlandAllowed(bot, px, y, pz)) continue;
-    if (scoutHopBanned(course, px, y, pz, now)) continue;
-    if (pocketBanned(course, { x: px, z: pz }, now)) continue;
+    if (scoutHopBanned(course, px, y, pz, now, relax)) continue;
+    if (pocketBanned(course, { x: px, z: pz }, now, relax)) continue;
     if (!surfaceStandable(bot, px, y, pz)) continue;
     if (!safeSurfaceScoutCell(bot, px, y, pz)) continue;
     if (!shoreUnderSky(bot, { x: px, y, z: pz })) continue;
@@ -4932,7 +4945,7 @@ function dryScoutCell(bot, course, x, z, hint) {
 // A 14-18m dry hop plus the obstacle fan (±30/±60/±90 and a shortened 8-12m
 // step). The list is ranked by distance to the intended cell, so the direct
 // route wins whenever it is dry and the fan only bends around a bank/ridge.
-function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = RECOVERY_STEPS, compact = false) {
+function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = RECOVERY_STEPS, compact = false, relax = 0) {
   const dx = Number(target?.x) - Number(me.x);
   const dz = Number(target?.z) - Number(me.z);
   const span = Math.hypot(dx, dz);
@@ -4949,7 +4962,7 @@ function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = R
       if (use < 6) continue;
       const x = Math.round(Number(me.x) + Math.cos(angle) * use);
       const z = Math.round(Number(me.z) + Math.sin(angle) * use);
-      const cell = dryScoutCell(bot, course, x, z, hint);
+      const cell = dryScoutCell(bot, course, x, z, hint, relax);
       if (!cell) continue;
       if (hillJumpBad(me, cell, hill, use)) continue;
       const score = Math.hypot(Number(cell.x) - Number(target.x), Number(cell.z) - Number(target.z))
@@ -4960,7 +4973,7 @@ function fanHop(bot, course, me, target, offsets = RECOVERY_FLANK_DEG, steps = R
   }
   return best;
 }
-function beaconHop(bot, course, me, beacon) {
+function beaconHop(bot, course, me, beacon, relax = 0) {
   const dx = Number(beacon.x) - Number(me.x);
   const dz = Number(beacon.z) - Number(me.z);
   const span = Math.hypot(dx, dz);
@@ -4980,7 +4993,7 @@ function beaconHop(bot, course, me, beacon) {
       if (use < 6) continue;
       const x = Math.round(Number(me.x) + Math.cos(angle) * use);
       const z = Math.round(Number(me.z) + Math.sin(angle) * use);
-      const cell = dryScoutCell(bot, course, x, z, hint);
+      const cell = dryScoutCell(bot, course, x, z, hint, relax);
       if (!cell) continue;
       if (hillJumpBad(me, cell, hill, use)) continue;
       const drop = Math.max(0, Number(me.y) - Number(cell.y));
@@ -6400,7 +6413,7 @@ export function farSurfaceLavaBeacons(bot, me, opts = {}) {
       (Array.isArray(candidate.chunkRevs) && candidate.chunkRevs.length > 0) || candidateChunkLoaded(bot, candidate)
     );
   }
-  if (opts?.state) { const st = opts.state, now = Date.now(), course = st._portalLavaCourse; candidates = candidates.filter((candidate) => candidate && !beaconKeyBanned(st, course, candidate.key, me, now) && !poolBanNear(st, candidate, now) && !shorePointBanned(st, candidate, now)); }
+  if (opts?.state) { const st = opts.state, now = Date.now(), course = st._portalLavaCourse; candidates = candidates.filter((candidate) => candidate && !beaconKeyBanned(st, course, candidate.key, me, now) && !poolBanNear(st, candidate, now) && !shorePointBanned(st, candidate, now) && !beaconProximityBan(st, candidate, now)); }
   candidates.sort((a, b) => dist(me, a) - dist(me, b));
   // A completed pass is a snapshot: the next call resets this scan object in
   // place (arrays and buckets are reused, no fresh multi-megabyte DSU).
@@ -6420,6 +6433,10 @@ function poolBanNear(state, point, now = Date.now()) {
   }
   return false;
 }
+const banPoint = (state, key, kind) => { const k = String(key || ""), base = k.replace(/^shore:/, ""), s = state?._portalLavaBeaconCenters && typeof state._portalLavaBeaconCenters === "object" ? (state._portalLavaBeaconCenters[k] || state._portalLavaBeaconCenters[base]) : null; if (s) { const sx = Number(s.x ?? s[0]), sz = Number(s.z ?? s[1]); if (Number.isFinite(sx) && Number.isFinite(sz)) return [sx, sz]; } if (k.startsWith("beacon:")) return null; const [bx, bz] = base.split(",").map(Number); if (!Number.isFinite(bx) || !Number.isFinite(bz)) return null; return kind === "point" ? [bx, bz] : [bx * 8, bz * 8]; };
+function beaconProximityBan(state, point, now = Date.now()) { if (!state || !point) return false; for (const [map, kind] of [[state._portalLavaBeaconBans, "grid"], [state._portalShoreBans, "point"]]) { if (!map || typeof map !== "object") continue; for (const [key, until] of Object.entries(map)) { if (!(Number(until) > now)) continue; const c = banPoint(state, key, kind); if (c && Math.hypot(Number(point.x) - c[0], Number(point.z) - c[1]) <= FAR_LAVA_POOL_BAN_RADIUS) return true; } } return false; }
+const keepBeaconSince = (state, key, now) => { if (!state) return; const p = state._portalLavaBeaconSince; if (!p || String(p.key) !== String(key)) state._portalLavaBeaconSince = { key, at: now }; };
+function beaconRelaxSince(state) { const b = state?._portalLavaBeacon; if (!b) return 0; const s = state._portalLavaBeaconSince; if (s && String(s.key) === String(b.key) && Number.isFinite(Number(s.at))) return Number(s.at); const t = Number(b.at); return Number.isFinite(t) ? t : Infinity; }
 const LAVA_CLUSTER_OFFSETS = [];
 for (let dx = -FAR_LAVA_CLUSTER_DXZ; dx <= FAR_LAVA_CLUSTER_DXZ; dx += 1) {
   for (let dz = -FAR_LAVA_CLUSTER_DXZ; dz <= FAR_LAVA_CLUSTER_DXZ; dz += 1) {
@@ -6643,7 +6660,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
   if (beacon && (Number(bans[beacon.key]) > now || held || poolBanNear(state, beacon, now) || shorePointBanned(state, beacon, now) || dist(me, beacon) <= FAR_LAVA_ARRIVE_RANGE)) {
     const why = Number(bans[beacon.key]) > now || held ? "banned" : poolBanNear(state, beacon, now) ? "pool banned" : shorePointBanned(state, beacon, now) ? "shore banned" : "inside the 20m near-pool window";
     note(`[pool] far beacon ${beacon.key} dropped (${why}) at ${Math.round(dist(me, beacon))}m`);
-    state._portalLavaBeacon = null;
+    state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
     beacon = null;
   }
   // m2j6: verify the active beacon's own sources before every use — including
@@ -6660,12 +6677,12 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
     if (live && (beacon.raw === true || beacon.shoreOnly === true)) skyOk = live.component >= FAR_LAVA_CLUSTER_MIN;
     if (live && (beacon.raw === true || beacon.shoreOnly === true) && openBeaconSources(bot, beacon.sources) < LAVA_LAKE_MIN_SOURCES) {
       note(`[pool] far beacon ${beacon.key} dropped (live open sources < ${LAVA_LAKE_MIN_SOURCES})`);
-      state._portalLavaBeacon = null;
+      state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
       state._portalLavaScan = null;
       beacon = null;
     } else if (live && live.component < FAR_LAVA_CLUSTER_MIN) {
       note(`[pool] far beacon ${beacon.key} dropped (live component ${live.component} < ${FAR_LAVA_CLUSTER_MIN})`);
-      state._portalLavaBeacon = null;
+      state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
       state._portalLavaScan = null;
       beacon = null;
     } else if (live && beacon.truncated !== true) {
@@ -6679,7 +6696,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
       // fresh&&!moved shortcut below must not hand it out unchecked.
       if (poolBanNear(state, beacon, now)) {
         note(`[pool] far beacon ${beacon.key} dropped (live component centre moved into a banned pool)`);
-        state._portalLavaBeacon = null;
+        state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
         beacon = null;
       }
     }
@@ -6687,7 +6704,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
   const scan = state?._portalLavaScan;
   const fresh = scan && now - Number(scan.at || 0) < FAR_LAVA_RESCAN_MS;
   const moved = !scan?.pos || Math.hypot(Number(me.x) - Number(scan.pos.x), Number(me.z) - Number(scan.pos.z)) >= FAR_LAVA_RESCAN_MOVE;
-  if (fresh && !moved) { if (!beacon && state._portalLavaRawPending) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanEnd); if (raw) { state._portalLavaBeacon = raw; return raw; } } return beacon; }
+  if (fresh && !moved) { if (!beacon && state._portalLavaRawPending) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanEnd); if (raw) { state._portalLavaBeacon = raw; keepBeaconSince(state, raw.key, now); return raw; } } return beacon; }
   // m2j7: strictly one scanner call per beat. The old three-slice loop stacked
   // up to 3x5ms of scan work plus the active-beacon verification in one
   // farLavaBeacon call (the audit's 20.99-22.06ms). A short cursor resumes on
@@ -6733,7 +6750,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
         // over the full ban radius; a centre inside a banned pool resets now.
         if (poolBanNear(state, beacon, now)) {
           note(`[pool] far beacon ${beacon.key} dropped (rescanned centre moved into a banned pool)`);
-          state._portalLavaBeacon = null;
+          state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
           return null;
         }
       }
@@ -6753,13 +6770,13 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
     );
   if (!pick) {
     state._portalLavaScanEmpty = null;
-    if (found.complete && found.candidates.length === 0) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanEnd); if (raw) { state._portalLavaBeacon = raw; return raw; } }
+    if (found.complete && found.candidates.length === 0) { const raw = rawLavaBeaconFallback(bot, state, me, lavaScanState(bot, state), now, note, scanEnd); if (raw) { state._portalLavaBeacon = raw; keepBeaconSince(state, raw.key, now); return raw; } }
     // A live-verified raw/shoreOnly beacon is absent from the sky scan by
     // design: an empty complete pass or a budget cut must not wipe it.
     if (beacon && (beacon.raw === true || beacon.shoreOnly === true)) {
       if (skyOk || beaconSkyOpen(bot, beacon, Infinity) === true) return beacon;
       note(`[pool] far beacon ${beacon.key} dropped (buried shore and mirror)`);
-      state._portalLavaBeacon = null;
+      state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
       state._portalLavaScan = null;
       beacon = null;
     }
@@ -6776,7 +6793,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
       if (radius >= 48) state._portalLavaScanEmpty = { at: now, x: Math.round(Number(me.x)), z: Math.round(Number(me.z)), radius };
       note(`[pool] far beacon none — complete scan loaded=${scanDiag?.touched ?? 0} chunks sources=${scanDiag?.count ?? 0} clusters=${scanDiag?.big ?? 0} at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
     }
-    state._portalLavaBeacon = null;
+    state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
     return null;
   }
   state._portalLavaScanEmpty = null;
@@ -6792,7 +6809,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
     // key; re-check the fresh coordinates before it guides another hop.
     if (poolBanNear(state, beacon, now)) {
       note(`[pool] far beacon ${beacon.key} dropped (picked centre moved into a banned pool)`);
-      state._portalLavaBeacon = null;
+      state._portalLavaBeacon = null; state._portalLavaBeaconSince = null;
       return null;
     }
     return beacon;
@@ -6809,7 +6826,7 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
       course.beaconKey = pick.key ?? null;
     }
   }
-  state._portalLavaBeacon = { ...pick, fails: 0, lateralStreak: 0, at: now };
+  state._portalLavaBeacon = { ...pick, fails: 0, lateralStreak: 0, at: now }; keepBeaconSince(state, pick.key, now);
   if (previousKey !== pick.key) {
     const was = previousKey ? ` (was ${previousKey})` : "";
     note(`[pool] far beacon ${pick.key} pos=${pick.x},${pick.y},${pick.z} n=${pick.count} dist=${Math.round(dist(me, pick))}m${was}`);
@@ -6827,6 +6844,8 @@ function beaconKeyBanned(state, course, key, at, now = Date.now()) {
   for (const alt of beaconKeyAliases(key)) { if (Number(banMap?.[alt]) > now) return true;
     const e = course?.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty[alt] : null; if (!e) continue;
     if (Math.hypot(Number(at.x) - Number(e.x), Number(at.z) - Number(e.z)) >= 4) { delete course.beaconEmpty[alt]; continue; } if (e.held === true) return true; }
+  const entries = course?.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty : null;
+  for (const [alt, e] of Object.entries(entries || {})) { if (e?.held !== true) continue; const kc = banPoint(state, key, "grid"), c = banPoint(state, alt, "grid"); if (!kc || !c || Math.hypot(kc[0] - c[0], kc[1] - c[1]) > FAR_LAVA_POOL_BAN_RADIUS) continue; if (Math.hypot(Number(at?.x) - Number(e.x), Number(at?.z) - Number(e.z)) >= 4) { delete entries[alt]; continue; } return true; }
   return false; }
 function noteBeaconEmpty(course, beacon, at) {
   if (!course || !beacon) return { ban: false };
@@ -6846,7 +6865,8 @@ function banBeaconEverywhere(state, beacon, at = null, now = Date.now()) {
   const key = String(beacon.key || ""), base = key.startsWith("shore:") ? key.slice(6) : key, bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : (state._portalLavaBeaconBans = {});
   if (base) { bans[base] = now + FAR_LAVA_BAN_MS; bans[`shore:${base}`] = now + FAR_LAVA_BAN_MS; }
   const points = state._portalShoreBans && typeof state._portalShoreBans === "object" ? state._portalShoreBans : (state._portalShoreBans = {});
-  points[`${Math.round(Number(beacon.x))},${Math.round(Number(beacon.z))}`] = now + FAR_LAVA_BAN_MS; state._portalLavaBeacon = null; state._portalShoreLake = null;
+  points[`${Math.round(Number(beacon.x))},${Math.round(Number(beacon.z))}`] = now + FAR_LAVA_BAN_MS; state._portalLavaBeacon = null; state._portalShoreLake = null; state._portalLavaBeaconSince = null;
+  const sites = state._portalLavaBeaconCenters && typeof state._portalLavaBeaconCenters === "object" ? state._portalLavaBeaconCenters : (state._portalLavaBeaconCenters = {}); if (base) { sites[base] = { x: Math.round(Number(beacon.x)), z: Math.round(Number(beacon.z)) }; sites[`shore:${base}`] = sites[base]; }
   const course = state._portalLavaCourse && typeof state._portalLavaCourse === "object" ? state._portalLavaCourse : null; if (!course) return;
   course.beaconWater = null; course.shoreHandoff = null; course.scoutNoPath = 0; course.beaconEmpty = course.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty : Object.create(null);
   let e = null; for (const alt of beaconKeyAliases(key)) if (course.beaconEmpty[alt]) { e = course.beaconEmpty[alt]; break; }
@@ -7230,7 +7250,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       || ((Number(course.scoutNoPath) >= 2 || course.shoreHandoff) ? shoreLakeWithin80(bot, state, at) : null);
     noteScanEmpty(course, state._portalLavaScanEmpty);
     if (beacon) {
-      const dryCell = (x, z, hint) => dryScoutCell(bot, course, x, z, hint);
+      const dryCell = (x, z, hint) => dryScoutCell(bot, course, x, z, hint, beaconRelaxSince(state));
       const ray = directRayBlocked(bot, at, beacon);
       const shoreHandoff = beacon.shoreOnly === true || course.shoreHandoff === beacon.key || Number(course.scoutNoPath) >= 2;
       if (beacon.shoreOnly === true) course.shoreHandoff = beacon.key;
@@ -7303,7 +7323,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             };
             const leftBridge = dist(after, beacon);
             if (leftBridge <= FAR_LAVA_ARRIVE_RANGE) {
-              state._portalLavaBeacon = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
+              state._portalLavaBeacon = null; state._portalLavaBeaconSince = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
               clearWaterRoute(course, beacon.key);
               return acted(
                 `lava beacon reached the near-pool window ${beacon.x},${beacon.y},${beacon.z} (${Math.round(leftBridge)}m, ${beacon.count} sources) — findAccessibleLavaPools owns the shore`,
@@ -7341,7 +7361,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             rayBanned: (deg) => beaconRayBanned(course, at, deg, beacon.key),
           })
           : null;
-        hop = pace || beaconHop(bot, course, at, beacon);
+        hop = pace || beaconHop(bot, course, at, beacon, beaconRelaxSince(state));
       }
       if (crossed) {
         return acted(
@@ -7407,7 +7427,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         };
         if (left <= FAR_LAVA_ARRIVE_RANGE) {
           deleteBeaconEmpty(course, beacon.key);
-          state._portalLavaBeacon = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
+          state._portalLavaBeacon = null; state._portalLavaBeaconSince = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
           return acted(
             `lava beacon reached the near-pool window ${beacon.x},${beacon.y},${beacon.z} (${Math.round(left)}m, ${beacon.count} sources) — findAccessibleLavaPools owns the shore`,
             { reason: "seek-lava-pool" }
@@ -7559,10 +7579,12 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       }
     }
     if (beaconOwned) {
-      const lateral = fanHop(bot, course, at, beacon, RECOVERY_FLANK_DEG, RECOVERY_STEPS);
+      const relax = beaconRelaxSince(state);
+      let lateral = fanHop(bot, course, at, beacon, BEACON_WIDE_DEG, BEACON_WIDE_STEPS, false, relax);
+      if (!lateral) lateral = shoreDescentHop(bot, at, beacon, { banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z), rayBanned: (deg) => descentRayBanned(course, at, deg, beacon.key) });
       if (lateral) {
-        ctx.log?.(`[pool] far beacon ${beacon.key} no dry direct hop — lateral dry reposition ${lateral.deg}° at ${Math.round(lateral.step)}m (beacon owns the beat)`);
-        goal = { ...lateral, beaconSweep: true };
+        ctx.log?.(`[pool] far beacon ${beacon.key} no dry direct hop — dry flank ${lateral.deg}° at ${Math.round(lateral.step)}m (beacon owns the beat)`);
+        goal = { ...lateral, beaconSweep: true, hop: true };
       } else {
         // Hold the beacon-owned beat. A real refused hop already counted its
         // fail above; a no-route beat must not ban a reachable lake (run #18P
