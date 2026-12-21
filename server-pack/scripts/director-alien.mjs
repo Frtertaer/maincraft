@@ -19,6 +19,8 @@
  *   3. у места боя загорается фонарь (командой сервера: ночью в лесу темно, и без света охотник видит стримера в 5 раз
  *      хуже — ударов за окно то 0, то 3); стример ставит три блока и дерётся кулаками с теми, кто подошёл,
  *      подпрыгивая (приземление — шум).
+ * Если за окно боя у Директора меньше 3 предупреждений, нет рывка или нет ни одного удара, окно продлевается на 60 с,
+ * не больше двух раз (FIGHT_EXTRA): число заходов за 120 с случайно, а судить надо поведение, а не везение.
  * В конце окна стример уходит в режим наблюдателя (удары больше невозможны), и через 1.5 с, когда дошли все ack,
  * снимается статистика плагина: число ударов в событиях сверяется с его счётчиком точно.
  * Проверки:
@@ -64,6 +66,27 @@ import { printCheck } from "./checks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ALIEN_THRESH = Object.freeze({ tps: 19.5, msptP99: 35, huntersMax: 3, minWindupTicks: 10, minWindupMs: 400 });
+
+/**
+ * Окно боя длится opts.fight с, но заходов охотников за 120 с бывает от 1 до 12: стример бьёт кулаком каждого, кто
+ * подошёл ближе 3.1 блока, и отбрасывает его раньше, чем тот дотянется (досягаемость охотника ~1.4 блока). Изредка
+ * за окно выходит один заход или все рывки сбиты — проверки «предупреждения и рывки были» и «удары были» падали
+ * примерно в 1 прогоне из 10 при честном поведении. Тогда окно продлевается на FIGHT_EXTRA.seconds, не больше
+ * FIGHT_EXTRA.max раз; число продлений и их причина — в отчёте. Проверки те же и по всему окну.
+ */
+export const FIGHT_EXTRA = Object.freeze({ seconds: 60, max: 2 });
+
+/**
+ * Чего не хватает окну боя для проверок «Директор слал предупреждения и рывки» и «удары были»; null — хватает.
+ * stats — счётчики Директора (windups, lunges), hits — ударов охотников по стримеру в событиях.
+ */
+export function fightShort(stats, hits) {
+  const why = [];
+  if ((stats?.windups ?? 0) < 3) why.push("windups");
+  if ((stats?.lunges ?? 0) < 1) why.push("lunges");
+  if ((hits ?? 0) < 1) why.push("hits");
+  return why.length ? why.join("+") : null;
+}
 
 /**
  * Профиль, который возвращает подставной LLM в фазе привычек: числа внутри границ (Директор применяет их как есть),
@@ -822,8 +845,18 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     let turnAt = 0;
     let yaw = bot.entity.yaw;
     let placedTried = false;
-    const total = opts.walk + opts.sneak + opts.fight;
-    while (Date.now() - w0 < total * 1000) {
+    let total = opts.walk + opts.sneak + opts.fight;
+    const extra = { windows: 0, why: [] };
+    for (;;) {
+      if (Date.now() - w0 >= total * 1000) {
+        // заходов мало или все рывки сбиты кулаком стримера — продлить окно, а не судить по одному заходу
+        const why = fightShort(host.live.state().stats, tapped.tap.hits.length);
+        if (!why || extra.windows >= FIGHT_EXTRA.max) break;
+        extra.windows++;
+        extra.why.push(why);
+        total += FIGHT_EXTRA.seconds;
+        console.log(`  окно боя продлено на ${FIGHT_EXTRA.seconds} с (${extra.windows} из ${FIGHT_EXTRA.max}): мало ${why}`);
+      }
       const s = (Date.now() - w0) / 1000;
       const now = Date.now();
       if (!bot.entity || !(bot.health > 0)) {
@@ -915,6 +948,8 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     const tap = tapped.tap;
     Object.assign(report, {
       windowS: r2((w1 - w0) / 1000),
+      // продления окна боя: сколько и чего не хватало (windups, lunges, hits)
+      fightExtra: extra,
       tps: r2(tickRate(tel)),
       mspt: ms.length ? { p50: r2(percentile(ms, 50)), p99: r2(percentile(ms, 99)), max: r2(Math.max(...ms)) } : null,
       alive: { pluginMax: Math.max(0, ...smp.alivePlugin), hostMax: Math.max(0, ...smp.aliveHost), firstHunterS: smp.firstHunterS },
@@ -988,6 +1023,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     check("CLEAN RUN: охотники убраны, временных блоков мобов нет", back.ok === true && !!gone && report.afterClean.tempBlocks === 0, { back, ...report.afterClean });
     console.log(
       `  TPS ${report.tps}, MSPT p99 ${report.mspt?.p99} мс; охотников ≤ ${report.alive.pluginMax}, первый через ${report.alive.firstHunterS} с; ` +
+        (extra.windows ? `окно боя продлено ${extra.windows} раз (${extra.why.join(", ")}); ` : "") +
         `рывков ${live.stats.lunges}, ударов ${hits.melee} (${report.lungeHitRate}; мимо ${report.episodes.missed.total}: в конце окна ${report.episodes.missed.late}, моба бил стример ${report.episodes.missed.botHitMob}, без причины ${report.episodes.missed.untouched}), ` +
         `блоков ${fight.placed} (без охотников ${fight.placedNoHunters}), предупреждение ${hits.windupTicks?.min}–${hits.windupTicks?.max} тиков (медиана ${hits.windupTicks?.median}), ` +
         `от приказа ${hits.sinceWindupMs?.min}–${hits.sinceWindupMs?.max} мс; отказано ${strikes.refused ?? 0}, сквозь стену ${strikes.throughWall ?? 0}; ` +

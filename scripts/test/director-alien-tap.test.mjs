@@ -3,7 +3,7 @@
 // заходу, открытому до кадра, даже если в этом кадре мобу уже дан новый windup.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tapDirector } from "../../server-pack/scripts/director-alien.mjs";
+import { tapDirector, fightShort, FIGHT_EXTRA } from "../../server-pack/scripts/director-alien.mjs";
 
 /** Поддельный upstream: ack каждого вызова — следующий из очереди. */
 function fakeUpstream(acks) {
@@ -90,4 +90,16 @@ test("рывок в последнюю секунду окна без удара
   assert.equal(ep.lunged, 1, "рывок моба 2 приказан после конца окна");
   assert.deepEqual(ep.missed, { total: 1, late: 1, botHitMob: 0, untouched: 0 });
   assert.deepEqual(ep.noLunge, { total: 1, botHitMob: 0 });
+});
+
+test("окно боя продлевается, только когда заходов или ударов мало для проверок", () => {
+  assert.equal(fightShort({ windups: 3, lunges: 1 }, 1), null);
+  assert.equal(fightShort({ windups: 12, lunges: 8 }, 6), null);
+  // прогон 7b1cd21, повтор 4: один заход за 120 с
+  assert.equal(fightShort({ windups: 1, lunges: 1 }, 1), "windups");
+  // прогон 7b1cd21, повтор 3: три рывка, все сбиты кулаком стримера
+  assert.equal(fightShort({ windups: 3, lunges: 3 }, 0), "hits");
+  assert.equal(fightShort({ windups: 0, lunges: 0 }, 0), "windups+lunges+hits");
+  assert.equal(fightShort(undefined, undefined), "windups+lunges+hits");
+  assert.deepEqual(FIGHT_EXTRA, { seconds: 60, max: 2 });
 });
