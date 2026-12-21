@@ -39,7 +39,7 @@ const LOW_AIR_CRITICAL_RETREAT_M = 2.5;
 // Dirt/grass/clay ceilings come out in well under the 2.2s low-air dig budget
 // bare-handed; never spend the expedition iron pickaxe on an emergency pocket.
 const EMERGENCY_SOFT_DIG_RE = /^(dirt|grass_block|coarse_dirt|rooted_dirt|dirt_path|farmland|podzol|mycelium|sand|red_sand|gravel|clay|moss_block|snow_block|soul_sand|soul_soil|mud|packed_mud|short_grass|tall_grass|fern|large_fern)$/;
-const EMERGENCY_CHEAP_PICK_RE = /^(wooden|stone|golden)_pickaxe$/;
+const EMERGENCY_CHEAP_PICK_RE = /^(stone_pickaxe|stone_shovel)$/;
 
 const WATER_BLOCK_RE = /water|bubble_column|kelp|seagrass/;
 const AIR_BLOCK_RE = /^(air|cave_air|void_air)$/;
@@ -213,6 +213,25 @@ function dryEscapeCell(bot, cell) {
   return emergencyAir(foot) && emergencyAir(head) && emergencySolid(floor);
 }
 
+function waterReachable(bot, from, to, radius = WATER_LATERAL_RADIUS) {
+  if (!from || !to) return false;
+  const ok = (b) => !!b && (emergencyWater(b) || emergencyAir(b));
+  const memo = new Map();
+  const open = (x, y, z) => { const k = `${x},${y},${z}`; if (!memo.has(k)) memo.set(k, ok(emergencyBlockAt(bot, x, y, z)) && ok(emergencyBlockAt(bot, x, y + 1, z))); return memo.get(k); };
+  const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const seen = new Set([`${from.x},${from.y},${from.z}`]), q = [[from.x, from.y, from.z]];
+  while (q.length && seen.size <= 96) {
+    const [x, y, z] = q.shift();
+    if (x === to.x && y === to.y && z === to.z) return true;
+    for (const [dx, dy, dz] of dirs) {
+      const nx = x + dx, ny = y + dy, nz = z + dz, key = `${nx},${ny},${nz}`;
+      if (Math.abs(nx - from.x) > radius || Math.abs(nz - from.z) > radius || ny < from.y - 4 || ny > from.y + 4 || seen.has(key) || !open(nx, ny, nz)) continue;
+      seen.add(key); q.push([nx, ny, nz]);
+    }
+  }
+  return false;
+}
+
 function findDryEscapeCell(bot, extra = null, skip = null, radius = LOW_AIR_RETREAT_RADIUS) {
   const feet = emergencyFloorPoint(bot?.entity?.position);
   if (!feet) return null;
@@ -226,13 +245,14 @@ function findDryEscapeCell(bot, extra = null, skip = null, radius = LOW_AIR_RETR
         const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
         if (skip && skip(cell)) continue;
         if (!dryEscapeCell(bot, cell)) continue;
+        if (!waterReachable(bot, feet, cell, Math.max(4, Math.ceil(radius)))) continue;
         candidates.push({ ...cell, score: Math.hypot(dx, dz) + Math.abs(dy) * 0.7 - dy * 0.15 });
       }
     }
   }
   // The dry stair step the bot came from can sit one or two blocks further
   // back than the blind scan; remember and prefer it while it stays dry.
-  if (extra && !(skip && skip(extra)) && pointDistance(feet, extra) <= 8 && dryEscapeCell(bot, extra)) {
+  if (extra && !(skip && skip(extra)) && pointDistance(feet, extra) <= 8 && dryEscapeCell(bot, extra) && waterReachable(bot, feet, extra, 8)) {
     candidates.push({ x: extra.x, y: extra.y, z: extra.z, score: Math.hypot(extra.x - feet.x, extra.z - feet.z) + Math.abs(extra.y - feet.y) * 0.7 - 1 });
   }
   candidates.sort((a, b) => a.score - b.score);
@@ -303,16 +323,11 @@ function waterDryStand(bot, cell) {
 }
 
 async function equipEmergencyDigTool(bot, block) {
-  const name = String(block?.name || "").replace(/^minecraft:/, "");
-  if (EMERGENCY_SOFT_DIG_RE.test(name)) return;
-  const items = typeof bot?.inventory?.items === "function" ? bot.inventory.items() : [];
-  const pick = items.find((it) => EMERGENCY_CHEAP_PICK_RE.test(String(it?.name || "").replace(/^minecraft:/, "")));
-  if (!pick || typeof bot.equip !== "function") return;
-  try {
-    await bot.equip(pick, "hand");
-  } catch {
-    /* a hand dig still counts toward the pocket */
-  }
+  const name = String(block?.name || "").replace(/^minecraft:/, ""), soft = EMERGENCY_SOFT_DIG_RE.test(name);
+  const items = typeof bot?.inventory?.items === "function" ? bot.inventory.items() : [], norm = (it) => String(it?.name || "").replace(/^minecraft:/, "");
+  const tool = soft ? items.find((it) => EMERGENCY_CHEAP_PICK_RE.test(norm(it))) : items.find((it) => norm(it) === "stone_pickaxe");
+  if (tool && typeof bot.equip === "function") { try { await bot.equip(tool, "hand"); } catch {} }
+  if (/iron_pickaxe/.test(norm(bot?.heldItem))) throw new Error("emergency dig refuses iron_pickaxe");
 }
 
 function emergencyDiggable(block) {
@@ -879,8 +894,9 @@ export class UtilityGoalPlanner {
       const y = capStart + i;
       const block = emergencyBlockAt(bot, feet.x, y, feet.z);
       if (!emergencyDiggable(block)) break;
-      this.control.assertOwner(token);
-      try {
+      if (!Number.isFinite(this._waterDigCost(bot, [{ x: feet.x, y, z: feet.z }], t0))) break;
+      const hadLock = !!bot._toolLock; this.control.assertOwner(token);
+      try { bot._toolLock = true;
         await equipEmergencyDigTool(bot, block);
         await bot.lookAt?.(new Vec3(feet.x + 0.5, y + 0.5, feet.z + 0.5), true).catch(() => {});
         await boundedEmergencyPromise(
@@ -891,7 +907,7 @@ export class UtilityGoalPlanner {
         dug += 1;
       } catch {
         break;
-      } finally {
+      } finally { bot._toolLock = hadLock;
         try {
           bot.stopDigging?.();
         } catch {
@@ -1002,7 +1018,7 @@ export class UtilityGoalPlanner {
         /* best-effort steering */
       }
       try {
-        bot.setControlState?.("jump", true);
+        bot.setControlState?.("jump", Number(target.y) > Math.floor(Number(pos.y)));
         bot.setControlState?.("forward", true);
         bot.setControlState?.("sprint", true);
         const end = Date.now() + ms;
@@ -1075,8 +1091,9 @@ export class UtilityGoalPlanner {
           return { ok: true, x: cell.x, y: cell.y, z: cell.z, dug, connected: true };
         }
         if (!emergencyDiggable(block)) break;
-        try {
-          this.control.assertOwner(token);
+        if (!Number.isFinite(this._waterDigCost(bot, [{ x: cell.x, y: cell.y, z: cell.z }], t0))) break;
+        const hadLock = !!bot._toolLock; this.control.assertOwner(token);
+        try { bot._toolLock = true;
           // Mineflayer's digTime divides by 5 for an eye in water and again
           // for not being on the ground: without the best tool the 6.5s cap
           // expired forever and the act burned 4x6.5s on one cell. m2h: the
@@ -1093,7 +1110,7 @@ export class UtilityGoalPlanner {
             /* no dig in flight */
           }
           break;
-        } finally {
+        } finally { bot._toolLock = hadLock;
           try {
             bot.stopDigging?.();
           } catch {
@@ -1229,11 +1246,12 @@ export class UtilityGoalPlanner {
       for (let dx = -radius; dx <= radius; dx += 1) {
         for (let dz = -radius; dz <= radius; dz += 1) {
           if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
-          for (const dy of [0, 1, -1]) {
+          for (const dy of [0, 1, -1, -2]) {
             const cell = { x: feet.x + dx, y: feet.y + dy, z: feet.z + dz };
             if (this._waterHazardBannedColumn(cell, now)) continue;
             if (this._wetTargetBanned(cell)) continue;
             if (!waterDryStand(bot, cell)) continue;
+            if (!waterReachable(bot, feet, cell)) continue;
             let score = Math.hypot(dx, dz) + Math.abs(dy) * 0.9 - dy * 0.1;
             if (Array.isArray(trail) && trail.some((point) => Math.hypot(Number(point?.x) - cell.x, Number(point?.z) - cell.z) < 1.6)) {
               score -= 0.6;
@@ -1314,14 +1332,32 @@ export class UtilityGoalPlanner {
     return wet;
   }
 
+  _waterDigCost(bot, cells, t0) {
+    if (typeof bot?.digTime !== "function") return 0;
+    const ox = Number(bot?.oxygenLevel), hp = Number(bot?.health);
+    const cap = Math.min(LOW_AIR_DIG_MS, t0 == null ? LOW_AIR_DIG_MS : this._remainingLowAirMs(t0), Number.isFinite(ox) ? Math.max(0, ox * 750 + (Number.isFinite(hp) ? hp * 500 : 0)) : LOW_AIR_DIG_MS);
+    const wet = bot?.entity?.isInWater === true || this._headSubmerged(bot), float = bot?.entity?.onGround === false;
+    const items = typeof bot?.inventory?.items === "function" ? bot.inventory.items() : [], hasStone = items.some((it) => String(it?.name || "").replace(/^minecraft:/, "") === "stone_pickaxe");
+    let total = 0;
+    for (const cell of cells) {
+      const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+      if (!block || emergencyAir(block)) continue;
+      const soft = EMERGENCY_SOFT_DIG_RE.test(String(block?.name || "").replace(/^minecraft:/, ""));
+      const ms = soft ? Number(bot.digTime(block)) : (!hasStone ? Infinity : Number(bot.digTime(block)) * (wet ? 5 : 1) * (float ? 5 : 1));
+      if (!Number.isFinite(ms) || (total += ms) > cap) return Infinity;
+    }
+    return total;
+  }
+
   // Carve a 1x2 dry niche in a non-gravity stone wall. The face toward the
   // bot's own wet column may be water; every other neighbour must be loaded and
   // free of water/lava, so the cut can never breach the aquifer. Stone pick/hand
   // only — the reserved iron pickaxe is never spent.
-  _waterNichePlan(bot, feet, now = this.now()) {
+  _waterNichePlan(bot, feet, now = this.now(), t0 = null) {
     if (!feet) return null;
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
     const shift = ((Number(this._lowAirDigShift) || 0) % 4 + 4) % 4;
+    let best = null, bestMs = Infinity;
     for (let i = 0; i < dirs.length; i += 1) {
       const [dx, dz] = dirs[(i + shift) % dirs.length];
       const foot = { x: feet.x + dx, y: feet.y, z: feet.z + dz };
@@ -1355,27 +1391,32 @@ export class UtilityGoalPlanner {
         if (!safe) break;
       }
       if (!safe) continue;
-      return { foot, head };
+      const ms = this._waterDigCost(bot, [foot, head], t0);
+      if (ms < bestMs) { bestMs = ms; best = { foot, head }; }
     }
-    return null;
+    return best;
   }
 
   // m2k9 #18M: instead of a bare swim-up under a stone cap, exit laterally to
   // the nearest dry stand, or carve a dry niche in a fully walled pocket. When
   // the existing seal/dig/overhang ladder is the right tool this returns null
   // so that ladder (and its bans/steers) runs untouched.
-  async _waterEscape(bot, token) {
+  async _waterEscape(bot, token, t0 = null, until = null) {
     const feet = emergencyFloorPoint(bot?.entity?.position);
     if (!feet) return null;
     if (!waterTunnelCapped(bot, feet)) return null;
     const now = this.now();
+    const left = () => Math.max(0, Math.min(WATER_ESCAPE_BUDGET_MS, (until ?? Date.now() + WATER_ESCAPE_BUDGET_MS) - Date.now()));
+    if (left() <= 0) return null;
     const target = this._waterDryCellPlan(bot, feet, now);
-    const niche = target ? null : (this._waterWallSides(bot, feet) >= 3 ? this._waterNichePlan(bot, feet, now) : null);
+    const niche = target ? null : (this._waterWallSides(bot, feet) >= 3 ? this._waterNichePlan(bot, feet, now, t0) : null);
     if (!target && !niche) return null;
     const banned = this._recordWaterHazard(bot, feet, now);
     try {
       if (target) {
-        const res = await this._steerWaterLateral(bot, token, target, WATER_ESCAPE_BUDGET_MS);
+        const budget = left();
+        if (budget <= 0) return null;
+        const res = await this._steerWaterLateral(bot, token, target, budget);
         if (res.dry || !this._headSubmerged(bot)) {
           return { ok: true, shifted: res.moved, message: `lateral dry exit ${target.x},${target.y},${target.z} moved=${res.moved.toFixed(1)}; drowned ${banned} cell(s) banned` };
         }
@@ -1388,15 +1429,15 @@ export class UtilityGoalPlanner {
           if (!block) return null;
           if (emergencyAir(block)) continue;
           if (!emergencyDiggable(block) || isGravityBlock(block)) return null;
-          this.control.assertOwner(token);
-          try {
+          const hadLock = !!bot._toolLock; this.control.assertOwner(token);
+          try { bot._toolLock = true;
             await equipEmergencyDigTool(bot, block);
             await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
-            await boundedEmergencyPromise(bot.dig(block, true), 2600, "water niche dig timeout");
+            await boundedEmergencyPromise(bot.dig(block, true), Math.min(2600, t0 == null ? 2600 : this._remainingLowAirMs(t0)), "water niche dig timeout");
             carved += 1;
           } catch {
             return null;
-          } finally {
+          } finally { bot._toolLock = hadLock;
             try {
               bot.stopDigging?.();
             } catch {
@@ -1404,7 +1445,7 @@ export class UtilityGoalPlanner {
             }
           }
         }
-        const res = await this._steerWaterLateral(bot, token, niche.foot, Math.min(2600, WATER_ESCAPE_BUDGET_MS));
+        const res = await this._steerWaterLateral(bot, token, niche.foot, Math.min(2600, left()));
         if (res.dry || !this._headSubmerged(bot)) {
           return { ok: true, shifted: res.moved, message: `carved dry niche ${niche.foot.x},${niche.foot.y},${niche.foot.z} dug=${carved} moved=${res.moved.toFixed(1)}; drowned ${banned} cell(s) banned` };
         }
@@ -1458,14 +1499,15 @@ export class UtilityGoalPlanner {
   // stayed under water; the old move/rise counters reset on every bob. Once
   // two consecutive low-air bits ended wet or 6s elapsed, take over with the
   // m2k9 evacuator even when openWaterColumn reports a water column above.
-  async _forcedWaterEvac(bot, token, t0) {
+  async _forcedWaterEvac(bot, token, t0, until = null) {
     const feet = emergencyFloorPoint(bot?.entity?.position);
     if (!feet) return null;
     const now = this.now();
+    const leftEvac = () => Math.min(this._remainingLowAirMs(t0), until == null ? Infinity : Math.max(0, until - Date.now()));
     // (1) nearest dry 1x2 stand within 6m, bounded steering <= 3.5s.
     const target = this._waterDryCellPlan(bot, feet, now);
     if (target) {
-      const budget = Math.min(3500, this._remainingLowAirMs(t0));
+      const budget = Math.min(3500, leftEvac());
       if (budget > 150) {
         const res = await this._steerWaterLateral(bot, token, target, budget);
         if (res.dry || !this._headSubmerged(bot)) {
@@ -1505,7 +1547,7 @@ export class UtilityGoalPlanner {
         if (at && !this._dryFooting(bot)) {
           const stand = this._waterDryCellPlan(bot, at, this.now());
           if (stand && this._remainingLowAirMs(t0) > 200) {
-            await this._steerWaterLateral(bot, token, stand, Math.min(1500, this._remainingLowAirMs(t0)));
+            await this._steerWaterLateral(bot, token, stand, Math.min(1500, leftEvac()));
           }
         }
         if (!this._headSubmerged(bot)) {
@@ -1520,7 +1562,7 @@ export class UtilityGoalPlanner {
       await this._sealWaterBreach(bot, token, t0);
     }
     if (this._remainingLowAirMs(t0) > 700) {
-      const niche = this._waterNichePlan(bot, feet, now);
+      const niche = this._waterNichePlan(bot, feet, now, t0);
       if (niche) {
         let carved = 0;
         for (const cell of [niche.head, niche.foot]) {
@@ -1529,19 +1571,19 @@ export class UtilityGoalPlanner {
           if (!block) return null;
           if (emergencyAir(block)) continue;
           if (!emergencyDiggable(block) || isGravityBlock(block)) return null;
-          this.control.assertOwner(token);
-          try {
+          const hadLock = !!bot._toolLock; this.control.assertOwner(token);
+          try { bot._toolLock = true;
             await equipEmergencyDigTool(bot, block);
             await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
             await boundedEmergencyPromise(bot.dig(block), Math.min(LOW_AIR_DIG_MS, this._remainingLowAirMs(t0)), "water niche dig timeout");
             carved += 1;
           } catch {
             break;
-          } finally {
+          } finally { bot._toolLock = hadLock;
             try { bot.stopDigging?.(); } catch { /* no dig in flight */ }
           }
         }
-        const res = await this._steerWaterLateral(bot, token, niche.foot, Math.min(2000, this._remainingLowAirMs(t0)));
+        const res = await this._steerWaterLateral(bot, token, niche.foot, Math.min(2000, leftEvac()));
         if (res.dry || !this._headSubmerged(bot)) {
           const banned = this._recordWaterHazard(bot, feet, now);
           return { ok: true, shifted: res.moved, message: `forced dry niche ${niche.foot.x},${niche.foot.y},${niche.foot.z} dug=${carved} moved=${res.moved.toFixed(1)}; drowned ${banned} cell(s) banned` };
@@ -1650,11 +1692,12 @@ export class UtilityGoalPlanner {
     // the flooded column; when it has no exit it returns null and the untouched
     // m2g/m2h seal/dig/overhang ladder below takes the beat.
     const waterEvac = async () => {
+      const until = Date.now() + Math.min(WATER_ESCAPE_BUDGET_MS, this._remainingLowAirMs(t0));
       if (forceWaterEvac) {
-        const forced = await this._forcedWaterEvac(bot, token, t0);
+        const forced = await this._forcedWaterEvac(bot, token, t0, until);
         if (forced?.ok) return done(forced.message);
       }
-      const escape = await this._waterEscape(bot, token);
+      const escape = await this._waterEscape(bot, token, t0, until);
       return escape?.ok ? done(escape.message) : null;
     };
     const capped = waterTunnelCapped(bot, emergencyFloorPoint(bot?.entity?.position));
@@ -1778,10 +1821,9 @@ export class UtilityGoalPlanner {
       if (reason === "low-air") {
         const escape = await this._activeLowAirEscape(bot, token);
         const moved = Number.isFinite(escape?.shifted) ? ` moved=${escape.shifted.toFixed(1)}` : "";
-        return acted(`emergency low-air — ${escape?.message || "active water escape"}${moved}`, {
-          phase: this._phase(bot, this.state),
-          reason: "low-air-escape",
-        });
+        const msg = `emergency low-air — ${escape?.message || "active water escape"}${moved}`;
+        const build = escape?.ok === false ? stageResult(STAGE_STATUS.BLOCKED, msg, { phase: this._phase(bot, this.state), reason: "low-air-escape" }) : acted(msg, { phase: this._phase(bot, this.state), reason: "low-air-escape" });
+        return build;
       }
       if (reason === "suffocating") {
         const escape = await this._suffocatingEscape(bot, token);

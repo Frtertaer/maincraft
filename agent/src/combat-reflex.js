@@ -574,9 +574,10 @@ export class CombatReflex {
   }
   _swimUpOut(threat = null) {
     const bot = this.bot, p = bot.entity.position;
-    try { bot.setControlState("jump", true); } catch {}
     this._waterSwim = true;
     const at = (x, y, z) => bot.blockAt?.(new Vec3(x, y, z)), fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z); let shore = null;
+    const roof = at(fx, fy + 2, fz);
+    try { bot.setControlState("jump", !(roof && roof.boundingBox === "block" && !this._wetName(roof))); } catch {}
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
       const d = Math.hypot(dx, dz); if (shore && d >= shore.d) continue;
       for (const dy of [0, 1, -1]) { const f = at(fx + dx, fy + dy, fz + dz), h = at(fx + dx, fy + dy + 1, fz + dz), u = at(fx + dx, fy + dy - 1, fz + dz); if (f && h && u && f.boundingBox !== "block" && h.boundingBox !== "block" && u.boundingBox === "block" && !this._wetName(f) && !this._wetName(h) && !this._wetName(u)) { shore = { x: fx + dx, z: fz + dz, d }; break; } }
