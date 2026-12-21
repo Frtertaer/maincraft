@@ -1223,7 +1223,7 @@ function poolMirrorUnderSky(bot, pool) {
 function beaconSkyOpen(bot, beacon, deadline = Infinity) {
   const shore = beacon?.shore;
   if (shore) {
-    if (performance.now() > deadline) return null;
+    if (performance.now() >= deadline) return null;
     if (skyColumnAbove(bot, Math.floor(shore.x), Math.floor(shore.y) + 2, Math.floor(shore.z))) return true;
   }
   const src = beacon?.sources;
@@ -1231,7 +1231,7 @@ function beaconSkyOpen(bot, beacon, deadline = Infinity) {
   const total = Math.floor(src.length / 3), want = Math.min(16, total), stride = Math.max(1, Math.floor(total / want));
   let open = 0, sampled = 0;
   for (let i = 0; i < total && sampled < want; i += stride, sampled += 1) {
-    if (performance.now() > deadline) return null;
+    if (performance.now() >= deadline) return null;
     if (skyColumnAbove(bot, Math.floor(Number(src[i * 3])), Math.floor(Number(src[i * 3 + 1])) + 1, Math.floor(Number(src[i * 3 + 2])))) open += 1;
   }
   return open >= 2 && open * 4 >= sampled;
@@ -1917,18 +1917,20 @@ export function skyExit(bot, feet) {
   if (foot.boundingBox === "block" || head.boundingBox === "block") return false;
   // Feet standing in water is not a dry surface landing: the ascent must step
   // onto a neighbouring dry cell before it may report "surface".
+  if (isBlockWaterlogged(foot) || isBlockWaterlogged(head)) return false;
   if (FLUID_RE.test(normalizeName(foot?.name))) return false;
   if (FLUID_RE.test(normalizeName(head?.name))) return false;
   for (let dy = 2; dy <= SKY_SCAN_MAX; dy += 1) {
     const block = blockAt(bot, x, y + dy, z);
     if (!block) return false;
+    if (isBlockWaterlogged(block)) return false;
     const name = normalizeName(block.name);
     if (FLUID_RE.test(name)) return false;
     if (AIR_RE.test(name)) {
       if (Number(block.skyLight) >= 15) {
         for (let up = 1; up <= 6; up += 1) {
           const sky = blockAt(bot, x, y + dy + up, z), skyName = normalizeName(sky?.name);
-          if (!sky || sky.waterlogged || FLUID_RE.test(skyName) || !(AIR_RE.test(skyName) || CANOPY_RE.test(skyName))) return false;
+          if (!sky || isBlockWaterlogged(sky) || FLUID_RE.test(skyName) || !(AIR_RE.test(skyName) || CANOPY_RE.test(skyName))) return false;
         }
         return true;
       }
@@ -2276,7 +2278,8 @@ async function sealBreachCell(bot, ctx, cell, guard, within) {
   }
   return false;
 }
-function ascentWaterlogged(block) { if (!block) return false; try { return block.waterlogged === true || block.getProperties?.()?.waterlogged === true || block._properties?.waterlogged === true || block.stateProperties?.waterlogged === true; } catch { return false; } }
+function isBlockWaterlogged(block) { if (!block) return false; try { return block.waterlogged === true || block.isWaterlogged === true || block.getProperties?.()?.waterlogged === true || block._properties?.waterlogged === true || block.stateProperties?.waterlogged === true; } catch { return false; } }
+const ascentWaterlogged = isBlockWaterlogged;
 function ascentToolLeft(it) { const max = Number(it?.maxDurability) || 131; return it?.durabilityUsed != null ? max - Number(it.durabilityUsed) : Number(it?.durability ?? max); }
 function ascentHasStonePick(bot) { return inventoryItems(bot).some((it) => normalizeName(it?.name) === "stone_pickaxe" && ascentToolLeft(it) > 0); }
 function ascentAquiferBlocked(state, x, y, z, now = Date.now()) { const es = [state?.memory?.ironTunnel?._aquiferEscalate, state?.memory?._aquiferEscalate]; return es.some((e) => { if (!e || !e.center || !(Number(e.until) > now)) return false; const r = Number(e.radius) || 0; const limit = Number.isFinite(Number(e.escapeY)) ? Number(e.escapeY) : Number(e.center.y) + 10; return r > 0 && Math.hypot(x - Number(e.center.x), z - Number(e.center.z)) <= r && y < limit; }); }
@@ -3870,9 +3873,13 @@ function shoreLakeWithin80(bot, state, at) {
   const course = state?._portalLavaCourse && typeof state._portalLavaCourse === "object" ? state._portalLavaCourse : null;
   const banned = (lake) => !lake || beaconKeyBanned(state, course, lake.key, at, now) || poolBanNear(state, lake, now) || shorePointBanned(state, lake, now);
   const cached = state?._portalShoreLake;
-  if (cached && Number(cached.until) > now && !banned(cached) && candidateChunkLoaded(bot, cached) && dist(at, cached) <= 80) return cached;
+  if (cached && Number(cached.until) > now && !banned(cached) && candidateChunkLoaded(bot, cached) && dist(at, cached) <= 80) {
+    const live = blockAt(bot, cached.x, cached.y, cached.z);
+    if (live && /^(lava|flowing_lava)$/.test(normalizeName(live.name))) return cached;
+    if (state && typeof state === "object") state._portalShoreLake = null;
+  }
   let pools = []; try { pools = findAccessibleLavaPools(bot, { maxDistance: 80, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
-  const pool = pools.filter((p) => p && dist(at, p.pos || p) <= 80).map((p) => ({ key: `shore:${p.key}`, x: p.pos.x, y: p.pos.y, z: p.pos.z, count: p.count || 0, shoreOnly: true, until: now + 60000 }))
+  const pool = pools.filter((p) => p && dist(at, p.pos || p) <= 80).map((p) => { const key = `shore:${p.key}`; const prev = [cached, state?._portalLavaBeacon].find((o) => o && typeof o === "object" && (String(o.key) === key || String(o.key) === String(p.key))); return { key, x: p.pos.x, y: p.pos.y, z: p.pos.z, count: p.count || 0, shoreOnly: true, until: now + 60000, fails: Number(prev?.fails) || 0, lateralStreak: Number(prev?.lateralStreak) || 0 }; })
     .filter((lake) => !banned(lake)).sort((a, b) => dist(at, a) - dist(at, b))[0];
   if (!pool) return null;
   if (state && typeof state === "object") state._portalShoreLake = pool;
@@ -4085,15 +4092,16 @@ function cellTerrainScore(bot, cell, me = null) {
   }
   return terrainScore(y, slope) + (me ? Math.abs(y - (Number(me.y) || y)) * 0.1 : 0);
 }
-const scoutPathCellBad = (bot, x, y, z, floor = false) => { const b = blockAt(bot, x, y, z); if (!b || b.waterlogged || FLUID_RE.test(normalizeName(b.name))) return true; return floor ? b.boundingBox !== "block" : b.boundingBox === "block"; };
+const scoutPathCellBad = (bot, x, y, z, floor = false) => { const b = blockAt(bot, x, y, z); if (!b || isBlockWaterlogged(b) || FLUID_RE.test(normalizeName(b.name))) return true; return floor ? b.boundingBox !== "block" : b.boundingBox === "block"; };
 function scoutPathUnsafe(bot, path) {
   const p = bot?.entity?.position; if (!p || !Array.isArray(path)) return null; let px = Math.floor(Number(p.x)), py = Math.floor(Number(p.y)), pz = Math.floor(Number(p.z));
   const badCell = (x, y, z) => scoutPathCellBad(bot, x, y - 1, z, true) || scoutPathCellBad(bot, x, y, z) || scoutPathCellBad(bot, x, y + 1, z);
   if (badCell(px, py, pz)) return `${px},${py},${pz} start`;
   for (const node of path) {
     const x = Math.floor(Number(node?.x)), y = Math.floor(Number(node?.y)), z = Math.floor(Number(node?.z)); if (![x, y, z].every(Number.isFinite)) return `${px},${py},${pz}->invalid`;
+    if (node?.parkour === true) return `${px},${py},${pz}->${x},${y},${z} parkour`;
     if ((Array.isArray(node?.toBreak) && node.toBreak.length) || (Array.isArray(node?.toPlace) && node.toPlace.length)) return `${px},${py},${pz}->${x},${y},${z} modify`;
-    const dx = x - px, dy = y - py, dz = z - pz; if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || Math.abs(dy) > 1) return `${px},${py},${pz}->${x},${y},${z} leap`;
+    const dx = x - px, dy = y - py, dz = z - pz; if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || dy !== 0) return `${px},${py},${pz}->${x},${y},${z} leap`;
     if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[x, pz], [px, z]]) for (const sy of [py, y]) if (badCell(sx, sy, sz)) return `${px},${py},${pz}->${x},${y},${z} side ${sx},${sz}`;
     if (badCell(x, y, z)) return `${px},${py},${pz}->${x},${y},${z} body`; px = x; py = y; pz = z;
   } return null;
@@ -4103,9 +4111,10 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
   let timer, unsafeEdge = null, cancel = null;
   const stopped = new Promise((resolve) => { cancel = resolve; });
   const onPath = (r) => {
-    if (!r || !Array.isArray(r.path) || r.path.length === 0 || unsafeEdge) return;
+    if (!r || !Array.isArray(r.path) || r.path.length === 0) return;
     const bad = scoutPathUnsafe(bot, r.path); if (!bad) return;
-    unsafeEdge = bad; r.path.length = 0;
+    if (!unsafeEdge) unsafeEdge = bad;
+    r.path.length = 0;
     try { bot?.pathfinder?.setGoal?.(null); } catch { /* ignore */ } try { bot?.clearControlStates?.(); } catch { /* ignore */ }
     cancel?.({ ok: false, reason: "unsafe-route", message: `unsafe path ${bad}`, unsafeEdge: bad });
   };
@@ -5059,10 +5068,10 @@ let skyLocalTicks = 0;
 function skyExpired(budget, deadline) {
   if (budget) {
     budget.ticks += 1;
-    return (budget.ticks & 63) === 0 && (budget.ticks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline);
+    return (budget.ticks & 63) === 0 && (budget.ticks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() >= deadline);
   }
   skyLocalTicks += 1;
-  return (skyLocalTicks & 63) === 0 && (skyLocalTicks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline);
+  return (skyLocalTicks & 63) === 0 && (skyLocalTicks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() >= deadline);
 }
 function columnSkyOpen(bot, column, lx, y, lz, deadline = Infinity, budget = null) {
   // m2j6: one shared tick counter for the whole call. The old per-section
@@ -5443,7 +5452,7 @@ function collectDirtyScanChunks(bot, scan, deadline) {
   const dirty = new Set(scan.dirtyChunks);
   let checked = 0;
   for (const chunkKey of scan.touchedChunks) {
-    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)) return null;
     checked += 1;
     if (scan.deadChunks.has(chunkKey) || scanChunkIsDirty(bot, scan, chunkKey)) dirty.add(chunkKey);
   }
@@ -5496,7 +5505,7 @@ function prepareLavaCapacity(scan, needed, deadline) {
   const perCall = capacity > 8192 ? 1 : LAVA_DSO_ARRAYS.length;
   let allocated = 0;
   while (plan.idx < LAVA_DSO_ARRAYS.length && allocated < perCall) {
-    if (performance.now() > deadline) return false;
+    if (performance.now() >= deadline) return false;
     const [key, Type] = LAVA_DSO_ARRAYS[plan.idx];
     const next = new Type(capacity);
     next.set(scan[key].subarray(0, scan.count));
@@ -5576,7 +5585,7 @@ function lavaScanCandidates(scan, deadline = Infinity, { collectSources = false 
   const candidates = [];
   let roots = 0;
   for (const root of scan.big) {
-    if ((roots & 63) === 0 && (roots >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline)) return { candidates, complete: false };
+    if ((roots & 63) === 0 && (roots >= FAR_LAVA_SCAN_MAX_WORK || performance.now() >= deadline)) return { candidates, complete: false };
     roots += 1;
     if (scan.parent[root] !== root) continue;
     const count = scan.size[root];
@@ -5607,7 +5616,7 @@ function lavaScanCandidates(scan, deadline = Infinity, { collectSources = false 
     const chunkKeys = new Map();
     let remaining = candidates.length;
     for (let index = 0; index < scan.count && remaining > 0; index += 1) {
-      if ((index & 63) === 0 && performance.now() > deadline) return { candidates: [], complete: false };
+      if ((index & 63) === 0 && performance.now() >= deadline) return { candidates: [], complete: false };
       const root = lavaScanRoot(scan, index);
       const candidate = eligible.get(root);
       if (!candidate || candidate.sourceCount >= candidate.sources.length) continue;
@@ -5677,7 +5686,7 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
   let budgetHit = false;
   const resetCell = () => { scan.ly = 0; scan.lz = 0; scan.lx = 0; };
   while (scan.col < columns.length) {
-    if (performance.now() > deadline) { budgetHit = true; break; }
+    if (performance.now() >= deadline) { budgetHit = true; break; }
     const entry = columns[scan.col];
     // m2j4: never keep a live column between calls. A chunk that unloaded after
     // the previous cursor call is skipped here and its stale sources are
@@ -5716,7 +5725,7 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
     const minY = Number(column.minY ?? bot?.game?.minY ?? -64);
     const litColumn = columnHasLight(column);
     while (scan.sec < column.sections.length) {
-      if (performance.now() > deadline) { budgetHit = true; break; }
+      if (performance.now() >= deadline) { budgetHit = true; break; }
       const baseY = minY + scan.sec * 16;
       const section = column.sections[scan.sec];
       // Not one cell read below the surface floor or in a lava-free palette.
@@ -5747,7 +5756,7 @@ function scanLoadedLavaSources(bot, me, deadline, scan) {
             // plus a hard per-call iteration cap for coarse-clock platforms.
             if (
               (scan.tick & 63) === 0
-              && (scan.tick - tickStart >= FAR_LAVA_SCAN_MAX_WORK || callBudget.ticks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() > deadline)
+              && (scan.tick - tickStart >= FAR_LAVA_SCAN_MAX_WORK || callBudget.ticks >= FAR_LAVA_SCAN_MAX_WORK || performance.now() >= deadline)
             ) {
               budgetHit = true;
               break;
@@ -5817,7 +5826,7 @@ function prepareFilteredLavaScan(scan, deadline) {
   const filtered = scan.filtered;
   const needed = Math.max(64, scan.count);
   if (!prepareLavaCapacity(filtered, needed, deadline)) return null;
-  if (performance.now() > deadline) return null;
+  if (performance.now() >= deadline) return null;
   if (filtered.bucketCap && filtered.bucketCap < 65536 && filtered.bucketCap * 2 < needed) {
     filtered.bucketCap = 0;
     filtered.bucketHeads = null;
@@ -5838,7 +5847,7 @@ function refreshScannedLavaColumns(bot, scan, deadline) {
   let stale = 0;
   let checked = 0;
   for (const [chunkKey, ref] of scan.columnRefs) {
-    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return -1;
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)) return -1;
     checked += 1;
     // Decode inline: an array allocation per column per call re-fired the GC
     // that the typed-array DSU removed.
@@ -5900,7 +5909,7 @@ function finalizeLoadedLavaScan(bot, scan, deadline) {
   const callBudget = { ticks: 0 };
   const fidxStart = scan.fidx;
   while (scan.fidx < scan.count) {
-    if ((scan.fidx & 63) === 0 && (scan.fidx - fidxStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+    if ((scan.fidx & 63) === 0 && (scan.fidx - fidxStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)) return null;
     const sx = scan.sourceX[scan.fidx];
     const sy = scan.sourceY[scan.fidx];
     const sz = scan.sourceZ[scan.fidx];
@@ -5920,12 +5929,13 @@ function finalizeLoadedLavaScan(bot, scan, deadline) {
       const state = liveLavaStateVerdict(bot, lastColumn, sx, sy, sz);
       if (state === undefined) {
         // A mock column without getBlockStateId keeps the WeakRef fallback.
-        addLavaSource(scan.filtered, sx, sy, sz);
+        addLavaSource(scan.filtered, sx, sy, sz); scan.filtered.chunkRevs.set(lavaChunkKey(cx, cz), scan.chunkRevs.get(lavaChunkKey(cx, cz)) || 0);
       } else if (state === true) {
         const sky = columnSkyOpen(bot, lastColumn, sx & 15, sy, sz & 15, deadline, callBudget);
         // A deadline cut leaves the cursor on this source: no verdict yet.
         if (sky === null) return null;
         if (sky) addLavaSource(scan.filtered, sx, sy, sz);
+        if (sky) scan.filtered.chunkRevs.set(lavaChunkKey(cx, cz), scan.chunkRevs.get(lavaChunkKey(cx, cz)) || 0);
       }
     }
     scan.fidx += 1;
@@ -5969,7 +5979,7 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
       while (scan.revalidateIdx < scan.filtered.count) {
         if (
           (scan.revalidateIdx & 63) === 0
-          && (scan.revalidateIdx - revalidateStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)
+          && (scan.revalidateIdx - revalidateStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)
         ) return null;
         const index = scan.revalidateIdx;
         const sx = scan.filtered.sourceX[index];
@@ -6014,7 +6024,7 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
       while (scan.recheckIdx < scan.filtered.count) {
         if (
           (scan.recheckIdx & 63) === 0
-          && (scan.recheckIdx - recheckStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)
+          && (scan.recheckIdx - recheckStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)
         ) return null;
         const index = scan.recheckIdx;
         const sx = scan.filtered.sourceX[index];
@@ -6065,7 +6075,8 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
           continue;
         }
         scan.deadChunks.delete(chunkKey);
-        scan.chunkRevs.set(chunkKey, chunkRevisionAt(bot, cx, cz));
+        const rev = chunkRevisionAt(bot, cx, cz);
+        scan.chunkRevs.set(chunkKey, rev); scan.filtered.chunkRevs.set(chunkKey, rev);
       }
       scan.dirtyNow = null;
       scan.phase = "cluster";
@@ -6077,7 +6088,7 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
       while (scan.rebuildIdx < scan.count) {
         if (
           (scan.rebuildIdx & 63) === 0
-          && (scan.rebuildIdx - rebuildStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)
+          && (scan.rebuildIdx - rebuildStart >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)
         ) return null;
         const index = scan.rebuildIdx;
         const sx = scan.sourceX[index];
@@ -6096,16 +6107,18 @@ function revalidateFilteredLavaScan(bot, scan, deadline) {
           // m2j7: a clean chunk whose revision did not move was already fully
           // validated; only changed chunks need another live read.
           if (dirty && !dirty.has(chunkKey) && chunkRevisionAt(bot, cx, cz) === (scan.chunkRevs.get(chunkKey) || 0)) {
-            addLavaSource(scan.filtered, sx, sy, sz);
+            addLavaSource(scan.filtered, sx, sy, sz); scan.filtered.chunkRevs.set(chunkKey, scan.chunkRevs.get(chunkKey) || 0);
           } else {
             const live = liveLavaSourceNow(bot, column, sx, sy, sz, deadline);
             if (live === null) return null;
             if (live) addLavaSource(scan.filtered, sx, sy, sz);
+            if (live) scan.filtered.chunkRevs.set(chunkKey, scan.chunkRevs.get(chunkKey) || 0);
           }
         }
         scan.rebuildIdx += 1;
       }
       if (dirty) {
+        for (const chunkKey of dirty) { const { cx, cz } = lavaChunkKeyParts(chunkKey); let column = null; try { column = world.getColumn(cx, cz); } catch { column = null; } if (!column) { scan.touchedChunks.delete(chunkKey); scan.chunkRevs.delete(chunkKey); scan.deadChunks.delete(chunkKey); scan.filtered.chunkRevs.delete(chunkKey); continue; } scan.deadChunks.delete(chunkKey); const rev = chunkRevisionAt(bot, cx, cz); scan.chunkRevs.set(chunkKey, rev); scan.filtered.chunkRevs.set(chunkKey, rev); }
         scan.rebuildDirty = null;
         scan.dirtyNow = null;
         scan.phase = "cluster";
@@ -6145,7 +6158,7 @@ function candidateLateDirtyChunks(bot, candidates, deadline) {
       continue;
     }
     for (const entry of revs) {
-      if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+      if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)) return null;
       checked += 1;
       const chunkKey = Array.isArray(entry) ? entry[0] : entry;
       const revision = Array.isArray(entry) ? entry[1] : 0;
@@ -6205,7 +6218,7 @@ export function farSurfaceLavaBeacons(bot, me, opts = {}) {
   // during a CPU-bound scan in a virtualised runtime, so the deadline would
   // never fire and one call grew to 190-416ms.
   const callStart = performance.now();
-  const budgetMs = Math.max(1, Math.min(Number(opts?.budgetMs) || FAR_LAVA_SCAN_BUDGET_MS, FAR_LAVA_SCAN_BUDGET_MS));
+  const budgetMs = Math.max(0.001, Math.min(Number(opts?.budgetMs) || FAR_LAVA_SCAN_BUDGET_MS, FAR_LAVA_SCAN_BUDGET_MS));
   const deadline = callStart + budgetMs;
   const scan = lavaScanFor(bot, me, opts?.state);
   const result = scanLoadedLavaSources(bot, me, deadline, scan);
@@ -6372,7 +6385,7 @@ function liveBeaconSources(bot, beacon, deadline = Infinity) {
   const chunkState = new Map();
   let checked = 0;
   for (const [chunkKey, revision] of revs) {
-    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)) return null;
     checked += 1;
     const { cx, cz } = lavaChunkKeyParts(chunkKey);
     let column = null;
@@ -6438,7 +6451,7 @@ function liveBeaconSources(bot, beacon, deadline = Infinity) {
     }
   };
   for (let i = 0; i + 2 < sources.length; i += 3) {
-    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() > deadline)) return null;
+    if ((checked & 63) === 0 && (checked >= FAR_LAVA_SCAN_MAX_SOURCES || performance.now() >= deadline)) return null;
     checked += 1;
     const sx = Number(sources[i]);
     const sy = Number(sources[i + 1]);
@@ -6499,7 +6512,7 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
   for (let ci = start; ci < cands.length; ci += 1) {
     const best = cands[ci];
     const sameSaved = saved && saved.key === best.key;
-    if (performance.now() > deadline) return stop(best.key, sameSaved ? Number(saved.i) || 0 : 0, sameSaved ? saved.verified : [], sameSaved ? saved.open : [], sameSaved ? saved.rev : undefined);
+    if (performance.now() >= deadline) return stop(best.key, sameSaved ? Number(saved.i) || 0 : 0, sameSaved ? saved.verified : [], sameSaved ? saved.open : [], sameSaved ? saved.rev : undefined);
     if (!book.has(best.key)) continue;
     let column = null; try { column = bot.world.getColumn(best.cx, best.cz); } catch { column = null; }
     if (!column) { book.delete(best.key); if (unloadedBook) unloadedBook[best.key] = 1; continue; }
@@ -6513,7 +6526,7 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
     const open = resuming && Array.isArray(saved.open) ? saved.open.slice() : [];
     const from = resuming ? Number(saved.i) || 0 : 0;
     for (let i = from; i < best.raw.length; i += 4) {
-      if (performance.now() > deadline) return stop(best.key, i, verified, open, rev);
+      if (performance.now() >= deadline) return stop(best.key, i, verified, open, rev);
       const x = best.raw[i], y = best.raw[i + 1], z = best.raw[i + 2];
       const live = liveLavaStateVerdict(bot, column, x, y, z);
       if (live === false || !liveLevel0Lava(bot, x, y, z)) continue;
@@ -6521,26 +6534,26 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
       if (openAboveLava(bot, x, y, z)) open.push({ x, y, z });
     }
     state._portalLavaRawCursor = null;
-    if (performance.now() > deadline) return stop(best.key, best.raw.length, verified, open, rev);
+    if (performance.now() >= deadline) return stop(best.key, best.raw.length, verified, open, rev);
     if (verified.length < LAVA_LAKE_MIN_SOURCES || open.length < LAVA_LAKE_MIN_SOURCES) continue;
     const rawOpen = Number(scan.columnSources.get(best.key)) || 0;
     let cut = false, unloaded = false;
-    const read = (x, y, z) => { if (performance.now() > deadline) { cut = true; return null; } const b = blockAt(bot, x, y, z); if (!b && verified.some((p) => Math.hypot(x - p.x, z - p.z) <= 4 && Math.abs(y - p.y) <= 4)) unloaded = true; return b; };
-    const sky = (x, fromY, z) => { for (let y = fromY; y <= fromY + 48; y += 1) { if (performance.now() > deadline) { cut = true; return false; } const b = read(x, y, z); if (!b) return false; const name = normalizeName(b.name); if (FLUID_RE.test(name)) return false; if (AIR_RE.test(name)) { if (Number(b.skyLight) >= 15) return true; continue; } if (CANOPY_RE.test(name)) continue; return false; } return false; };
+    const read = (x, y, z) => { if (performance.now() >= deadline) { cut = true; return null; } const b = blockAt(bot, x, y, z); if (!b && verified.some((p) => Math.hypot(x - p.x, z - p.z) <= 4 && Math.abs(y - p.y) <= 4)) unloaded = true; return b; };
+    const sky = (x, fromY, z) => { for (let y = fromY; y <= fromY + 48; y += 1) { if (performance.now() >= deadline) { cut = true; return false; } const b = read(x, y, z); if (!b) return false; const name = normalizeName(b.name); if (FLUID_RE.test(name)) return false; if (AIR_RE.test(name)) { if (Number(b.skyLight) >= 15) return true; continue; } if (CANOPY_RE.test(name)) continue; return false; } return false; };
     const underSky = (pool) => { const shore = pool.shore; if (shore && sky(Math.floor(shore.x), Math.floor(shore.y) + 2, Math.floor(shore.z))) return true; if (cut) return false; const src = Array.isArray(pool.sources) ? pool.sources : []; if (!src.length) return false; const want = Math.min(16, src.length), stride = Math.max(1, Math.floor(src.length / want)); let live = 0, sampled = 0; for (let i = 0; i < src.length && sampled < want && !cut; i += stride, sampled += 1) { const s = src[i]; if (sky(Math.floor(s.x), Math.floor(s.y) + 1, Math.floor(s.z))) live += 1; } return live >= 2 && live * 4 >= sampled; };
     const blocks = open.map((p) => ({ name: "lava", position: new Vec3(p.x, p.y, p.z), getProperties: () => ({ level: 0 }) }));
     const adapter = { entity: { position: { x: me.x, y: me.y, z: me.z } }, blockAt: (v) => read(v.x, v.y, v.z), findBlocks: ({ matching, maxDistance } = {}) => blocks.filter((b) => (!matching || matching(b)) && dist(me, b.position) <= (Number(maxDistance) || Infinity)).slice(0, FAR_LAVA_RAW_CHUNK_CAP) };
     let pools = []; try { pools = findAccessibleLavaPools(adapter, { maxDistance: FAR_LAVA_SCAN_RADIUS, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
-    if (cut || performance.now() > deadline) return stop(best.key, best.raw.length, verified, open, rev);
+    if (cut || performance.now() >= deadline) return stop(best.key, best.raw.length, verified, open, rev);
     note(`[pool] far beacon raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen} verified=${verified.length} accessible=${pools[0]?.accessible ?? 0}`);
     const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {}; const bannedNear = (point) => { for (const [key, until] of Object.entries(bans)) { if (!(Number(until) > now)) continue; const [bx, bz] = String(key).replace(/^shore:/, "").split(",").map(Number); if (Number.isFinite(bx) && Number.isFinite(bz) && Math.hypot(Number(point.x) - bx * 8, Number(point.z) - bz * 8) <= FAR_LAVA_POOL_BAN_RADIUS) return true; } return false; };
     let roofed = false, openSeen = false;
     for (const pool of pools) {
       if (Number(pool.accessible) < LAVA_LAKE_MIN_SOURCES) continue;
       const near = dist(me, pool.pos) < FAR_LAVA_ARRIVE_RANGE;
-      const banned = near || bannedNear(pool.pos) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now);
+      const banned = near || bannedNear(pool.pos) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now) || beaconKeyBanned(state, state._portalLavaCourse, pool.key, me, now);
       const skyOpen = !cut && underSky(pool);
-      if (cut || performance.now() > deadline) return stop(best.key, best.raw.length, verified, open, rev);
+      if (cut || performance.now() >= deadline) return stop(best.key, best.raw.length, verified, open, rev);
       if (skyOpen) { if (banned) { openSeen = true; continue; } const sources = [], chunkRevs = new Map(); for (const p of pool.sources) { sources.push(p.x, p.y, p.z); const cx = Math.floor(p.x / 16), cz = Math.floor(p.z / 16); const ck = lavaChunkKey(cx, cz); if (!chunkRevs.has(ck)) chunkRevs.set(ck, chunkRevisionAt(bot, cx, cz)); } note(`[pool] far beacon ${pool.key} pos=${pool.pos.x},${pool.pos.y},${pool.pos.z} n=${pool.accessible} dist=${Math.round(dist(me, pool.pos))}m raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen}`); state._portalLavaRawCursor = null; state._portalLavaRawPending = false; return { key: pool.key, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.accessible, accessible: pool.accessible, shore: pool.shore, shoreOnly: true, sources, chunkRevs: [...chunkRevs], truncated: true, fails: 0, lateralStreak: 0, at: now, raw: true }; }
       if (!banned && !unloaded) roofed = true;
     }
@@ -6616,10 +6629,11 @@ export function farLavaBeacon(bot, state, me, log = null) {
   // reaches its lake in <=6 beats instead of 14; the per-slice work stays
   // bounded, so no single measured call can stack three full 4.5ms slices.
   const scanStart = performance.now();
-  let found = farSurfaceLavaBeacons(bot, me, { budgetMs: FAR_LAVA_SCAN_SLICE_BUDGET_MS, state });
+  const sliceBudget = () => Math.max(0.001, Math.min(FAR_LAVA_SCAN_SLICE_BUDGET_MS, FAR_LAVA_SCAN_STEP_BUDGET_MS - (performance.now() - scanStart)));
+  let found = farSurfaceLavaBeacons(bot, me, { budgetMs: sliceBudget(), state });
   let slices = 1;
   while (!found.complete && slices < FAR_LAVA_SCAN_SLICES && performance.now() - scanStart < FAR_LAVA_SCAN_STEP_BUDGET_MS) {
-    found = farSurfaceLavaBeacons(bot, me, { budgetMs: FAR_LAVA_SCAN_SLICE_BUDGET_MS, state });
+    found = farSurfaceLavaBeacons(bot, me, { budgetMs: sliceBudget(), state });
     slices += 1;
   }
   // A budget-cut scan is not evidence of absence: keep it retryable.
@@ -6733,28 +6747,41 @@ export function farLavaBeacon(bot, state, me, log = null) {
   return state._portalLavaBeacon;
 }
 // A ban needs three real no-progress approaches, never a single timeout.
+const beaconKeyAliases = (key) => { const k = String(key || ""), base = k.replace(/^shore:/, ""); return base ? [...new Set([k, base, `shore:${base}`])] : (k ? [k] : []); };
+function deleteBeaconEmpty(course, key) {
+  if (!course?.beaconEmpty || typeof course.beaconEmpty !== "object") return;
+  for (const alt of beaconKeyAliases(key)) delete course.beaconEmpty[alt];
+}
 function beaconKeyBanned(state, course, key, at, now = Date.now()) {
-  const k = String(key || ""), base = k.startsWith("shore:") ? k.slice(6) : k, banMap = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : null;
-  for (const alt of new Set([k, base, `shore:${base}`])) { if (!alt) continue; if (Number(banMap?.[alt]) > now) return true;
+  const banMap = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : null;
+  for (const alt of beaconKeyAliases(key)) { if (Number(banMap?.[alt]) > now) return true;
     const e = course?.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty[alt] : null; if (!e) continue;
     if (Math.hypot(Number(at.x) - Number(e.x), Number(at.z) - Number(e.z)) >= 4) { delete course.beaconEmpty[alt]; continue; } if (e.held === true) return true; }
   return false; }
 function noteBeaconEmpty(course, beacon, at) {
   if (!course || !beacon) return { ban: false };
   course.beaconEmpty = course.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty : Object.create(null);
-  let e = course.beaconEmpty[beacon.key]; if (e && Math.hypot(Number(at.x) - Number(e.x), Number(at.z) - Number(e.z)) >= 4) { delete course.beaconEmpty[beacon.key]; e = null; }
-  if (!e) e = course.beaconEmpty[beacon.key] = { n: 0, x: Math.round(Number(at.x)), z: Math.round(Number(at.z)), held: false };
+  let e = null, foundKey = null;
+  for (const alt of beaconKeyAliases(beacon.key)) {
+    const cur = course.beaconEmpty[alt]; if (!cur) continue;
+    if (Math.hypot(Number(at.x) - Number(cur.x), Number(at.z) - Number(cur.z)) >= 4) { delete course.beaconEmpty[alt]; continue; }
+    if (!e) { e = cur; foundKey = alt; }
+  }
+  if (!e) e = course.beaconEmpty[beacon.key] = { n: 0, x: Number(at.x), z: Number(at.z), held: false };
+  else if (foundKey !== beacon.key) { delete course.beaconEmpty[foundKey]; course.beaconEmpty[beacon.key] = e; }
+  if (e.held === true) return { ban: true, n: Number(e.n) || FAR_LAVA_FAIL_LIMIT };
   e.n = (Number(e.n) || 0) + 1; if (e.n < FAR_LAVA_FAIL_LIMIT) return { ban: false, n: e.n }; e.held = true; return { ban: true, n: e.n }; }
 function banBeaconEverywhere(state, beacon, at = null, now = Date.now()) {
   if (!state || !beacon) return;
-  const key = String(beacon.key || ""), base = key.startsWith("shore:") ? key.slice(6) : key, bans = state._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : (state._portalLavaBeaconBans = {});
+  const key = String(beacon.key || ""), base = key.startsWith("shore:") ? key.slice(6) : key, bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : (state._portalLavaBeaconBans = {});
   if (base) { bans[base] = now + FAR_LAVA_BAN_MS; bans[`shore:${base}`] = now + FAR_LAVA_BAN_MS; }
   const points = state._portalShoreBans && typeof state._portalShoreBans === "object" ? state._portalShoreBans : (state._portalShoreBans = {});
   points[`${Math.round(Number(beacon.x))},${Math.round(Number(beacon.z))}`] = now + FAR_LAVA_BAN_MS; state._portalLavaBeacon = null; state._portalShoreLake = null;
   const course = state._portalLavaCourse && typeof state._portalLavaCourse === "object" ? state._portalLavaCourse : null; if (!course) return;
   course.beaconWater = null; course.shoreHandoff = null; course.scoutNoPath = 0; course.beaconEmpty = course.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty : Object.create(null);
-  if (!course.beaconEmpty[key]) course.beaconEmpty[key] = { n: FAR_LAVA_FAIL_LIMIT, x: Math.round(Number((at || beacon).x)), z: Math.round(Number((at || beacon).z)), held: true };
-  course.beaconEmpty[key].held = true; }
+  let e = null; for (const alt of beaconKeyAliases(key)) if (course.beaconEmpty[alt]) { e = course.beaconEmpty[alt]; break; }
+  if (!e) e = course.beaconEmpty[key] = { n: FAR_LAVA_FAIL_LIMIT, x: Number((at || beacon).x), z: Number((at || beacon).z), held: true };
+  e.n = Math.max(Number(e.n) || 0, FAR_LAVA_FAIL_LIMIT); e.held = true; }
 function noteBeaconFails(state, beacon, at = null) {
   if (!state || !beacon) return { fails: 0, ban: false };
   beacon.fails = (Number(beacon.fails) || 0) + 1; if (beacon.fails < FAR_LAVA_FAIL_LIMIT) return { fails: beacon.fails, ban: false };
@@ -7190,7 +7217,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             }
             beacon.fails = 0;
             beacon.lateralStreak = 0;
-            if (course.beaconEmpty) delete course.beaconEmpty[beacon.key];
+            deleteBeaconEmpty(course, beacon.key);
             noteCover(course, after.x, after.z);
             state._portalScout = {
               at: Date.now(),
@@ -7306,6 +7333,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           until: Date.now() + NIGHT_WORK_MS,
         };
         if (left <= FAR_LAVA_ARRIVE_RANGE) {
+          deleteBeaconEmpty(course, beacon.key);
           state._portalLavaBeacon = null; course.shoreHandoff = null; state._portalShoreLake = null; course.scoutNoPath = 0;
           return acted(
             `lava beacon reached the near-pool window ${beacon.x},${beacon.y},${beacon.z} (${Math.round(left)}m, ${beacon.count} sources) — findAccessibleLavaPools owns the shore`,
@@ -7318,7 +7346,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           // more flank must leave fails at zero.
           beacon.fails = 0;
           beacon.lateralStreak = 0;
-          if (course.beaconEmpty) delete course.beaconEmpty[beacon.key];
+          deleteBeaconEmpty(course, beacon.key);
           if (!waterMode && Math.abs(Number(hop.deg) || 0) < 30) {
             const same = course.beaconPace && String(course.beaconPace.key) === String(beacon.key);
             course.beaconPace = { key: beacon.key, n: (same ? Number(course.beaconPace.n) || 0 : 0) + 1, at: Date.now() };
@@ -7332,6 +7360,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         // progress, not a retry trigger. Close the beat instead of launching the
         // second hop into the same lane.
         if (result?.reason === "pathfinder_timeout" && movedFromAt >= 2) {
+          deleteBeaconEmpty(course, beacon.key);
           state._portalScoutStuck = 0;
           return acted(
             `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: pathfinder timeout after ${Math.round(movedFromAt)}m of real movement — beat closed without a retry`,
@@ -7345,6 +7374,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         const lateral = hop.descent === true || Math.abs(Number(hop.deg) || 0) >= 30;
         const movedEnough = movedFromAt >= 3;
         if (lateral && movedEnough) {
+          deleteBeaconEmpty(course, beacon.key);
           if (waterMode) {
             // m2j8: a locked shoreline detour is the route, not a useless
             // flank. Only a hop with no real movement may count as a fail.
@@ -7393,12 +7423,14 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         continue;
       }
       if (shoreHandoff) {
+        const scanIncomplete = state._portalLavaScan && !(Number(state._portalLavaScan.at) > 0);
         if (!(Number(beacon.fails) > 0 || shorePointBanned(state, beacon))) {
+          if (scanIncomplete) return waiting(`lava beacon ${beacon.key} surface scan incomplete — holding the shoreline handoff`, { reason: "seek-lava-pool", expectedWait: true });
           const empty = noteBeaconEmpty(course, beacon, at);
           if (!empty.ban) return waiting(`lava beacon ${beacon.key} shoreline handoff — no dry descent/flank/bridge`, { reason: "seek-lava-pool", expectedWait: true });
           const bannedKey = beacon.key; banBeaconEverywhere(state, beacon, at); beacon = null;
           ctx.log?.(`[pool] far beacon ${bannedKey} banned after ${FAR_LAVA_FAIL_LIMIT} empty waits — rotating to the outer frontier`);
-        } else if (course) { course.beaconEmpty = course.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty : Object.create(null); const e = course.beaconEmpty[beacon.key] || (course.beaconEmpty[beacon.key] = { n: 0, x: Math.round(Number(at.x)), z: Math.round(Number(at.z)), held: false }); e.n = Math.max(Number(e.n) || 0, Number(beacon.fails) || 0); }
+        } else if (course) { course.beaconEmpty = course.beaconEmpty && typeof course.beaconEmpty === "object" ? course.beaconEmpty : Object.create(null); let e = null; for (const alt of beaconKeyAliases(beacon.key)) if (course.beaconEmpty[alt]) { e = course.beaconEmpty[alt]; break; } if (!e) e = course.beaconEmpty[beacon.key] = { n: 0, x: Number(at.x), z: Number(at.z), held: false }; e.n = Math.max(Number(e.n) || 0, Number(beacon.fails) || 0); }
         course.shoreHandoff = null; course.scoutNoPath = 0; state._portalShoreLake = null;
       }
     }
@@ -7462,6 +7494,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         // Hold the beacon-owned beat. A real refused hop already counted its
         // fail above; a no-route beat must not ban a reachable lake (run #18P
         // was on the far shore and this must not release it to a boomerang).
+        const scanIncomplete = state._portalLavaScan && !(Number(state._portalLavaScan.at) > 0);
+        if (scanIncomplete) return waiting(`lava beacon ${beacon.key} surface scan incomplete — holding the causeway`, { reason: "seek-lava-pool", expectedWait: true });
         const empty = noteBeaconEmpty(course, beacon, at);
         if (!empty.ban) { ctx.log?.(`[pool] far beacon ${beacon.key} no dry hop and no dry lateral flank — holding the causeway route`);
           return waiting(`lava beacon ${beacon.key} water-locked with no dry flank — holding for the causeway`, { reason: "seek-lava-pool", expectedWait: true }); }
