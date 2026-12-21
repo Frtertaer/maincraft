@@ -4101,8 +4101,13 @@ function scoutPathUnsafe(bot, path) {
     const x = Math.floor(Number(node?.x)), y = Math.floor(Number(node?.y)), z = Math.floor(Number(node?.z)); if (![x, y, z].every(Number.isFinite)) return `${px},${py},${pz}->invalid`;
     if (node?.parkour === true) return `${px},${py},${pz}->${x},${y},${z} parkour`;
     if ((Array.isArray(node?.toBreak) && node.toBreak.length) || (Array.isArray(node?.toPlace) && node.toPlace.length)) return `${px},${py},${pz}->${x},${y},${z} modify`;
-    const dx = x - px, dy = y - py, dz = z - pz; if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || dy !== 0) return `${px},${py},${pz}->${x},${y},${z} leap`;
-    if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[x, pz], [px, z]]) for (const sy of [py, y]) if (badCell(sx, sy, sz)) return `${px},${py},${pz}->${x},${y},${z} side ${sx},${sz}`;
+    const dx = x - px, dy = y - py, dz = z - pz; if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || Math.abs(dy) > 1) return `${px},${py},${pz}->${x},${y},${z} leap`;
+    if (dy === 1 && scoutPathCellBad(bot, px, py + 2, pz)) return `${px},${py},${pz}->${x},${y},${z} headroom`;
+    if (dy === -1 && scoutPathCellBad(bot, x, y + 2, z)) return `${px},${py},${pz}->${x},${y},${z} headroom`;
+    if (dx !== 0 && dz !== 0) {
+      const lo = Math.min(py, y), hi = Math.max(py, y);
+      for (const [sx, sz] of [[x, pz], [px, z]]) if (badCell(sx, lo, sz) || scoutPathCellBad(bot, sx, hi + 1, sz)) return `${px},${py},${pz}->${x},${y},${z} side ${sx},${sz}`;
+    }
     if (badCell(x, y, z)) return `${px},${py},${pz}->${x},${y},${z} body`; px = x; py = y; pz = z;
   } return null;
 }
@@ -4140,7 +4145,7 @@ function noteScoutReached(course, target, now = Date.now()) {
   if (!course || !target) return;
   course.visited[scoutTargetKey(target)] = now;
   course.sectors[scoutSectorKey(target)] = now;
-  if (Number.isFinite(Number(target.ring)) && Number.isFinite(Number(target.bearing))) {
+  if (target.local !== true && Number.isFinite(Number(target.ring)) && Number.isFinite(Number(target.bearing))) {
     (course.scoutDone ||= Object.create(null))[`${Number(target.ring)}:${((Number(target.bearing) % 8) + 8) % 8}`] = now;
   }
   noteFrontierChunk(course, target.x, target.z, "scanned");
@@ -4527,27 +4532,33 @@ export function nextScoutTarget(bot, state) {
 }
 // Last resort before declaring the scout dead: a nearby dry surface cell
 // around the bot (outside water/drowned) keeps the beat moving outward.
-function nearestDryScoutCell(bot, me, radius = 14) {
-  const cells = [];
+function nearestDryScoutCell(bot, me, course = null, radius = 14) {
+  const now = Date.now(), cells = [];
   for (let dx = -radius; dx <= radius; dx += 1) {
     for (let dz = -radius; dz <= radius; dz += 1) {
-      const d = Math.hypot(dx, dz);
-      if (d < 2 || d > radius) continue;
       const x = Math.round(me.x) + dx;
       const z = Math.round(me.z) + dz;
+      const d = Math.hypot(x - Number(me.x), z - Number(me.z));
+      if (d < SCOUT_PROGRESS_MIN + SCOUT_GOTO_RANGE_FLAT || d > radius) continue;
       const y = projectSurfaceStand(bot, x, z, me.y);
       if (y == null) continue;
       if (!dryLowlandAllowed(bot, x, y, z)) continue;
       if (!safeSurfaceScoutCell(bot, x, y, z)) continue;
       if (!shoreUnderSky(bot, { x, y, z })) continue;
       if (drownedNear(bot, { x, y, z })) continue;
+      const candidate = { x, y, z };
+      if (course) {
+        const key = scoutTargetKey(candidate);
+        if (course.visited?.[key] || Number(course.failed?.[`t:${key}`]) > now) continue;
+        if (scoutHopBanned(course, x, y, z, now) || pocketBanned(course, candidate, now) || scoutThreatBanned(course, candidate, now)) continue;
+      }
       cells.push({ x, y, z, d });
     }
   }
   cells.sort((a, b) => a.d - b.d);
   const cell = cells[0];
   if (!cell) return null;
-  return { x: cell.x, y: cell.y, z: cell.z, slot: -1, ring: 0, bearing: 0, step: SCOUT_STEP_MIN, radius: cell.d, ringRadius: cell.d, local: true };
+  return { x: cell.x, y: cell.y, z: cell.z, slot: -1, ring: 0, bearing: scoutBearingTowards(me, cell), step: Math.round(cell.d), radius: cell.d, ringRadius: cell.d, local: true };
 }
 // m2e: one 35-49m canDig=false walk across hills/forest burned the 11s
 // pathfinder timeout on almost every beat (run #11 advanced 7-49m but only
@@ -7148,7 +7159,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     let target = retryTarget;
     retryTarget = null;
     if (!target) target = nextScoutTarget(bot, state);
-    if (!target) target = nearestDryScoutCell(bot, at);
+    if (!target) target = nearestDryScoutCell(bot, at, course);
     if (!target) return blocked(lastMessage, { reason: "seek-lava-pool" });
     // m2j: a loaded surface mirror beyond the 48m findBlocks window is the real
     // goal. One 14-18m dry hop per beat, bending ±30/±60/±90 and shortening to
@@ -7574,6 +7585,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     }
     const afterScout = posOf(bot?.entity?.position);
     const movedDist = afterScout ? dist(afterScout, at) : 0;
+    const movedXZ = afterScout ? Math.hypot(afterScout.x - at.x, afterScout.z - at.z) : 0;
+    const localGoal = goal?.local === true;
     if (wetReject(result) && movedDist < SCOUT_PROGRESS_MIN) {
       const wetAt = goal || target;
       noteScoutHopArea(course, wetAt);
@@ -7596,7 +7609,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     if (timedOut) course.terrainTimeoutAt = Date.now();
     const terrainSector = goal?.sweep ? goal.sweep : target;
     const terrainSweep = !!goal?.sweep;
-    const reached = !!goal && !!afterScout && Math.hypot(afterScout.x - goal.x, afterScout.z - goal.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - goal.y) <= 2;
+    const localOk = !localGoal || (result?.ok === true && movedXZ >= SCOUT_PROGRESS_MIN);
+    const reached = !!goal && !!afterScout && Math.hypot(afterScout.x - goal.x, afterScout.z - goal.z) <= SCOUT_REACHED_RANGE + 0.5 && Math.abs(afterScout.y - goal.y) <= 2 && localOk;
     if (reached || movedDist >= SCOUT_PROGRESS_MIN) course.scoutNoPath = 0;
     else if (!timedOut && /no path|route blocked|no route|no dry short hop/i.test(String(result?.message || ""))) course.scoutNoPath = (Number(course.scoutNoPath) || 0) + 1;
     if (reached) {
@@ -7660,7 +7674,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     // m2j3: a pathfinder timeout that still moved the body >=2m is progress —
     // close the beat instead of an immediate same-lane retry.
     const timedOutWithMove = timedOut && movedDist >= 2;
-    if (movedDist >= SCOUT_PROGRESS_MIN || timedOutWithMove) {
+    if (localOk && (movedDist >= SCOUT_PROGRESS_MIN || timedOutWithMove)) {
       if (timedOut) {
         noteScoutHopOutcome(course, { timedOut: true, moved: movedDist });
         const tf = noteTerrainFailure(course, terrainSector, { timeout: true, sweep: terrainSweep }, ctx.log);
@@ -7694,7 +7708,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       noteFrontierChunk(course, (goal || target).x, (goal || target).z, "terrain_blocked");
     }
     if (terrainFail.blocked) {
-      state._portalScoutStuck = 0;
+      if (!localGoal) state._portalScoutStuck = 0;
       if (goal?.sweep) noteSweepFailure(course, goal.sweep);
       noteScoutFailure(course, target);
       turnScoutHeading(course, { failed: true });
