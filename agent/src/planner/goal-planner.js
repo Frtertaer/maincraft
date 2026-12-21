@@ -126,6 +126,16 @@ function emergencyWaterTop(block) {
   return (8 - level) / 9;
 }
 
+// m2b34: a waterlogged stair/slab/lichen holds water in its own cell although
+// its block id is not `water`; it may never border or fill a dry niche.
+function emergencyWaterlogged(block) {
+  if (!block) return false;
+  let props = null;
+  try { props = typeof block.getProperties === "function" ? block.getProperties() : null; } catch { props = null; }
+  const state = props || block.stateProperties || block._properties || {};
+  return !!(block.waterlogged || block.isWaterlogged || state.waterlogged);
+}
+
 function emergencyAir(block) {
   return !!block && AIR_BLOCK_RE.test(String(block.name || ""));
 }
@@ -219,14 +229,19 @@ function waterReachable(bot, from, to, radius = WATER_LATERAL_RADIUS) {
   const memo = new Map();
   const open = (x, y, z) => { const k = `${x},${y},${z}`; if (!memo.has(k)) memo.set(k, ok(emergencyBlockAt(bot, x, y, z)) && ok(emergencyBlockAt(bot, x, y + 1, z))); return memo.get(k); };
   const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-  const seen = new Set([`${from.x},${from.y},${from.z}`]), q = [[from.x, from.y, from.z]];
+  // m2b34: FIFO spent the 96-node cap on the open-water shell, so a reachable
+  // 4-6m exit was never dequeued. Pop the frontier closest to the goal; dedup
+  // on enqueue keeps the search complete inside the same box.
+  const h = (x, y, z) => Math.abs(x - to.x) + Math.abs(y - to.y) + Math.abs(z - to.z);
+  const seen = new Set([`${from.x},${from.y},${from.z}`]), q = [[from.x, from.y, from.z, h(from.x, from.y, from.z)]];
   while (q.length && seen.size <= 96) {
+    q.sort((a, b) => a[3] - b[3]);
     const [x, y, z] = q.shift();
     if (x === to.x && y === to.y && z === to.z) return true;
     for (const [dx, dy, dz] of dirs) {
       const nx = x + dx, ny = y + dy, nz = z + dz, key = `${nx},${ny},${nz}`;
       if (Math.abs(nx - from.x) > radius || Math.abs(nz - from.z) > radius || ny < from.y - 4 || ny > from.y + 4 || seen.has(key) || !open(nx, ny, nz)) continue;
-      seen.add(key); q.push([nx, ny, nz]);
+      seen.add(key); q.push([nx, ny, nz, h(nx, ny, nz)]);
     }
   }
   return false;
@@ -1337,16 +1352,29 @@ export class UtilityGoalPlanner {
     const ox = Number(bot?.oxygenLevel), hp = Number(bot?.health);
     const cap = Math.min(LOW_AIR_DIG_MS, t0 == null ? LOW_AIR_DIG_MS : this._remainingLowAirMs(t0), Number.isFinite(ox) ? Math.max(0, ox * 750 + (Number.isFinite(hp) ? hp * 500 : 0)) : LOW_AIR_DIG_MS);
     const wet = bot?.entity?.isInWater === true || this._headSubmerged(bot), float = bot?.entity?.onGround === false;
-    const items = typeof bot?.inventory?.items === "function" ? bot.inventory.items() : [], hasStone = items.some((it) => String(it?.name || "").replace(/^minecraft:/, "") === "stone_pickaxe");
+    const items = typeof bot?.inventory?.items === "function" ? bot.inventory.items() : [], norm = (it) => String(it?.name || "").replace(/^minecraft:/, "");
+    const held = bot.heldItem;
     let total = 0;
-    for (const cell of cells) {
-      const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
-      if (!block || emergencyAir(block)) continue;
-      const soft = EMERGENCY_SOFT_DIG_RE.test(String(block?.name || "").replace(/^minecraft:/, ""));
-      const ms = soft ? Number(bot.digTime(block)) : (!hasStone ? Infinity : Number(bot.digTime(block)) * (wet ? 5 : 1) * (float ? 5 : 1));
-      if (!Number.isFinite(ms) || (total += ms) > cap) return Infinity;
+    try {
+      for (const cell of cells) {
+        const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
+        if (!block || emergencyAir(block)) continue;
+        const soft = EMERGENCY_SOFT_DIG_RE.test(norm(block));
+        // Rate the cut with the best stone tool this trip may equip.
+        const tool = items.find((it) => (soft ? EMERGENCY_CHEAP_PICK_RE : /^stone_pickaxe$/).test(norm(it)));
+        if (!soft && !tool) return Infinity;
+        bot.heldItem = tool || held;
+        // bot.digTime already carries the in-water/floating penalty; the old
+        // x5x5 turned a real 1.5-2s sandstone cut into Infinity. Clamp a stale
+        // cheap estimate by the block's own time under the real flags instead.
+        let ms = Number(bot.digTime(block));
+        if (!soft && typeof block.digTime === "function") ms = Math.max(ms, Number(block.digTime(tool.type, false, wet, float)));
+        if (!Number.isFinite(ms) || (total += ms) > cap) return Infinity;
+      }
+      return total;
+    } finally {
+      bot.heldItem = held;
     }
-    return total;
   }
 
   // Carve a 1x2 dry niche in a non-gravity stone wall. The face toward the
@@ -1367,6 +1395,7 @@ export class UtilityGoalPlanner {
       const footBlock = emergencyBlockAt(bot, foot.x, foot.y, foot.z);
       const headBlock = emergencyBlockAt(bot, head.x, head.y, head.z);
       if (!ceiling || !floor || !footBlock || !headBlock) continue;
+      if (emergencyWaterlogged(footBlock) || emergencyWaterlogged(headBlock) || emergencyWaterlogged(ceiling) || emergencyWaterlogged(floor)) continue;
       if (!emergencySolid(floor) || emergencyWater(floor)) continue;
       if (!emergencySolid(ceiling) || emergencyWater(ceiling)) continue;
       if (isGravityBlock(floor) || isGravityBlock(footBlock) || isGravityBlock(headBlock) || isGravityBlock(ceiling)) continue;
@@ -1383,7 +1412,7 @@ export class UtilityGoalPlanner {
             break;
           }
           if (cell.x + ddx === feet.x && cell.z + ddz === feet.z) continue;
-          if (EMERGENCY_FLUID_RE.test(String(side.name || "").replace(/^minecraft:/, ""))) {
+          if (EMERGENCY_FLUID_RE.test(String(side.name || "").replace(/^minecraft:/, "")) || emergencyWaterlogged(side)) {
             safe = false;
             break;
           }
@@ -1527,15 +1556,19 @@ export class UtilityGoalPlanner {
         const block = emergencyBlockAt(bot, cell.x, cell.y, cell.z);
         if (emergencyAir(block) || emergencyWater(block)) continue;
         if (!emergencyDiggable(block) || isGravityBlock(block)) return null;
+        // m2b34 Y>=55: the cap cut must fit the remaining air/HP reserve and it
+        // owns the tool lock so a slow dig can never overlap another equip.
+        if (!Number.isFinite(this._waterDigCost(bot, [cell], t0))) break;
         this.control.assertOwner(token);
-        try {
+        const hadLock = !!bot._toolLock;
+        try { bot._toolLock = true;
           await equipEmergencyDigTool(bot, block);
           await bot.lookAt?.(new Vec3(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), true).catch(() => {});
           await boundedEmergencyPromise(bot.dig(block), Math.min(LOW_AIR_DIG_MS, this._remainingLowAirMs(t0)), "water ceiling dig timeout");
           dug += 1;
         } catch {
           break;
-        } finally {
+        } finally { bot._toolLock = hadLock;
           try { bot.stopDigging?.(); } catch { /* no dig in flight */ }
         }
       }
@@ -1583,6 +1616,9 @@ export class UtilityGoalPlanner {
             try { bot.stopDigging?.(); } catch { /* no dig in flight */ }
           }
         }
+        // m2b34: an interrupted or timed-out cut leaves the niche solid — never
+        // steer the body into a cell that is still blocked.
+        if ([niche.head, niche.foot].some((cell) => !emergencyAir(emergencyBlockAt(bot, cell.x, cell.y, cell.z)))) return null;
         const res = await this._steerWaterLateral(bot, token, niche.foot, Math.min(2000, leftEvac()));
         if (res.dry || !this._headSubmerged(bot)) {
           const banned = this._recordWaterHazard(bot, feet, now);
@@ -1595,6 +1631,14 @@ export class UtilityGoalPlanner {
 
   async _activeLowAirEscape(bot, token) {
     const t0 = Date.now();
+    // m2b34: every manoeuvre of this beat shares one window — lateral budget,
+    // configured/hard cap and the oxygen/HP reserve (1 air + 2 hp buys only
+    // 1750ms, not a fresh 3500ms per strategy); the reserve keeps one tick back.
+    const ox = Number(bot?.oxygenLevel), hp = Number(bot?.health);
+    const reserve = Number.isFinite(ox) ? Math.max(0, ox * 750 + (Number.isFinite(hp) ? hp * 500 : 0)) : Infinity;
+    const limit = Math.min(WATER_ESCAPE_BUDGET_MS, this.lowAirBudgetMs, LOW_AIR_HARD_BUDGET_MS, reserve);
+    const windowEnd = t0 + Math.max(0, limit - (reserve < LOW_AIR_HARD_BUDGET_MS ? 100 : 0));
+    const windowLeft = () => Math.max(0, windowEnd - Date.now());
     const startPos = bot?.entity?.position;
     const start = startPos ? { x: startPos.x, y: startPos.y, z: startPos.z } : null;
     const repeats = this._noteLowAirAttempt(start);
@@ -1621,7 +1665,8 @@ export class UtilityGoalPlanner {
       const radius = critical ? LOW_AIR_CRITICAL_RETREAT_M : LOW_AIR_RETREAT_RADIUS;
       const target = findDryEscapeCell(bot, this._lastDrySafe, (cell) => this._wetTargetBanned(cell), radius);
       if (!target) return null;
-      await this._steerEmergencyEscape(bot, token, target, Math.min(720, Math.max(60, this._remainingLowAirMs(t0) - 100)));
+      if (windowLeft() <= 0) return null;
+      await this._steerEmergencyEscape(bot, token, target, Math.min(720, Math.max(60, windowLeft() - 100)));
       if (!this._headSubmerged(bot)) {
         return done(`retreated to dry air ${target.x},${target.y},${target.z}`);
       }
@@ -1692,7 +1737,7 @@ export class UtilityGoalPlanner {
     // the flooded column; when it has no exit it returns null and the untouched
     // m2g/m2h seal/dig/overhang ladder below takes the beat.
     const waterEvac = async () => {
-      const until = Date.now() + Math.min(WATER_ESCAPE_BUDGET_MS, this._remainingLowAirMs(t0));
+      const until = t0 + Math.min(WATER_ESCAPE_BUDGET_MS, this._remainingLowAirMs(t0), windowLeft());
       if (forceWaterEvac) {
         const forced = await this._forcedWaterEvac(bot, token, t0, until);
         if (forced?.ok) return done(forced.message);
@@ -1710,7 +1755,7 @@ export class UtilityGoalPlanner {
           : [retreat, seal, digCeiling, dig, pillar, swimOpen, swimForce];
     const order = (capped || forceWaterEvac) ? [waterEvac, ...baseOrder] : baseOrder;
     for (const strategy of order) {
-      if (this._remainingLowAirMs(t0) < 400) break;
+      if (windowLeft() < 400 || this._remainingLowAirMs(t0) < 400) break;
       const result = await strategy();
       if (result) return result;
     }
@@ -1822,7 +1867,7 @@ export class UtilityGoalPlanner {
         const escape = await this._activeLowAirEscape(bot, token);
         const moved = Number.isFinite(escape?.shifted) ? ` moved=${escape.shifted.toFixed(1)}` : "";
         const msg = `emergency low-air — ${escape?.message || "active water escape"}${moved}`;
-        const build = escape?.ok === false ? stageResult(STAGE_STATUS.BLOCKED, msg, { phase: this._phase(bot, this.state), reason: "low-air-escape" }) : acted(msg, { phase: this._phase(bot, this.state), reason: "low-air-escape" });
+        const build = escape?.ok === false ? stageResult(STAGE_STATUS.BLOCKED, msg, { ok: false, phase: this._phase(bot, this.state), reason: "low-air-escape" }) : acted(msg, { phase: this._phase(bot, this.state), reason: "low-air-escape" });
         return build;
       }
       if (reason === "suffocating") {

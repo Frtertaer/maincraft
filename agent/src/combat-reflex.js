@@ -576,7 +576,10 @@ export class CombatReflex {
     const bot = this.bot, p = bot.entity.position;
     this._waterSwim = true;
     const at = (x, y, z) => bot.blockAt?.(new Vec3(x, y, z)), fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z); let shore = null;
-    const roof = at(fx, fy + 2, fz);
+    // The roof cell is the one directly above the hitbox top (pos.y + 1.8):
+    // at 45.2 that is Y=47, at 45.8 it is Y=48. Checking fy+2 missed a lid one
+    // block higher and kept jumping into it.
+    const roof = at(fx, Math.ceil(p.y + (Number(bot.entity.height) || 1.8)), fz);
     try { bot.setControlState("jump", !(roof && roof.boundingBox === "block" && !this._wetName(roof))); } catch {}
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
       const d = Math.hypot(dx, dz); if (shore && d >= shore.d) continue;
