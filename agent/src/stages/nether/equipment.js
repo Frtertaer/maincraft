@@ -4077,6 +4077,7 @@ async function moveIntoIronTunnelCell(bot, ctx, foot, dir, vertical) {
       return { ok: true, direct: true };
     }
   }
+  if (gotoBudgetLeft(ctx) <= 0) return { ok: false, reason: "goto-budget", message: "iron tunnel goto budget spent" };
   return await withoutPathDigging(bot, () =>
     runEquipmentAction(bot, ctx, {
       type: "goto",
@@ -4218,7 +4219,7 @@ async function driveIronHeightRelocation(bot, ctx, start, memory, vertical, shif
   let failures = 0;
 
   while (advanced < shift) {
-    if (advanced > 0 && !equipBudgetLeft(ctx)) break;
+    if (gotoBudgetLeft(ctx) <= 0 || (advanced > 0 && !equipBudgetLeft(ctx))) break;
     let moved = false;
     for (const dirIndex of orderedIronDirections(memory.dirIndex)) {
       const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
@@ -4309,7 +4310,7 @@ async function relocateIronColumnDown(bot, ctx, start, memory) {
   let advanced = 0;
   let dug = 0;
   while (advanced < shift) {
-    if (advanced > 0 && !equipBudgetLeft(ctx)) break;
+    if (gotoBudgetLeft(ctx) <= 0 || (advanced > 0 && !equipBudgetLeft(ctx))) break;
     const target = { x: cur.x, y: cur.y - 1, z: cur.z };
     if (!columnDescentPlanSafe(bot, cur, 1)) break;
     const mined = await digTunnelTarget(bot, ctx, target, { vertical: -1, from: cur });
@@ -4417,6 +4418,7 @@ async function evacuateGravityColumn(bot, ctx, cur, memory) {
   }
   stands.sort((a, b) => a.distance - b.distance);
   for (const target of stands.slice(0, 4)) {
+    if (gotoBudgetLeft(ctx) <= 0) break;
     const moved = await withoutPathDigging(bot, () =>
       runEquipmentAction(bot, ctx, {
         type: "goto", x: target.x, y: target.y, z: target.z,
@@ -4444,7 +4446,7 @@ async function evacuateGravityColumn(bot, ctx, cur, memory) {
         break;
       }
     }
-    if (!failed) {
+    if (!failed && gotoBudgetLeft(ctx) > 0) {
       const moved = await withoutPathDigging(bot, () =>
         runEquipmentAction(bot, ctx, {
           type: "goto", x: niche.foot.x, y: niche.foot.y, z: niche.foot.z,
@@ -4504,7 +4506,7 @@ async function relocateIronTunnelCorridor(bot, ctx, cur, memory, options = {}) {
   let skippedWet = 0;
   let endIndex = currentIndex;
   for (let index = currentIndex - 1; index >= 0 && moved < maxSteps; index -= 1) {
-    if (moved > 0 && !equipBudgetLeft(ctx)) break;
+    if (gotoBudgetLeft(ctx) <= 0 || (moved > 0 && !equipBudgetLeft(ctx))) break;
     const target = trail[index];
     if (target.y < retreatFloorY || target.y > maxY) break;
     if (!retreatCellSafe(bot, target)) {
@@ -4640,7 +4642,7 @@ async function relocateIronSurfaceDryLand(bot, ctx, cur, memory) {
   const stands = scanIronSurfaceStands(bot, cur).filter((stand) => !ironSurfaceTargetBanned(memory, stand, now));
   let attempts = 0;
   for (const stand of stands) {
-    if (attempts >= IRON_SURFACE_GOTO_ATTEMPTS) break;
+    if (attempts >= IRON_SURFACE_GOTO_ATTEMPTS || gotoBudgetLeft(ctx) <= 0) break;
     attempts += 1;
     const moved = await withoutPathWater(bot, () =>
       runEquipmentAction(bot, ctx, {
@@ -4906,7 +4908,7 @@ async function retreatFromWaterStep(bot, ctx, cur, memory) {
 
   const target = findWaterRetreatStand(bot, ctx, cur, memory, now);
   let moved = target ? await directWaterRetreatWalk(bot, ctx, target, WATER_RETREAT_STEP_MS) : null;
-  if (!moved?.ok && target) {
+  if (!moved?.ok && target && gotoBudgetLeft(ctx) > 0) {
     const goto = await withoutPathWater(bot, () =>
       runEquipmentAction(bot, ctx, {
         type: "goto", x: target.x, y: target.y, z: target.z,
@@ -5084,7 +5086,7 @@ async function driveIronTunnelBranch(bot, ctx, cur, memory, baseDirIndex) {
     let moved = 0;
     let dug = 0;
     for (let step = 0; step < IRON_BRANCH_SHIFT_CELLS; step += 1) {
-      if (moved > 0 && !equipBudgetLeft(ctx)) break;
+      if (gotoBudgetLeft(ctx) <= 0 || (moved > 0 && !equipBudgetLeft(ctx))) break;
       const trial = await tryIronTunnelCell(bot, ctx, dir, cell, 0, memory);
       if (!trial.ok) break;
       cell = { x: trial.foot.x, y: trial.foot.y, z: trial.foot.z };
@@ -5161,11 +5163,13 @@ async function driveIronTunnel(bot, ctx, me, descending, options = {}) {
   if (junkDropDue(bot, ctx)) await dropJunkInline(bot, ctx);
 
   while (advanced < maxCells) {
+    if (gotoBudgetLeft(ctx) <= 0) break;
     if (advanced > 0 && !equipBudgetLeft(ctx)) break;
     if (descending && vertical < 0 && cur.y <= IRON_TUNNEL_DESCENT_DONE_Y) break;
     let cellAdvanced = false;
     const failures = [];
     for (let attempt = 0; attempt < IRON_TUNNEL_DIRECTIONS.length; attempt += 1) {
+      if (gotoBudgetLeft(ctx) <= 0) break;
       const dirIndex = memory.dirIndex % IRON_TUNNEL_DIRECTIONS.length;
       const dir = IRON_TUNNEL_DIRECTIONS[dirIndex];
       const trial = await tryIronTunnelCell(bot, ctx, dir, cur, vertical, memory, {
@@ -5802,7 +5806,7 @@ const moved = await directWaterRetreatWalk(bot, ctx, pocket, WATER_RETREAT_STEP_
 if (moved?.ok) return acted(`aquifer dry air ${pocket.x},${pocket.y},${pocket.z}`, { phase: "nether_prep", reason: "aquifer-escape" }); }
 const niche = waterNichePlan(bot, cur); if (niche) { const carved = await carveDryNiche(bot, ctx, niche); if (carved.ok) {
 const moved = await directWaterRetreatWalk(bot, ctx, niche.foot, Math.min(3600, WATER_RETREAT_STEP_MS));
-if (!moved?.ok) await withoutPathWater(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: niche.foot.x, y: niche.foot.y, z: niche.foot.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS }));
+if (!moved?.ok && gotoBudgetLeft(ctx) > 0) await withoutPathWater(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: niche.foot.x, y: niche.foot.y, z: niche.foot.z, range: IRON_TUNNEL_STEP_RANGE, timeoutMs: IRON_TUNNEL_STEP_TIMEOUT_MS }));
 return acted(`aquifer dry niche ${niche.foot.x},${niche.foot.y},${niche.foot.z} dug=${carved.carved}`, { phase: "nether_prep", reason: "aquifer-escape" });
 } } const stand = findWaterRetreatStand(bot, ctx, cur, memory, now); if (stand) {
 const moved = await directWaterRetreatWalk(bot, ctx, stand, WATER_RETREAT_STEP_MS);
@@ -7270,7 +7274,9 @@ async function overworldIronArmorStep(bot, ctx) {
   // ingots and walked to coal instead of making the chestplate; the craft and
   // the equip now happen before coal, iron or a smelt is even considered.
   let piece = craftableArmorPiece(bot, snapshot);
-  if (!isNetherDimension(snapshot?.dimension) && (Number(snapshot?.armor?.points) || 0) === 0 && plan.missingPieces.length === 2 && plan.shieldNeed === 0 && ctx.mcData?.itemsByName?.iron_chestplate) {
+  const chestItem = ctx.mcData?.itemsByName?.iron_chestplate, recipes = ctx.mcData?.recipes;
+  const chestRecipe = !recipes || (Array.isArray(recipes[chestItem?.id]) && recipes[chestItem.id].length > 0);
+  if (!isNetherDimension(snapshot?.dimension) && (Number(snapshot?.armor?.points) || 0) === 0 && plan.missingPieces.length === 2 && plan.shieldNeed === 0 && chestItem && chestRecipe) {
     const gap = ARMOR_COST.chestplate - ingots;
     if (gap > 0) { piece = null; plan.minStart = Math.min(plan.minStart, gap); }
   }
@@ -7315,6 +7321,7 @@ async function overworldIronArmorStep(bot, ctx) {
 
   // m2b7: the whole kit gap (armor + shield, <= 16 raw) is one gathering pass
   // when the stone pick in hand can cut it; only a missing vein starts a partial batch.
+  if (ctx.state && countExact(bot, "raw_iron") < 1) delete ctx.state._ironBankWait;
   const fullTripGather = plan.ironNeed > 0 && plan.rawNeeded <= IRON_FULL_TRIP_MAX_RAW && !!bestStonePick(bot);
   let ore = fullTripGather ? findSafeIronOre(bot, 32, ctx.state) : null;
   if (!ore?.position) {
