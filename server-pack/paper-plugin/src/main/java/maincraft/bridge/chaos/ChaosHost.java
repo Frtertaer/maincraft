@@ -96,6 +96,8 @@ public final class ChaosHost {
     /** Исполнение дольше SLOW_MS: последние 8 с разбивкой по фазам и временем сборки мусора за исполнение. */
     private static final double SLOW_MS = 25;
     private final java.util.ArrayDeque<JsonObject> slow = new java.util.ArrayDeque<>();
+    /** Первое исполнение каждого эффекта — с той же разбивкой, какой бы ни была длительность. */
+    private final Map<String, JsonObject> firstExec = new LinkedHashMap<>();
     /** Фазы текущего исполнения, мс (точка, появление, цель, проверка взгляда); заполняют spawnOutOfSight и nemesis. */
     private final Map<String, Double> phases = new LinkedHashMap<>();
     /** Прогрев поиска точки у стримера при его входе (рельеф вокруг него, а не у точки появления мира), мс. */
@@ -163,7 +165,7 @@ public final class ChaosHost {
                 java.util.ArrayDeque<Double> q = execMs.computeIfAbsent(effect, k -> new java.util.ArrayDeque<>());
                 if (q.size() == 16) q.removeFirst();
                 q.addLast(ms);
-                if (ms > SLOW_MS) noteSlow(effect, ms, gcMillis() - gc0);
+                if (ms > SLOW_MS || !firstExec.containsKey(effect)) noteSlow(effect, ms, gcMillis() - gc0);
             }
         }
         (r.ok() ? executed : failed).merge(effect == null ? "?" : effect, 1, Integer::sum);
@@ -231,7 +233,7 @@ public final class ChaosHost {
 
     private record Spawned(Mob mob, SpotFinder.Spot spot) {}
 
-    /** Долгое исполнение: эффект, мс, сборка мусора за это время (мс, по GarbageCollectorMXBean) и фазы. */
+    /** Долгое или первое исполнение: эффект, мс, сборка мусора за это время (мс, по GarbageCollectorMXBean) и фазы. */
     private void noteSlow(String effect, double ms, long gcMs) {
         JsonObject o = new JsonObject();
         o.addProperty("effect", effect);
@@ -241,6 +243,8 @@ public final class ChaosHost {
         phases.forEach((k, v) -> ph.add(k, Json.num(Math.round(v * 1000) / 1000.0)));
         o.add("phases", ph);
         o.addProperty("first", execMs.getOrDefault(effect, new java.util.ArrayDeque<>()).size() <= 1);
+        firstExec.putIfAbsent(effect, o);
+        if (ms <= SLOW_MS) return;
         if (slow.size() == 8) slow.removeFirst();
         slow.addLast(o);
     }
@@ -660,6 +664,7 @@ public final class ChaosHost {
         com.google.gson.JsonArray sl = new com.google.gson.JsonArray();
         for (JsonObject x : slow) sl.add(x);
         o.add("slow", sl);
+        o.add("firstExec", Json.GSON.toJsonTree(firstExec));
         if (joinWarmMs >= 0) o.add("joinWarmMs", Json.num(Math.round(joinWarmMs * 1000) / 1000.0));
         o.addProperty("nemesisSpawned", nemesisSpawned);
         o.addProperty("nemesisInSight", nemesisInSight);
