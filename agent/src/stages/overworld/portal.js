@@ -1240,13 +1240,15 @@ function beaconSkyOpen(bot, beacon, deadline = Infinity) {
 }
 function lavaPoolNear(bot, state, maxDistance = 48, { minSources = LAVA_LAKE_MIN_SOURCES, ignoreBans = false } = {}) {
   const bans = state?._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
+  const approachBans = state?._portalPoolApproachBans && typeof state._portalPoolApproachBans === "object" ? state._portalPoolApproachBans : {};
   const now = Date.now();
   const pools = findAccessibleLavaPools(bot, { maxDistance, minSources });
   for (const pool of pools) {
     const anchorKey = pool.anchorKey || moldLakeAnchorKey(pool.sources);
-    const banned = Number(bans[pool.key]) > now
+    const nearApproach = Number(approachBans[pool.key]) > now && !!bot?.entity?.position && Math.hypot(Number(bot.entity.position.x) - Number((pool.shore || pool.pos).x), Number(bot.entity.position.z) - Number((pool.shore || pool.pos).z)) <= SCOUT_APPROACH_MAX;
+    const banned = (Number(bans[pool.key]) > now
       || (pool.anchorKey != null && Number(bans[pool.anchorKey]) > now)
-      || (anchorKey != null && Number(bans[anchorKey]) > now);
+      || (anchorKey != null && Number(bans[anchorKey]) > now)) && !nearApproach;
     if (!ignoreBans && banned) {
       const choice = state?._portalPoolChoice;
       if (choice && choice.x === pool.pos.x && choice.y === pool.pos.y && choice.z === pool.pos.z) {
@@ -1283,10 +1285,11 @@ function footingSafe(bot) {
     && !FLUID_RE.test(normalizeName(head?.name)) && !HOT_RE.test(normalizeName(head?.name))
     && below?.boundingBox === "block" && !FLUID_RE.test(belowName) && !HOT_RE.test(belowName);
 }
-function banPool(state, pool, ms = 60000) {
+function banPool(state, pool, ms = 60000, opts = {}) {
   if (!state || !pool?.key) return;
   state._portalPoolBans = state._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
   state._portalPoolBans[pool.key] = Date.now() + ms;
+  if (opts?.approachOnly) { state._portalPoolApproachBans = state._portalPoolApproachBans && typeof state._portalPoolApproachBans === "object" ? state._portalPoolApproachBans : {}; state._portalPoolApproachBans[pool.key] = state._portalPoolBans[pool.key]; } else if (state._portalPoolApproachBans) delete state._portalPoolApproachBans[pool.key];
 }
 // m2e: a pool 35-49m away cannot be reached by one canDig=false goto (run #11
 // burned the whole beat on pathfinder timeouts). Walk a dry 14-20m hop along
@@ -1737,6 +1740,7 @@ async function handleMoldOutcome(bot, ctx, cast, moldBefore, { active, pool, bef
       if (key) {
         state._portalPoolBans = state._portalPoolBans && typeof state._portalPoolBans === "object" ? state._portalPoolBans : {};
         state._portalPoolBans[key] = Date.now() + 60000;
+        if (state._portalPoolApproachBans) delete state._portalPoolApproachBans[key];
       }
       return acted(`lava mold declined ${MOLD_DECLINE_RESITE_AFTER}x (${why}) — rotating the casting site`, {
         phase: "portal",
@@ -2218,7 +2222,7 @@ async function withoutPathDigging(bot, run) {
 }
 // m2b42: port the m2b41 locked-accessor pattern so pathfinder mutation from
 // actions.js tuneFragile/setupMovements cannot reopen digging or unsafe moves.
-const SCOUT_PATCH_REF = new WeakMap(), SCOUT_GUARDS = new WeakMap(), SCOUT_HAZARD_RE = /^(cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose)$/;
+const SCOUT_PATCH_REF = new WeakMap(), SCOUT_GUARDS = new WeakMap(), SCOUT_HAZARD_RE = /^(cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose)$/, EMPTY_SCAFFOLD = Object.freeze([]);
 async function withSafeScoutMovements(bot, run) { const pf = bot?.pathfinder;
   if (!pf) return await run();
   const restores = [], seen = new Set();
@@ -2242,7 +2246,8 @@ async function withSafeScoutMovements(bot, run) { const pf = bot?.pathfinder;
     if ("allow1by1towers" in m) patchProp(m, "allow1by1towers", false);
     if ("allowParkour" in m) patchProp(m, "allowParkour", false);
     if ("allowSprinting" in m) patchProp(m, "allowSprinting", false);
-    if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 1));
+    if ("scafoldingBlocks" in m) patchProp(m, "scafoldingBlocks", EMPTY_SCAFFOLD);
+    if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 2));
     return true;
   };
   let guards = SCOUT_GUARDS.get(pf); if (!guards) SCOUT_GUARDS.set(pf, guards = new Set()); guards.add(guard);
@@ -3801,12 +3806,14 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
     // m2e: one long canDig=false walk at a 35-49m shore was the main
     // pathfinder-timeout source (run #11). Approach in short dry hops and
     // ban the pool only after repeated real no-progress beats.
-    if (before > SCOUT_APPROACH_MAX) {
+    const farBeacon = ctx.state?._portalLavaBeacon;
+    const beaconPending = farBeacon && (String(farBeacon.key) === String(pool?.key) || Math.hypot(Number(farBeacon.x) - Number(goal.x), Number(farBeacon.z) - Number(goal.z)) <= FAR_LAVA_POOL_BAN_RADIUS) && Math.hypot(Number(nowPos.x) - Number(farBeacon.x), Number(nowPos.z) - Number(farBeacon.z)) > FAR_LAVA_ARRIVE_RANGE;
+    if (before > SCOUT_APPROACH_MAX || beaconPending) {
+      if (beaconPending && before <= SCOUT_APPROACH_MAX) return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
       // m2j8: the far beacon already owns this exact mirror from >20m and its
       // straight ray is real water. A 20m approach hop toward a shore across
       // the bay is water, not a dead pool; counting it banned the lake and
       // killed the half-built causeway. A dry ray keeps the m2e retry/ban.
-      const farBeacon = ctx.state?._portalLavaBeacon;
       if (
         farBeacon
         && pool?.key != null
@@ -3842,7 +3849,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         }
       }
       const failure = notePoolApproachFailure(ctx.state, pool);
-      if (failure.ban) banPool(ctx.state, pool);
+      if (failure.ban) banPool(ctx.state, pool, 60000, { approachOnly: true });
       ctx.log?.(
         `[pool] approach ${failure.key} failed ${failure.fails}/${SCOUT_POOL_APPROACH_FAILS}${failure.ban ? " — banned" : " — rotating"}`
       );
@@ -6453,11 +6460,12 @@ export function farSurfaceLavaBeacons(bot, me, opts = {}) {
       (Array.isArray(candidate.chunkRevs) && candidate.chunkRevs.length > 0) || candidateChunkLoaded(bot, candidate)
     );
   }
-  if (opts?.state) { const st = opts.state, now = Date.now(), course = st._portalLavaCourse; candidates = candidates.filter((candidate) => candidate && !beaconKeyBanned(st, course, candidate.key, me, now) && !poolBanNear(st, candidate, now) && !shorePointBanned(st, candidate, now) && !beaconProximityBan(st, candidate, now)); }
+  let filtered = 0;
+  if (opts?.state) { const st = opts.state, now = Date.now(), course = st._portalLavaCourse, before = candidates.length; candidates = candidates.filter((candidate) => candidate && !beaconKeyBanned(st, course, candidate.key, me, now) && !poolBanNear(st, candidate, now) && !shorePointBanned(st, candidate, now) && !beaconProximityBan(st, candidate, now)); filtered = before - candidates.length; }
   candidates.sort((a, b) => dist(me, a) - dist(me, b));
   // A completed pass is a snapshot: the next call resets this scan object in
   // place (arrays and buckets are reused, no fresh multi-megabyte DSU).
-  return { candidates, complete };
+  return { candidates, complete, filtered };
 }
 // m2j3: a lake banned by the near shore approach must not come back as a far
 // beacon. Pool keys are the 8m grid cells from lava-mold.js, so a ban covers
@@ -6467,6 +6475,7 @@ function poolBanNear(state, point, now = Date.now()) {
   if (!bans || typeof bans !== "object") return false;
   for (const [key, until] of Object.entries(bans)) {
     if (!(Number(until) > now)) continue;
+    if (Number(state?._portalPoolApproachBans?.[key]) > now) continue;
     const [bx, bz] = String(key).split(",").map(Number);
     if (!Number.isFinite(bx) || !Number.isFinite(bz)) continue;
     if (Math.hypot(Number(point.x) - bx * 8, Number(point.z) - bz * 8) <= FAR_LAVA_POOL_BAN_RADIUS) return true;
@@ -6826,6 +6835,8 @@ export function farLavaBeacon(bot, state, me, log = null, scanDeadline = null) {
       // filtered silently by the 20m arrive window, a ban or a pool opt-out.
       // Surface that suppression so the next forensic has the exact reason.
       note(`[pool] far beacon suppressed (${found.candidates.length} candidate(s) filtered by arrive-window/ban/pool) at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
+    } else if (found.complete && Number(scanDiag?.big) > 0) {
+      note(`[pool] far beacon suppressed (${found.filtered ?? 0} filtered by pool/beacon/shore ban, clusters=${scanDiag.big}) at ${Math.round(Number(me.x))},${Math.round(Number(me.z))}`);
     } else if (found.complete) {
       const touched = Math.max(1, Number(scanDiag?.touched) || 0);
       const radius = Math.max(16, (Math.max(1, Math.floor(Math.sqrt(touched) / 2) - 1)) * 16);

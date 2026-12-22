@@ -170,9 +170,10 @@ function shoreCandidatesAround(bot, sources) {
   return out;
 }
 
-function assessShore(bot, sources, me) {
+function shoreSkyOpen(bot, s) { for (let y = s.y + 2; y <= s.y + 50; y += 1) { const b = blockAt(bot, s.x, y, s.z); if (!b) return false; const n = normalizeName(b.name); if (FLUID_RE.test(n)) return false; if (/^(air|cave_air|void_air)$/.test(n)) { if (Number(b.skyLight) >= 15) return true; continue; } if (/^(.*_leaves|.*_log|.*_wood|.*_stem|.*_hyphae)$/.test(n)) continue; return false; } return false; }
+function assessShore(bot, sources, me, minSources = 0) {
   const shores = shoreCandidatesAround(bot, sources);
-  let best = null;
+  let best = null, open = null;
   for (const shore of shores.slice(0, 160)) {
     let accessible = 0;
     for (const source of sources) {
@@ -187,9 +188,11 @@ function assessShore(bot, sources, me) {
     }
     const score = accessible * 100 - dist(me, shore);
     if (!best || score > best.score) best = { ...shore, accessible, score };
-    if (accessible >= sources.length) break;
+    const sky = shoreSkyOpen(bot, shore);
+    if (sky && accessible >= minSources && (!open || score > open.score)) open = { ...shore, accessible, score };
+    if (accessible >= sources.length && (sky || open)) break;
   }
-  return best;
+  return open || best;
 }
 
 /**
@@ -236,7 +239,7 @@ export function findAccessibleLavaPools(bot, { maxDistance = 48, minSources = LA
   clusters.sort((a, b) => b.count - a.count || a.distance - b.distance);
   const pools = [];
   for (const cluster of clusters.slice(0, MAX_CLUSTER_PROBES)) {
-    const shore = assessShore(bot, cluster.sources, me);
+    const shore = assessShore(bot, cluster.sources, me, minSources);
     if (!shore || shore.accessible < minSources) continue;
     pools.push({
       key: cluster.key,
@@ -1824,7 +1827,7 @@ function moldPathUnsafeEdge(bot, path) { const p = bot?.entity?.position; if (!p
     if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[x, pz], [px, z]]) { const why = moldPathCellBad(bot, sx, y, sz) || moldPathCellBad(bot, sx, py, sz); if (why) return `${edge} side ${sx},${sz} ${why}`; }
     const why = moldPathCellBad(bot, x, y, z); if (why) return `${edge} ${why}`; px = x; py = y; pz = z; }
   return null; }
-const MOLD_PATCH_REF = new WeakMap(), MOLD_GUARDS = new WeakMap();
+const MOLD_PATCH_REF = new WeakMap(), MOLD_GUARDS = new WeakMap(), EMPTY_SCAFFOLD = Object.freeze([]);
 async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
   if (!pf) return await run();
   const restores = [], seen = new Set();
@@ -1847,7 +1850,8 @@ async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
     if ("canDig" in m) { if (!patchProp(m, "canDig", false) && m.canDig !== false) return false; }
     if ("allow1by1towers" in m) patchProp(m, "allow1by1towers", false);
     if ("allowParkour" in m) patchProp(m, "allowParkour", false);
-    if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 1));
+    if ("scafoldingBlocks" in m) patchProp(m, "scafoldingBlocks", EMPTY_SCAFFOLD);
+    if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 2));
     return true;
   };
   let guards = MOLD_GUARDS.get(pf); if (!guards) MOLD_GUARDS.set(pf, guards = new Set()); guards.add(guard);
