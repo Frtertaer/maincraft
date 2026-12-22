@@ -261,13 +261,13 @@
         в CI — задание `prod-install` с Paper под systemd
       - [x] `--help` у `bridge-token.mjs` и `show-service.mjs` (`d78e6a5`); README «с нуля до стрима» (`d432dc0`);
         сборка плагина под `sudo` с JDK 21 при JAVA_HOME=17 из `/etc/environment` — задание `prod-install` (`dedeb7a`)
-    - [ ] R1.g Качество: статический анализ JS в CI; разбить `apiHandler`, `startShowService`, `DirectorHost`;
+    - [x] R1.g Качество: статический анализ JS в CI; разбить `apiHandler`, `startShowService`, `DirectorHost`;
       санитайзеры в `core`, `moderation` — под I2
       - [x] ESLint в CI: `tools/lint` (eslint 9.39.5 с lockfile), шаг в задании `modules`, 27 замечаний исправлены (`d49cdc2`)
       - [x] Санитайзеры текста — `modules/core/src/text.js`, `moderation/src` в SYSTEM_B_DIRS (I2) (`641ec63`)
       - [x] `apiHandler` — таблица маршрутов (248 → 34 строки), `startShowService` по шагам (218 → 103) (`b7ad714`)
       - [x] `DirectorHost`: способности и временные блоки — `AbilityController` (1252 → 1072 строки) (`c0c722a`)
-      - [ ] `DirectorHost`: вынести `StrikeController` (рывок и удар) и `NoiseListener` (шумы и события мира)
+      - [x] `DirectorHost`: вынести `StrikeController` (рывок и удар) и `NoiseListener` (шумы) (1072 → 927 строк) (`86a52fb`)
     - [x] R1.h CI: живые задания по расписанию с повторами и долей мигания; режим `--soak` (`d159220`:
       `live-nightly.yml` — 4 набора × 3 повтора, `scripts/ci-flake-rate.mjs`; `director-stress --soak`)
   - [ ] Раунд 2 — новый критик на коммите после исправлений раунда 1 и M17
@@ -1209,3 +1209,12 @@
     поиск точки до 1.1 мс, появление моба в мире 3.5–5 мс, остальное — разбор параметров и ответ; сборки мусора 0.
   - Не найдено: причина единичных 221 мс не воспроизвелась за 14 прогонов. Если повторится, разбивка в провале
     покажет, фаза это или сборка мусора. Появление моба прогревом без настоящего моба в мире не убрать.
+- 2026-12-22 19:40 UTC: **R1.g закрыт (автопилот, PR #19).**
+  - `86a52fb`: из `DirectorHost` (1072 → 927 строк) вынесены `StrikeController` (приказы windup и lunge, рык, рывок
+    и замах, честная проверка удара через `StrikeGuard`, `stats.strikes`) и `NoiseListener` (игровые события → шумы
+    через `NoiseGate`, `noiseKind`, `noiseRadius`, `stats.noises`). Логика перенесена без изменений; обработчики
+    событий остались в `DirectorHost` однострочными делегатами, регистрация слушателя та же. `HonestyTest` — на новые
+    классы.
+  - Проверки: Linux CI 13 из 13 (JUnit и jar, охотники, paper-it, стресс Директора, установки), полный ночной прогон
+    `live-nightly` — 4 набора × 3 повтора и soak 15 минут, все зелёные.
+  - Все пункты раунда 1 (R1.a–R1.h) закрыты. Дальше — раунд 2 критика, затем M17.
