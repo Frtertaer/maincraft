@@ -7350,7 +7350,8 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             minCobble: SHORELINE_BRIDGE_MIN_COBBLE,
             maxWidth: 28,
           });
-          if (bridged?.reason === "no-narrow-strip" && !bridgeActive && !(state._portalLavaBeacon && fanHop(bot, course, at, beacon, BEACON_WIDE_DEG, BEACON_WIDE_STEPS, false, beaconRelaxSince(state)))) {
+          const wideFlank = state._portalLavaBeacon ? fanHop(bot, course, at, beacon, BEACON_WIDE_DEG, BEACON_WIDE_STEPS, false, beaconRelaxSince(state)) : null;
+          if (bridged?.reason === "no-narrow-strip" && !bridgeActive && !(wideFlank && dist(wideFlank, beacon) < dist(at, beacon) - 2)) {
             const bans = state._bridgeLaunchBans || (state._bridgeLaunchBans = {});
             const banned = (x, z) => Number(bans[`${x},${z}`]) > Date.now();
             const fromPos = posOf(bot?.entity?.position) || at;
