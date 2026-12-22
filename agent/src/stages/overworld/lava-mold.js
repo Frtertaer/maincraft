@@ -1824,13 +1824,47 @@ function moldPathUnsafeEdge(bot, path) { const p = bot?.entity?.position; if (!p
     if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[x, pz], [px, z]]) { const why = moldPathCellBad(bot, sx, y, sz) || moldPathCellBad(bot, sx, py, sz); if (why) return `${edge} side ${sx},${sz} ${why}`; }
     const why = moldPathCellBad(bot, x, y, z); if (why) return `${edge} ${why}`; px = x; py = y; pz = z; }
   return null; }
-async function moldGuardedGoto(bot, ctx, exec, args) { let unsafeEdge = null, cancel = null;
+async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
+  if (!pf) return await run();
+  const restores = [], seen = new Set();
+  const patchProp = (obj, key, value) => { const desc = Object.getOwnPropertyDescriptor(obj, key);
+    try { Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { return false; }
+    restores.push(() => { try { if (desc) Object.defineProperty(obj, key, desc); else delete obj[key]; } catch { /* best effort */ } });
+    return true;
+  };
+  const guard = (m) => {
+    if (!m || typeof m !== "object" || seen.has(m)) return true;
+    seen.add(m);
+    if (typeof m.getMoveDiagonal === "function") patchProp(m, "getMoveDiagonal", () => undefined);
+    if ("canDig" in m) { if (!patchProp(m, "canDig", false) && m.canDig !== false) return false; }
+    if ("allow1by1towers" in m) patchProp(m, "allow1by1towers", false);
+    if ("allowParkour" in m) patchProp(m, "allowParkour", false);
+    if (typeof m.maxDropDown === "number" && m.maxDropDown > 1) patchProp(m, "maxDropDown", 1);
+    return true;
+  };
+  try {
+    if (!guard(pf.movements)) return { ok: false, reason: "unsafe-route", message: "frozen movements canDig=true" };
+    if (typeof pf.setMovements === "function") { const origSet = pf.setMovements;
+      patchProp(pf, "setMovements", function (m, ...rest) { guard(m); const out = origSet.apply(this, [m, ...rest]); guard(this?.movements); return out; }); }
+    return await run();
+  } finally {
+    for (let i = restores.length - 1; i >= 0; i--) restores[i]();
+  }
+}
+async function moldGuardedGoto(bot, ctx, exec, args) {
+  return await withSafeMoldMovements(bot, async () => {
+  let unsafeEdge = null, cancel = null;
   const stopped = new Promise((resolve) => { cancel = resolve; }), onPath = (r) => { if (!r || !Array.isArray(r.path) || r.path.length === 0) return;
     const bad = moldPathUnsafeEdge(bot, r.path); if (!bad) return; r.path.length = 0; moldStopLavaGoal(bot); unsafeEdge = bad;
     cancel?.({ ok: false, reason: "unsafe-route", message: `unsafe path ${bad}`, unsafeEdge: bad }); };
   if (typeof bot?.on === "function") bot.on("path_update", onPath);
-  try { const run = Promise.resolve().then(() => exec(bot, args, ctx?.mcData)).catch((err) => ({ ok: false, message: err?.message || String(err) })); const result = await Promise.race([run, stopped]);
-    return result?.unsafeEdge ? result : unsafeEdge ? { ok: false, reason: "unsafe-route", message: `unsafe path ${unsafeEdge}`, unsafeEdge } : result; } finally { if (typeof bot?.removeListener === "function") bot.removeListener("path_update", onPath); } }
+  try {
+    const actionP = Promise.resolve().then(() => exec(bot, args, ctx?.mcData)).catch((err) => ({ ok: false, message: err?.message || String(err) })); actionP.catch(() => {});
+    const result = await Promise.race([actionP, stopped]);
+    return result?.unsafeEdge ? result : unsafeEdge ? { ok: false, reason: "unsafe-route", message: `unsafe path ${unsafeEdge}`, unsafeEdge } : result;
+  } finally { if (typeof bot?.removeListener === "function") bot.removeListener("path_update", onPath); }
+  });
+}
 function moldAheadHazard(bot, includeCurrent = true) { const p = bot?.entity?.position; if (!p) return "no position"; const v = bot?.entity?.velocity || {};
   const selx = Math.floor(Number(p.x)), selz = Math.floor(Number(p.z)), x = Math.floor(Number(p.x) + Number(v.x || 0)), z = Math.floor(Number(p.z) + Number(v.z || 0)), by = Math.floor(Number(p.y));
   if (!includeCurrent && x === selx && z === selz) return null; let fy = null;
