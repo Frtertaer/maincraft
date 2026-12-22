@@ -170,7 +170,7 @@ function shoreCandidatesAround(bot, sources) {
   return out;
 }
 
-function shoreSkyOpen(bot, s) { for (let y = s.y + 2; y <= s.y + 50; y += 1) { const b = blockAt(bot, s.x, y, s.z); if (!b) return false; const n = normalizeName(b.name); if (FLUID_RE.test(n)) return false; if (/^(air|cave_air|void_air)$/.test(n)) { if (Number(b.skyLight) >= 15) return true; continue; } if (/^(.*_leaves|.*_log|.*_wood|.*_stem|.*_hyphae)$/.test(n)) continue; return false; } return false; }
+function shoreSkyOpen(bot, s) { for (let y = s.y + 2; y <= s.y + 50; y += 1) { const b = blockAt(bot, s.x, y, s.z); if (!b) return false; const n = normalizeName(b.name); if (FLUID_RE.test(n)) return false; if (/^(air|cave_air|void_air)$/.test(n)) { if (Number(b.skyLight) >= 15) return true; continue; } if (/_leaves$/.test(n)) continue; return false; } return false; }
 function assessShore(bot, sources, me, minSources = 0) {
   const shores = shoreCandidatesAround(bot, sources);
   let best = null, open = null;
