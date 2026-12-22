@@ -14,9 +14,6 @@ import maincraft.bridge.world.TickStats;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
-import org.bukkit.GameEvent;
-import org.bukkit.Particle;
-import org.bukkit.Sound;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.event.world.GenericGameEvent;
@@ -52,7 +49,6 @@ import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntityTransformEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.projectiles.ProjectileSource;
-import org.bukkit.util.BoundingBox;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -86,7 +82,7 @@ import java.util.function.Supplier;
  * (Pathfinder), путь перестраивается не чаще раза в 5 тиков на моба и только если точка сдвинулась больше чем на 1.5
  * блока или моб встал; hold — стоять (можно смотреть на точку look); windup — стоять, смотреть на точку и рычать
  * (звук и частицы в начале); lunge — рывок: на окно StrikeGuard.LUNGE_WINDOW тиков моб сам бежит к стримеру (путь
- * каждые 4 тика, скорость LUNGE_SPEED) и бьёт, как только дотянулся (досягаемость ванильная, inMeleeReach), один удар.
+ * каждые 4 тика, скорость StrikeController.LUNGE_SPEED) и бьёт, как только дотянулся (досягаемость ванильная), один удар.
  * Ванильную цель рывок не ставит: MeleeAttackGoal проверяет цель не чаще раза в 20 тиков — столько же длится окно, и
  * моб часто не успевал даже побежать. Ванильные цели выбора жертвы (TARGET) и случайные прогулки у мобов Директора
  * сняты: кого и когда атаковать, решает Директор. Новый моб до первого приказа стоит (hold): он не знает, где стример.
@@ -132,13 +128,6 @@ public final class DirectorHost implements Listener {
     static final int MAX_EVENTS = 512;
     static final int MAX_EVENTS_PER_ACK = 256;
     static final int REPATH_EVERY = 5;
-    /** Досягаемость удара ближнего боя, как у ванильного моба (Mob.isWithinMeleeAttackRange): рамка шире на √2.04 − 0.6. */
-    static final double MELEE_REACH = Math.sqrt(2.04) - 0.6;
-    /** Рывок чуть быстрее шага (множитель скорости Pathfinder). */
-    static final double LUNGE_SPEED = 1.2;
-    /** В рывке путь к стримеру — каждые столько тиков, замах при досягаемости — не чаще. */
-    static final int LUNGE_REPATH = 4;
-    static final int SWING_EVERY = 4;
     static final int MAX_LABEL = 40;
 
     public record Config(int maxAlive, double maxSpawnDistance, int orphanSeconds, int chunksPerTick, double maxTerrainDistance, int tempBlockSeconds) {
@@ -241,11 +230,8 @@ public final class DirectorHost implements Listener {
     private int droppedEvents;
     private int errors;
     private final AbilityController abilities;
-    private final NoiseGate noise = new NoiseGate();
-    private int strikesAllowed;
-    private int strikesRefused;
-    private int strikesThroughWall;
-    private int windups;
+    private final StrikeController strikes;
+    private final NoiseListener noises;
 
     /**
      * @param streamer стример сейчас (null — не на сервере)
@@ -264,6 +250,8 @@ public final class DirectorHost implements Listener {
         this.async = async;
         this.table = SnapshotVoxels.table();
         this.abilities = new AbilityController(cfg.tempBlockSeconds() * 20, streamer, tick, this::inArea, this::touch);
+        this.strikes = new StrikeController(streamer, tick, () -> paths++);
+        this.noises = new NoiseListener(streamer, tick, mobs.values(), this::push);
     }
 
     public NamespacedKey key() {
@@ -425,17 +413,7 @@ public final class DirectorHost implements Listener {
                 c.lz = z;
             }
         }
-        if (m == 3) {
-            c.mode = 3;
-            if (c.guard.windup(now)) growl(c);
-        } else if (m == 4) {
-            if (!c.guard.lunge(now)) {
-                // кадр с предупреждением потерялся: предупреждение начинается сейчас, рывок подождёт минимум
-                if (c.guard.windup(now)) growl(c);
-                c.guard.lunge(now);
-            }
-            c.mode = 4;
-        } else if (m >= 0) c.guard.reset();
+        strikes.order(c, m, now);
         JsonObject ab = o.get("ability") != null && o.get("ability").isJsonObject() ? o.get("ability").getAsJsonObject() : null;
         if (ab != null) abilities.start(c, ab, now);
         if (m == 1) {
@@ -641,8 +619,7 @@ public final class DirectorHost implements Listener {
                 }
                 case 3 -> stand(c, p);
                 case 4 -> {
-                    if (c.guard.active(n) && p != null && p.getWorld() == m.getWorld()) lunge(c, p, n);
-                    else stand(c, p);
+                    if (!strikes.lungeTick(c, p, n)) stand(c, p);
                 }
                 case 1 -> {
                     if (m.getTarget() != null) m.setTarget(null);
@@ -677,51 +654,6 @@ public final class DirectorHost implements Listener {
         c.px = Double.NaN;
         c.lungePathAt = 0;
         if (c.look) m.lookAt(c.lx, c.ly, c.lz);
-    }
-
-    /**
-     * Рывок (окно StrikeGuard открыто): моб сам бежит к стримеру и бьёт, как только дотянулся. Засчитать ли удар,
-     * решает onStrike (окно, один удар, линия видимости); игрок в кадрах неуязвимости удар не принимает — замах
-     * повторится через SWING_EVERY тиков, пока окно открыто.
-     */
-    private void lunge(Ctl c, Player p, long n) {
-        Mob m = c.mob;
-        if (m.getTarget() != null) m.setTarget(null);
-        if (!m.isAggressive()) m.setAggressive(true); // зомби поднимает руки: рывок виден
-        m.lookAt(p);
-        c.px = Double.NaN;
-        if (n >= c.swingAt && inMeleeReach(m.getBoundingBox(), p.getBoundingBox()) && m.hasLineOfSight(p)) {
-            c.swingAt = n + SWING_EVERY;
-            m.swingMainHand();
-            m.attack(p);
-            return;
-        }
-        if (n >= c.lungePathAt || !m.getPathfinder().hasPath()) {
-            c.lungePathAt = n + LUNGE_REPATH;
-            if (m.getPathfinder().moveTo(p, LUNGE_SPEED)) paths++;
-        }
-    }
-
-    /** Досягает ли моб цели ударом: рамка моба шире на MELEE_REACH по горизонтали пересекает рамку цели. */
-    static boolean inMeleeReach(BoundingBox mob, BoundingBox target) {
-        return mob.clone().expand(MELEE_REACH, 0, MELEE_REACH).overlaps(target);
-    }
-
-    /** Начало предупреждения: рык (звук вида) и частицы над головой — зритель и стример видят замах. */
-    private void growl(Ctl c) {
-        windups++;
-        Mob m = c.mob;
-        Location l = m.getEyeLocation();
-        Sound snd = switch (c.kind) {
-            case "spider" -> Sound.ENTITY_SPIDER_AMBIENT;
-            case "enderman" -> Sound.ENTITY_ENDERMAN_STARE;
-            case "vindicator" -> Sound.ENTITY_VINDICATOR_CELEBRATE;
-            case "husk" -> Sound.ENTITY_HUSK_AMBIENT;
-            case "drowned" -> Sound.ENTITY_DROWNED_AMBIENT;
-            default -> Sound.ENTITY_ZOMBIE_AMBIENT;
-        };
-        m.getWorld().playSound(l, snd, 1.2f, 0.7f);
-        m.getWorld().spawnParticle(Particle.ANGRY_VILLAGER, l.clone().add(0, 0.5, 0), 3, 0.25, 0.1, 0.25, 0);
     }
 
     // ------------------------------------------------------------------ способности: AbilityController
@@ -813,88 +745,20 @@ public final class DirectorHost implements Listener {
         return "melee";
     }
 
-    /**
-     * Честный удар: ближний бой моба Директора по стримеру — только после предупреждения, в окне рывка, один раз и
-     * при линии видимости. Дальний бой (снаряд) и взрыв не проверяются: у них своё ванильное предупреждение.
-     */
+    /** Честный удар (StrikeController): ближний бой моба Директора по стримеру — только после предупреждения. */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onStrike(EntityDamageByEntityEvent e) {
         if (mobs.isEmpty()) return;
         Entity d = e.getDamager();
         Ctl c = d == null ? null : mobs.get(d.getEntityId());
-        if (c == null || d instanceof Projectile || c.kind.equals("creeper")) return;
-        if (e.getCause() == EntityDamageEvent.DamageCause.ENTITY_EXPLOSION) return;
-        Player p = streamer.get();
-        if (p == null || e.getEntity() != p) {
-            // мобы Директора охотятся только на стримера: зрители и другие игроки не задеваются
-            if (e.getEntity() instanceof Player) e.setCancelled(true);
-            return;
-        }
-        long now = tick.getAsLong();
-        if (!c.mob.hasLineOfSight(p)) {
-            strikesThroughWall++;
-            e.setCancelled(true);
-            return;
-        }
-        if (!c.guard.allowHit(now)) {
-            strikesRefused++;
-            e.setCancelled(true);
-            return;
-        }
-        strikesAllowed++;
+        if (c != null) strikes.onStrike(e, c);
     }
 
-    /** Вид шума Директора и его радиус (блоков) по игровому событию сервера; null — не шум для охотников. */
-    static String noiseKind(String gameEvent) {
-        return switch (gameEvent) {
-            case "step", "swim", "splash", "projectile_shoot", "block_place", "block_destroy", "hit_ground", "eat", "entity_damage", "explode", "prime_fuse",
-                    "container_open", "block_open", "item_interact_start" -> gameEvent;
-            default -> null;
-        };
-    }
-
-    static double noiseRadius(String kind, boolean sprinting) {
-        return switch (kind) {
-            case "step" -> sprinting ? 10 : 6;
-            case "swim", "hit_ground", "container_open", "block_open" -> 6;
-            case "splash", "block_destroy", "entity_damage" -> 10;
-            case "block_place", "prime_fuse" -> 8;
-            case "projectile_shoot" -> 12;
-            case "explode" -> 24;
-            default -> 4;
-        };
-    }
-
-    /** Шумы стримера (и взрывы рядом с ним) — событием noise, если рядом есть кому услышать (NoiseGate). */
+    /** Шумы стримера (и взрывы рядом с ним) — событием noise, если рядом есть кому услышать (NoiseListener). */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onGameEvent(GenericGameEvent e) {
         if (mobs.isEmpty()) return;
-        Player p = streamer.get();
-        if (p == null) return;
-        GameEvent ge = e.getEvent();
-        String kind = noiseKind(ge.getKey().getKey());
-        if (kind == null) return;
-        Entity src = e.getEntity();
-        if (src != p && !kind.equals("explode")) return;
-        Location l = e.getLocation();
-        if (l.getWorld() != p.getWorld()) return;
-        if (kind.equals("explode") && l.distanceSquared(p.getLocation()) > 48 * 48) return;
-        double r = noiseRadius(kind, p.isSprinting());
-        double nearest = Double.POSITIVE_INFINITY;
-        for (Ctl c : mobs.values()) {
-            Location m = c.mob.getLocation();
-            if (m.getWorld() != l.getWorld()) continue;
-            nearest = Math.min(nearest, Math.hypot(m.getX() - l.getX(), m.getZ() - l.getZ()));
-        }
-        if (!noise.accept(kind, r, nearest, tick.getAsLong())) return;
-        JsonObject o = new JsonObject();
-        o.addProperty("type", "noise");
-        o.addProperty("kind", kind);
-        o.add("x", Json.num(Math.round(l.getX() * 100) / 100.0));
-        o.add("y", Json.num(Math.round(l.getY() * 100) / 100.0));
-        o.add("z", Json.num(Math.round(l.getZ() * 100) / 100.0));
-        o.add("radius", Json.num(r));
-        push(o);
+        noises.onGameEvent(e);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -1055,17 +919,8 @@ public final class DirectorHost implements Listener {
         o.addProperty("transformsBlocked", transformsBlocked);
         o.addProperty("droppedEvents", droppedEvents);
         o.addProperty("errors", errors);
-        JsonObject st = new JsonObject();
-        st.addProperty("windups", windups);
-        st.addProperty("allowed", strikesAllowed);
-        st.addProperty("refused", strikesRefused);
-        st.addProperty("throughWall", strikesThroughWall);
-        o.add("strikes", st);
-        JsonObject ns = new JsonObject();
-        ns.addProperty("passed", noise.passed());
-        ns.addProperty("far", noise.far());
-        ns.addProperty("throttled", noise.throttled());
-        o.add("noises", ns);
+        o.add("strikes", strikes.stats());
+        o.add("noises", noises.stats());
         o.add("abilities", abilities.stats());
         return o;
     }
