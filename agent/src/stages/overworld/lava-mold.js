@@ -1831,7 +1831,7 @@ async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
   const patchProp = (obj, key, value) => { let map = MOLD_PATCH_REF.get(obj); if (!map) { map = new Map(); MOLD_PATCH_REF.set(obj, map); }
     if (map.has(key)) map.get(key).count += 1;
     else { const desc = Object.getOwnPropertyDescriptor(obj, key);
-      try { Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { if (!map.size) MOLD_PATCH_REF.delete(obj); return false; }
+      try { Object.defineProperty(obj, key, { get: () => value, set() {}, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { if (!map.size) MOLD_PATCH_REF.delete(obj); return false; }
       map.set(key, { count: 1, desc });
     }
     restores.push(() => { const e = map.get(key); if (!e) return; e.count -= 1; if (e.count > 0) return;
@@ -1847,7 +1847,7 @@ async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
     if ("canDig" in m) { if (!patchProp(m, "canDig", false) && m.canDig !== false) return false; }
     if ("allow1by1towers" in m) patchProp(m, "allow1by1towers", false);
     if ("allowParkour" in m) patchProp(m, "allowParkour", false);
-    if (typeof m.maxDropDown === "number" && m.maxDropDown > 1) patchProp(m, "maxDropDown", 1);
+    if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 1));
     return true;
   };
   let guards = MOLD_GUARDS.get(pf); if (!guards) MOLD_GUARDS.set(pf, guards = new Set()); guards.add(guard);
