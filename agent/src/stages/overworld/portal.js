@@ -41,7 +41,7 @@ import {
   shoreDescentHop,
   sectorWaterCovered,
   SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
-  terrainScore, waterlineExitHop, waterState,
+  findBridgeLaunchPlan, surfaceColumn, terrainScore, waterlineExitHop, waterState,
 } from "./shoreline.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
@@ -7185,6 +7185,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   const state = ctx.state || {};
   const me = posOf(bot?.entity?.position);
   if (!me) return blocked("no position for lava scouting", { reason: "no-position" });
+  if (skyExit(bot, me)) state._portalEverSurfaced = true;
   // m2j5: one shared goto budget for the whole portal stage beat. runLavaMold
   // hands its shore approach into this same object, so refusal #1 + beacon hurt
   // #2 can never launch a third disengage goto. A bare seekLavaStep call keeps
@@ -7194,6 +7195,20 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   // sky. Gate the scout on a real sky exit or the bot pathfinds inside rock.
   if (needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
+    const tod = bot.time?.timeOfDay;
+    const night = typeof tod === "number" && (tod % 24000) >= 12542 && (tod % 24000) <= 23460;
+    if (night && me.y >= 48) {
+      const fx = Math.floor(me.x), fy = Math.floor(me.y), fz = Math.floor(me.z);
+      const hostile = Object.values(bot.entities || {}).some((e) => e?.position && e !== bot.entity && e.isValid !== false
+        && (isHostileMobName(mobName(e)) || e.kind === "Hostile mobs")
+        && Math.hypot(Number(e.position.x) - me.x, Number(e.position.z) - me.z) <= 16
+        && Math.abs(Number(e.position.y) - me.y) <= 8);
+      const roof = [2, 3, 4].some((dy) => COBBLE_RE.test(normalizeName(blockAt(bot, fx, fy + dy, fz)?.name)));
+      if (hostile || state._portalEverSurfaced === true || roof || bot._inShelter === true) {
+        ctx.log?.("[portal] night shelter hold — skipping surface ascent until dawn/clear");
+        return waiting(`night shelter hold at y=${fy} — skipping surface ascent until dawn/clear`, { reason: "night-shelter-hold", expectedWait: true });
+      }
+    }
     const before = Math.floor(me.y);
     const pick = await ensurePortalPickaxe(bot, ctx, { onSurface: false, minUses: 1 });
     if (pick) return pick;
@@ -7335,6 +7350,24 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             minCobble: SHORELINE_BRIDGE_MIN_COBBLE,
             maxWidth: 28,
           });
+          if (bridged?.reason === "no-narrow-strip" && !bridgeActive && !(state._portalLavaBeacon && fanHop(bot, course, at, beacon, BEACON_WIDE_DEG, BEACON_WIDE_STEPS, false, beaconRelaxSince(state)))) {
+            const bans = state._bridgeLaunchBans || (state._bridgeLaunchBans = {});
+            const banned = (x, z) => Number(bans[`${x},${z}`]) > Date.now();
+            const fromPos = posOf(bot?.entity?.position) || at;
+            const lp = findBridgeLaunchPlan(bot, fromPos, beacon, { maxWidth: 28, isBanned: banned, waterY: ray.at?.y });
+            if (lp && lp.dist > 0.5 && !banned(lp.launch.x, lp.launch.z)) {
+              let dest = lp.launch;
+              if (lp.dist > 16) { const ux = (lp.launch.x - fromPos.x) / lp.dist, uz = (lp.launch.z - fromPos.z) / lp.dist; for (let d = 16; d >= 4; d -= 2) { const wx = Math.round(fromPos.x + ux * d), wz = Math.round(fromPos.z + uz * d), c = surfaceColumn(bot, wx, wz, fromPos.y); if (c && !c.water && !c.fluid && Math.abs(c.y + 1 - fromPos.y) <= 2) { dest = { x: wx, y: c.y + 1, z: wz }; break; } } }
+              if (!spendGotoBudget(gotoBudget)) return blocked(`lava beacon bridge launch approach budget spent (${gotoBudget.used}/${gotoBudget.max} gotos)`, { reason: "seek-lava-pool" });
+              const walked = await scoutGoto(bot, ctx, { x: dest.x, y: dest.y, z: dest.z, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS) });
+              const atPos = posOf(bot?.entity?.position) || fromPos;
+              const arrived = walked?.ok === true && Math.abs(Number(atPos.y) - Number(dest.y)) <= 1.2 && Math.hypot(Number(atPos.x) - Number(dest.x), Number(atPos.z) - Number(dest.z)) <= 1.2;
+              if (!arrived || feetInWater(bot)) { bans[`${lp.launch.x},${lp.launch.z}`] = Date.now() + 60000; ctx.log?.(`[pool] bridge launch ${lp.launch.x},${lp.launch.y},${lp.launch.z} approach failed (${walked?.message || "not arrived"}) — banned 60s`); break; }
+              ctx.log?.(`[pool] bridge launch approach ${dest.x},${dest.y},${dest.z}${dest === lp.launch ? " (at launch)" : ` step of ${Math.round(lp.dist)}m`}`);
+              if (dest !== lp.launch) return acted(`lava beacon ${beacon.key}: dry approach step to bridge launch ${dest.x},${dest.y},${dest.z} (${Math.round(lp.dist)}m to launch)`, { reason: "seek-lava-pool" });
+              continue;
+            }
+          }
           if (bridged?.done) {
             clearWaterRoute(course, beacon.key);
             ctx.log?.(`[pool] far beacon ${beacon.key} water-blocked -> causeway reached the far bank, resuming the direct route`);

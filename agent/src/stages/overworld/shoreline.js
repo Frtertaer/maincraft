@@ -547,6 +547,54 @@ function findBridgeLine(bot, me, beacon, opts = {}) {
   }
   return best;
 }
+export function findBridgeLaunchPlan(bot, from, target, opts = {}) {
+  const start = posOf(from); if (!start) return null;
+  const goal = posOf(target), feet = { x: Math.floor(start.x), y: Math.floor(start.y), z: Math.floor(start.z) };
+  const direct = findBridgeLine(bot, start, target, opts);
+  if (direct) return { launch: feet, plan: direct, dist: 0 };
+  if (!goal) return null;
+  const radius = Math.max(1, Math.min(18, Math.floor(Number(opts.scanRadius) || 18)));
+  const hint = Math.max(Number(start.y) || 64, Number(goal.y) || 64), cols = new Map(), banned = typeof opts.isBanned === "function" ? opts.isBanned : () => false, wetYs = new Set(); if (Number.isFinite(Number(opts.waterY))) wetYs.add(Math.floor(Number(opts.waterY)));
+  if (!wetYs.size) { const rx = goal.x - start.x, rz = goal.z - start.z, rs = Math.hypot(rx, rz); if (rs > 1) for (let d = 2; d <= radius && !wetYs.size; d += 2) { const px = Math.round(start.x + (rx / rs) * d), pz = Math.round(start.z + (rz / rs) * d); for (const dy of [0, -1, -2, -3, -4, -5, -6, 1]) { const b = blockAt(bot, px, feet.y + dy, pz); if (b && waterName(b.name)) { wetYs.add(feet.y + dy); break; } if (b && b.boundingBox === "block") break; } } }
+  const colAt = (x, z) => { const k = `${x},${z}`; if (!cols.has(k)) cols.set(k, surfaceColumn(bot, x, z, hint)); return cols.get(k); };
+  const wetNeighbor = (lx, lz) => { if (wetYs.size) for (const y of wetYs) { const b = blockAt(bot, lx, y, lz); if (b && waterName(b.name)) return false; } const gx = goal.x - lx, gz = goal.z - lz, span = Math.hypot(gx, gz); for (const [ax, az] of BUCKET_DIRS) { if (!(span > 1) || (ax * gx + az * gz) / span < 0.5) continue; if (wetYs.size) { for (const y of wetYs) { const b = blockAt(bot, lx + ax, y, lz + az); if (b && waterName(b.name)) return true; } } else for (const dy of [0, -1, -2, -3, -4, -5, -6, 1]) { const b = blockAt(bot, lx + ax, feet.y + dy, lz + az); if (b && waterName(b.name)) { wetYs.add(feet.y + dy); return true; } if (b && b.boundingBox === "block") break; } } return false; };
+  const maxChecks = Math.min(1500, Math.max(64, Number(opts.maxScanChecks) || 1500)), maxPlans = Math.min(48, Math.max(4, Number(opts.maxPlanChecks) || 48)), wanted = Math.max(1, Math.min(SHORELINE_BRIDGE_MAX_WIDTH, Number(opts.maxWidth) || SHORELINE_BRIDGE_MAX_WIDTH));
+  const cheapPlan = (lx, lz) => {
+    const dx = goal.x - lx, dz = goal.z - lz, span = Math.hypot(dx, dz); if (!(span > 1)) return false;
+    for (const [sx, sz] of BUCKET_DIRS) { if ((sx * dx + sz * dz) / span < 0.5) continue;
+      let waterY = null; for (const y of wetYs) { const b = blockAt(bot, lx + sx, y, lz + sz); if (b && waterName(b.name)) { waterY = y; break; } }
+      if (waterY == null) continue;
+      let width = 0; for (let i = 1; i <= wanted + 1; i += 1) { const b = blockAt(bot, lx + sx * i, waterY, lz + sz * i); if (!b || !waterName(b.name)) { if (width > 0 && width <= wanted) return true; break; } width += 1; }
+    }
+    return false;
+  };
+  let best = null, checks = 0, plans = 0;
+  for (let r = 1; r <= radius; r += 1) {
+    if (best && r > best.dist) break;
+    const cells = []; for (let dx = -r; dx <= r; dx += 1) for (let dz = -r; dz <= r; dz += 1) if (Math.max(Math.abs(dx), Math.abs(dz)) === r) cells.push([dx, dz]);
+    cells.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
+    for (const [dx, dz] of cells) {
+      const d0 = Math.hypot(dx, dz); if (d0 > radius) continue;
+      if (checks >= maxChecks || plans >= maxPlans || (best && d0 > best.dist + 1e-9)) break;
+      const lx = feet.x + dx, lz = feet.z + dz;
+      if (banned(lx, lz)) continue;
+      checks += 1;
+      if (!wetNeighbor(lx, lz)) continue;
+      if (!cheapPlan(lx, lz)) continue;
+      const col = colAt(lx, lz);
+      if (!col || col.water || col.fluid || col.block?.boundingBox !== "block" || Math.abs(col.y - feet.y) > 6) continue;
+      const foot = blockAt(bot, lx, col.y + 1, lz), head = blockAt(bot, lx, col.y + 2, lz);
+      if (!foot || !head || fluidName(foot.name) || fluidName(head.name) || foot.boundingBox === "block" || head.boundingBox === "block") continue;
+      if (col.y + 1 < LOWLAND_MIN_Y && !dryLowlandAllowed(bot, lx, col.y + 1, lz)) continue;
+      const stand = { x: lx, y: col.y + 1, z: lz }, plan = findBridgeLine(bot, stand, target, opts);
+      if (!plan) continue;
+      plans += 1;
+      const farD = Math.hypot(plan.far.x - goal.x, plan.far.z - goal.z);
+      if (!best || d0 < best.dist - 1e-9 || (Math.abs(d0 - best.dist) < 1e-9 && (plan.width < best.plan.width || (plan.width === best.plan.width && farD < best.farD)))) best = { launch: stand, plan, dist: d0, farD };
+    }
+  }
+  return best ? { launch: best.launch, plan: best.plan, dist: best.dist } : null;
+}
 
 /**
  * One causeway block at the water-surface level, placed against the verified

@@ -4333,7 +4333,7 @@ export class CombatReflex {
       this._hitWatchAt = now;
       this._hitWatchHits = this._stats.hits;
     }
-    if (!isBossMobName(tName) && now - this._hitWatchAt > 10000 && this._stats.hits === this._hitWatchHits) {
+    if (!isBossMobName(tName) && now - this._hitWatchAt > 10000 && this._stats.hits === this._hitWatchHits && !(EXPLODER.has(tName) && dist <= 12)) {
       if (this._attackBanContactWanted(target, dist, now)) {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
