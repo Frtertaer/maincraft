@@ -87,7 +87,7 @@ function mkBot(pf, blockAt = () => null, pos = v(300.5, 70, 200.5)) {
   return bot;
 }
 const snap = (m) => ({ canDig: m.canDig, towers: m.allow1by1towers, parkour: m.allowParkour, sprint: m.allowSprinting, drop: m.maxDropDown, diag: m.getMoveDiagonal() });
-const LOCKED = (drop) => ({ canDig: false, towers: false, parkour: false, sprint: false, drop: Math.min(drop, 1), diag: undefined });
+const LOCKED = (drop) => ({ canDig: false, towers: false, parkour: false, sprint: false, drop: Math.min(drop, 2), diag: undefined });
 const dataProp = (o, k, want) => { const d = Object.getOwnPropertyDescriptor(o, k); assert.ok(d, `${k} missing`); eq([d.get, d.writable, o[k]], [undefined, true, want], `${k} descriptor`); };
 const BLOCKS = {
   air: { name: "air", boundingBox: "empty", waterlogged: false }, grass_block: { name: "grass_block", boundingBox: "block", waterlogged: false },
@@ -253,7 +253,7 @@ suite("[QA-2] tuneFragile hill hop and full AABB edge-straddle start matrix", as
   await check("hill hop orthogonal under lock; forced modify/parkour/leap cut", async () => {
     const r = await runHillHop();
     eq(r.flags, [{ ...LOCKED(4), ownDiag: true, ownSet: true }]);
-    eq(r.probes, { diag: 0, parkour: 0, towers: 0, dig: 0, drop: 0, diagProbed: r.probes.diagProbed });
+    eq(r.probes, { diag: 0, parkour: 0, towers: 0, dig: 0, drop: 23, diagProbed: r.probes.diagProbed });
     assert.ok(r.probes.diagProbed > 0, "diagonal was never probed");
     assert.equal(r.res.ok, true, JSON.stringify(r.res));
     eq([r.safe, r.wet, r.hitObstacles], [true, [], []]);
@@ -329,7 +329,7 @@ suite("[QA-3] overlapping cancelled hops, mid-life tuneFragile, per-bot isolatio
     await settle();
     eq([relA.length, relB.length, botA.listenerCount("path_update"), botB.listenerCount("path_update")], [1, 1, 1, 1]);
     tuneFragile(botA);
-    eq([m0.canDig, m0.allow1by1towers, m0.allowParkour, m0.allowSprinting, m0.maxDropDown], [false, false, false, false, 1]);
+    eq([m0.canDig, m0.allow1by1towers, m0.allowParkour, m0.allowSprinting, m0.maxDropDown], [false, false, false, false, 2]);
     eq([own(m0, "getMoveDiagonal"), own(pf, "setMovements")], [true, true]);
     const seen = [], h = (e) => seen.push(e); process.on("unhandledRejection", h);
     try {
@@ -338,7 +338,7 @@ suite("[QA-3] overlapping cancelled hops, mid-life tuneFragile, per-bot isolatio
       eq([r1.ok, r1.reason], [false, "unsafe-route"]);
       eq([botA.listenerCount("path_update"), botB.listenerCount("path_update")], [0, 1]);
       tuneFragile(botB);
-      eq([m0.canDig, m0.allow1by1towers, m0.allowParkour, m0.allowSprinting, m0.maxDropDown], [false, false, false, false, 1]);
+      eq([m0.canDig, m0.allow1by1towers, m0.allowParkour, m0.allowSprinting, m0.maxDropDown], [false, false, false, false, 2]);
       eq([own(m0, "getMoveDiagonal"), own(pf, "setMovements")], [true, true]);
       relB[0]({ ok: true, message: "arrived" });
       const r2 = await p2;

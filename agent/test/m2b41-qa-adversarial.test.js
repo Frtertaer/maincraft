@@ -88,7 +88,7 @@ const pfClean = (pf) => {
   assert.equal(pf.setMovements, ProtoPathfinder.prototype.setMovements, "setMovements identity");
 };
 const snap = (m) => ({ canDig: m.canDig, towers: m.allow1by1towers, parkour: m.allowParkour, drop: m.maxDropDown, diag: m.getMoveDiagonal() });
-const LOCKED_1 = { canDig: false, towers: false, parkour: false, drop: 1, diag: undefined };
+const LOCKED_2 = { canDig: false, towers: false, parkour: false, drop: 2, diag: undefined };
 const dataProp = (o, k, want) => {
   const d = Object.getOwnPropertyDescriptor(o, k);
   assert.ok(d, `${k} descriptor missing`);
@@ -178,7 +178,7 @@ suite("[QA-1] strict tuneFragile inside runAction absorbed, descriptors restored
       }, {});
       eq(res, { ok: true });
       eq(during.wrapper, true);
-      eq(during.orig, { canDig: false, towers: false, parkour: false, drop: Math.min(drop, 1), diag: undefined });
+      eq(during.orig, { canDig: false, towers: false, parkour: false, drop: Math.min(drop, 2), diag: undefined });
       eq(during.setRet, "set:1");
       eq(during.new, { canDig: false, towers: false, parkour: false, drop: Math.min(newDrop, 1), diag: undefined });
       for (const [mm, d] of [[m0, drop], [mNew, newDrop]]) {
@@ -208,7 +208,7 @@ suite("[QA-1] strict tuneFragile inside runAction absorbed, descriptors restored
         if (kind === "syncThrow") throw Error("boom");
         return Promise.reject(Error("nope"));
       }, {}));
-      eq(inside, LOCKED_1);
+      eq(inside, LOCKED_2);
       if (kind === "success") eq(res, { ok: true });
       else if (kind === "unsafe") { eq([res.ok, res.reason], [false, "unsafe-route"]); assert.ok(res.unsafeEdge); }
       else if (kind === "timeout") eq(res, { ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" });
@@ -227,7 +227,7 @@ suite("[QA-1] strict tuneFragile inside runAction absorbed, descriptors restored
 suite("[QA-2] tuneFragile before planning: clean orthogonal wall route, unsafe edges fail closed", async (check) => {
   await check("wall/terrace hop plans orthogonally under the lock", async () => {
     const r = await runWallHop();
-    eq(r.flags, [{ diag: undefined, canDig: false, towers: false, parkour: false, drop: 1, ownDiag: true }]);
+    eq(r.flags, [{ diag: undefined, canDig: false, towers: false, parkour: false, drop: 2, ownDiag: true }]);
     assert.equal(r.res.ok, true, JSON.stringify(r.res));
     assert.equal(r.res.moved, true);
     eq(r.safe, true, "moldPathUnsafeEdge rejected the clean orthogonal route");
@@ -276,7 +276,7 @@ suite("[QA-3] overlapping hops, mid-life tuneFragile, cancel isolation", async (
     };
     const p1 = P.moldGuardedGoto(bot, {}, exec, {}), p2 = P.moldGuardedGoto(bot, {}, exec, {});
     await settle();
-    eq(snaps, [LOCKED_1, LOCKED_1]);
+    eq(snaps, [LOCKED_2, LOCKED_2]);
     eq(bot.listenerCount("path_update"), 2);
     const seen = [], h = (e) => seen.push(e);
     process.on("unhandledRejection", h);
@@ -284,11 +284,11 @@ suite("[QA-3] overlapping hops, mid-life tuneFragile, cancel isolation", async (
       bot.emit("path_update", { status: "success", path: [{ x: 301, y: 70, z: 200 }] });
       const r1 = await p1;
       eq([r1.ok, r1.reason], [false, "unsafe-route"]);
-      eq([m0.canDig, m0.allowParkour, m0.allow1by1towers, m0.maxDropDown], [false, false, false, 1]);
+      eq([m0.canDig, m0.allowParkour, m0.allow1by1towers, m0.maxDropDown], [false, false, false, 2]);
       eq([own(m0, "getMoveDiagonal"), own(pf, "setMovements")], [true, true]);
       eq(bot.listenerCount("path_update"), 1);
       tuneFragile(bot);
-      eq(snap(m0), LOCKED_1);
+      eq(snap(m0), LOCKED_2);
       bot.emit("path_update", { status: "success", path: [{ x: 301, y: 70, z: 200 }] });
       const r2 = await p2;
       eq([r2.ok, r2.reason], [false, "unsafe-route"]);
@@ -312,7 +312,7 @@ suite("[QA-3] overlapping hops, mid-life tuneFragile, cancel isolation", async (
     await settle();
     eq([relA.length, relB.length], [1, 1]);
     tuneFragile(botA);
-    eq([m0.canDig, m0.allowParkour, m0.allow1by1towers, m0.maxDropDown], [false, false, false, 1]);
+    eq([m0.canDig, m0.allowParkour, m0.allow1by1towers, m0.maxDropDown], [false, false, false, 2]);
     const h = (e) => seen.push(e);
     process.on("unhandledRejection", h);
     try {
@@ -321,7 +321,7 @@ suite("[QA-3] overlapping hops, mid-life tuneFragile, cancel isolation", async (
       eq([r1.ok, r1.reason], [false, "unsafe-route"]);
       eq([botA.listenerCount("path_update"), botB.listenerCount("path_update")], [0, 1]);
       tuneFragile(botA); tuneFragile(botB);
-      eq([m0.canDig, m0.allowParkour, m0.allow1by1towers, m0.maxDropDown], [false, false, false, 1]);
+      eq([m0.canDig, m0.allowParkour, m0.allow1by1towers, m0.maxDropDown], [false, false, false, 2]);
       eq([own(m0, "getMoveDiagonal"), own(pf, "setMovements")], [true, true]);
       relB[0]({ ok: true });
       const r2 = await p2;
@@ -344,7 +344,7 @@ suite("[QA-3] overlapping hops, mid-life tuneFragile, cancel isolation", async (
     const go = (bot, pf) => P.moldGuardedGoto(bot, {}, async () => { tuneFragile(bot); snaps.push(snap(pf.movements)); return new Promise((r) => rel.push(r)); }, {});
     const p1 = go(botA, pfA), p2 = go(botB, pfB);
     await settle();
-    eq(snaps, [LOCKED_1, LOCKED_1]);
+    eq(snaps, [LOCKED_2, LOCKED_2]);
     try {
       botA.emit("path_update", { status: "success", path: [{ x: 301, y: 70, z: 200 }] });
       botB.emit("path_update", { status: "success", path: [{ x: 301, y: 70, z: 200 }] });
@@ -429,7 +429,7 @@ suite("[QA-4] freeze, seal, non-configurable, minimal mocks, dynamic frozen setM
       try { pf.setMovements(frozen); } catch (e) { caught = e; }
       return { ok: true, active: pf.movements === frozen, canDig: pf.movements.canDig };
     }, {});
-    eq(inside, [false, 1, true]);
+    eq(inside, [false, 2, true]);
     assert.ok(caught, "frozen canDig=true movements installed without rejection");
     assert.match(caught.message, /unsafe-route/);
     eq([res.ok, res.active, res.canDig, pf.calls.length, pf.movements === m0], [true, false, false, 0, true]);

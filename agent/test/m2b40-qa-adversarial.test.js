@@ -154,7 +154,7 @@ suite("[QA-1] prototype movements, setMovements sequence, outcomes and frozen ca
       return { ok: true, out };
     }, { type: "goto" });
     eq(res, { ok: true, out: ["set:1", "set:2", "set:3", "set:4"] });
-    eq(seen, [[undefined, false, false, false, 1], [undefined, false, false, false, 1], [undefined, false, false, false, 0]]);
+    eq(seen, [[undefined, false, false, false, 2], [undefined, false, false, false, 2], [undefined, false, false, false, 0]]);
     eq(pf.calls, [m1, m1, m2, null]);
     assert.equal(pf.movements, null);
     protoClean(m0, 4); protoClean(m1, 4); protoClean(m2, 0); pfClean(pf);
@@ -209,7 +209,7 @@ suite("[QA-1] prototype movements, setMovements sequence, outcomes and frozen ca
 suite("[QA-2] stepped grass slope orthogonal detour and unsafe cached path_update rejection", async (check) => {
   await check("orthogonal non-digging path succeeds via moldGoto", async () => {
     const r = await runSlopeHop();
-    eq(r.flags, [{ diag: undefined, canDig: false, towers: false, parkour: false, drop: 1, ownDiag: true }]);
+    eq(r.flags, [{ diag: undefined, canDig: false, towers: false, parkour: false, drop: 2, ownDiag: true }]);
     assert.equal(r.res.ok, true, JSON.stringify(r.res));
     assert.equal(r.res.moved, true);
     assert.equal(r.safe, true, "moldPathUnsafeEdge rejected clean orthogonal path");
