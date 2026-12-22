@@ -5134,7 +5134,7 @@ _нет функций_
 | `groups` | 288–288 |  |  |
 | `fmt` | 325–325 |  |  |
 
-## server-pack/scripts/paper-it.mjs · 1101 строк
+## server-pack/scripts/paper-it.mjs · 1106 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -5161,7 +5161,7 @@ _нет функций_
 | `hotbar` | 300–300 | 1 | `item` |
 | `sameItems` | 301–301 | 1 |  |
 | `countOf` | 302–302 | 1 |  |
-| `main` | 306–1092 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
+| `main` | 306–1097 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
 | `opt` | 308–311 | 1 |  |
 | `check` | 320–323 | 1 | `checks.mjs:printCheck` |
 | `waitFeed` | 415–415 | 1 | `until` |
@@ -5181,7 +5181,7 @@ _нет функций_
 | `awayFromBot` | 875–875 | 1 |  |
 | `ability` | 877–877 | 1 | `dctl` |
 | `enderAt` | 917–920 | 1 | `hdist` |
-| `worst` | 1031–1031 | 1 |  |
+| `worst` | 1036–1036 | 1 |  |
 
 ## server-pack/scripts/proc-sampler.mjs · 202 строк
 

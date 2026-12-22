@@ -8,7 +8,8 @@ name: Live nightly (repeats and soak)
 #
 # Расписание GitHub запускает только с ветки по умолчанию: до слияния в main прогон идёт вручную (workflow_dispatch)
 # или на PR с меткой live-nightly (метку можно снять и поставить снова — новый прогон). Метка live-nightly-alien —
-# только director-alien, 6 повторов подряд, без soak: проверить мигание охотников, не гоняя остальное.
+# только director-alien, 6 повторов подряд, без soak: проверить мигание охотников, не гоняя остальное; метка
+# live-nightly-paper-it — так же только paper-it (время исполнения воздействий, первое — после прогрева).
 # Изоляция как в Linux CI: временные каталоги, 127.0.0.1, случайные порты; 25565 не трогается. --accept-eula —
 # согласие владельца с Minecraft EULA (https://aka.ms/MinecraftEULA). Секретов репозитория workflow не использует.
 
@@ -32,7 +33,7 @@ env:
 jobs:
   plan:
     name: Suites and attempts
-    if: github.event_name != 'pull_request' || github.event.label.name == 'live-nightly' || github.event.label.name == 'live-nightly-alien'
+    if: github.event_name != 'pull_request' || github.event.label.name == 'live-nightly' || github.event.label.name == 'live-nightly-alien' || github.event.label.name == 'live-nightly-paper-it'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -45,8 +46,8 @@ jobs:
         env:
           LABEL: ${{ github.event.label.name }}
         run: |
-          if [ "$LABEL" = live-nightly-alien ]; then
-            echo 'suites=["director-alien"]' >> "$GITHUB_OUTPUT"
+          if [ "$LABEL" = live-nightly-alien ] || [ "$LABEL" = live-nightly-paper-it ]; then
+            if [ "$LABEL" = live-nightly-alien ]; then echo 'suites=["director-alien"]' >> "$GITHUB_OUTPUT"; else echo 'suites=["paper-it"]' >> "$GITHUB_OUTPUT"; fi
             echo 'attempts=[1,2,3,4,5,6]' >> "$GITHUB_OUTPUT"
             echo 'expect=6' >> "$GITHUB_OUTPUT"
             echo 'soak=false' >> "$GITHUB_OUTPUT"

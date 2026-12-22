@@ -1025,7 +1025,12 @@ async function main() {
     // воздействие исполняется внутри тика: ≤ 25 мс — половина бюджета тика (50 мс), тик не теряется
     const execAll = Object.entries(summary?.chaos?.execMs ?? {}).flatMap(([k, xs]) => xs.map((ms) => ({ k, ms })));
     const slow = execAll.filter((x) => x.ms > 25);
-    check("каждое исполнение воздействия ≤ 25 мс (половина тика), включая первое", execAll.length >= 10 && slow.length === 0, slow);
+    // при провале — разбивка долгих исполнений плагином: фазы (точка, появление, цель, взгляд) и сборка мусора за них
+    check("каждое исполнение воздействия ≤ 25 мс (половина тика), включая первое", execAll.length >= 10 && slow.length === 0, {
+      slow,
+      breakdown: summary?.chaos?.slow ?? null,
+      joinWarmMs: summary?.chaos?.joinWarmMs ?? null,
+    });
     // ряд телеметрии: когда было хуже всего (окно — 200 тиков = 10 с)
     const series = feed.filter((x) => x.m.t === "telemetry.server").map((x) => ({ s: Math.round((x.at - tOpen) / 100) / 10, bridgeP99: x.m.d.bridgeMs.p99, msptP99: x.m.d.mspt.p99 }));
     const worst = (k) => series.reduce((a, b) => (b[k] > (a?.[k] ?? -1) ? b : a), null);

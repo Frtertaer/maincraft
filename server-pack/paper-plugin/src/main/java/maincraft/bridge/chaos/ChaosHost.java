@@ -93,6 +93,14 @@ public final class ChaosHost {
     private final Map<String, java.util.ArrayDeque<Double>> execMs = new LinkedHashMap<>();
     private final Map<String, Double> execMaxMs = new LinkedHashMap<>();
     private int errors;
+    /** Исполнение дольше SLOW_MS: последние 8 с разбивкой по фазам и временем сборки мусора за исполнение. */
+    private static final double SLOW_MS = 25;
+    private final java.util.ArrayDeque<JsonObject> slow = new java.util.ArrayDeque<>();
+    /** Фазы текущего исполнения, мс (точка, появление, цель, проверка взгляда); заполняют spawnOutOfSight и nemesis. */
+    private final Map<String, Double> phases = new LinkedHashMap<>();
+    /** Прогрев поиска точки у стримера при его входе (рельеф вокруг него, а не у точки появления мира), мс. */
+    private UUID warmedFor;
+    private double joinWarmMs = -1;
     private int nemesisSpawned;
     private int nemesisInSight;
 
@@ -140,6 +148,8 @@ public final class ChaosHost {
             Player p = streamer.get();
             if (p == null || !p.isOnline()) r = ControlResult.fail("offline");
             else {
+                phases.clear();
+                long gc0 = gcMillis();
                 long t0 = System.nanoTime();
                 try {
                     // в мир — параметры без текста и ников зрителей, если так велит donations.showTextInWorld
@@ -153,6 +163,7 @@ public final class ChaosHost {
                 java.util.ArrayDeque<Double> q = execMs.computeIfAbsent(effect, k -> new java.util.ArrayDeque<>());
                 if (q.size() == 16) q.removeFirst();
                 q.addLast(ms);
+                if (ms > SLOW_MS) noteSlow(effect, ms, gcMillis() - gc0);
             }
         }
         (r.ok() ? executed : failed).merge(effect == null ? "?" : effect, 1, Integer::sum);
@@ -220,13 +231,42 @@ public final class ChaosHost {
 
     private record Spawned(Mob mob, SpotFinder.Spot spot) {}
 
+    /** Долгое исполнение: эффект, мс, сборка мусора за это время (мс, по GarbageCollectorMXBean) и фазы. */
+    private void noteSlow(String effect, double ms, long gcMs) {
+        JsonObject o = new JsonObject();
+        o.addProperty("effect", effect);
+        o.add("ms", Json.num(Math.round(ms * 1000) / 1000.0));
+        o.addProperty("gcMs", gcMs);
+        JsonObject ph = new JsonObject();
+        phases.forEach((k, v) -> ph.add(k, Json.num(Math.round(v * 1000) / 1000.0)));
+        o.add("phases", ph);
+        o.addProperty("first", execMs.getOrDefault(effect, new java.util.ArrayDeque<>()).size() <= 1);
+        if (slow.size() == 8) slow.removeFirst();
+        slow.addLast(o);
+    }
+
+    private static long gcMillis() {
+        long t = 0;
+        for (java.lang.management.GarbageCollectorMXBean b : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            long c = b.getCollectionTime();
+            if (c > 0) t += c;
+        }
+        return t;
+    }
+
+    private void phase(String name, long t0) {
+        phases.merge(name, (System.nanoTime() - t0) / 1e6, Double::sum);
+    }
+
     /** Моб вида kind вне взгляда стримера, с меткой chaos (и nemesis), нацеленный на стримера; null — нет точки. */
     private Spawned spawnOutOfSight(Player p, String kind, double r0, double r1, java.util.function.Consumer<Mob> init) {
         EntityType type = Registry.ENTITY_TYPE.get(NamespacedKey.minecraft(kind));
         if (type == null || type.getEntityClass() == null || !Mob.class.isAssignableFrom(type.getEntityClass())) return null;
         World w = p.getWorld();
         BukkitTerrain terrain = new BukkitTerrain(w);
+        long t0 = System.nanoTime();
         SpotFinder.Spot s = SpotFinder.find(Mutations.viewer(p), terrain, r0, r1, cfg.spawnPrefer(), 32, height(kind), cfg.viewHalfRad(), rng);
+        phase("spot", t0);
         if (s == null) return null;
         // лицом к стримеру: yaw Minecraft — направление (−sin, cos)
         float yaw = (float) Math.toDegrees(Math.atan2(-(p.getLocation().getX() - s.x()), p.getLocation().getZ() - s.z()));
@@ -237,9 +277,13 @@ public final class ChaosHost {
             m.setRemoveWhenFarAway(false);
             init.accept(m);
         };
+        long t1 = System.nanoTime();
         Entity e = w.spawn(at, type.getEntityClass(), setup);
+        phase("spawn", t1);
         if (!(e instanceof Mob mob) || !mob.isValid() || mob.isDead()) return null;
+        long t2 = System.nanoTime();
         mob.setTarget(p);
+        phase("target", t2);
         return new Spawned(mob, s);
     }
 
@@ -268,7 +312,9 @@ public final class ChaosHost {
         Mob m = sp.mob();
         Location l = m.getLocation();
         // проверка после появления: моб мог сдвинуться — считаем честно по месту моба
+        long tc = System.nanoTime();
         boolean seen = SpotFinder.mobVisible(Mutations.viewer(p), new BukkitTerrain(w), l.getX(), l.getY(), l.getZ(), m.getHeight(), cfg.viewHalfRad());
+        phase("check", tc);
         if (seen) nemesisInSight++;
         JsonObject data = new JsonObject();
         data.addProperty("id", m.getEntityId());
@@ -489,12 +535,31 @@ public final class ChaosHost {
         return (System.nanoTime() - t0) / 1e6;
     }
 
+    /**
+     * Прогрев у стримера, один раз при его входе: поиск точки и проверка взгляда по настоящему рельефу вокруг него.
+     * Прогрев при включении плагина идёт у точки появления мира без игроков, а первое воздействие стоило 8–16 мс
+     * против 1–2 мс у следующих (21.12, 22 прогона paper-it), раз — 221 мс. Без побочных эффектов: ничего не создаёт.
+     */
+    private double warmNear(Player p) {
+        long t0 = System.nanoTime();
+        World w = p.getWorld();
+        BukkitTerrain terrain = new BukkitTerrain(w);
+        SpotFinder.Viewer v = Mutations.viewer(p);
+        SpotFinder.Spot s = SpotFinder.find(v, terrain, cfg.spawnMin(), cfg.spawnMax(), cfg.spawnPrefer(), 32, height("zombie"), cfg.viewHalfRad(), new SplittableRandom(2));
+        if (s != null) SpotFinder.mobVisible(v, terrain, s.x(), s.y(), s.z(), height("zombie"), cfg.viewHalfRad());
+        return (System.nanoTime() - t0) / 1e6;
+    }
+
     // ------------------------------------------------------------------ тик, остановка
 
     /** Каждый тик: сроки проклятий и насмешек, контроллеры мутаций. */
     public void tick() {
         long now = tick.getAsLong();
         Player p = streamer.get();
+        if (p != null && p.isOnline() && !p.getUniqueId().equals(warmedFor)) {
+            warmedFor = p.getUniqueId();
+            joinWarmMs = warmNear(p);
+        }
         curse.tick(now, Bukkit::getPlayer, (pl, variant) -> ended("inventory_curse", variant, pl.getName()));
         mutations.tick(now, p, Bukkit::getEntity, (id, archetype) -> ended("boss_mutation", archetype, null));
         for (Iterator<Map.Entry<TextDisplay, Long>> it = taunts.entrySet().iterator(); it.hasNext(); ) {
@@ -592,6 +657,10 @@ public final class ChaosHost {
             recent.add(k, a);
         });
         o.add("execMs", recent);
+        com.google.gson.JsonArray sl = new com.google.gson.JsonArray();
+        for (JsonObject x : slow) sl.add(x);
+        o.add("slow", sl);
+        if (joinWarmMs >= 0) o.add("joinWarmMs", Json.num(Math.round(joinWarmMs * 1000) / 1000.0));
         o.addProperty("nemesisSpawned", nemesisSpawned);
         o.addProperty("nemesisInSight", nemesisInSight);
         o.add("donations", donations.toJson());
