@@ -6629,12 +6629,11 @@ function rawLavaBeaconFallback(bot, state, me, scan, now, note, deadline) {
     let pools = []; try { pools = findAccessibleLavaPools(adapter, { maxDistance: FAR_LAVA_SCAN_RADIUS, minSources: LAVA_LAKE_MIN_SOURCES }); } catch { pools = []; }
     if (cut || performance.now() >= deadline) return stop(best.key, best.raw.length, verified, open, rev);
     note(`[pool] far beacon raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen} verified=${verified.length} accessible=${pools[0]?.accessible ?? 0}`);
-    const bans = state?._portalLavaBeaconBans && typeof state._portalLavaBeaconBans === "object" ? state._portalLavaBeaconBans : {}; const bannedNear = (point) => { for (const [key, until] of Object.entries(bans)) { if (!(Number(until) > now)) continue; const [bx, bz] = String(key).replace(/^shore:/, "").split(",").map(Number); if (Number.isFinite(bx) && Number.isFinite(bz) && Math.hypot(Number(point.x) - bx * 8, Number(point.z) - bz * 8) <= FAR_LAVA_POOL_BAN_RADIUS) return true; } return false; };
     let roofed = false, openSeen = false;
     for (const pool of pools) {
       if (Number(pool.accessible) < LAVA_LAKE_MIN_SOURCES) continue;
       const near = dist(me, pool.pos) < FAR_LAVA_ARRIVE_RANGE;
-      const banned = near || bannedNear(pool.pos) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now) || beaconKeyBanned(state, state._portalLavaCourse, pool.key, me, now);
+      const banned = near || beaconProximityBan(state, pool.pos, now) || poolBanNear(state, pool.pos, now) || shorePointBanned(state, pool.pos, now) || beaconKeyBanned(state, state._portalLavaCourse, pool.key, me, now);
       const skyOpen = !cut && underSky(pool);
       if (cut || performance.now() >= deadline) return stop(best.key, best.raw.length, verified, open, rev);
       if (skyOpen) { if (banned) { openSeen = true; continue; } const sources = [], chunkRevs = new Map(); for (const p of pool.sources) { sources.push(p.x, p.y, p.z); const cx = Math.floor(p.x / 16), cz = Math.floor(p.z / 16); const ck = lavaChunkKey(cx, cz); if (!chunkRevs.has(ck)) chunkRevs.set(ck, chunkRevisionAt(bot, cx, cz)); } note(`[pool] far beacon ${pool.key} pos=${pool.pos.x},${pool.pos.y},${pool.pos.z} n=${pool.accessible} dist=${Math.round(dist(me, pool.pos))}m raw chunk=${best.cx},${best.cz} raw=${best.raw.length >> 2} open=${rawOpen}`); state._portalLavaRawCursor = null; state._portalLavaRawPending = false; return { key: pool.key, x: pool.pos.x, y: pool.pos.y, z: pool.pos.z, count: pool.accessible, accessible: pool.accessible, shore: pool.shore, shoreOnly: true, sources, chunkRevs: [...chunkRevs], truncated: true, fails: 0, lateralStreak: 0, at: now, raw: true }; }
