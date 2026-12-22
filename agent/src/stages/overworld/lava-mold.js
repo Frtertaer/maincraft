@@ -1824,12 +1824,20 @@ function moldPathUnsafeEdge(bot, path) { const p = bot?.entity?.position; if (!p
     if (dx !== 0 && dz !== 0) for (const [sx, sz] of [[x, pz], [px, z]]) { const why = moldPathCellBad(bot, sx, y, sz) || moldPathCellBad(bot, sx, py, sz); if (why) return `${edge} side ${sx},${sz} ${why}`; }
     const why = moldPathCellBad(bot, x, y, z); if (why) return `${edge} ${why}`; px = x; py = y; pz = z; }
   return null; }
+const MOLD_PATCH_REF = new WeakMap(), MOLD_GUARDS = new WeakMap();
 async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
   if (!pf) return await run();
   const restores = [], seen = new Set();
-  const patchProp = (obj, key, value) => { const desc = Object.getOwnPropertyDescriptor(obj, key);
-    try { Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { return false; }
-    restores.push(() => { try { if (desc) Object.defineProperty(obj, key, desc); else delete obj[key]; } catch { /* best effort */ } });
+  const patchProp = (obj, key, value) => { let map = MOLD_PATCH_REF.get(obj); if (!map) { map = new Map(); MOLD_PATCH_REF.set(obj, map); }
+    if (map.has(key)) map.get(key).count += 1;
+    else { const desc = Object.getOwnPropertyDescriptor(obj, key);
+      try { Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { if (!map.size) MOLD_PATCH_REF.delete(obj); return false; }
+      map.set(key, { count: 1, desc });
+    }
+    restores.push(() => { const e = map.get(key); if (!e) return; e.count -= 1; if (e.count > 0) return;
+      try { if (e.desc) Object.defineProperty(obj, key, e.desc); else delete obj[key]; } catch { /* best effort */ }
+      map.delete(key); if (!map.size) MOLD_PATCH_REF.delete(obj);
+    });
     return true;
   };
   const guard = (m) => {
@@ -1842,13 +1850,21 @@ async function withSafeMoldMovements(bot, run) { const pf = bot?.pathfinder;
     if (typeof m.maxDropDown === "number" && m.maxDropDown > 1) patchProp(m, "maxDropDown", 1);
     return true;
   };
+  let guards = MOLD_GUARDS.get(pf); if (!guards) MOLD_GUARDS.set(pf, guards = new Set()); guards.add(guard);
+  const reject = () => { const err = new Error("unsafe-route: canDig=true movements"); err.reason = "unsafe-route"; return err; };
   try {
     if (!guard(pf.movements)) return { ok: false, reason: "unsafe-route", message: "frozen movements canDig=true" };
     if (typeof pf.setMovements === "function") { const origSet = pf.setMovements;
-      patchProp(pf, "setMovements", function (m, ...rest) { guard(m); const out = origSet.apply(this, [m, ...rest]); guard(this?.movements); return out; }); }
+      patchProp(pf, "setMovements", function (m, ...rest) { const active = [...(MOLD_GUARDS.get(this) || guards)];
+        if (active.some((g) => !g(m))) throw reject();
+        const prev = this?.movements, out = origSet.apply(this, [m, ...rest]);
+        if (active.some((g) => !g(this?.movements))) { try { if (this) this.movements = prev; } catch { /* frozen */ } throw reject(); }
+        return out; });
+    }
     return await run();
   } finally {
     for (let i = restores.length - 1; i >= 0; i--) restores[i]();
+    guards.delete(guard); if (!guards.size) MOLD_GUARDS.delete(pf);
   }
 }
 async function moldGuardedGoto(bot, ctx, exec, args) {
