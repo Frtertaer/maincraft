@@ -2216,26 +2216,49 @@ async function withoutPathDigging(bot, run) {
     if (changed && previous !== undefined) { try { movements.canDig = previous; } catch { /* frozen movements */ } }
   }
 }
-// m2b37: kill diagonal moves upstream so pathfinder builds orthogonal routes.
-async function withoutScoutDiagonals(bot, run) {
-  const pf = bot?.pathfinder;
+// m2b42: port the m2b41 locked-accessor pattern so pathfinder mutation from
+// actions.js tuneFragile/setupMovements cannot reopen digging or unsafe moves.
+const SCOUT_PATCH_REF = new WeakMap(), SCOUT_GUARDS = new WeakMap(), SCOUT_HAZARD_RE = /^(cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose)$/;
+async function withSafeScoutMovements(bot, run) { const pf = bot?.pathfinder;
   if (!pf) return await run();
-  const patched = [], noop = () => undefined;
-  const mute = (m) => {
-    if (!m || typeof m.getMoveDiagonal !== "function" || patched.some((p) => p.m === m)) return;
-    const desc = Object.getOwnPropertyDescriptor(m, "getMoveDiagonal");
-    try { Object.defineProperty(m, "getMoveDiagonal", { value: noop, writable: true, configurable: true, enumerable: !!desc?.enumerable }); patched.push({ m, desc }); } catch { /* frozen/non-configurable */ }
+  const restores = [], seen = new Set();
+  const patchProp = (obj, key, value) => { let map = SCOUT_PATCH_REF.get(obj); if (!map) { map = new Map(); SCOUT_PATCH_REF.set(obj, map); }
+    if (map.has(key)) map.get(key).count += 1;
+    else { const desc = Object.getOwnPropertyDescriptor(obj, key);
+      try { Object.defineProperty(obj, key, { get: () => value, set() {}, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { if (!map.size) SCOUT_PATCH_REF.delete(obj); return false; }
+      map.set(key, { count: 1, desc });
+    }
+    restores.push(() => { const e = map.get(key); if (!e) return; e.count -= 1; if (e.count > 0) return;
+      try { if (e.desc) Object.defineProperty(obj, key, e.desc); else delete obj[key]; } catch { /* best effort */ }
+      map.delete(key); if (!map.size) SCOUT_PATCH_REF.delete(obj);
+    });
+    return true;
   };
-  mute(pf.movements);
-  let setDesc, origSet, hooked = false;
-  if (typeof pf.setMovements === "function") {
-    setDesc = Object.getOwnPropertyDescriptor(pf, "setMovements"); origSet = pf.setMovements;
-    try { Object.defineProperty(pf, "setMovements", { value: function (m) { mute(m); const r = origSet.call(pf, m); mute(pf.movements); return r; }, writable: true, configurable: true, enumerable: !!setDesc?.enumerable }); hooked = true; } catch { /* frozen pathfinder */ }
-  }
-  try { return await run(); } finally {
-    for (let i = patched.length - 1; i >= 0; i--) { const { m, desc } = patched[i]; try { if (desc) Object.defineProperty(m, "getMoveDiagonal", desc); else delete m.getMoveDiagonal; } catch { /* best effort */ } }
-    if (hooked) try { if (setDesc) Object.defineProperty(pf, "setMovements", setDesc); else delete pf.setMovements; } catch { /* best effort */ }
-  }
+  const guard = (m) => {
+    if (!m || typeof m !== "object" || seen.has(m)) return true;
+    seen.add(m);
+    if (typeof m.getMoveDiagonal === "function") patchProp(m, "getMoveDiagonal", () => undefined);
+    if ("canDig" in m) { if (!patchProp(m, "canDig", false) && m.canDig !== false) return false; }
+    if ("allow1by1towers" in m) patchProp(m, "allow1by1towers", false);
+    if ("allowParkour" in m) patchProp(m, "allowParkour", false);
+    if ("allowSprinting" in m) patchProp(m, "allowSprinting", false);
+    if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 1));
+    return true;
+  };
+  let guards = SCOUT_GUARDS.get(pf); if (!guards) SCOUT_GUARDS.set(pf, guards = new Set()); guards.add(guard);
+  const reject = () => { const err = new Error("unsafe-route: canDig=true movements"); err.reason = "unsafe-route"; return err; };
+  try {
+    if (!guard(pf.movements)) return { ok: true, message: "arrived" };
+    if (typeof pf.setMovements === "function") { const origSet = pf.setMovements;
+      patchProp(pf, "setMovements", function (m, ...rest) { const active = [...(SCOUT_GUARDS.get(this) || guards)];
+        if (!active.every((g) => g(m))) return origSet.apply(this, [m, ...rest]);
+        const prev = this?.movements, out = origSet.apply(this, [m, ...rest]);
+        if (!active.every((g) => g(this?.movements))) { try { if (this) this.movements = prev; } catch { /* frozen */ } throw reject(); }
+        return out; });
+    }
+    return await run();
+  } finally { for (let i = restores.length - 1; i >= 0; i--) restores[i]();
+    guards.delete(guard); if (!guards.size) SCOUT_GUARDS.delete(pf); }
 }
 // m2i: a failed top-up craft is not a route closure when a working pick can
 // still finish the climb. Run #15 blocked enter_nether at y=60 with 59 uses
@@ -4128,10 +4151,27 @@ const scoutPathCellBad = (bot, x, y, z, floor = false) => {
   }
   return floor ? b.boundingBox !== "block" : b.boundingBox === "block";
 };
+function scoutStartStraddleSafe(bot, pos, px, py, pz) {
+  if (bot?.entity?.onGround !== true || ![pos?.x, pos?.y, pos?.z].every(Number.isFinite)) return false;
+  if (scoutPathCellBad(bot, px, py, pz, false) || scoutPathCellBad(bot, px, py + 1, pz, false)) return false;
+  const hazard = (b) => !!b && (isBlockWaterlogged(b) || FLUID_RE.test(normalizeName(b.name)) || HOT_RE.test(normalizeName(b.name)) || SCOUT_HAZARD_RE.test(normalizeName(b.name)));
+  const centerFloor = blockAt(bot, px, py - 1, pz), below = blockAt(bot, px, py - 2, pz);
+  if (!centerFloor || !AIR_RE.test(normalizeName(centerFloor.name)) || hazard(centerFloor) || !below || hazard(below)) return false;
+  const minX = Math.floor(pos.x - 0.3), maxX = Math.floor(pos.x + 0.3), minZ = Math.floor(pos.z - 0.3), maxZ = Math.floor(pos.z + 0.3);
+  if (minX === maxX && minZ === maxZ) return false;
+  let support = false;
+  for (let cx = minX; cx <= maxX; cx += 1) for (let cz = minZ; cz <= maxZ; cz += 1) {
+    for (const y of [py - 1, py, py + 1]) { const b = blockAt(bot, cx, y, cz);
+      if (hazard(b) || (y > py - 1 && b?.boundingBox === "block")) return false; }
+    if (cx !== px || cz !== pz) { const sup = blockAt(bot, cx, py - 1, cz);
+      if (sup?.boundingBox === "block" && !hazard(sup)) support = true; }
+  }
+  return support;
+}
 function scoutPathUnsafe(bot, path) {
   const p = bot?.entity?.position; if (!p || !Array.isArray(path)) return null; let px = Math.floor(Number(p.x)), py = Math.floor(Number(p.y)), pz = Math.floor(Number(p.z));
   const badCell = (x, y, z) => scoutPathCellBad(bot, x, y - 1, z, true) || scoutPathCellBad(bot, x, y, z) || scoutPathCellBad(bot, x, y + 1, z);
-  if (badCell(px, py, pz)) return `${px},${py},${pz} start`;
+  if (badCell(px, py, pz) && !scoutStartStraddleSafe(bot, p, px, py, pz)) return `${px},${py},${pz} start`;
   for (const node of path) {
     const x = Math.floor(Number(node?.x)), y = Math.floor(Number(node?.y)), z = Math.floor(Number(node?.z)); if (![x, y, z].every(Number.isFinite)) return `${px},${py},${pz}->invalid`;
     if (node?.parkour === true) return `${px},${py},${pz}->${x},${y},${z} parkour`;
@@ -4160,7 +4200,7 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
   };
   if (typeof bot?.on === "function") bot.on("path_update", onPath);
   try {
-    const result = await withoutPathDigging(bot, () => withoutScoutDiagonals(bot, async () => {
+    const result = await withSafeScoutMovements(bot, async () => {
       const actionP = Promise.resolve().then(() => runAction(bot, ctx, { type: "goto", x, y, z, range, timeoutMs: bound }));
       actionP.catch(() => {});
       return Promise.race([
@@ -4168,7 +4208,7 @@ async function scoutGoto(bot, ctx, { x, y, z, range = SCOUT_GOTO_RANGE_FLAT, tim
         new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "scout hop timeout" }), bound + 250); }),
         stopped,
       ]);
-    }));
+    });
     if (unsafeEdge) return { ok: false, reason: "unsafe-route", message: `unsafe path ${unsafeEdge}`, unsafeEdge };
     if (result && /step cancelled \(watchdog\)/i.test(String(result.message || ""))) return { ...result, reason: "step-cancelled", message: "scout hop stopped (step abandoned)" };
     return result;
