@@ -19,7 +19,7 @@ export const SPEEDRUN_MOLD_PLAN = freezeDeep(P);
 const ORIENTS = [{ ux: 1, uz: 0, wx: 0, wz: 1 }, { ux: 0, uz: 1, wx: -1, wz: 0 }, { ux: -1, uz: 0, wx: 0, wz: -1 }, { ux: 0, uz: -1, wx: 1, wz: 0 }];
 const norm = (v) => String(v || "").toLowerCase().replace(/^minecraft:/, "").replaceAll(" ", "_"), keyOf = (x, y, z) => `${x},${y},${z}`;
 function blockAt(bot, x, y, z) { try { return bot?.blockAt?.(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))) || null; } catch { return null; } }
-const bname = (b) => norm(b?.name), fluidLevel = (b) => Number(b?.getProperties?.()?.level ?? b?.stateProperties?.level ?? 0);
+const bname = (b) => norm(b?.name), fluidLevel = (b) => Number(b?.getProperties?.()?.level ?? b?.stateProperties?.level ?? b?._properties?.level ?? (typeof b?.metadata === "number" ? b.metadata : 0)) || 0;
 const isLavaSource = (b) => LAVA_RE.test(bname(b)) && fluidLevel(b) === 0, isWaterLike = (b) => !!b && !b.waterlogged && WATER_RE.test(bname(b)), isWaterSource = (b) => isWaterLike(b) && fluidLevel(b) === 0;
 const isSolid = (b) => !!b && b.boundingBox === "block" && bname(b) !== "nether_portal", isSolidSafe = (b) => isSolid(b) && !b.waterlogged && !FLUID_RE.test(bname(b)) && !HOT_RE.test(bname(b));
 const dryPassable = (b) => !!b && !b.waterlogged && !FLUID_RE.test(bname(b)) && !HOT_RE.test(bname(b)) && (PASSABLE_RE.test(bname(b)) || b.boundingBox === "empty" || b.boundingBox === "undefined");
@@ -91,6 +91,7 @@ function visibleWaterAims(bot, eye, target) {
   const tx = Math.floor(target.x), ty = Math.floor(target.y), tz = Math.floor(target.z), key = keyOf(tx, ty, tz), cx = tx + 0.5, cz = tz + 0.5, sx = eye.x < cx ? -1 : 1, sz = eye.z < cz ? -1 : 1, tb = blockAt(bot, tx, ty, tz), wet = isWaterSource(tb), ox = sx > 0 ? 0.80 : 0.20, oz = sz > 0 ? 0.80 : 0.20;
   const pts = [[cx, ty + 0.5, cz], [cx, ty + 0.25, cz], [cx, ty + 0.72, cz], [cx + sx * 0.30, ty + 0.35, cz], [cx, ty + 0.35, cz + sz * 0.30], [tx + ox, ty + 0.25, tz + oz], [cx + sx * 0.42, ty + 0.16, cz + sz * 0.42], [cx, ty + 0.15, cz], [cx + sx * 0.42, ty + 0.35, cz], [cx, ty + 0.35, cz + sz * 0.42], [cx + sx * 0.42, ty + 0.35, cz + sz * 0.42]], out = [];
   for (const [x, y, z] of pts) { const pt = new Vec3(x, y, z); if (eye.distanceTo(pt) <= SPEEDRUN_REACH + 1e-9 && (wet ? rayFirstHit(bot, eye, pt)?.key === key : rayClear(bot, eye, pt, key, { stopFluid: true }))) out.push(pt); }
+  const low = (p) => (Math.min(p.x - tx, tx + 1 - p.x, p.y - ty, ty + 1 - p.y, p.z - tz, tz + 1 - p.z) < 0.15 - 1e-9 ? 1 : 0); out.sort((a, b) => low(a) - low(b));
   return out;
 }
 let _lastAims = null;
@@ -466,7 +467,7 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
   if (!st || !bot?.entity?.position || sources.length < 14) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: lake too small to cool" }; if (typeof bot.activateItem !== "function" || typeof bot.equip !== "function" || (typeof bot.lookAt !== "function" && typeof bot.look !== "function")) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: missing bot primitives" };
   if (itemCount(bot, "water_bucket") < 1) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no water_bucket for pad cooling" };
   const lakeY = lakeYOf(sources), lavaAtLake = sources.filter((s) => s.y === lakeY), bfs = speedrunBfsReachable(bot, bot.entity.position, 420); if (!bfs.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no reachable rim" };
-  const cells = [...bfs.keys()].map((k) => k.split(",").map(Number)), rimCells = cells.filter(([x, y, z]) => { const eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false); return lavaAtLake.some((s) => { const c = cellVec(s); return eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { stopFluid: true }); }); }); if (!rimCells.length) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no dry rim in lava reach" };
+  const cells = [...bfs.keys()].map((k) => k.split(",").map(Number)), rimCells = cells.filter(([x, y, z]) => { const eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, true); return lavaAtLake.some((s) => { const c = cellVec(s); return eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { stopFluid: true }); }); }); if (!rimCells.length) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no dry rim in lava reach" };
   const borders = new Map();
   for (const s of lavaAtLake) for (const [dx, dz] of DIRS4) for (const by of [lakeY, lakeY + 1]) {
     const bx = s.x + dx, bz = s.z + dz, key = keyOf(bx, by, bz); if (borders.has(key) || !isSolidSafe(blockAt(bot, bx, by, bz))) continue;
@@ -477,7 +478,7 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
   if (!borders.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no solid lake border to cool" };
   const list = [...borders.values()].sort((a, b) => (b.edge - a.edge) || (a.y - b.y) || a.key.localeCompare(b.key)), poolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`, sc = ensureCastState(st, poolKey);
   let pick = null; for (const border of list) {
-    const options = [], tgt = { x: border.x, y: border.y + 1, z: border.z }; for (const [x, y, z] of rimCells) { if ((x === border.x && y === border.y + 1 && z === border.z) || Number(sc.standBans?.[keyOf(x, y, z)]) > Date.now()) continue; const eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false), d = eye.distanceTo(border.face); if (eye.y <= border.face.y || d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, border.face, border.key) || !pickVisibleWaterAim(bot, eye, tgt)) continue; options.push({ cell: { x, y, z, key: keyOf(x, y, z) }, d }); }
+    const options = [], tgt = { x: border.x, y: border.y + 1, z: border.z }; for (const [x, y, z] of rimCells) { if ((x === border.x && y === border.y + 1 && z === border.z) || Number(sc.standBans?.[keyOf(x, y, z)]) > Date.now()) continue; const eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, true), d = eye.distanceTo(border.face); if (eye.y <= border.face.y || d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, border.face, border.key) || !pickVisibleWaterAim(bot, eye, tgt)) continue; options.push({ cell: { x, y, z, key: keyOf(x, y, z) }, d }); }
     if (options.length) { options.sort((a, b) => (a.d - b.d) || a.cell.key.localeCompare(b.cell.key)); pick = { border, stand: options[0].cell }; break; }
   }
   const fail = (message) => { if (!sc.site) st._speedrunCast = null; return { ok: false, acted: false, unavailable: true, message }; };
