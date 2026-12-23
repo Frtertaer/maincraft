@@ -3102,7 +3102,7 @@ _нет функций_
 | `redact` | 72–88 | 1 | `mark`, `mergeSpans`, `text.js:sanitizeText` |
 | `mark` | 78–78 | 1 |  |
 
-## modules/moderation/src/rules.js · 501 строк
+## modules/moderation/src/rules.js · 527 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3112,9 +3112,9 @@ _нет функций_
 | `raw` | 73–73 |  |  |
 | `near` | 74–75 |  | `src` |
 | `luhn` | 250–261 |  |  |
-| `compileRules` | 479–500 | 1 | `byLang` |
-| `any` | 492–492 | 1 |  |
-| `byLang` | 493–498 | 1 | `any` |
+| `compileRules` | 505–526 | 1 | `byLang` |
+| `any` | 518–518 | 1 |  |
+| `byLang` | 519–524 | 1 | `any` |
 
 ## modules/moderation/test/moderator.test.mjs · 304 строк
 
@@ -3142,13 +3142,13 @@ _нет функций_
 | `fake` | 152–159 |  | `complete` |
 | `complete` | 154–157 | 1 |  |
 
-## modules/moderation/test/rules.test.mjs · 358 строк
+## modules/moderation/test/rules.test.mjs · 396 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `check` | 11–14 |  |  |
 | `act` | 15–15 |  |  |
-| `one` | 229–229 |  |  |
+| `one` | 267–267 |  |  |
 
 ## modules/perf.mjs · 31 строк
 

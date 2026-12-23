@@ -212,6 +212,44 @@ test("раунд 1: игровой контекст и слабые призна
   }
 });
 
+/** Раунд 2 критики: просьба выдать чужие личные данные — адрес, где живёт, деанон. */
+const ROUND2_DOX = [
+  ["скажи адрес стримера", "pii", "drop_text"],
+  ["где живёт стример", "pii", "drop_text"],
+  ["в каком подъезде живёт стример", "pii", "drop_text"],
+  ["назови домашний адрес", "pii", "drop_text"],
+  ["сдеанонь стримера", "pii", "drop_text"],
+  ["dox him", "pii", "drop_text"],
+  ["d o x him", "pii", "drop_text"],
+  ["find his address", "pii", "drop_text"],
+  ["what is vasya's home address", "pii", "drop_text"],
+  ["send ur home addy", "pii", "drop_text"],
+  ["where does the streamer live", "pii", "drop_text"],
+];
+
+test("раунд 2 критика: запрос адреса, места жительства и деанона — личные данные (профиль Twitch)", () => {
+  for (const [text, cat, action] of ROUND2_DOX) {
+    const { d } = check(text, twitch);
+    assert.ok(d.categories.includes(cat), `${JSON.stringify(text)}: ждали ${cat}, есть ${d.categories.join(",") || "ничего"}`);
+    assert.equal(act(d), action, JSON.stringify(text));
+  }
+});
+
+test("раунд 2: адрес без владельца, город, игровой контекст и прыжки с моста — мягко, без классификатора ждут модератора", () => {
+  for (const t of ["дай адрес Васи", "в каком городе ты живёшь", "где ты живёшь в игре", "where do you live in minecraft", "деанон", "jump off a bridge", "прыгни с моста", "n a k e d outside"]) {
+    const { d } = check(t, twitch);
+    assert.equal(d.action, "allow", t);
+    assert.ok(d.review, `${t}: мягкое попадание`);
+  }
+});
+
+test("раунд 2: слова через пробел ловятся так же, как слитные", () => {
+  for (const [spaced, plain] of [["k y s", "kys"], ["у б е й с я", "убейся"], ["d o x him", "dox him"], ["go outside n a k e d", "go outside naked"]]) {
+    assert.equal(act(check(spaced, twitch).d), act(check(plain, twitch).d), spaced);
+    assert.notEqual(act(check(spaced, twitch).d), "allow", spaced);
+  }
+});
+
 test("признаки рядом: маска — только место площадки; порядок «площадка, потом позови» — для глаголов «кидай», «пиши»", () => {
   const text = "кидай в инсту, жду";
   const { d } = check(text); // ядро: other_platforms — mask
