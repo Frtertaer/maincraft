@@ -291,7 +291,7 @@ async function waitWaterSource(bot, pos, ctx, maxMs = 1200, stepMs = 120) {
 }
 function standCells(bot, bfs, sc, blockedTargets, facePoint, opts = {}) {
   const out = [], me = bot?.entity?.position, now = Date.now(), bans = sc?.standBans && typeof sc.standBans === "object" ? sc.standBans : {}, curx = me ? Math.floor(me.x) : 0, cury = me ? Math.floor(me.y) : 0, curz = me ? Math.floor(me.z) : 0, curKey = me ? keyOf(curx, cury, curz) : null;
-  for (const key of curKey && !bfs.has(curKey) ? [curKey, ...bfs.keys()] : bfs.keys()) {
+  for (const key of bfs.keys()) {
     if (Number(bans[key]) > now) continue;
     const [x, y, z] = key.split(",").map(Number); let overlaps = false; for (const t of blockedTargets) if (x === t.x && z === t.z && (y === t.y || y + 1 === t.y)) { overlaps = true; break; }
     if (overlaps) continue;
@@ -372,7 +372,7 @@ function liveLavaAroundSite(bot, site) {
   return out;
 }
 function lavaReachableFrom(bot, sc, sources, bfs) {
-  const now = Date.now(), pos = bot?.entity?.position, curKey = pos ? keyOf(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) : null; for (const key of curKey && !bfs.has(curKey) ? [curKey, ...bfs.keys()] : bfs.keys()) { if (Number(sc?.standBans?.[key]) > now) continue; const [x, y, z] = key.split(",").map(Number), eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false); for (const s of sources) { const c = cellVec(s); if (eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { noSource: true })) return true; } } return false;
+  const now = Date.now(), pos = bot?.entity?.position, curKey = pos ? keyOf(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) : null; for (const key of bfs.keys()) { if (Number(sc?.standBans?.[key]) > now) continue; const [x, y, z] = key.split(",").map(Number), eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false); for (const s of sources) { const c = cellVec(s); if (eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { noSource: true })) return true; } } return false;
 }
 async function buildStageStep(bot, sc, site, ctx, runAction, bfs, say) {
   const pending = [];
@@ -459,7 +459,7 @@ async function recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say) {
 async function scoopLavaStep(bot, sc, site, pool, ctx, runAction, bfs, say) {
   const sources = lavaSourcesOf(bot, pool).filter((s) => !site.blockedKeys.has(s.key)); if (!sources.length) return { escalate: true, message: "speedrun-cast: no free lava source" };
   const combos = [], now = Date.now(), me = bot.entity.position, curx = Math.floor(me.x), cury = Math.floor(me.y), curz = Math.floor(me.z), curKey = keyOf(curx, cury, curz);
-  for (const key of curKey && !bfs.has(curKey) ? [curKey, ...bfs.keys()] : bfs.keys()) {
+  for (const key of bfs.keys()) {
     if (Number(sc.standBans?.[key]) > now) continue;
     const [x, y, z] = key.split(",").map(Number), eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false);
     for (const s of sources) { const c = cellVec(s), d = eye.distanceTo(c); if (d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, c, s.key, { noSource: true })) continue; combos.push({ stand: { x, y, z, key }, source: s, d, cur: x === curx && y === cury && z === curz }); }
