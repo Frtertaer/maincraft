@@ -7,6 +7,13 @@ import { carriedItems, countExact, isNetherDimension, normalizeName } from "../.
 import { ASCENT_DIRS, ascentClass, ascentLateralFluid, isAscentFluid } from "../overworld/ascent.js";
 import { dropJunkIfNeeded, dropJunkInline, findOpenSurfaceIron, junkDropDue, smeltIronTurbo, tossJunkEntry, turboSmeltTarget } from "./economy-turbo.js";
 export { dropJunkIfNeeded };
+import { SPEEDRUN_MOLD_PLAN } from "../overworld/speedrun-cast.js";
+export function activeSpeedrunCast(state) { return Boolean(state?._speedrunCast?.site); }
+export function speedrunPhaseWaterKeys(state) {
+  const keys = new Set(), site = activeSpeedrunCast(state) ? state._speedrunCast.site : null;
+  if (site) for (const ph of SPEEDRUN_MOLD_PLAN.phases) { const [u, v, w] = ph.water; keys.add(`${site.ox + u * site.ux + w * site.wx},${site.oy + v},${site.oz + u * site.uz + w * site.wz}`); }
+  return keys;
+}
 
 // m2f: the expedition kit is iron_chestplate + iron_leggings (8+7 ingots,
 // 6+5 = 11 armour points). Run #12 paid 4 ingots for iron_boots first (5
@@ -385,7 +392,7 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null, state = 
   if (sticks < PORTAL_SUPPLY_MIN.sticks) missing.push("sticks");
   if (craftingTables < PORTAL_SUPPLY_MIN.craftingTables) missing.push("crafting_table");
   if (cobble < PORTAL_SUPPLY_MIN.cobblestone) missing.push("cobblestone");
-  if (waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets) missing.push("water_bucket");
+  if (waterBuckets < PORTAL_SUPPLY_MIN.waterBuckets && !(activeSpeedrunCast(state) && buckets >= 1)) missing.push("water_bucket");
   if (buckets < PORTAL_SUPPLY_MIN.buckets) missing.push("bucket");
   if (!lighter) missing.push("flint_and_steel");
 
@@ -450,7 +457,7 @@ export function portalFoodSoftBypass(bot, snapshot, state = null) {
   const hp = Number(snap?.hp ?? bot?.health ?? 0);
   const food = botFoodLevel(bot, snap);
   if (!(hp >= PORTAL_HP_BYPASS_MIN && food >= 14)) return false;
-  const atCast = !!(state._lavaMold || state._portalPoolChoice || Number(state._portalOwnedUntil || 0) > Date.now());
+  const atCast = !!(state._lavaMold || state._portalPoolChoice || activeSpeedrunCast(state) || Number(state._portalOwnedUntil || 0) > Date.now());
   if (!atCast) return false;
   const ration = pickSafePortalRation(bot, snap);
   const points = ration ? Number(FOOD_NUTRITION[ration]) || 0 : 0;
@@ -7971,8 +7978,8 @@ function supplyGotoBudget(ctx) {
   return true;
 }
 
-function waterSupplyCandidates(bot, maxDistance, bans) {
-  const now = Date.now(), seen = new Set(), out = [];
+function waterSupplyCandidates(bot, maxDistance, bans, state = null) {
+  const now = Date.now(), seen = new Set(), out = [], protectedWater = speedrunPhaseWaterKeys(state);
   let hits = [];
   try { hits = bot?.findBlocks?.({ matching: (block) => isWaterSource(block), maxDistance, count: 16 }) || []; } catch { hits = []; }
   if (!hits.length) { try { const one = bot?.findBlock?.({ matching: (block) => isWaterSource(block), maxDistance }); if (one) hits = [one]; } catch {} }
@@ -7981,7 +7988,7 @@ function waterSupplyCandidates(bot, maxDistance, bans) {
     if (!raw || ![raw.x, raw.y, raw.z].every((value) => Number.isFinite(Number(value)))) continue;
     const p = { x: Math.floor(Number(raw.x)), y: Math.floor(Number(raw.y)), z: Math.floor(Number(raw.z)) };
     const key = `${p.x},${p.y},${p.z}`;
-    if (seen.has(key) || (bans && Number(bans[key]) > now)) continue;
+    if (seen.has(key) || (bans && Number(bans[key]) > now) || protectedWater.has(key)) continue;
     seen.add(key); out.push(p);
   }
   const me = bot?.entity?.position;
@@ -8026,7 +8033,7 @@ export async function dryScoopWaterForSupply(bot, ctx, state = null) {
   for (const [key, until] of Object.entries(bans)) if (!(Number(until) > now)) delete bans[key];
   const me = bot?.entity?.position;
   let attempted = 0;
-  for (const source of waterSupplyCandidates(bot, 64, bans)) {
+  for (const source of waterSupplyCandidates(bot, 64, bans, st)) {
     const key = `${source.x},${source.y},${source.z}`;
     const distance = me ? Math.hypot(source.x + 0.5 - me.x, source.y + 0.5 - me.y, source.z + 0.5 - me.z) : Infinity;
     if (distance > 24) {

@@ -1,6 +1,7 @@
 import { defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension } from "../../planner/snapshot.js";
 import {
+  activeSpeedrunCast,
   equipmentDeficits,
   equipmentStep,
   needsOverworldResupply,
@@ -68,19 +69,20 @@ export function createNetherExpeditionStage() {
       if (["portal", "nether", "blaze"].includes(phase)) return true;
       const overworld = String(ctx?.snapshot?.dimension || "").includes("overworld");
       if (overworld) {
+        const activeCast = activeSpeedrunCast(ctx?.state);
         const deficits = equipmentDeficits(ctx?.snapshot);
         if (["food_armor", "diamond"].includes(phase) && !deficits.coreReady) return true;
         // Core armor is only half the entry kit: a missing stone pick, wood,
         // table, cobble, bucket or lighter keeps supply recovery here instead
         // of letting the portal stage act without a surface contract.
-        if (deficits.coreReady && !portalSupplyDeficits(null, ctx?.snapshot).ready) return true;
+        if (!activeCast && deficits.coreReady && !portalSupplyDeficits(null, ctx?.snapshot, { state: ctx?.state }).ready) return true;
+        if (!activeCast && split3SurfaceKit(ctx?.snapshot)) return true;
       }
-      if (overworld && split3SurfaceKit(ctx?.snapshot)) return true;
       const rods = countExact(ctx?.snapshot || {}, "blaze_rod");
       return rods > 0 || !!ctx?.state?.fortressContact;
     },
 
-    estimate(snapshot) {
+    estimate(snapshot, ctx) {
       if ((countExact(snapshot, "blaze_rod") || 0) >= 7) return { deficit: 0, cost: 1, utility: 0, goal: "done" };
       const eq = equipmentDeficits(snapshot);
       if (!eq.coreReady) return { deficit: 10, cost: 180, utility: 10 / 180, goal: "armor_shield_food" };
@@ -91,7 +93,7 @@ export function createNetherExpeditionStage() {
       // Nether-side expedition concern, never a legacy phaseDiamond detour.
       if (!inNether) {
         if (goldHelmetPrepAvailable(snapshot)) return { deficit: 5, cost: 20, utility: 0.25, goal: "gold_helmet" };
-        const supply = portalSupplyDeficits(null, snapshot);
+        const supply = portalSupplyDeficits(null, snapshot, { state: ctx?.state });
         if (!supply.ready) return { deficit: 9, cost: 90, utility: 0.1, goal: "armor_shield_food" };
         return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
       }
@@ -119,7 +121,7 @@ export function createNetherExpeditionStage() {
 
       const initialDeficits = equipmentDeficits(snapshot);
       const overworldGoldPrep = !inNether && goldHelmetPrepAvailable(snapshot);
-      const overworldSupply = !inNether && initialDeficits.coreReady && !portalSupplyDeficits(bot, snapshot).ready;
+      const overworldSupply = !inNether && initialDeficits.coreReady && !portalSupplyDeficits(bot, snapshot, { state: ctx.state }).ready;
       if (overworldSupply || (!initialDeficits.ready && (!initialDeficits.coreReady || inNether || overworldGoldPrep))) {
         const equipment = await equipmentStep(bot, ctx);
         if (equipment.status === "blocked" && inNether) {

@@ -4,7 +4,7 @@ import { fillWaterBucket, inventoryItems, moldBlockedUnderground, portalFrameCel
 import { controlled } from "../../planner/control.js";
 import { acted, blocked, defineStage, done, waiting } from "../../planner/stage.js";
 import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
-import { craftEquipmentItem, dryScoopWaterForSupply, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalFoodSoftBypass, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
+import { activeSpeedrunCast, craftEquipmentItem, dryScoopWaterForSupply, equipmentDeficits, equipCheapestPickaxe, ensurePortalPickaxe, ensureStonePickaxeSupply, guardedDig, portalFoodSoftBypass, portalSupplyDeficits, stonePickCraftMaterials, STONE_PICK_ASCENT_USES } from "../nether/equipment.js";
 import { controlStepToCell } from "../../fire-utils.js";
 import { portalLandingSafe, rememberNetherPortal } from "../../nether-guard.js";
 import { hasLosTo } from "../../insurance.js";
@@ -3871,15 +3871,17 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
   const contract = castKitStatus(bot);
   if (!contract.ready && !srActive) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
   const srState = ctx.state && typeof ctx.state === "object" ? ctx.state : null;
-  const srPoolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`;
+  const scSite = srState && activeSpeedrunCast(srState) ? srState._speedrunCast.site : null;
+  const srPool = pool || (scSite ? { key: srState._speedrunCast.poolKey || scSite.key, lakeY: scSite.oy, sources: srState._speedrunCast.sources || [] } : null);
+  const srPoolKey = srPool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`;
   const srBannedUntil = Number(srState?._speedrunFallbackForPool?.[srPoolKey]) || 0;
-  if (pool && srState && !(Number(srState._lavaMold?.i) > 0) && srBannedUntil <= Date.now()) {
+  if (srPool && srState && !(Number(srState._lavaMold?.i) > 0) && srBannedUntil <= Date.now()) {
     const srCtx = { ...ctx, state: srState, gotoBudget: gotoBudget || ctx.gotoBudget || null };
     for (let n = 0; n < 64; n += 1) {
-      const sr = await executeSpeedrunCastStep(bot, srState, pool, srCtx, runAction, ctx.log);
+      const sr = await executeSpeedrunCastStep(bot, srState, srPool, srCtx, runAction, ctx.log);
       if (sr?.lit || sr?.done) {
         const litCast = { ...sr, lit: sr.portal && typeof sr.portal === "object" ? sr.portal : sr.lit || true };
-        return await handleMoldOutcome(bot, ctx, litCast, null, { active: false, pool, beforePos: posOf(bot?.entity?.position) });
+        return await handleMoldOutcome(bot, ctx, litCast, null, { active: false, pool: srPool, beforePos: posOf(bot?.entity?.position) });
       }
       if (sr?.fallback) {
         ctx.log?.(`[speedrun] fallback key=${srPoolKey} reason=${sr.reason || "unknown"}: ${sr.message || ""}`);
@@ -7956,7 +7958,7 @@ export function createOverworldPortalStage(deps = {}) {
       // A temporarily filled bucket pair (water_bucket + lava_bucket, so no
       // empty "bucket") must not hand the beat to supply recovery and strand
       // the half-poured frame.
-      if (activeMold(ctx?.state)) return true;
+      if (activeMold(ctx?.state) || activeSpeedrunCast(ctx?.state)) return true;
       // Core armor is not enough to leave the overworld. While any supply item
       // is short, nether.expedition owns the recovery so the portal path can
       // never be admitted without a pick/wood/table/bucket/lighter contract.
@@ -7967,7 +7969,7 @@ export function createOverworldPortalStage(deps = {}) {
       if (anyBucketCount(snapshot) === 0) return { deficit: 8, cost: 60, utility: 0, goal: "armor_shield_food" };
       const core = equipmentDeficits(snapshot);
       if (core.coreReady !== true && !(core.coreMissing.every((m) => m === "food") && portalFoodSoftBypass(null, snapshot, ctx?.state))) return { deficit: 0, cost: 1, utility: 0, goal: "enter_nether" };
-      if (activeMold(ctx?.state)) return { deficit: 8, cost: 30, utility: 0.4, goal: "enter_nether" };
+      if (activeMold(ctx?.state) || activeSpeedrunCast(ctx?.state)) return { deficit: 8, cost: 30, utility: 0.4, goal: "enter_nether" };
       if (!portalSupplyDeficits(null, snapshot, { state: ctx?.state }).ready) return { deficit: 5, cost: 60, utility: 0.05, goal: "armor_shield_food" };
       return { deficit: 6, cost: 60, utility: 0.1, goal: "enter_nether" };
     },
@@ -8042,10 +8044,11 @@ export function createOverworldPortalStage(deps = {}) {
         if (lit) return await enterAfterLight(bot, stepCtx, lit, "build-obsidian-portal");
         return acted("obsidian portal site blocked; rotating build site", { phase: "portal", reason: "build-obsidian-portal" });
       }
-      const pool = lavaPoolNear(bot, ctx.state, 48);
+      let pool = lavaPoolNear(bot, ctx.state, 48);
+      if (!pool && activeSpeedrunCast(ctx.state)) { const sc = ctx.state._speedrunCast, site = sc.site; pool = { key: sc.poolKey || site.key, lakeY: site.oy, sources: Array.isArray(sc.sources) ? sc.sources : [] }; }
       if (pool) {
         const casted = await tryLavaCast(bot, stepCtx, pool);
-        if (casted) return casted;
+        if (casted || activeSpeedrunCast(ctx.state)) return casted || waiting("speedrun cast resume pending", { phase: "portal", reason: "speedrun-resume" });
       }
       const meSurface = posOf(bot?.entity?.position);
       // The kit is a surface contract. Underground the ascent owns the beat;
