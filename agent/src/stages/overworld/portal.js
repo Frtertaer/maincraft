@@ -1284,7 +1284,7 @@ function footingSafe(bot) {
   const belowName = normalizeName(below?.name);
   if (FLUID_RE.test(normalizeName(feet?.name)) || HOT_RE.test(normalizeName(feet?.name)) || feet?.waterlogged
     || FLUID_RE.test(normalizeName(head?.name)) || HOT_RE.test(normalizeName(head?.name)) || head?.waterlogged) return false;
-  if (below?.boundingBox === "block" && !FLUID_RE.test(belowName) && !HOT_RE.test(belowName)) return true;
+  if (below?.boundingBox === "block" && !FLUID_RE.test(belowName) && !HOT_RE.test(belowName) && !below?.waterlogged) return true;
   // m2b45: a 1-block jump has air at y-1 while onGround is false; the floor
   // is the solid safe block at y-2 unless lava/water/fire sits underneath.
   if (!bot?.entity?.onGround && AIR_RE.test(belowName) && !below?.waterlogged) {
@@ -3805,11 +3805,12 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
     const cast = await castWithinBudget(bot, ctx, { pool });
     return await handleMoldOutcome(bot, ctx, cast, beforeMold, { active: true, pool, beforePos });
   }
-  const prep = await prepareCastKit(bot, ctx);
+  const srActive = Boolean(ctx.state && typeof ctx.state === "object" && ctx.state._speedrunCast) && !(Number(ctx.state?._lavaMold?.i) > 0);
+  const prep = srActive ? { ready: true, missing: [] } : await prepareCastKit(bot, ctx);
   if (prep.result) return prep.result;
   if (!prep.ready) return blocked(`portal casting kit missing: ${prep.missing.join("+")}`, { reason: "cast-kit-missing" });
   const nowPos = posOf(bot?.entity?.position);
-  if (pool && nowPos) {
+  if (!srActive && pool && nowPos) {
     const goal = pool.shore || pool.pos;
     const before = Math.hypot(Number(nowPos.x) - Number(goal.x), Number(nowPos.z) - Number(goal.z));
     // m2e: one long canDig=false walk at a 35-49m shore was the main
@@ -3868,22 +3869,24 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
     }
   }
   const contract = castKitStatus(bot);
-  if (!contract.ready) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
+  if (!contract.ready && !srActive) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
   const srState = ctx.state && typeof ctx.state === "object" ? ctx.state : null;
   const srPoolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`;
   const srBannedUntil = Number(srState?._speedrunFallbackForPool?.[srPoolKey]) || 0;
   if (pool && srState && !(Number(srState._lavaMold?.i) > 0) && srBannedUntil <= Date.now()) {
     const srCtx = { ...ctx, state: srState, gotoBudget: gotoBudget || ctx.gotoBudget || null };
-    const sr = await executeSpeedrunCastStep(bot, srState, pool, srCtx, runAction, ctx.log);
-    if (sr?.lit || sr?.done) {
-      const litCast = { ...sr, lit: sr.portal && typeof sr.portal === "object" ? sr.portal : sr.lit || true };
-      return await handleMoldOutcome(bot, ctx, litCast, null, { active: false, pool, beforePos: posOf(bot?.entity?.position) });
-    }
-    if (sr?.fallback) {
-      srState._speedrunFallbackForPool = srState._speedrunFallbackForPool && typeof srState._speedrunFallbackForPool === "object" ? srState._speedrunFallbackForPool : {};
-      srState._speedrunFallbackForPool[srPoolKey] = Date.now() + 90000;
-    } else if (sr) {
-      return sr;
+    for (let n = 0; n < 64; n += 1) {
+      const sr = await executeSpeedrunCastStep(bot, srState, pool, srCtx, runAction, ctx.log);
+      if (sr?.lit || sr?.done) {
+        const litCast = { ...sr, lit: sr.portal && typeof sr.portal === "object" ? sr.portal : sr.lit || true };
+        return await handleMoldOutcome(bot, ctx, litCast, null, { active: false, pool, beforePos: posOf(bot?.entity?.position) });
+      }
+      if (sr?.fallback) {
+        srState._speedrunFallbackForPool = srState._speedrunFallbackForPool && typeof srState._speedrunFallbackForPool === "object" ? srState._speedrunFallbackForPool : {};
+        srState._speedrunFallbackForPool[srPoolKey] = Date.now() + 90000;
+        break;
+      }
+      if (!sr || !sr?.acted) return sr;
     }
   }
   const pad = typeof ctx.castPortalLavaMold === "function" ? await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool) : null;
