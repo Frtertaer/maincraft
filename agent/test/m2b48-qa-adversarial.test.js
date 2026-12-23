@@ -28,7 +28,7 @@ async function loadMut(tag, transform) {
   const hook = registerHooks({ load(id, ctx, next) { const mod = next(id, ctx); if (id === url.href) return { ...mod, source: transform(String(mod.source)) }; return mod; } });
   try { return await import(url.href); } finally { hook.deregister(); }
 }
-const SI = await loadMut("m2b48-internal", (s) => `${s}\nexport { waitWaterSource, withSneak };`);
+const SI = await loadMut("m2b48-internal", (s) => `${s}\nexport { waitWaterSource };`);
 
 const FLUID = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/, HOT = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 const EMPTY_NAME = /^(air|cave_air|void_air|water|flowing_water|lava|flowing_lava|bubble_column|short_grass|tall_grass|fern|snow|snow_layer|dead_bush|seagrass|vine|glow_lichen|nether_portal)$/;
@@ -59,6 +59,7 @@ function makeBot({ blocks, start, items, onWaterPlaced = null, onBucket = null, 
     look: async (yaw, pitch) => { bot.entity.yaw = yaw; bot.entity.pitch = pitch; },
     lookAt: async (pt) => { const p = bot.entity.position, h = bot.entity.eyeHeight || 1.62, dx = pt.x - p.x, dz = pt.z - p.z, dy = pt.y - (p.y + h); await bot.look(Math.atan2(-dx, -dz), Math.atan2(dy, Math.hypot(dx, dz))); },
   });
+  bot.usingItem = false; bot.deactivateItem = () => { ops.push("deactivate"); bot.usingItem = false; };
   const trace = (yaw, pitch, eyeH, maxD = 5) => {
     const pos = bot.entity.position, eye = { x: pos.x, y: pos.y + eyeH, z: pos.z }, cp = Math.cos(pitch), dx = -Math.sin(yaw) * cp, dy = Math.sin(pitch), dz = -Math.cos(yaw) * cp;
     let x = Math.floor(eye.x), y = Math.floor(eye.y), z = Math.floor(eye.z);
@@ -116,8 +117,8 @@ function makeBot({ blocks, start, items, onWaterPlaced = null, onBucket = null, 
 }
 const spyTimers = async (fn) => { const st = globalThis["setTimeout"], ct = globalThis["clearTimeout"], ids = new Set(); let created = 0, cleared = 0; globalThis["setTimeout"] = (f, ms, ...a) => { const t = st(f, ms, ...a); ids.add(t); created += 1; return t; }; globalThis["clearTimeout"] = (t) => { if (ids.delete(t)) cleared += 1; return ct(t); }; try { return { r: await fn(), created, cleared, left: ids.size }; } finally { globalThis["setTimeout"] = st; globalThis["clearTimeout"] = ct; } };
 const ironDelta = (w) => { const it = w.item("iron_pickaxe"); return [it.used, it.durabilityUsed]; };
-const balanced = (arr) => arr.length % 2 === 0 && arr.every((x, i) => x === (i % 2 === 0));
-const checkOps = (ops) => { let sneak = false, ticked = false; for (const op of ops) { if (op === "sneak:true") { sneak = true; ticked = false; } else if (op === "sneak:false") { sneak = false; ticked = false; } else if (op.startsWith("ticks:")) { if (sneak) ticked = true; } else if (op.startsWith("activate:")) { if (!(sneak && ticked)) return op; } } return null; };
+const sneakZero = (arr) => arr.every((x) => x === false);
+const noTicks = (ops) => !ops.some((o) => o.startsWith("ticks:"));
 const onTop = (bs, off = 0) => (tx, ty, tz) => bs.includes(kk(tx - off, ty, tz));
 
 function w1Blocks(extra) {
@@ -129,7 +130,7 @@ function w1Blocks(extra) {
   for (const [x, y, z] of [...local, ...far]) put(x, y, z, LAVA);
   return { blocks, sources: [...local, ...far].map(([x, y, z]) => ({ x, y, z })) };
 }
-function honestScene({ delayed, blocked = true }) {
+function honestScene({ delayed, blocked = true, flowMs = 240, waterMs = 480 } = {}) {
   const w1 = w1Blocks((put) => { if (blocked) put(70, 64, 39, STONE); });
   const items = [{ name: "water_bucket", count: 1 }, { name: "bucket", count: 0 }, { name: "iron_pickaxe", count: 1, maxDurability: 250, durabilityUsed: 0, used: 0 }];
   let sim = 0, placeAt = -1; const sched = [], updates = [];
@@ -138,8 +139,8 @@ function honestScene({ delayed, blocked = true }) {
   const w = makeBot({ blocks: w1.blocks, start: [70.5, 63, 40.5], items, honestPose: true, emitter: true, sleep, onPlace: ({ tx, ty, tz, blocks }) => {
     placeAt = sim;
     if (!delayed) { blocks.set(kk(tx, ty, tz), WATER); blocks.set(kk(tx, ty, tz + 1), FLOW); blocks.set(kk(tx - 1, ty, tz + 1), FLOW); return true; }
-    at(sim + 240, () => { blocks.set(kk(tx, ty, tz), FLOW); updates.push({ at: sim, name: "water", level: 1 }); w.bot.emit("blockUpdate", withPos(AIR, tx, ty, tz), withPos(FLOW, tx, ty, tz)); });
-    at(sim + 480, () => { blocks.set(kk(tx, ty, tz), WATER); blocks.set(kk(tx, ty, tz + 1), FLOW); blocks.set(kk(tx - 1, ty, tz + 1), FLOW); updates.push({ at: sim, name: "water", level: 0 }); w.bot.emit("blockUpdate", withPos(FLOW, tx, ty, tz), withPos(WATER, tx, ty, tz)); });
+    at(sim + flowMs, () => { blocks.set(kk(tx, ty, tz), FLOW); updates.push({ at: sim, name: "water", level: 1 }); w.bot.emit("blockUpdate", withPos(AIR, tx, ty, tz), withPos(FLOW, tx, ty, tz)); });
+    at(sim + waterMs, () => { blocks.set(kk(tx, ty, tz), WATER); blocks.set(kk(tx, ty, tz + 1), FLOW); blocks.set(kk(tx - 1, ty, tz + 1), FLOW); updates.push({ at: sim, name: "water", level: 0 }); w.bot.emit("blockUpdate", withPos(FLOW, tx, ty, tz), withPos(WATER, tx, ty, tz)); });
     return true;
   } });
   return { ...w, pool: { key: "qa-m2b48-honest", pos: { x: 70.5, y: 61, z: 40.5 }, sources: w1.sources }, updates, get sim() { return sim; }, get placeAt() { return placeAt; } };
@@ -162,10 +163,10 @@ suite("[QA-1] honest Paper 1.62->1.27 tick settle, delayed/flowing blockUpdate, 
     eq([res?.ok, res?.acted, res?.cooled, w.item("water_bucket").count, w.item("bucket").count], [true, true, true, 1, 0]);
     eq([w.events.filter((e) => e.type === "water_place").map((e) => e.cell), w.events.filter((e) => e.type === "water_scoop").map((e) => e.cell)], [["71,62,38"], ["71,62,38"]]);
     assert.ok(w.actLog.length >= 2 && w.actLog[0].held === "water_bucket", `actLog ${JSON.stringify(w.actLog)}`);
-    for (const a of w.actLog) eq([a.sneak, a.pose, a.eyeH, a.ticks >= 1, Math.abs(a.ray?.eyeY - (63 + 1.27)) < 1e-9], [true, 1.27, 1.27, true, true], `shot from ${a.eyeH}`);
-    eq(checkOps(w.ops), null, `ops ${w.ops.join("|")}`);
+    for (const a of w.actLog) eq([a.sneak, a.pose, a.eyeH, a.ticks, Math.abs(a.ray?.eyeY - (63 + 1.62)) < 1e-9], [false, 1.62, 1.62, 0, true], `shot from ${a.eyeH}`);
+    eq([sneakZero(w.sneaks), noTicks(w.ops), w.bot._sneak, w.bot.usingItem, w.ops.filter((o) => o.startsWith("activate:")).length === w.ops.filter((o) => o === "deactivate").length], [true, true, false, false, true], `ops ${w.ops.join("|")}`);
     eq([w.updates.length, w.updates[0].level, w.updates[1].level, w.updates[0].at - w.placeAt, w.updates[1].at - w.placeAt >= 360], [2, 1, 0, 240, true]);
-    eq([w.bot.listenerCount("blockUpdate"), balanced(w.sneaks), w.sneaks.at(-1), w.bot._toolLock || false, w.bot._sneak], [0, true, false, false, false]);
+    eq([w.bot.listenerCount("blockUpdate"), sneakZero(w.sneaks), noTicks(w.ops), w.bot._toolLock || false, w.bot._sneak], [0, true, true, false, false]);
     assert.ok(!w.logs.some((l) => /cool miss/.test(l)), `unexpected miss ${w.logs}`);
     eq([w.gotoLog.length, w.budget.count, w.wet, ironDelta(w)], [0, 0, [], [0, 0]]);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
@@ -248,7 +249,7 @@ suite("[QA-3] coolStarterPadStep prefilter, cool-miss diagnostics, invWater retr
     const placed = w.events.filter((e) => e.type === "water_place").map((e) => e.cell), scooped = w.events.filter((e) => e.type === "water_scoop").map((e) => e.cell);
     eq([placed, scooped], [["7,62,3"], ["7,62,3"]]);
     assert.ok(w.logs.some((l) => /cool border=7,61,3 target=7,62,3 recovered=true/.test(l)), `chosen logs ${w.logs}`);
-    eq([balanced(w.sneaks), w.sneaks.at(-1), w.bot._toolLock || false, w.budget.count <= 2, w.wet, ironDelta(w)], [true, false, false, true, [], [0, 0]]);
+    eq([sneakZero(w.sneaks), noTicks(w.ops), w.bot._sneak, w.bot._toolLock || false, w.budget.count <= 2, w.wet, ironDelta(w)], [true, true, false, false, true, [], [0, 0]]);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
   });
   await check("(b) safe retry: 3 borders, first pour misses with invWater=1 -> cool miss log -> second border success; all-miss caps at 2 attempts", async () => {
@@ -258,7 +259,7 @@ suite("[QA-3] coolStarterPadStep prefilter, cool-miss diagnostics, invWater retr
     eq([res?.ok, res?.cooled, w.item("water_bucket").count, w.item("bucket").count], [true, true, 1, 0]);
     assert.ok(w.logs.some((l) => /^\[speedrun\] cool miss border=2,61,3 target=2,62,3 actual=cave_air\[0\] invWater=1 stand=/.test(l)), `miss log ${w.logs}`);
     eq(w.events.filter((e) => e.type === "water_place").map((e) => e.cell), ["1,62,3"]);
-    eq([w.actLog.filter((a) => a.held === "water_bucket").length, balanced(w.sneaks), w.sneaks.at(-1), w.bot._toolLock || false, w.wet], [2, true, false, false, []]);
+    eq([w.actLog.filter((a) => a.held === "water_bucket").length, sneakZero(w.sneaks), noTicks(w.ops), w.bot._sneak, w.bot._toolLock || false, w.wet], [2, true, true, false, false, []]);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
     const all = lakeScene({ borderXs: [1, 2, 3], onPlace: () => false });
     const rAll = await S.coolStarterPadStep(all.bot, all.state, all.pool, all.ctx, null, (s) => all.logs.push(s));
@@ -275,50 +276,43 @@ suite("[QA-3] coolStarterPadStep prefilter, cool-miss diagnostics, invWater retr
       eq([res?.ok || false, res?.cooled || false, w.item("water_bucket").count, w.actLog.filter((a) => a.held === "water_bucket").length], [false, false, 0, 1], label);
       assert.ok(w.logs.some((l) => new RegExp(`cool miss border=2,61,3 target=2,62,3 actual=${actual} invWater=0`).test(l)), `${label} log ${w.logs}`);
       assert.ok(/cool water did not land/.test(res?.message || ""), `${label} msg ${res?.message}`);
-      eq([balanced(w.sneaks), w.sneaks.at(-1), w.bot._toolLock || false, w.wet], [true, false, false, []]);
+      eq([sneakZero(w.sneaks), noTicks(w.ops), w.bot._sneak, w.bot._toolLock || false, w.wet], [true, true, false, false, []]);
       noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
     }
     let late = null; const wl = lakeScene({ borderXs: [1, 2], onPlace: ({ tx, ty, tz, blocks }) => { blocks.set(kk(tx, ty, tz), CAVE); late = { tx, ty, tz, blocks }; return true; } });
     const resL = await S.coolStarterPadStep(wl.bot, wl.state, wl.pool, wl.ctx, null, (s) => { wl.logs.push(s); if (/cool miss .*invWater=0/.test(s) && late) late.blocks.set(kk(late.tx, late.ty, late.tz), WATER); });
     eq([resL?.ok, resL?.cooled, wl.item("water_bucket").count], [true, true, 1]);
     assert.ok(wl.logs.some((l) => /cool miss .*actual=cave_air\[0\] invWater=0/.test(l)) && wl.logs.some((l) => /recovered=true/.test(l)), `late logs ${wl.logs}`);
-    eq([balanced(wl.sneaks), wl.sneaks.at(-1), wl.bot._toolLock || false], [true, false, false]);
+    eq([sneakZero(wl.sneaks), noTicks(wl.ops), wl.bot._sneak, wl.bot._toolLock || false], [true, true, false, false]);
     noteRun({ max: wl.budget.max, count: wl.budget.count, wet: wl.wet.length, iron: ironDelta(wl) });
   });
-  await check("(d) throw/reject in waitForTicks, activateItem and ctx.sleep still releases sneak and _toolLock in finally", async () => {
-    const w1 = lakeScene({ borderXs: [2] });
-    w1.bot.waitForTicks = async () => { throw new Error("tick reject"); };
-    await assert.rejects(S.coolStarterPadStep(w1.bot, w1.state, w1.pool, w1.ctx, null, (s) => w1.logs.push(s)), /tick reject/);
-    eq([balanced(w1.sneaks), w1.sneaks.at(-1), w1.bot._sneak, w1.bot._toolLock || false], [true, false, false, false]);
-    const w2 = lakeScene({ borderXs: [2] });
-    w2.bot.activateItem = async () => { throw new Error("activate reject"); };
+  await check("(d) throw in activateItem and reject in ctx.sleep call deactivateItem in finally, sneak=false and _toolLock=false", async () => {
+    const w2 = lakeScene({ borderXs: [2] }); let act2 = 0;
+    w2.bot.activateItem = async () => { act2 += 1; throw new Error("activate reject"); };
     const r2 = await S.coolStarterPadStep(w2.bot, w2.state, w2.pool, w2.ctx, null, (s) => w2.logs.push(s));
-    eq([r2?.ok || false, balanced(w2.sneaks), w2.sneaks.at(-1), w2.bot._sneak, w2.bot._toolLock || false], [false, true, false, false, false]);
-    const w3 = lakeScene({ borderXs: [2] });
-    w3.bot.waitForTicks = undefined; const origSleep = w3.ctx.sleep; let thrown = 0;
+    eq([r2?.ok || false, sneakZero(w2.sneaks), noTicks(w2.ops), w2.bot._sneak, w2.bot._toolLock || false, act2, w2.ops.filter((o) => o === "deactivate").length], [false, true, true, false, false, 1, 1]);
+    const w3 = lakeScene({ borderXs: [2] }); let thrown = 0;
     w3.ctx.sleep = async () => { thrown += 1; throw new Error("sleep reject"); };
-    await assert.rejects(S.coolStarterPadStep(w3.bot, w3.state, w3.pool, w3.ctx, null, (s) => w3.logs.push(s)), /sleep reject/);
-    eq([thrown >= 1, balanced(w3.sneaks), w3.sneaks.at(-1), w3.bot._sneak, w3.bot._toolLock || false], [true, true, false, false, false]);
-    assert.ok(typeof origSleep === "function");
+    const r3 = await S.coolStarterPadStep(w3.bot, w3.state, w3.pool, w3.ctx, null, (s) => w3.logs.push(s));
+    const act3 = w3.ops.filter((o) => o.startsWith("activate:")).length, deact3 = w3.ops.filter((o) => o === "deactivate").length;
+    eq([r3?.ok, r3?.cooled, thrown >= 1, sneakZero(w3.sneaks), noTicks(w3.ops), w3.bot._sneak, w3.bot._toolLock || false, act3 >= 2, deact3 === act3, w3.bot.usingItem], [true, true, true, true, true, false, false, true, true, false]);
   });
 });
 
 suite("[QA-4] negative controls via in-memory mutation (3 branches, no disk writes)", async (check) => {
-  await check("(a) disabling waitForTicks(1) settle makes honest Paper mock fire from frozen 1.62 eye", async () => {
-    const M = await loadMut("m2b48-nosettle", (s) => rep(s, 'if (typeof bot?.waitForTicks === "function") await bot.waitForTicks(1); else if (typeof ctx?.sleep === "function") await ctx.sleep(60);', "/* QA-NOSETTLE */"));
+  await check("(a) lookAim(pt,true) 1.27 angles on 1.62 server hits overhang grass_block / breaks standing contract", async () => {
+    const M = await loadMut("m2b48-aim127", (s) => rep(s, "try { await lookAim(bot, pt, false); } catch { /* aim attempted */ }", "try { await lookAim(bot, pt, true); } catch { /* aim attempted */ }"));
     const wb = honestScene({ delayed: false }), rb = await S.coolStarterPadStep(wb.bot, wb.state, wb.pool, wb.ctx, null, (s) => wb.logs.push(s));
     const wm = honestScene({ delayed: false }), rm = await M.coolStarterPadStep(wm.bot, wm.state, wm.pool, wm.ctx, null, (s) => wm.logs.push(s));
-    eq([rb?.cooled === true, wb.actLog.every((a) => a.eyeH === 1.27 && a.ticks >= 1 && a.pose === 1.27)], [true, true]);
-    assert.ok(wm.actLog.length > 0, "mutant never activated");
-    assert.ok(wm.actLog.some((a) => a.eyeH === 1.62 && a.pose === 1.62 && a.ticks === 0), `mutant still settled ${JSON.stringify(wm.actLog)}`);
-    eq(checkOps(wm.ops), "activate:water_bucket");
-    eq(rm?.cooled === true, false, `unsettled mutant still cooled ${JSON.stringify(rm)}`);
+    const clean = (r, w) => r?.cooled === true && w.actLog.every((a) => a.eyeH === 1.62 && a.sneak === false && !/grass_block|obsidian/.test(a.ray?.name || "")) && sneakZero(w.sneaks) && noTicks(w.ops);
+    eq([clean(rb, wb), clean(rm, wm)], [true, false], `base=${rb?.cooled} mutant=${rm?.cooled}`);
+    assert.ok(rm?.ok === false && /cool water did not land/.test(String(rm?.message || "")), `mutant not caught: rm=${JSON.stringify(rm)} logs=${JSON.stringify(wm.logs)}`);
     noteRun({ max: wb.budget.max, count: wb.budget.count, wet: wb.wet.length, iron: ironDelta(wb) });
   });
-  await check("(b) truncating waitWaterSource window to 250ms breaks 480ms delayed water[0] landing", async () => {
+  await check("(b) truncating waitWaterSource window to 250ms breaks 600ms delayed water[0] landing after pause(120)", async () => {
     const M = await loadMut("m2b48-win250", (s) => rep(s, "waitWaterSource(bot, tgt, ctx, 1200, 120)", "waitWaterSource(bot, tgt, ctx, 250, 120)"));
-    const wb = honestScene({ delayed: true }), rb = await S.coolStarterPadStep(wb.bot, wb.state, wb.pool, wb.ctx, null, (s) => wb.logs.push(s));
-    const wm = honestScene({ delayed: true }), rm = await M.coolStarterPadStep(wm.bot, wm.state, wm.pool, wm.ctx, null, (s) => wm.logs.push(s));
+    const wb = honestScene({ delayed: true, waterMs: 600 }), rb = await S.coolStarterPadStep(wb.bot, wb.state, wb.pool, wb.ctx, null, (s) => wb.logs.push(s));
+    const wm = honestScene({ delayed: true, waterMs: 600 }), rm = await M.coolStarterPadStep(wm.bot, wm.state, wm.pool, wm.ctx, null, (s) => wm.logs.push(s));
     eq([rb?.cooled === true, wb.item("water_bucket").count], [true, 1]);
     eq([rm?.cooled === true, wm.item("water_bucket").count], [false, 0], `250ms mutant ${rm?.message}`);
     assert.ok(/cool water did not land/.test(rm?.message || "") && wm.logs.some((l) => /invWater=0/.test(l)), `mutant logs ${wm.logs}`);

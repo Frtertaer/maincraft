@@ -37,7 +37,7 @@ const B = (name, { bb, wl = false, sky = 15, level = 0 } = {}) => ({ name, bound
 const AIR = B("air"), STONE = B("stone"), GRASS = B("grass_block"), LAVA = B("lava"), WATER = B("water"), OBS = B("obsidian"), COBBLE = B("cobblestone"), NETHER = B("nether_portal", { bb: "empty" }), BEDROCK = B("bedrock");
 const WL_SLAB = B("oak_slab", { wl: true }), MAGMA = B("magma_block"), FIRE = B("fire"), SHORT = B("short_grass");
 const fluidOrHot = (b) => !!b && (b.waterlogged || /^(water|flowing_water|lava|flowing_lava|bubble_column|fire|soul_fire|magma_block)$/.test(String(b.name)));
-const sneakBalanced = (log) => log.length % 2 === 0 && log.every((x, i) => (i % 2 === 0 ? x === true : x === false));
+const sneakZero = (log) => log.every((x) => x === false);
 
 const SITE = { ox: 137, oy: 72, oz: -53, ux: 1, uz: 0, wx: 0, wz: 1 }, LAKE_Y = SITE.oy - 1, PL = S.SPEEDRUN_MOLD_PLAN;
 const scell = ([u, vv, w]) => ({ x: SITE.ox + u, y: SITE.oy + vv, z: SITE.oz + w });
@@ -71,7 +71,7 @@ function lakeScene({ waterBuckets = 1, digThrows = false, placeThrows = false, a
   const takeItem = (n) => { const it = items.find((i) => i.name === n && i.count > 0) || addItem(n); it.count -= 1; return it; };
   const bot = new EventEmitter();
   Object.assign(bot, { registry: { blocksByName: {} }, game: { dimension: "minecraft:overworld", minY: -64, height: 384 }, time: { timeOfDay: 6000 }, health: 20, food: 20, entity: { position: v(SITE.ox + 1.5, SITE.oy + 1, SITE.oz + 2.5), velocity: v(0, 0, 0), height: 1.8, onGround: true, effects: {} }, inventory: { items: () => items, slots: [] }, findBlocks: () => [], findBlock: () => null, heldItem: ironPick, pathfinder: { movements: { canDig: true }, setGoal() {} }, clearControlStates: () => {}, blockAt: (p) => { const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z), o = Object.create(worldOf(blocks, x, y, z)); o.position = v(x, y, z); return o; } });
-  bot.setControlState = (n, on) => { if (n === "sneak") sneakLog.push(on); };
+  bot._sneak = false; bot.setControlState = (n, on) => { if (n === "sneak") { sneakLog.push(on); bot._sneak = !!on; } };
   let aim = null; bot.lookAt = async (pt) => { aim = pt; }; bot.equip = async (it) => { equipLog.push(it?.name); bot.heldItem = it; return true; };
   const heldName = () => bot.heldItem?.name;
   const targetFromAim = () => {
@@ -172,7 +172,7 @@ suite("[QA-1] SPEEDRUN_MOLD_PLAN geometry, two-phase water, cobblestone, full ru
     const sc = lakeScene({ waterBuckets: 1 }); sc.reset();
     const cool = await S.coolStarterPadStep(sc.bot, sc.state, sc.pool, sc.ctx, null, (s) => sc.logs.push(s)); sc.reset();
     assert.ok(cool?.ok && cool.acted && cool.cooled, `cool unexpected ${JSON.stringify(cool)}`);
-    assert.ok(sneakBalanced(sc.sneakLog), `sneak unbalanced after cool: ${sc.sneakLog}`);
+    assert.ok(sneakZero(sc.sneakLog), `sneak=true after cool: ${sc.sneakLog}`); eq(sc.bot._sneak, false);
     const wb0 = sc.items.find((i) => i.name === "water_bucket")?.count || 0, site = S.planSpeedrunSite(sc.bot, sc.state, sc.pool);
     assert.ok(site && site.key === `${SITE.ox},${SITE.oy},${SITE.oz},x` && site.needed === 10, `plan ${JSON.stringify(site)}`);
     const run = await runPipeline(sc, { max: 12 });
@@ -202,7 +202,7 @@ suite("[QA-1] SPEEDRUN_MOLD_PLAN geometry, two-phase water, cobblestone, full ru
     assert.ok((sc.state.sites?.portal || []).some((p) => p.x === pPortal.x && p.y === pPortal.y && p.z === pPortal.z), "enterAfterLight siteRecord missing portal");
     const last = run.results[run.results.length - 1];
     assert.ok(["portal-entry-supply", "cast-lava-portal"].includes(last?.reason) || /portal lit|entered the_nether|PORTAL_LIT/.test(String(last?.message)), `join result ${last?.reason} ${last?.message}`);
-    eq([sc.wet, sneakBalanced(sc.sneakLog), sc.bot._toolLock || false], [[], true, false]);
+    eq([sc.wet, sneakZero(sc.sneakLog), sc.bot._sneak, sc.bot._toolLock || false], [[], true, false, false]);
     noteRun({ max: sc.budget.max, count: run.maxCount, wet: sc.wet.length, iron: [sc.ironPick.used, sc.ironPick.durabilityUsed] });
   });
   await check("(d) an existing state._lavaMold i=2 is not overridden by the speedrun-cast branch", async () => {
@@ -211,7 +211,7 @@ suite("[QA-1] SPEEDRUN_MOLD_PLAN geometry, two-phase water, cobblestone, full ru
     const res = await P.runLavaMold(sc.bot, sc.ctx, sc.pool, { active: false, gotoBudget: sc.budget });
     eq([calls, own(sc.state, "_speedrunCast"), sc.state._lavaMold?.i], [1, false, 2]);
     assert.ok(!String(res?.reason || "").startsWith("speedrun-"), `speedrun branch ran: ${res?.reason}`);
-    eq([sc.budget.count <= 2, sc.wet, sc.ironPick.used, sc.ironPick.durabilityUsed, sneakBalanced(sc.sneakLog)], [true, [], 0, 0, true]);
+    eq([sc.budget.count <= 2, sc.wet, sc.ironPick.used, sc.ironPick.durabilityUsed, sneakZero(sc.sneakLog), sc.bot._sneak], [true, [], 0, 0, true, false]);
     noteRun({ max: sc.budget.max, count: sc.budget.count, wet: sc.wet.length, iron: [sc.ironPick.used, sc.ironPick.durabilityUsed] });
   });
 });
@@ -249,7 +249,7 @@ suite("[QA-2] pre-build BFS gate, sneak/_toolLock finally on throw, reach bounda
     assert.ok(site && site.key === `${SITE.ox},${SITE.oy},${SITE.oz},x`, "rim y=lakeY+2 site not accepted");
     const cool = await S.coolStarterPadStep(sc.bot, sc.state, sc.pool, sc.ctx, null, (s) => sc.logs.push(s)); sc.reset();
     assert.ok(cool?.ok, `rim cool failed: ${cool?.message}`);
-    eq([sneakBalanced(sc.sneakLog), sc.sneakLog.length >= 2, sc.sneakLog.every((x) => typeof x === "boolean")], [true, true, true]);
+    eq([sneakZero(sc.sneakLog), sc.sneakLog.length >= 2, sc.sneakLog.every((x) => typeof x === "boolean"), sc.bot._sneak], [true, true, true, false]);
   });
   await check("(c) BFS maxNodes=420 cap and |dy|<=1 step bound on flat/2-block step worlds", () => {
     const flat = (x, y, z) => (y <= 0 ? STONE : AIR), botF = { entity: { position: v(0.5, 1, 0.5), onGround: true }, blockAt: (p) => flat(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)) }, bf = S.speedrunBfsReachable(botF, botF.entity.position, 420);
@@ -261,12 +261,12 @@ suite("[QA-2] pre-build BFS gate, sneak/_toolLock finally on throw, reach bounda
   await check("(d) throw/reject injections: sneak always false and bot._toolLock always released", async () => {
     const c = lakeScene({ waterBuckets: 1, activateThrows: true }); c.reset();
     const cool = await S.coolStarterPadStep(c.bot, c.state, c.pool, c.ctx, null, (s) => c.logs.push(s)); c.reset();
-    eq([cool?.ok || false, sneakBalanced(c.sneakLog), c.sneakLog.at(-1) === false || c.sneakLog.length === 0, c.bot._toolLock || false, c.ironPick.used, c.ironPick.durabilityUsed], [false, true, true, false, 0, 0]);
+    eq([cool?.ok || false, sneakZero(c.sneakLog), c.bot._sneak, c.bot._toolLock || false, c.ironPick.used, c.ironPick.durabilityUsed], [false, true, false, false, 0, 0]);
     const scP = lakeScene({ waterBuckets: 1, placeThrows: true }), missing = scell([2, 1, 1]); scP.blocks.set(kk(missing.x, missing.y, missing.z), AIR);
     const siteP = S.planSpeedrunSite(scP.bot, scP.state, scP.pool); assert.ok(siteP, "site plan for place throw null");
     scP.state._speedrunCast = { poolKey: scP.pool.key, site: siteP, siteKey: siteP.key, stage: "build", stalls: 0, standBans: {}, phaseIdx: 0, cellIdx: 0, phaseWater: false, padCooled: true, padAttempts: 1 }; scP.reset();
     const resP = await S.executeSpeedrunCastStep(scP.bot, scP.state, scP.pool, scP.ctx, null, (s) => scP.logs.push(s));
-    eq([resP?.acted === true, sneakBalanced(scP.sneakLog), scP.sneakLog.at(-1) === false, scP.bot._toolLock || false, scP.events.some((e) => e.type === "place")], [false, true, true, false, false]);
+    eq([resP?.acted === true, sneakZero(scP.sneakLog), scP.bot._sneak, scP.bot._toolLock || false, scP.events.some((e) => e.type === "place")], [false, true, false, false, false]);
     assert.match(String(resP?.message), /placeBlock threw/);
     const scD = lakeScene({ waterBuckets: 1, digThrows: true }), siteD = S.planSpeedrunSite(scD.bot, scD.state, scD.pool); assert.ok(siteD, "site plan for dig throw null");
     const c0 = scell([1, 0, 0]), wc0 = scell([1, 4, -1]); scD.blocks.set(kk(c0.x, c0.y, c0.z), COBBLE); scD.blocks.set(kk(wc0.x, wc0.y, wc0.z), WATER); scD.bot.entity.position = v(SITE.ox + 3.5, SITE.oy + 2, SITE.oz + 1.5);
@@ -290,7 +290,7 @@ suite("[QA-2] pre-build BFS gate, sneak/_toolLock finally on throw, reach bounda
     sc.state._speedrunCast = { poolKey: sc.pool.key, site, siteKey: site.key, stage: "cast", stalls: 2, standBans: {}, phaseIdx: 0, cellIdx: 0, phaseWater: true, padCooled: true, padAttempts: 1 }; sc.reset();
     const res = await S.executeSpeedrunCastStep(sc.bot, sc.state, sc.pool, sc.ctx, null, (s) => sc.logs.push(s)), banTtl = Number(sc.state._speedrunBannedSites?.[site.key] || 0) - Date.now();
     eq([res.fallback, sc.state._speedrunCast, sc.worldAt(wc0.x, wc0.y, wc0.z).name, sc.events.some((e) => e.type === "water_scoop" && e.cell === kk(wc0.x, wc0.y, wc0.z)), sc.items.find((i) => i.name === "water_bucket")?.count || 0, banTtl > 88000 && banTtl <= 90000], [true, null, "air", true, 1, true]);
-    eq([sneakBalanced(sc.sneakLog), sc.bot._toolLock || false], [true, false]);
+    eq([sneakZero(sc.sneakLog), sc.bot._sneak, sc.bot._toolLock || false], [true, false, false]);
     assert.ok(S.planSpeedrunSite(sc.bot, {}, sc.pool), "stateB sees banned site");
     const sc2 = lakeScene({ waterBuckets: 1, digThrows: true }), site2 = S.planSpeedrunSite(sc2.bot, sc2.state, sc2.pool); assert.ok(site2, "site2 plan null");
     sc2.blocks.set(kk(c0.x, c0.y, c0.z), COBBLE); sc2.blocks.set(kk(wc0.x, wc0.y, wc0.z), WATER);

@@ -102,6 +102,7 @@ function makeBot({ blocks, start, items, onWaterPlaced = null, onBucket = null }
 }
 const ironDelta = (w) => { const it = w.item("iron_pickaxe"); return [it.used, it.durabilityUsed]; };
 const balanced = (arr) => arr.length % 2 === 0 && arr.every((x, i) => x === (i % 2 === 0));
+const sneakZero = (arr) => arr.every((x) => x === false);
 const margin = (p, t) => { const tx = Math.floor(t.x), ty = Math.floor(t.y), tz = Math.floor(t.z); return Math.min(p.x - tx, tx + 1 - p.x, p.y - ty, ty + 1 - p.y, p.z - tz, tz + 1 - p.z); };
 
 function w1Scene() {
@@ -176,9 +177,9 @@ suite("[QA-1] honest Paper 1.27 vs frozen mineflayer 1.62, lookAim signs and lak
     const res = await S.coolStarterPadStep(w.bot, w.state, w.pool, w.ctx, null, (s) => w.logs.push(s));
     eq([res?.ok, res?.acted, res?.cooled, w.item("water_bucket").count, w.item("bucket").count], [true, true, true, 1, 0]);
     eq([w.events.filter((e) => e.type === "water_place").map((e) => e.cell), w.events.filter((e) => e.type === "water_scoop").map((e) => e.cell)], [["71,62,38"], ["71,62,38"]]);
-    assert.ok(w.rayHits.length >= 2 && w.rayHits.every((h) => h && Math.abs(h.eyeY - (63 + 1.27)) < 1e-9), `server eyeY ${JSON.stringify(w.rayHits)}`);
+    assert.ok(w.rayHits.length >= 2 && w.rayHits.every((h) => h && Math.abs(h.eyeY - (63 + 1.62)) < 1e-9), `server eyeY ${JSON.stringify(w.rayHits)}`);
     assert.ok(w.rayHits.every((h) => h.name !== "grass_block" && h.name !== "obsidian"), `hit overhang/obsidian ${JSON.stringify(w.rayHits)}`);
-    eq([balanced(w.sneaks), w.sneaks.at(-1), w.gotoLog.length, w.budget.count, w.wet, w.bot._toolLock || false, ironDelta(w)], [true, false, 0, 0, [], false, [0, 0]]);
+    eq([sneakZero(w.sneaks), w.bot._sneak, w.gotoLog.length, w.budget.count, w.wet, w.bot._toolLock || false, ironDelta(w)], [true, false, 0, 0, [], false, [0, 0]]);
     assert.ok(w.logs.some((l) => /cool border=71,61,38 target=71,62,38 recovered=true/.test(l)), `logs ${w.logs}`);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
   });
@@ -268,7 +269,7 @@ suite("[QA-3] multi-aim scoopTry, alt BFS stand, finally balance, scoopLavaStep 
     const res = await S.coolStarterPadStep(w.bot, w.state, w.pool, w.ctx, null, (s) => w.logs.push(s));
     eq([res?.ok, res?.cooled, w.item("water_bucket").count, w.item("bucket").count, w.clickLog.length], [true, true, 1, 0, 2]);
     eq(w.events.filter((e) => e.type === "water_scoop").map((e) => e.cell), ["60,62,3"]);
-    eq([balanced(w.sneaks), w.sneaks.at(-1), w.gotoLog.length, w.budget.count, w.wet, w.bot._toolLock || false, ironDelta(w)], [true, false, 0, 0, [], false, [0, 0]]);
+    eq([sneakZero(w.sneaks), w.bot._sneak, w.gotoLog.length, w.budget.count, w.wet, w.bot._toolLock || false, ironDelta(w)], [true, false, 0, 0, [], false, [0, 0]]);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
   });
   await check("(b) all 3 aims fail on stand1 -> dry alt BFS stand2 goto -> success", async () => {
@@ -276,22 +277,22 @@ suite("[QA-3] multi-aim scoopTry, alt BFS stand, finally balance, scoopLavaStep 
     const res = await S.coolStarterPadStep(w.bot, w.state, w.pool, w.ctx, null, (s) => w.logs.push(s));
     eq([res?.ok, res?.cooled, w.item("water_bucket").count, w.gotoLog.length, w.budget.count, w.wet, w.clickLog.length], [true, true, 1, 1, 1, [], 4]);
     eq([w.gotoLog[0].x, w.gotoLog[0].y, w.gotoLog[0].z], [61.5, 62, 0.5]);
-    eq([balanced(w.sneaks), w.sneaks.at(-1), w.bot._toolLock || false, ironDelta(w)], [true, false, false, [0, 0]]);
+    eq([sneakZero(w.sneaks), w.bot._sneak, w.bot._toolLock || false, ironDelta(w)], [true, false, false, [0, 0]]);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
   });
   await check("(c) throw/reject in activateItem/look during scoopTry and scoopLavaStep clears sneak+_toolLock", async () => {
     const wt = q3Scene({ onBucket: () => "throw" });
     const rt = await S.coolStarterPadStep(wt.bot, wt.state, wt.pool, wt.ctx, null, (s) => wt.logs.push(s));
     eq([rt?.ok || false, wt.item("water_bucket").count, wt.events.filter((e) => e.type === "water_scoop").length], [false, 0, 0]);
-    eq([balanced(wt.sneaks), wt.sneaks.at(-1), wt.bot._toolLock || false], [true, false, false]);
+    eq([sneakZero(wt.sneaks), wt.bot._sneak, wt.bot._toolLock || false], [true, false, false]);
     const wl = q3Scene({ onWaterPlaced: ({ bot }) => { bot._lookFail = true; } });
     const origLook = wl.bot.look; wl.bot._lookFail = false; wl.bot._lookThrows = 0; wl.bot.look = async (y, p) => { if (wl.bot._lookFail) { wl.bot._lookThrows += 1; throw new Error("look reject"); } return origLook(y, p); };
     const rl = await S.coolStarterPadStep(wl.bot, wl.state, wl.pool, wl.ctx, null, (s) => wl.logs.push(s));
     assert.ok(rl && typeof rl === "object" && wl.bot._lookThrows > 0, `look throw not exercised: ${JSON.stringify(rl)}`);
-    eq([balanced(wl.sneaks), wl.sneaks.at(-1), wl.bot._toolLock || false, wl.bot._sneak], [true, false, false, false]);
+    eq([sneakZero(wl.sneaks), wl.bot._sneak, wl.bot._toolLock || false], [true, false, false]);
     const sl = lavaScene(); sl.bot.activateItem = async () => { throw new Error("lava reject"); };
     const rs = await SI.scoopLavaStep(sl.bot, sl.sc, sl.site, sl.pool, sl.ctx, null, sl.bfs, () => {});
-    eq([rs?.acted || false, sl.events.filter((e) => e.type === "lava_scoop").length, balanced(sl.sneaks), sl.sneaks.at(-1), sl.bot._toolLock || false, sl.budget.count], [false, 0, true, false, false, 0]);
+    eq([rs?.acted || false, sl.events.filter((e) => e.type === "lava_scoop").length, sneakZero(sl.sneaks), sl.bot._sneak, sl.bot._toolLock || false, sl.budget.count], [false, 0, true, false, false, 0]);
     assert.ok(/lava reject/.test(rs?.message || ""), `message ${rs?.message}`);
   });
   await check("(d) scoopLavaStep under honest Paper 1.27 mock aims from 1.27 and scoops lava[0]", async () => {
@@ -299,8 +300,8 @@ suite("[QA-3] multi-aim scoopTry, alt BFS stand, finally balance, scoopLavaStep 
     const res = await SI.scoopLavaStep(w.bot, w.sc, w.site, w.pool, w.ctx, null, w.bfs, () => {});
     eq([res?.ok, res?.acted, res?.reason, w.item("lava_bucket")?.count, w.item("bucket").count], [true, true, "speedrun-scoop", 1, 0]);
     eq(w.events.filter((e) => e.type === "lava_scoop").map((e) => e.cell), ["80,61,2"]);
-    assert.ok(w.rayHits.length === 1 && Math.abs(w.rayHits[0].eyeY - (63 + 1.27)) < 1e-9, `lava eyeY ${JSON.stringify(w.rayHits)}`);
-    eq([w.rayHits[0].name, balanced(w.sneaks), w.sneaks.at(-1), w.gotoLog.length, w.budget.count, w.wet, w.bot._toolLock || false, ironDelta(w)], ["lava", true, false, 0, 0, [], false, [0, 0]]);
+    assert.ok(w.rayHits.length === 1 && Math.abs(w.rayHits[0].eyeY - (63 + 1.62)) < 1e-9, `lava eyeY ${JSON.stringify(w.rayHits)}`);
+    eq([w.rayHits[0].name, sneakZero(w.sneaks), w.bot._sneak, w.gotoLog.length, w.budget.count, w.wet, w.bot._toolLock || false, ironDelta(w)], ["lava", true, false, 0, 0, [], false, [0, 0]]);
     noteRun({ max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: ironDelta(w) });
   });
 });
@@ -324,7 +325,7 @@ suite("[QA-4] negative controls via in-memory mutation (no disk writes)", async 
     assert.ok(wm.logs.some((l) => /recovered=false/.test(l)), `old mutant logs ${wm.logs}`);
   });
   await check("(c) slice(0,1) in scoopTry breaks multi-aim miss#1->success#2", async () => {
-    const M = await loadMut("slice", (s) => rep(s, "pickVisibleWaterAims(bot, eyeVec(bot.entity.position, bot, true), target).slice(0, 3)", "pickVisibleWaterAims(bot, eyeVec(bot.entity.position, bot, true), target).slice(0, 1)"));
+    const M = await loadMut("slice", (s) => rep(s, "pickVisibleWaterAims(bot, eyeVec(bot.entity.position, bot, false), target).slice(0, 3)", "pickVisibleWaterAims(bot, eyeVec(bot.entity.position, bot, false), target).slice(0, 1)"));
     const mk = () => q3Scene({ onBucket: ({ clickLog }) => (clickLog.length === 1 ? "miss" : "honest") });
     const wb = mk(), rb = await S.coolStarterPadStep(wb.bot, wb.state, wb.pool, wb.ctx, null, (s) => wb.logs.push(s));
     const wm = mk(), rm = await M.coolStarterPadStep(wm.bot, wm.state, wm.pool, wm.ctx, null, (s) => wm.logs.push(s));

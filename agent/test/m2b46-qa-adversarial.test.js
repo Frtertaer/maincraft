@@ -81,7 +81,8 @@ function mkCool({ blocks, sources, start, key = "qa-cool", wb = 1, bucket = 0, o
     inventory: { items: () => items, slots: [] },
     heldItem: itemOf("iron_pickaxe"),
     blockAt: (p) => { const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); return Object.assign(Object.create(worldAt(x, y, z)), { position: v(x, y, z) }); },
-    setControlState: (n, on) => { if (n === "sneak") sneak.push(on); },
+    _sneak: false,
+    setControlState: (n, on) => { if (n === "sneak") { sneak.push(on); bot._sneak = !!on; } },
     lookAt: async (pt) => { bot.aim = pt; },
     equip: async (it) => { bot.heldItem = it; return true; },
     placeBlock: async () => true,
@@ -216,7 +217,7 @@ suite("[QA-2] coolStarterPadStep: overhang recovery, pre-placement filter, alt B
     eq([res?.ok, res?.acted, res?.cooled, wound.itemOf("water_bucket").count, wound.itemOf("bucket").count], [true, true, true, 1, 0]);
     assert.ok(wound.logs.some((l) => /\[speedrun\] cool .*recovered=true/.test(l)), `logs ${wound.logs}`);
     eq([wound.events.filter((e) => e.type === "water_place").length, wound.events.filter((e) => e.type === "water_scoop").length], [1, 1]);
-    eq([wound.sneak.length % 2, wound.sneak.every((x, i) => x === (i % 2 === 0)), wound.sneak.at(-1), wound.budget.count <= 2, wound.wet, wound.bot._toolLock || false, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [0, true, false, true, [], false, 0, 0]);
+    eq([wound.sneak.every((x) => x === false), wound.bot._sneak, wound.budget.count <= 2, wound.wet, wound.bot._toolLock || false, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [true, false, true, [], false, 0, 0]);
     noteRun({ max: wound.budget.max, count: wound.budget.count, wet: wound.wet.length, iron: [0, 0] });
   });
   await check("(b) pre-placement filter skips fluid-enclosed unrecoverable Border A and chooses Border B (0 water lost)", async () => {
@@ -227,7 +228,7 @@ suite("[QA-2] coolStarterPadStep: overhang recovery, pre-placement filter, alt B
     const res = await S.coolStarterPadStep(wound.bot, wound.state, wound.pool, wound.ctx, null, (s) => wound.logs.push(s));
     eq([res?.ok, res?.acted, res?.cooled, wound.itemOf("water_bucket").count], [true, true, true, 1]);
     eq([wound.events.filter((e) => e.type === "water_place").map((e) => e.cell), wound.events.filter((e) => e.type === "water_scoop").map((e) => e.cell)], [["18,62,-1"], ["18,62,-1"]]);
-    eq([wound.sneak.length % 2, wound.sneak.every((x, i) => x === (i % 2 === 0)), wound.budget.count <= 2, wound.wet, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [0, true, true, [], 0, 0]);
+    eq([wound.sneak.every((x) => x === false), wound.bot._sneak, wound.budget.count <= 2, wound.wet, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [true, false, true, [], 0, 0]);
     noteRun({ max: wound.budget.max, count: wound.budget.count, wet: wound.wet.length, iron: [0, 0] });
   });
   await check("(c) every border unrecoverable -> 0 water placements, water_bucket intact, fail", async () => {
@@ -242,14 +243,14 @@ suite("[QA-2] coolStarterPadStep: overhang recovery, pre-placement filter, alt B
     const res = await S.coolStarterPadStep(wound.bot, wound.state, wound.pool, wound.ctx, null, (s) => wound.logs.push(s));
     eq([res?.ok, res?.acted, res?.cooled, wound.itemOf("water_bucket").count], [true, true, true, 1]);
     eq([wound.gotoLog.length, wound.gotoLog[0]?.x, wound.gotoLog[0]?.y, wound.gotoLog[0]?.z, wound.budget.count], [1, 6.5, 62, -1.5, 1]);
-    eq([wound.events.filter((e) => e.type === "water_place").length, wound.events.filter((e) => e.type === "water_scoop").length, wound.wet, wound.sneak.length % 2, wound.sneak.every((x, i) => x === (i % 2 === 0)), wound.bot._toolLock || false, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [1, 1, [], 0, true, false, 0, 0]);
+    eq([wound.events.filter((e) => e.type === "water_place").length, wound.events.filter((e) => e.type === "water_scoop").length, wound.wet, wound.sneak.every((x) => x === false), wound.bot._sneak, wound.bot._toolLock || false, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [1, 1, [], true, false, false, 0, 0]);
     noteRun({ max: wound.budget.max, count: wound.budget.count, wet: wound.wet.length, iron: [0, 0] });
   });
   await check("(e) throw in activateItem during recovery: sneak=false in finally, _toolLock not stuck", async () => {
     const sc = overhangScene(), wound = mkCool({ ...sc, key: "qa-throw", onActivate: ({ held }) => (held === "bucket" ? "throw" : undefined) });
     const res = await S.coolStarterPadStep(wound.bot, wound.state, wound.pool, wound.ctx, null, (s) => wound.logs.push(s));
     eq([res?.ok, res?.acted, wound.itemOf("water_bucket").count, wound.events.filter((e) => e.type === "water_place").length, wound.events.filter((e) => e.type === "water_scoop").length], [false, false, 0, 1, 0]);
-    eq([wound.sneak.length % 2, wound.sneak.every((x, i) => x === (i % 2 === 0)), wound.sneak.at(-1), wound.bot._toolLock || false, wound.logs.some((l) => /recovered=false/.test(l))], [0, true, false, false, true]);
+    eq([wound.sneak.every((x) => x === false), wound.bot._sneak, wound.bot._toolLock || false, wound.logs.some((l) => /recovered=false/.test(l))], [true, false, false, true]);
     eq([wound.budget.count <= 2, wound.wet, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [true, [], 0, 0]);
     noteRun({ max: wound.budget.max, count: wound.budget.count, wet: wound.wet.length, iron: [0, 0] });
   });
@@ -264,7 +265,7 @@ suite("[QA-3] phase-water overhang scoop, portal fallback logging, fast-fallback
     const res = await S.executeSpeedrunCastStep(wound.bot, wound.state, wound.pool, wound.ctx, null, (s) => wound.logs.push(s));
     eq([res?.ok, res?.acted, res?.fallback, wound.itemOf("water_bucket").count, wound.worldAt(wc.x, wc.y, wc.z).name], [true, true, false, 1, "air"]);
     eq(wound.events.filter((e) => e.type === "water_scoop").map((e) => e.cell), ["1,64,-1"]);
-    eq([wound.budget.count <= 2, wound.wet, wound.sneak.length % 2, wound.sneak.every((x, i) => x === (i % 2 === 0)), wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [true, [], 0, true, 0, 0]);
+    eq([wound.budget.count <= 2, wound.wet, wound.sneak.every((x) => x === false), wound.bot._sneak, wound.itemOf("iron_pickaxe").used, wound.itemOf("iron_pickaxe").durabilityUsed], [true, [], true, false, 0, 0]);
     noteRun({ max: wound.budget.max, count: wound.budget.count, wet: wound.wet.length, iron: [0, 0] });
   });
   await check("(b) runLavaMold fallback logs key/reason/message, sets 90s pool fallback, falls into lava-mold, tolerates log undefined", async () => {
