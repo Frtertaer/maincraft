@@ -43,6 +43,7 @@ import {
   SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
   findBridgeLaunchPlan, surfaceColumn, terrainScore, waterlineExitHop, waterState,
 } from "./shoreline.js";
+import { executeSpeedrunCastStep } from "./speedrun-cast.js";
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
@@ -1281,9 +1282,17 @@ function footingSafe(bot) {
   const head = blockAt(bot, me.x, me.y + 1, me.z);
   const below = blockAt(bot, me.x, me.y - 1, me.z);
   const belowName = normalizeName(below?.name);
-  return !FLUID_RE.test(normalizeName(feet?.name)) && !HOT_RE.test(normalizeName(feet?.name))
-    && !FLUID_RE.test(normalizeName(head?.name)) && !HOT_RE.test(normalizeName(head?.name))
-    && below?.boundingBox === "block" && !FLUID_RE.test(belowName) && !HOT_RE.test(belowName);
+  if (FLUID_RE.test(normalizeName(feet?.name)) || HOT_RE.test(normalizeName(feet?.name)) || feet?.waterlogged
+    || FLUID_RE.test(normalizeName(head?.name)) || HOT_RE.test(normalizeName(head?.name)) || head?.waterlogged) return false;
+  if (below?.boundingBox === "block" && !FLUID_RE.test(belowName) && !HOT_RE.test(belowName)) return true;
+  // m2b45: a 1-block jump has air at y-1 while onGround is false; the floor
+  // is the solid safe block at y-2 unless lava/water/fire sits underneath.
+  if (!bot?.entity?.onGround && AIR_RE.test(belowName) && !below?.waterlogged) {
+    const below2 = blockAt(bot, me.x, me.y - 2, me.z);
+    const below2Name = normalizeName(below2?.name);
+    return !!below2 && below2.boundingBox === "block" && !below2.waterlogged && !FLUID_RE.test(below2Name) && !HOT_RE.test(below2Name);
+  }
+  return false;
 }
 function banPool(state, pool, ms = 60000, opts = {}) {
   if (!state || !pool?.key) return;
@@ -3860,6 +3869,23 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
   }
   const contract = castKitStatus(bot);
   if (!contract.ready) return blocked(`portal casting kit missing: ${contract.missing.join("+")}`, { reason: "cast-kit-missing" });
+  const srState = ctx.state && typeof ctx.state === "object" ? ctx.state : null;
+  const srPoolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`;
+  const srBannedUntil = Number(srState?._speedrunFallbackForPool?.[srPoolKey]) || 0;
+  if (pool && srState && !(Number(srState._lavaMold?.i) > 0) && srBannedUntil <= Date.now()) {
+    const srCtx = { ...ctx, state: srState, gotoBudget: gotoBudget || ctx.gotoBudget || null };
+    const sr = await executeSpeedrunCastStep(bot, srState, pool, srCtx, runAction, ctx.log);
+    if (sr?.lit || sr?.done) {
+      const litCast = { ...sr, lit: sr.portal && typeof sr.portal === "object" ? sr.portal : sr.lit || true };
+      return await handleMoldOutcome(bot, ctx, litCast, null, { active: false, pool, beforePos: posOf(bot?.entity?.position) });
+    }
+    if (sr?.fallback) {
+      srState._speedrunFallbackForPool = srState._speedrunFallbackForPool && typeof srState._speedrunFallbackForPool === "object" ? srState._speedrunFallbackForPool : {};
+      srState._speedrunFallbackForPool[srPoolKey] = Date.now() + 90000;
+    } else if (sr) {
+      return sr;
+    }
+  }
   const pad = typeof ctx.castPortalLavaMold === "function" ? await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool) : null;
   if (pad) return pad;
   const beforeMold = moldSnapshot(activeMold(ctx.state));

@@ -1,0 +1,480 @@
+import { Vec3 } from "vec3";
+export const SPEEDRUN_REACH = 4.0;
+const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const AIR_RE = /^(air|cave_air|void_air)$/, SOFT_RE = /^(short_grass|tall_grass|fern|large_fern|snow|snow_layer|dead_bush|seagrass|vine|glow_lichen)$/, PASSABLE_RE = /^(air|cave_air|void_air|short_grass|tall_grass|fern|large_fern|snow|snow_layer|dead_bush|seagrass|vine|glow_lichen)$/;
+const FLUID_RE = /^(water|flowing_water|lava|flowing_lava|bubble_column)$/, LAVA_RE = /^(lava|flowing_lava)$/, WATER_RE = /^(water|flowing_water|bubble_column)$/, HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|campfire|soul_campfire|powder_snow)$/;
+const UNBREAKABLE_RE = /^(bedrock|barrier|command_block|chain_command_block|repeating_command_block|structure_block|structure_void|jigsaw|end_portal|end_portal_frame|spawner|trial_spawner|vault|chest|trapped_chest|ender_chest)$/;
+const DIRT_RE = /^(dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|gravel|sand|red_sand|clay)$/, SCAFFOLD_RE = /^(cobblestone|cobbled_deepslate|blackstone|stone|dirt|andesite|diorite|granite|tuff|gravel|sand)$|_planks$/;
+const SCAFFOLD_ORDER = ["cobblestone", "cobbled_deepslate", "blackstone", "stone", "dirt", "andesite", "diorite", "granite", "tuff", "gravel", "sand"], STONE_TOOLS = new Set(["stone_pickaxe", "stone_shovel"]);
+const P = {
+  frame: [[1, 0, 0], [2, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0], [3, 1, 0], [3, 2, 0], [3, 3, 0], [1, 4, 0], [2, 4, 0]],
+  interior: [[1, 1, 0], [1, 2, 0], [1, 3, 0], [2, 1, 0], [2, 2, 0], [2, 3, 0]],
+  mold: [[0, 0, 0], [3, 0, 0], [0, 0, -1], [0, 1, -1], [0, 2, -1], [0, 3, -1], [0, 4, -1], [1, 3, -1], [2, 3, -1], [0, 4, -2], [1, 4, -2], [2, 4, -2], [0, 4, 0], [1, 1, -1], [2, 1, -1], [1, 1, 1], [2, 1, 1]],
+  lip: [[1, 1, 1], [2, 1, 1]],
+  phases: [{ water: [1, 4, -1], cells: [[1, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0], [1, 4, 0]] }, { water: [2, 4, -1], cells: [[2, 0, 0], [3, 1, 0], [3, 2, 0], [3, 3, 0], [2, 4, 0]] }],
+  pourRef: { "1,0,0": [[0, 0, 0], [1, 0, 0]], "2,0,0": [[3, 0, 0], [-1, 0, 0]], "1,4,0": [[0, 4, 0], [1, 0, 0]], "2,4,0": [[1, 4, 0], [1, 0, 0]], "0,1,0": [[0, 0, 0], [0, 1, 0]], "0,2,0": [[0, 1, 0], [0, 1, 0]], "0,3,0": [[0, 2, 0], [0, 1, 0]], "3,1,0": [[3, 0, 0], [0, 1, 0]], "3,2,0": [[3, 1, 0], [0, 1, 0]], "3,3,0": [[3, 2, 0], [0, 1, 0]] },
+};
+const freezeDeep = (v) => (Array.isArray(v) ? Object.freeze(v.map(freezeDeep)) : v && typeof v === "object" ? Object.freeze(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, freezeDeep(x)]))) : v);
+export const SPEEDRUN_MOLD_PLAN = freezeDeep(P);
+const ORIENTS = [{ ux: 1, uz: 0, wx: 0, wz: 1 }, { ux: 0, uz: 1, wx: -1, wz: 0 }, { ux: -1, uz: 0, wx: 0, wz: -1 }, { ux: 0, uz: -1, wx: 1, wz: 0 }];
+const norm = (v) => String(v || "").toLowerCase().replace(/^minecraft:/, "").replaceAll(" ", "_"), keyOf = (x, y, z) => `${x},${y},${z}`;
+function blockAt(bot, x, y, z) { try { return bot?.blockAt?.(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z))) || null; } catch { return null; } }
+const bname = (b) => norm(b?.name), fluidLevel = (b) => Number(b?.getProperties?.()?.level ?? b?.stateProperties?.level ?? 0);
+const isLavaSource = (b) => LAVA_RE.test(bname(b)) && fluidLevel(b) === 0, isWaterLike = (b) => !!b && !b.waterlogged && WATER_RE.test(bname(b)), isWaterSource = (b) => isWaterLike(b) && fluidLevel(b) === 0;
+const isSolid = (b) => !!b && b.boundingBox === "block" && bname(b) !== "nether_portal", isSolidSafe = (b) => isSolid(b) && !b.waterlogged && !FLUID_RE.test(bname(b)) && !HOT_RE.test(bname(b));
+const dryPassable = (b) => !!b && !b.waterlogged && !FLUID_RE.test(bname(b)) && !HOT_RE.test(bname(b)) && (PASSABLE_RE.test(bname(b)) || b.boundingBox === "empty" || b.boundingBox === "undefined");
+const siteCell = (s, [u, v, w]) => ({ x: s.ox + u * s.ux + w * s.wx, y: s.oy + v, z: s.oz + u * s.uz + w * s.wz });
+const worldDir = (s, [du, dv, dw]) => new Vec3(du * s.ux + dw * s.wx, dv, du * s.uz + dw * s.wz);
+const cellVec = (p) => new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5), eyeVec = (p) => new Vec3(p.x + 0.5, p.y + 1.62, p.z + 0.5);
+
+export function speedrunFootSafe(bot, x, y, z) {
+  x = Math.floor(x); y = Math.floor(y); z = Math.floor(z);
+  if (!isSolidSafe(blockAt(bot, x, y - 1, z))) return false;
+  const feet = blockAt(bot, x, y, z), head = blockAt(bot, x, y + 1, z);
+  if (!feet || !head || !dryPassable(feet) || !dryPassable(head)) return false;
+  for (const [dx, dz] of DIRS4) for (const yy of [y, y + 1]) { const n = blockAt(bot, x + dx, yy, z + dz); if (!n || n.waterlogged || FLUID_RE.test(bname(n)) || HOT_RE.test(bname(n))) return false; }
+  return true;
+}
+export function speedrunBfsReachable(bot, from, maxNodes = 420) {
+  const out = new Map(), p = from || bot?.entity?.position; if (!p) return out;
+  const sx = Math.floor(Number(p.x)), sz = Math.floor(Number(p.z)); let sy = Math.floor(Number(p.y));
+  if (!speedrunFootSafe(bot, sx, sy, sz)) { let ok = false; for (const dy of [-1, 1]) if (speedrunFootSafe(bot, sx, sy + dy, sz)) { sy += dy; ok = true; break; } if (!ok) return out; }
+  const limit = Math.max(1, Number(maxNodes) || 420), queue = [[sx, sy, sz]]; out.set(keyOf(sx, sy, sz), 0);
+  for (let head = 0; head < queue.length && out.size < limit; head += 1) {
+    const [x, y, z] = queue[head], d = (out.get(keyOf(x, y, z)) || 0) + 1;
+    for (const [dx, dz] of DIRS4) for (const ny of [y, y - 1, y + 1]) {
+      const nx = x + dx, nz = z + dz, k = keyOf(nx, ny, nz); if (out.has(k) || !speedrunFootSafe(bot, nx, ny, nz)) continue;
+      if (ny !== y) { const h = blockAt(bot, nx, Math.max(y, ny) + 1, nz); if (!h || !dryPassable(h)) continue; }
+      out.set(k, d); queue.push([nx, ny, nz]); if (out.size >= limit) break;
+    }
+  }
+  return out;
+}
+function rayClear(bot, eye, point, ignoreKey = null, opts = {}) {
+  const dx = point.x - eye.x, dy = point.y - eye.y, dz = point.z - eye.z, len = Math.hypot(dx, dy, dz); if (!(len > 1e-6)) return true;
+  let x = Math.floor(eye.x), y = Math.floor(eye.y), z = Math.floor(eye.z);
+  const tx = Math.floor(point.x), ty = Math.floor(point.y), tz = Math.floor(point.z), sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
+  const dtx = sx ? Math.abs(1 / dx) : Infinity, dty = sy ? Math.abs(1 / dy) : Infinity, dtz = sz ? Math.abs(1 / dz) : Infinity;
+  let mx = sx ? (Math.floor(eye.x) + (sx > 0 ? 1 : 0) - eye.x) / dx : Infinity, my = sy ? (Math.floor(eye.y) + (sy > 0 ? 1 : 0) - eye.y) / dy : Infinity, mz = sz ? (Math.floor(eye.z) + (sz > 0 ? 1 : 0) - eye.z) / dz : Infinity;
+  for (let guard = 0; guard < 64; guard += 1) {
+    if (x === tx && y === ty && z === tz) return true;
+    const t = Math.min(mx, my, mz); if (t > 1) return true;
+    if (mx === t) { x += sx; mx += dtx; } else if (my === t) { y += sy; my += dty; } else { z += sz; mz += dtz; }
+    if (keyOf(x, y, z) === ignoreKey) continue;
+    const b = blockAt(bot, x, y, z); if (!b) continue;
+    if (isSolid(b)) return false;
+    if (opts.noSource && (isLavaSource(b) || isWaterSource(b))) return false; if (opts.stopFluid && (b.waterlogged || FLUID_RE.test(bname(b)) || HOT_RE.test(bname(b)))) return false;
+  }
+  return true;
+}
+const SR_PATCH = new WeakMap(), SR_GUARDS = new WeakMap(), EMPTY_SCAFFOLD = Object.freeze([]);
+export async function withSafeSpeedrunMovements(bot, run) {
+  const pf = bot?.pathfinder; if (!pf) return await run();
+  const restores = [], seen = new Set();
+  const patchProp = (obj, key, value) => {
+    let map = SR_PATCH.get(obj); if (!map) { map = new Map(); SR_PATCH.set(obj, map); }
+    if (map.has(key)) map.get(key).count += 1; else { const desc = Object.getOwnPropertyDescriptor(obj, key); try { Object.defineProperty(obj, key, { get: () => value, set() {}, configurable: true, enumerable: desc ? desc.enumerable : true }); } catch { if (!map.size) SR_PATCH.delete(obj); return false; } map.set(key, { count: 1, desc }); }
+    restores.push(() => { const e = map.get(key); if (!e) return; e.count -= 1; if (e.count > 0) return; try { if (e.desc) Object.defineProperty(obj, key, e.desc); else delete obj[key]; } catch { /* best effort */ } map.delete(key); if (!map.size) SR_PATCH.delete(obj); }); return true;
+  };
+  const guard = (m) => {
+    if (!m || typeof m !== "object" || seen.has(m)) return true; seen.add(m);
+    if (typeof m.getMoveDiagonal === "function") patchProp(m, "getMoveDiagonal", () => undefined);
+    if ("canDig" in m && !patchProp(m, "canDig", false) && m.canDig !== false) return false;
+    for (const key of ["allow1by1towers", "allowParkour", "allowSprinting"]) if (key in m) patchProp(m, key, false);
+    if ("scafoldingBlocks" in m) patchProp(m, "scafoldingBlocks", EMPTY_SCAFFOLD); if (typeof m.maxDropDown === "number") patchProp(m, "maxDropDown", Math.min(m.maxDropDown, 2)); return true;
+  };
+  let guards = SR_GUARDS.get(pf); if (!guards) SR_GUARDS.set(pf, guards = new Set()); guards.add(guard);
+  const reject = () => { const err = new Error("unsafe-route: canDig=true movements"); err.reason = "unsafe-route"; return err; };
+  try {
+    if (!guard(pf.movements)) return { ok: false, reason: "unsafe-route", message: "frozen movements canDig=true" };
+    if (typeof pf.setMovements === "function") { const origSet = pf.setMovements; patchProp(pf, "setMovements", function (m, ...rest) { const active = [...(SR_GUARDS.get(this) || guards)]; if (active.some((g) => !g(m))) throw reject(); const prev = this?.movements, out = origSet.apply(this, [m, ...rest]); if (active.some((g) => !g(this?.movements))) { try { if (this) this.movements = prev; } catch { /* frozen */ } throw reject(); } return out; }); }
+    return await run(); } finally { for (let i = restores.length - 1; i >= 0; i -= 1) restores[i](); guards.delete(guard); if (!guards.size) SR_GUARDS.delete(pf); }
+}
+function pathCellBad(bot, x, y, z, start = false) {
+  const floor = blockAt(bot, x, y - 1, z), feet = blockAt(bot, x, y, z), head = blockAt(bot, x, y + 1, z); if (!floor || !feet || !head) return "unknown";
+  const wet = (b) => !b || b.waterlogged || FLUID_RE.test(bname(b)) || HOT_RE.test(bname(b));
+  if (wet(feet) || wet(head)) return "wet"; if (isSolid(feet) || isSolid(head)) return "body"; if (isSolidSafe(floor)) return null;
+  if (start && !bot?.entity?.onGround && dryPassable(floor)) { const below2 = blockAt(bot, x, y - 2, z); if (below2 && isSolidSafe(below2)) return null; }
+  return "floor";
+}
+function speedrunPathUnsafe(bot, path) {
+  const p = bot?.entity?.position; if (!p || !Array.isArray(path)) return null;
+  let px = Math.floor(Number(p.x)), py = Math.floor(Number(p.y)), pz = Math.floor(Number(p.z)), startBad = pathCellBad(bot, px, py, pz, true); if (startBad) return `${px},${py},${pz} start ${startBad}`;
+  const sKey = keyOf(px, py, pz);
+  for (const node of path) {
+    if ((Array.isArray(node?.toBreak) && node.toBreak.length) || (Array.isArray(node?.toPlace) && node.toPlace.length)) return `${px},${py},${pz}->toBreak/toPlace`;
+    const x = Math.floor(Number(node?.x)), y = Math.floor(Number(node?.y)), z = Math.floor(Number(node?.z)); if (![x, y, z].every(Number.isFinite)) return "invalid node";
+    const dx = x - px, dy = y - py, dz = z - pz; if (Math.abs(dx) > 1 || Math.abs(dy) > 1 || Math.abs(dz) > 1) return `${px},${py},${pz}->${x},${y},${z} leap`; if (dx !== 0 && dz !== 0) return `${px},${py},${pz}->${x},${y},${z} diagonal`;
+    const why = pathCellBad(bot, x, y, z, keyOf(x, y, z) === sKey); if (why) return `${px},${py},${pz}->${x},${y},${z} ${why}`; px = x; py = y; pz = z;
+  }
+  return null;
+}
+async function speedrunGoto(bot, target, runAction, ctx, opts = {}) {
+  if (!bot?.entity?.position || !target) return { ok: false, message: "no goto target" };
+  const budget = ctx?.gotoBudget; if (budget && typeof budget === "object") { const used = Number(budget.count ?? budget.used ?? 0), max = Math.min(2, Number(budget.max ?? 2)); if (used >= max) return { ok: false, reason: "goto-budget", message: "speedrun goto budget spent" }; budget.count = used + 1; budget.used = used + 1; }
+  const exec = typeof runAction === "function" ? (b, a, c) => runAction(b, c, a) : typeof ctx?.executeAction === "function" ? (b, a, c) => ctx.executeAction(b, a, c?.mcData) : null; if (!exec) return { ok: false, reason: "no-goto", message: "no goto action" };
+  const action = { type: "goto", x: Number(target.x), y: Number(target.y), z: Number(target.z), range: opts.range ?? 0.6, timeoutMs: opts.timeoutMs ?? 4500 };
+  return await withSafeSpeedrunMovements(bot, async () => {
+    let unsafeEdge = null, cancel = null; const stopped = new Promise((resolve) => { cancel = resolve; });
+    const onPath = (r) => { if (!r || !Array.isArray(r.path) || r.path.length === 0) return; const bad = speedrunPathUnsafe(bot, r.path); if (!bad) return; r.path.length = 0; try { bot.pathfinder?.setGoal?.(null); } catch { /* no pathfinder */ } try { bot.setControlState?.("forward", false); bot.setControlState?.("jump", false); } catch { /* no controls */ } unsafeEdge = bad; cancel?.({ ok: false, reason: "unsafe-route", message: `unsafe speedrun path ${bad}`, unsafeEdge: bad }); };
+    if (typeof bot.on === "function") bot.on("path_update", onPath);
+    try { const actionP = Promise.resolve().then(() => exec(bot, action, ctx)).catch((err) => ({ ok: false, message: err?.message || String(err) })); actionP.catch(() => {}); const result = await Promise.race([actionP, stopped]); if (result?.unsafeEdge) return result; if (unsafeEdge) return { ok: false, reason: "unsafe-route", message: `unsafe speedrun path ${unsafeEdge}`, unsafeEdge }; return result && typeof result === "object" ? result : { ok: true }; }
+    finally { if (typeof bot.removeListener === "function") bot.removeListener("path_update", onPath); }
+  });
+}
+function inventoryItems(bot) { try { const items = bot?.inventory?.items?.(); return Array.isArray(items) ? items : []; } catch { return []; } }
+function itemCount(bot, name) { const w = norm(name); return inventoryItems(bot).reduce((s, it) => s + (norm(it?.name) === w ? Math.max(0, Number(it.count) || 0) : 0), 0); }
+function findItem(bot, name) { const w = norm(name); return inventoryItems(bot).find((it) => norm(it?.name) === w && (Number(it.count) || 0) > 0) || null; }
+const heldName = (bot) => norm(bot?.heldItem?.name);
+async function equipItem(bot, name) {
+  const w = norm(name); if (heldName(bot) === w) return true;
+  const item = findItem(bot, w); if (!item) return false;
+  try { await bot.equip(item, "hand"); } catch { try { await bot.equip(item); } catch { return false; } }
+  return heldName(bot) === w;
+}
+async function withSneak(bot, fn) {
+  let set = false; try { if (typeof bot?.setControlState === "function") { bot.setControlState("sneak", true); set = true; } } catch { /* no controls */ }
+  try { return await fn(); } finally { if (set) { try { bot.setControlState("sneak", false); } catch { /* no controls */ } } }
+}
+async function pause(ctx, ms) {
+  if (!(ms > 0)) return;
+  const fn = typeof ctx?.sleep === "function" ? ctx.sleep : typeof ctx?.speedrunSleep === "function" ? ctx.speedrunSleep : null;
+  if (fn) { try { await fn(ms); return; } catch { /* fall through */ } }
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+function scaffoldItem(bot) {
+  const items = inventoryItems(bot), has = (n) => items.some((it) => norm(it?.name) === n && (Number(it.count) || 0) > 0);
+  for (const n of SCAFFOLD_ORDER) if (has(n)) return n;
+  for (const it of items) { const n = norm(it?.name); if ((Number(it.count) || 0) > 0 && SCAFFOLD_RE.test(n)) return n; }
+  return null;
+}
+function lavaSourcesOf(bot, pool) {
+  const out = [], seen = new Set();
+  for (const s of Array.isArray(pool?.sources) ? pool.sources : []) {
+    const x = Math.floor(Number(s?.x)), y = Math.floor(Number(s?.y)), z = Math.floor(Number(s?.z)); if (![x, y, z].every(Number.isFinite)) continue;
+    const k = keyOf(x, y, z); if (seen.has(k)) continue; seen.add(k);
+    if (isLavaSource(blockAt(bot, x, y, z))) out.push({ x, y, z, key: k });
+  }
+  return out;
+}
+function lakeYOf(sources) {
+  const counts = new Map(); for (const s of sources) counts.set(s.y, (counts.get(s.y) || 0) + 1);
+  let best = -1, by = -Infinity; for (const [y, c] of counts) if (c > best || (c === best && y > by)) { best = c; by = y; }
+  return by;
+}
+export function planSpeedrunSite(bot, state, pool, opts = {}) {
+  const sources = lavaSourcesOf(bot, pool), me = bot?.entity?.position; if (sources.length < 14 || !me) return null;
+  const bfsMap = opts.bfsMap || speedrunBfsReachable(bot, me, 420); if (!bfsMap || bfsMap.size === 0) return null;
+  const lakeY = lakeYOf(sources), banned = state?._speedrunBannedSites && typeof state._speedrunBannedSites === "object" ? state._speedrunBannedSites : {}, now = Date.now();
+  const cells = [...bfsMap.keys()].map((k) => k.split(",").map(Number)), origins = new Map();
+  for (const [px, py, pz] of cells) for (const o of ORIENTS) for (let u0 = 0; u0 < 4; u0 += 1) for (const wOff of [1, 2]) {
+    const oy = py - 1; if (oy !== lakeY && oy !== lakeY + 1) continue; const r0x = px - u0 * o.ux - wOff * o.wx, r0z = pz - u0 * o.uz - wOff * o.wz; let strip = true;
+    for (let u = 0; u < 4; u += 1) if (!bfsMap.has(keyOf(r0x + u * o.ux + wOff * o.wx, py, r0z + u * o.uz + wOff * o.wz))) { strip = false; break; }
+    if (!strip) continue; const ox = r0x, oz = r0z, key = `${ox},${oy},${oz},${o.ux},${o.uz},${wOff}`; if (!origins.has(key)) origins.set(key, { ox, oy, oz, ...o, wOff });
+  }
+  if (!origins.size) return null; const sites = [];
+  for (const cand of origins.values()) {
+    const site = { ...cand, lakeY, axis: cand.ux !== 0 ? "x" : "z" }; site.key = `${site.ox},${site.oy},${site.oz},${site.axis}`; if (Number(banned[site.key]) > now) continue;
+    const frames = P.frame.map((c) => siteCell(site, c)), interior = P.interior.map((c) => siteCell(site, c)), moldCells = P.mold.map((c) => siteCell(site, c)); let reject = false, needed = 0;
+    let lakeTouch = false; for (let u = 0; u < 4; u += 1) for (const w of [0, -1]) { const c = siteCell(site, [u, lakeY - site.oy, w]); if (isLavaSource(blockAt(bot, c.x, c.y, c.z))) lakeTouch = true; } if (!lakeTouch) continue;
+    for (const p of frames) { const b = blockAt(bot, p.x, p.y, p.z), n = bname(b); if (!b || b.waterlogged || WATER_RE.test(n) || UNBREAKABLE_RE.test(n)) { reject = true; break; } if (n !== "obsidian") needed += 1; }
+    if (!reject) for (const p of interior) { const b = blockAt(bot, p.x, p.y, p.z), n = bname(b); if (!b || b.waterlogged || WATER_RE.test(n) || LAVA_RE.test(n) || HOT_RE.test(n) || UNBREAKABLE_RE.test(n)) { reject = true; break; } }
+    if (!reject) for (const p of moldCells) { const b = blockAt(bot, p.x, p.y, p.z), n = bname(b); if (!b || b.waterlogged || WATER_RE.test(n) || LAVA_RE.test(n) || HOT_RE.test(n) || UNBREAKABLE_RE.test(n)) { reject = true; break; } }
+    if (reject) continue; const blockedKeys = new Set([...frames, ...interior, ...moldCells].map((p) => keyOf(p.x, p.y, p.z))), freeSources = sources.filter((s) => !blockedKeys.has(s.key)); if (freeSources.length < needed) continue;
+    const scoops = [];
+    for (const [x, y, z] of cells) { const eye = eyeVec({ x, y, z }), vis = []; for (const s of freeSources) { const c = { x: s.x + 0.5, y: s.y + 0.5, z: s.z + 0.5 }; if (eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { stopFluid: true })) vis.push(s); } if (vis.length > 0) scoops.push({ x, y, z, key: keyOf(x, y, z), eye, visCount: vis.length, visible: vis }); }
+    if (!scoops.some((s) => s.visCount >= needed)) continue; scoops.sort((a, b) => (b.visCount - a.visCount) || a.key.localeCompare(b.key)); sites.push({ ...site, frames, interior, mold: moldCells, needed, blockedKeys, scoopStands: scoops, freeSources });
+  }
+  if (!sites.length) return null; sites.sort((a, b) => (b.scoopStands[0].visCount - a.scoopStands[0].visCount) || (a.oy - b.oy) || (Math.hypot(a.ox - Number(me.x), a.oz - Number(me.z)) - Math.hypot(b.ox - Number(me.x), b.oz - Number(me.z))) || a.key.localeCompare(b.key));
+  return sites[0];
+}
+function ensureCastState(state, poolKey) {
+  let sc = state && typeof state === "object" ? state._speedrunCast : null;
+  if (!sc || typeof sc !== "object" || sc.poolKey !== poolKey) { sc = { poolKey, site: null, siteKey: null, stage: "site", padCooled: false, padAttempts: 0, stalls: 0, standBans: {}, phaseIdx: 0, cellIdx: 0, phaseWater: false, lightTries: 0 }; if (state && typeof state === "object") state._speedrunCast = sc; }
+  if (!sc.standBans || typeof sc.standBans !== "object") sc.standBans = {}; return sc;
+}
+async function pollBlockName(bot, cell, ctx, names, timeoutMs) {
+  const tries = Math.max(1, Math.ceil(timeoutMs / 50));
+  for (let i = 0; i < tries; i += 1) { const b = blockAt(bot, cell.x, cell.y, cell.z), n = bname(b); if (names.includes(n)) return { b, name: n }; await pause(ctx, 50); }
+  const b = blockAt(bot, cell.x, cell.y, cell.z); return { b, name: bname(b) };
+}
+function standCells(bot, bfs, sc, blockedTargets, facePoint, opts = {}) {
+  const out = [], me = bot?.entity?.position, now = Date.now(), bans = sc?.standBans && typeof sc.standBans === "object" ? sc.standBans : {}, curx = me ? Math.floor(me.x) : 0, cury = me ? Math.floor(me.y) : 0, curz = me ? Math.floor(me.z) : 0;
+  for (const key of bfs.keys()) {
+    if (Number(bans[key]) > now) continue;
+    const [x, y, z] = key.split(",").map(Number); let overlaps = false; for (const t of blockedTargets) if (x === t.x && z === t.z && (y === t.y || y + 1 === t.y)) { overlaps = true; break; }
+    if (overlaps) continue;
+    const eye = eyeVec({ x, y, z }); if (opts.maxTo && eye.distanceTo(opts.maxTo) > SPEEDRUN_REACH + 1e-9) continue;
+    const d = eye.distanceTo(facePoint); if (!(d <= SPEEDRUN_REACH + 1e-9) || (!opts.noRay && !rayClear(bot, eye, facePoint, opts.rayIgnore || null, { stopFluid: !!opts.stopFluid, noSource: !!opts.noSource }))) continue;
+    if (opts.faceNormal && (eye.x - facePoint.x) * opts.faceNormal.x + (eye.y - facePoint.y) * opts.faceNormal.y + (eye.z - facePoint.z) * opts.faceNormal.z <= 1e-6) continue;
+    out.push({ cell: { x, y, z, key }, eye, d, current: x === curx && y === cury && z === curz });
+  }
+  out.sort((a, b) => (Number(b.current) - Number(a.current)) || (a.d - b.d) || a.cell.key.localeCompare(b.cell.key)); return out;
+}
+async function reachStand(bot, sc, cell, runAction, ctx) {
+  const me = bot?.entity?.position; if (!me) return { ok: false, message: "no position" };
+  const key = keyOf(cell.x, cell.y, cell.z); if (Math.floor(me.x) === cell.x && Math.floor(me.y) === cell.y && Math.floor(me.z) === cell.z) return { ok: true };
+  if (Number(sc?.standBans?.[key]) > Date.now()) return { ok: false, banned: true, message: "stand banned" };
+  const res = await speedrunGoto(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 });
+  if (res?.ok === false) {
+    if (res.reason === "goto-budget" || res.reason === "no-goto") return { ok: false, budget: res.reason === "goto-budget", message: res.message || "goto unavailable" };
+    if (sc) { sc.standBans = sc.standBans || {}; sc.standBans[key] = Date.now() + 90000; }
+    return { ok: false, message: res.message || "goto refused", reason: res.reason };
+  }
+  return { ok: true };
+}
+async function useAt(bot, sc, stands, item, aim, ctx, runAction) {
+  if (item && itemCount(bot, item) < 1) return { ok: false, message: `missing ${item}` };
+  for (const s of stands.slice(0, 3)) {
+    const reach = await reachStand(bot, sc, s.cell, runAction, ctx);
+    if (reach.budget) return { ok: false, nostall: true, reason: "speedrun-budget", message: reach.message };
+    if (!reach.ok) continue;
+    if (item && (!(await equipItem(bot, item)) || heldName(bot) !== item)) return { ok: false, message: `cannot equip ${item}` };
+    const act = await withSneak(bot, async () => { try { await bot.lookAt?.(aim, true); } catch { /* aim attempted */ } try { await bot.activateItem(); return { ok: true }; } catch (err) { return { ok: false, message: err?.message || "activate failed" }; } });
+    if (!act.ok) return { ok: false, message: act.message }; return { ok: true, stand: s.cell };
+  }
+  return { ok: false, message: "stand unreachable" };
+}
+async function digSolidSafe(bot, cell) {
+  const b = blockAt(bot, cell.x, cell.y, cell.z); if (!b || AIR_RE.test(bname(b)) || !isSolid(b)) return { ok: true, already: true };
+  const name = bname(b);
+  if (UNBREAKABLE_RE.test(name)) return { ok: false, message: `unbreakable ${name}` };
+  if (FLUID_RE.test(name) || b.waterlogged || HOT_RE.test(name)) return { ok: false, message: `cannot dig fluid ${name}` };
+  let tool = DIRT_RE.test(name) || SOFT_RE.test(name) ? (itemCount(bot, "stone_shovel") > 0 ? "stone_shovel" : "stone_pickaxe") : "stone_pickaxe";
+  if (itemCount(bot, tool) <= 0) { const alt = tool === "stone_pickaxe" ? "stone_shovel" : "stone_pickaxe"; if (itemCount(bot, alt) > 0 && (alt === "stone_pickaxe" || DIRT_RE.test(name) || SOFT_RE.test(name))) tool = alt; else return { ok: false, message: `stone tool missing for ${name}` }; }
+  const hadLock = !!bot._toolLock;
+  try {
+    bot._toolLock = true;
+    if (!(await equipItem(bot, tool))) return { ok: false, message: `cannot equip ${tool}` };
+    if (!STONE_TOOLS.has(heldName(bot))) return { ok: false, message: `refused non-stone tool ${heldName(bot) || "none"}` };
+    try { await bot.lookAt?.(cellVec(cell), true); } catch { /* dig still attempted */ }
+    if (typeof bot.dig !== "function") return { ok: false, message: "no dig" }; await bot.dig(b, true);
+    const after = blockAt(bot, cell.x, cell.y, cell.z); return after && isSolid(after) ? { ok: false, message: `dig did not clear ${name}` } : { ok: true, tool };
+  } catch (err) { return { ok: false, message: err?.message || "dig failed" }; } finally { bot._toolLock = hadLock; }
+}
+async function digAtCell(bot, sc, cell, ctx, runAction, bfs) {
+  const b = blockAt(bot, cell.x, cell.y, cell.z); if (!b || AIR_RE.test(bname(b)) || !isSolid(b)) return { ok: true, acted: false, already: true };
+  const stands = standCells(bot, bfs, sc, [cell], cellVec(cell), { rayIgnore: keyOf(cell.x, cell.y, cell.z) }); if (!stands.length) return { acted: false, message: `speedrun-cast: no dry stand to dig ${cell.x},${cell.y},${cell.z}` };
+  for (const s of stands.slice(0, 3)) {
+    const reach = await reachStand(bot, sc, s.cell, runAction, ctx);
+    if (reach.budget) return { acted: false, nostall: true, reason: "speedrun-budget", message: reach.message };
+    if (!reach.ok) continue;
+    const dig = await digSolidSafe(bot, cell);
+    return dig.ok ? { ok: true, acted: true, message: `speedrun-cast: cleared ${bname(b)} at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-dig" } : { acted: false, message: `speedrun-cast: ${dig.message}` };
+  }
+  return { acted: false, message: `speedrun-cast: dig stand unreachable for ${cell.x},${cell.y},${cell.z}` };
+}
+async function placeScaffold(bot, cell, ref, dir, face) {
+  const target = blockAt(bot, cell.x, cell.y, cell.z); if (target && isSolidSafe(target)) return { ok: true, already: true };
+  if (target && (target.waterlogged || FLUID_RE.test(bname(target)) || HOT_RE.test(bname(target)))) return { ok: false, message: "target is fluid" };
+  const item = scaffoldItem(bot); if (!item) return { ok: false, message: "no scaffold block" }; if (!(await equipItem(bot, item)) || heldName(bot) !== item) return { ok: false, message: `cannot equip ${item}` };
+  let refObj = ref.block; if (!refObj?.position) refObj = Object.assign(Object.create(refObj || {}), { position: new Vec3(ref.x, ref.y, ref.z) });
+  return await withSneak(bot, async () => {
+    try { await bot.lookAt?.(face, true); } catch { /* aim attempted */ }
+    try { await bot.placeBlock(refObj, new Vec3(dir[0], dir[1], dir[2])); } catch (err) { return { ok: false, message: err?.message || "placeBlock threw" }; }
+    const after = blockAt(bot, cell.x, cell.y, cell.z); return after && isSolidSafe(after) ? { ok: true } : { ok: false, message: "placement not verified" };
+  });
+}
+async function buildStageStep(bot, sc, site, ctx, runAction, bfs, say) {
+  for (const uv of P.mold) {
+    const cell = siteCell(site, uv), b = blockAt(bot, cell.x, cell.y, cell.z); if (b && isSolidSafe(b)) continue;
+    if (b && (b.waterlogged || FLUID_RE.test(bname(b)) || HOT_RE.test(bname(b)))) return { acted: false, message: `speedrun-cast: mold cell ${cell.x},${cell.y},${cell.z} holds ${bname(b)}` };
+    const options = [];
+    for (const [dx, dy, dz] of [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+      const rx = cell.x + dx, ry = cell.y + dy, rz = cell.z + dz, refB = blockAt(bot, rx, ry, rz); if (!isSolidSafe(refB)) continue;
+      const face = new Vec3(rx + 0.5 - dx * 0.5, ry + 0.5 - dy * 0.5, rz + 0.5 - dz * 0.5), stands = standCells(bot, bfs, sc, [cell], face, { rayIgnore: keyOf(rx, ry, rz), noRay: true });
+      if (stands.length) options.push({ stand: stands[0], ref: { x: rx, y: ry, z: rz, block: refB }, dir: [-dx, -dy, -dz], face });
+    }
+    if (!options.length) return { acted: false, message: `speedrun-cast: no reachable face for mold block at ${cell.x},${cell.y},${cell.z}` };
+    options.sort((a, b2) => (Number(b2.stand.current) - Number(a.stand.current)) || (a.stand.d - b2.stand.d));
+    for (const opt of options.slice(0, 3)) {
+      const reach = await reachStand(bot, sc, opt.stand.cell, runAction, ctx);
+      if (reach.budget) return { acted: false, nostall: true, reason: "speedrun-budget", message: reach.message };
+      if (!reach.ok) continue;
+      const placed = await placeScaffold(bot, cell, opt.ref, opt.dir, opt.face);
+      if (placed.ok) { say?.(`built mold ${uv.join(",")} at ${cell.x},${cell.y},${cell.z}`); return { ok: true, acted: true, message: `speedrun-cast: built mold block at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-build" }; }
+      return { acted: false, message: `speedrun-cast: ${placed.message}` };
+    }
+    return { acted: false, message: `speedrun-cast: build stand unreachable at ${cell.x},${cell.y},${cell.z}` };
+  }
+  sc.stage = "prep"; return { ok: true, acted: true, message: "speedrun-cast: 17-block L-mold built", reason: "speedrun-build" };
+}
+async function prepStageStep(bot, sc, site, ctx, runAction, bfs) {
+  const cells = [...P.frame.map((uv) => siteCell(site, uv)), ...P.interior.map((uv) => siteCell(site, uv))]; for (const cell of cells) {
+    const b = blockAt(bot, cell.x, cell.y, cell.z); if (!b) return { acted: false, message: `speedrun-cast: unknown block at ${cell.x},${cell.y},${cell.z}` };
+    const n = bname(b); if (AIR_RE.test(n) || n === "obsidian" || n === "nether_portal" || FLUID_RE.test(n) || b.waterlogged || HOT_RE.test(n) || (!isSolid(b) && !SOFT_RE.test(n))) continue;
+    if (UNBREAKABLE_RE.test(n)) return { acted: false, message: `speedrun-cast: unbreakable ${n} at ${cell.x},${cell.y},${cell.z}` };
+    return await digAtCell(bot, sc, cell, ctx, runAction, bfs);
+  }
+  sc.stage = "cast"; return { ok: true, acted: true, message: "speedrun-cast: frame/interior prepped", reason: "speedrun-prep" };
+}
+async function placePhaseWater(bot, sc, site, phase, ctx, runAction, bfs, say) {
+  const wc = siteCell(site, phase.water); if (isWaterLike(blockAt(bot, wc.x, wc.y, wc.z))) { sc.phaseWater = true; return { ok: true, acted: false, already: true }; }
+  if (itemCount(bot, "water_bucket") < 1) { const rec = await recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say); return rec.acted ? rec : { acted: false, nostall: !!rec.nostall, message: rec.message || "speedrun-cast: water_bucket missing", reason: "speedrun-water" }; }
+  const refs = [[phase.water[0], phase.water[1], phase.water[2] - 1], [phase.water[0] - 1, phase.water[1], phase.water[2]], [phase.water[0], phase.water[1] - 1, phase.water[2]]], dirs = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+  for (let i = 0; i < refs.length; i += 1) { const refCell = siteCell(site, refs[i]), refB = blockAt(bot, refCell.x, refCell.y, refCell.z); if (!isSolidSafe(refB)) continue;
+    const d = worldDir(site, dirs[i]), face = new Vec3(refCell.x + 0.5 + d.x * 0.5, refCell.y + 0.5 + d.y * 0.5, refCell.z + 0.5 + d.z * 0.5);
+    const stands = standCells(bot, bfs, sc, [wc], face, { rayIgnore: keyOf(refCell.x, refCell.y, refCell.z), faceNormal: d }); if (!stands.length) continue; const used = await useAt(bot, sc, stands, "water_bucket", face, ctx, runAction);
+    if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}` };
+    if (WATER_RE.test((await pollBlockName(bot, wc, ctx, ["water", "flowing_water"], 300)).name)) { sc.phaseWater = true; say?.(`water placed at ${wc.x},${wc.y},${wc.z}`); return { ok: true, acted: true, message: `speedrun-cast: water placed at ${wc.x},${wc.y},${wc.z}`, reason: "speedrun-water" }; }
+    return { acted: false, message: `speedrun-cast: water did not land at ${wc.x},${wc.y},${wc.z}` };
+  }
+  return { acted: false, message: `speedrun-cast: no reference face to place water at ${wc.x},${wc.y},${wc.z}` };
+}
+async function scoopWaterAt(bot, sc, cell, aim, ctx, runAction, bfs) {
+  if (!isWaterLike(blockAt(bot, cell.x, cell.y, cell.z))) return { ok: true, acted: false, already: true };
+  if (itemCount(bot, "bucket") < 1) return { acted: false, message: "speedrun-cast: no empty bucket for water scoop" };
+  const stands = standCells(bot, bfs, sc, [], aim, { rayIgnore: keyOf(cell.x, cell.y, cell.z), noRay: true }); if (!stands.length) return { acted: false, message: `speedrun-cast: no dry stance to scoop water at ${cell.x},${cell.y},${cell.z}` };
+  const used = await useAt(bot, sc, stands, "bucket", aim, ctx, runAction);
+  if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}` };
+  for (let i = 0; i < 8; i += 1) { if (itemCount(bot, "water_bucket") > 0) return { ok: true, acted: true, message: `speedrun-cast: scooped water at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-water" }; await pause(ctx, 50); }
+  return { acted: false, message: "speedrun-cast: water_bucket not confirmed after scoop" };
+}
+async function scoopPhaseWater(bot, sc, site, phase, ctx, runAction, bfs, say) {
+  const wc = siteCell(site, phase.water); if (!isWaterLike(blockAt(bot, wc.x, wc.y, wc.z))) return { ok: true, acted: false, already: true };
+  const res = await scoopWaterAt(bot, sc, wc, cellVec(wc).add(worldDir(site, [0.35, 0, 0])), ctx, runAction, bfs); if (res.acted) say?.(`recovered phase water at ${wc.x},${wc.y},${wc.z}`); return res;
+}
+async function recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say) {
+  if (itemCount(bot, "water_bucket") > 0) return { ok: true, acted: false, already: true };
+  if (itemCount(bot, "bucket") < 1) return { acted: false, message: "speedrun-cast: no empty bucket to recover water" };
+  const candidates = [], seen = new Set(), add = (x, y, z) => { const k = keyOf(x, y, z); if (seen.has(k)) return; seen.add(k); if (isWaterSource(blockAt(bot, x, y, z))) candidates.push({ x, y, z, key: k }); };
+  const me = bot.entity.position, cx = Math.floor(me.x), cy = Math.floor(me.y), cz = Math.floor(me.z);
+  for (let dx = -8; dx <= 8; dx += 1) for (let dz = -8; dz <= 8; dz += 1) for (let dy = -4; dy <= 4; dy += 1) add(cx + dx, cy + dy, cz + dz);
+  if (site) for (const ph of P.phases) { const wc = siteCell(site, ph.water); for (let dx = -2; dx <= 2; dx += 1) for (let dz = -2; dz <= 2; dz += 1) for (let dy = -2; dy <= 2; dy += 1) add(wc.x + dx, wc.y + dy, wc.z + dz); }
+  for (const src of candidates) { const res = await scoopWaterAt(bot, sc, src, cellVec(src), ctx, runAction, bfs); if (res.acted) { say?.(`recovered water_bucket from ${src.x},${src.y},${src.z}`); return res; } }
+  return { acted: false, message: "speedrun-cast: water_bucket missing and no water source in reach" };
+}
+async function scoopLavaStep(bot, sc, site, pool, ctx, runAction, bfs, say) {
+  const sources = lavaSourcesOf(bot, pool).filter((s) => !site.blockedKeys.has(s.key)); if (!sources.length) return { escalate: true, message: "speedrun-cast: no free lava source" };
+  const combos = [], now = Date.now(), me = bot.entity.position, curx = Math.floor(me.x), cury = Math.floor(me.y), curz = Math.floor(me.z);
+  for (const key of bfs.keys()) {
+    if (Number(sc.standBans?.[key]) > now) continue;
+    const [x, y, z] = key.split(",").map(Number), eye = eyeVec({ x, y, z });
+    for (const s of sources) { const c = cellVec(s), d = eye.distanceTo(c); if (d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, c, s.key, { noSource: true })) continue; combos.push({ stand: { x, y, z, key }, source: s, d, cur: x === curx && y === cury && z === curz }); }
+  }
+  if (!combos.length) return { escalate: true, message: "speedrun-cast: no reachable scoop stand" };
+  combos.sort((a, b) => (Number(b.cur) - Number(a.cur)) || (a.d - b.d) || a.stand.key.localeCompare(b.stand.key));
+  let chosen = null; for (const combo of combos.slice(0, 6)) { if (chosen && combo.stand.key === chosen.stand.key) continue; const reach = await reachStand(bot, sc, combo.stand, runAction, ctx); if (reach.budget) return { acted: false, nostall: true, reason: "speedrun-budget", message: reach.message }; if (reach.ok) { chosen = combo; break; } }
+  if (!chosen) return { escalate: true, message: "speedrun-cast: all scoop stands refused" };
+  if (itemCount(bot, "bucket") < 1) return { acted: false, message: "speedrun-cast: no bucket for lava scoop" };
+  if (!(await equipItem(bot, "bucket")) || heldName(bot) !== "bucket") return { acted: false, message: "speedrun-cast: cannot equip bucket for lava" };
+  const act = await withSneak(bot, async () => { try { await bot.lookAt?.(cellVec(chosen.source), true); } catch { /* aim attempted */ } try { await bot.activateItem(); return { ok: true }; } catch (err) { return { ok: false, message: err?.message || "lava scoop failed" }; } });
+  if (!act.ok) return { acted: false, message: `speedrun-cast: ${act.message}` };
+  for (let i = 0; i < 8; i += 1) { if (itemCount(bot, "lava_bucket") > 0) { say?.(`scooped lava at ${chosen.source.x},${chosen.source.y},${chosen.source.z}`); return { ok: true, acted: true, message: `speedrun-cast: scooped lava at ${chosen.source.x},${chosen.source.y},${chosen.source.z}`, reason: "speedrun-scoop" }; } await pause(ctx, 50); }
+  return { acted: false, message: "speedrun-cast: lava_bucket not confirmed after scoop" };
+}
+async function castStageStep(bot, sc, site, pool, ctx, runAction, bfs, say) {
+  if (sc.phaseIdx >= P.phases.length) { sc.stage = "clean"; return { ok: true, acted: true, message: "speedrun-cast: both casting phases complete", reason: "speedrun-cast" }; }
+  const phase = P.phases[sc.phaseIdx]; while (sc.cellIdx < phase.cells.length) { const c = siteCell(site, phase.cells[sc.cellIdx]); if (bname(blockAt(bot, c.x, c.y, c.z)) === "obsidian") { sc.cellIdx += 1; continue; } break; }
+  if (sc.cellIdx >= phase.cells.length) { const res = await scoopPhaseWater(bot, sc, site, phase, ctx, runAction, bfs, say); if (res.acted || res.nostall) return res;
+    if (!res.already && itemCount(bot, "water_bucket") < 1) { const rec = await recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say); if (rec.acted || rec.nostall) return rec; return { acted: false, message: rec.message || "speedrun-cast: water lost", reason: "speedrun-water" }; }
+    sc.phaseIdx += 1; sc.cellIdx = 0; sc.phaseWater = false; return { ok: true, acted: true, message: sc.phaseIdx >= P.phases.length ? "speedrun-cast: phase 2 done, water recovered" : "speedrun-cast: phase 1 done, water recovered", reason: "speedrun-cast" }; }
+  const local = phase.cells[sc.cellIdx], cell = siteCell(site, local), b = blockAt(bot, cell.x, cell.y, cell.z), n = bname(b), wc = siteCell(site, phase.water);
+  if (!isWaterLike(blockAt(bot, wc.x, wc.y, wc.z))) { const placed = await placePhaseWater(bot, sc, site, phase, ctx, runAction, bfs, say); if (placed.acted || placed.nostall) return placed; if (placed.message) return { acted: false, message: placed.message, reason: placed.reason || "speedrun-water" }; }
+  if (n === "cobblestone") { const dig = await digAtCell(bot, sc, cell, ctx, runAction, bfs); return dig.acted || dig.nostall ? { ...dig, message: `speedrun-cast: cleared cobblestone at ${cell.x},${cell.y},${cell.z}` } : dig; }
+  if (LAVA_RE.test(n)) { const cooled = await pollBlockName(bot, cell, ctx, ["obsidian"], 500); if (cooled.name === "obsidian") { sc.cellIdx += 1; return { ok: true, acted: true, message: `speedrun-cast: cooled lava at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-cast" }; } return { acted: false, message: cooled.name === "cobblestone" ? `speedrun-cast: cobblestone at ${cell.x},${cell.y},${cell.z}` : `speedrun-cast: waiting for water to cool ${cell.x},${cell.y},${cell.z}`, reason: cooled.name === "cobblestone" ? "speedrun-cast" : "speedrun-wait" }; }
+  if (b && isSolid(b) && n !== "obsidian") return await digAtCell(bot, sc, cell, ctx, runAction, bfs);
+  if (itemCount(bot, "lava_bucket") < 1) { const scoop = await scoopLavaStep(bot, sc, site, pool, ctx, runAction, bfs, say); if (scoop.acted || scoop.nostall) return scoop; return scoop.escalate ? { acted: false, escalate: true, message: scoop.message, reason: "speedrun-scoop" } : scoop; }
+  const refSpec = P.pourRef[`${local[0]},${local[1]},${local[2]}`]; if (!refSpec) return { acted: false, message: `speedrun-cast: no pour reference for ${local.join(",")}` };
+  const refCell = siteCell(site, refSpec[0]), refB = blockAt(bot, refCell.x, refCell.y, refCell.z); if (!isSolidSafe(refB)) return { acted: false, message: `speedrun-cast: pour reference missing at ${refCell.x},${refCell.y},${refCell.z}` };
+  const dir = worldDir(site, refSpec[1]), face = new Vec3(refCell.x + 0.5 + dir.x * 0.5, refCell.y + 0.5 + dir.y * 0.5, refCell.z + 0.5 + dir.z * 0.5);
+  const guardCells = [cell, ...P.interior.map((uv) => siteCell(site, uv))], stands = standCells(bot, bfs, sc, guardCells, face, { rayIgnore: keyOf(refCell.x, refCell.y, refCell.z), maxTo: cellVec(cell), faceNormal: dir });
+  if (!stands.length) return { acted: false, message: `speedrun-cast: no dry pour stance for ${cell.x},${cell.y},${cell.z}` }; const used = await useAt(bot, sc, stands, "lava_bucket", face, ctx, runAction);
+  if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}` };
+  const waited = await pollBlockName(bot, cell, ctx, ["obsidian", "cobblestone"], 500); if (waited.name === "obsidian") { sc.cellIdx += 1; say?.(`poured obsidian at ${cell.x},${cell.y},${cell.z}`); return { ok: true, acted: true, message: `speedrun-cast: poured obsidian at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-cast" }; }
+  if (waited.name === "cobblestone") { const dig = await digAtCell(bot, sc, cell, ctx, runAction, bfs); return dig.acted || dig.nostall ? { ...dig, message: `speedrun-cast: cleared cobblestone at ${cell.x},${cell.y},${cell.z}` } : dig; }
+  return { acted: false, message: `speedrun-cast: lava pour at ${cell.x},${cell.y},${cell.z} did not cool (${waited.name || "empty"})`, reason: "speedrun-wait" };
+}
+async function cleanStageStep(bot, sc, site, ctx, runAction, bfs, say) {
+  if (itemCount(bot, "water_bucket") < 1) { const rec = await recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say); if (rec.acted || rec.nostall) return rec; return { acted: false, message: rec.message || "speedrun-cast: water_bucket missing at clean", reason: "speedrun-water" }; }
+  for (const uv of P.interior) {
+    const cell = siteCell(site, uv), b = blockAt(bot, cell.x, cell.y, cell.z), n = bname(b); if (n === "nether_portal") continue;
+    if (LAVA_RE.test(n) || HOT_RE.test(n)) return { acted: false, message: `speedrun-cast: interior hot at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-clean" };
+    if (WATER_RE.test(n) || (b && b.waterlogged)) { if (isWaterSource(b)) { const scoop = await scoopWaterAt(bot, sc, cell, cellVec(cell), ctx, runAction, bfs); if (scoop.acted || scoop.nostall) return scoop; } await pause(ctx, 250); const after = blockAt(bot, cell.x, cell.y, cell.z); if (after && (WATER_RE.test(bname(after)) || after.waterlogged)) return { acted: false, message: `speedrun-cast: waiting for interior water to drain at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-drain" }; continue; }
+    if (isSolid(b)) return await digAtCell(bot, sc, cell, ctx, runAction, bfs);
+  }
+  for (const uv of P.lip) { const cell = siteCell(site, uv), b = blockAt(bot, cell.x, cell.y, cell.z); if (!b || !isSolid(b)) continue; const dig = await digAtCell(bot, sc, cell, ctx, runAction, bfs); return dig.acted || dig.nostall ? { ...dig, message: `speedrun-cast: removed front lip at ${cell.x},${cell.y},${cell.z}` } : dig; }
+  for (const uv of P.frame) { const cell = siteCell(site, uv); if (bname(blockAt(bot, cell.x, cell.y, cell.z)) !== "obsidian") return { acted: false, message: `speedrun-cast: frame incomplete at ${cell.x},${cell.y},${cell.z}`, reason: "speedrun-clean" }; }
+  sc.stage = "light"; return { ok: true, acted: true, message: "speedrun-cast: frame complete, interior dry, front lip removed", reason: "speedrun-clean" };
+}
+async function lightStageStep(bot, sc, site, ctx, runAction, bfs, say) {
+  const interior = P.interior.map((uv) => siteCell(site, uv));
+  for (const p of interior) if (bname(blockAt(bot, p.x, p.y, p.z)) === "nether_portal") return { ok: true, done: true, lit: true, portal: { x: p.x, y: p.y, z: p.z }, message: "PORTAL_LIT via speedrun-cast", reason: "speedrun-light" };
+  for (const uv of P.frame) { const c = siteCell(site, uv); if (bname(blockAt(bot, c.x, c.y, c.z)) !== "obsidian") return { acted: false, message: `speedrun-cast: frame incomplete before ignite at ${c.x},${c.y},${c.z}`, reason: "speedrun-light" }; }
+  for (const p of interior) { const b = blockAt(bot, p.x, p.y, p.z); if (!b || !dryPassable(b)) return { acted: false, message: `speedrun-cast: interior not air at ${p.x},${p.y},${p.z}`, reason: "speedrun-light" }; }
+  let lighter = itemCount(bot, "flint_and_steel") > 0 ? "flint_and_steel" : itemCount(bot, "fire_charge") > 0 ? "fire_charge" : null;
+  if (!lighter) { if (itemCount(bot, "flint") > 0 && itemCount(bot, "iron_ingot") > 0 && typeof runAction === "function") { try { await runAction(bot, ctx, { type: "craft", item: "flint_and_steel", count: 1 }); } catch { /* craft best-effort */ } if (itemCount(bot, "flint_and_steel") > 0) lighter = "flint_and_steel"; } if (!lighter) return { ok: false, acted: false, needFlintAndSteel: true, message: "speedrun-cast: flint_and_steel needed", reason: "speedrun-kit" }; }
+  const base = siteCell(site, [1, 0, 0]), face = new Vec3(base.x + 0.5, base.y + 1, base.z + 0.5), stands = standCells(bot, bfs, sc, interior, face, { rayIgnore: keyOf(base.x, base.y, base.z), faceNormal: new Vec3(0, 1, 0) }); if (!stands.length) return { acted: false, message: "speedrun-cast: no dry lighting stance", reason: "speedrun-light" };
+  const used = await useAt(bot, sc, stands, lighter, face, ctx, runAction);
+  if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message };
+  if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}`, reason: "speedrun-light" };
+  for (let i = 0; i < 8; i += 1) { for (const p of interior) if (bname(blockAt(bot, p.x, p.y, p.z)) === "nether_portal") { say?.("PORTAL_LIT via speedrun-cast"); return { ok: true, done: true, lit: true, portal: { x: p.x, y: p.y, z: p.z }, message: "PORTAL_LIT via speedrun-cast", reason: "speedrun-light" }; } await pause(ctx, 50); }
+  sc.lightTries = (Number(sc.lightTries) || 0) + 1; return { acted: false, message: "speedrun-cast: ignition did not verify yet", reason: "speedrun-light" };
+}
+async function escalateSpeedrun(bot, st, sc, site, pool, ctx, runAction, say, last) {
+  if (sc && site) {
+    try { for (const ph of P.phases) { const wc = siteCell(site, ph.water); if (isWaterLike(blockAt(bot, wc.x, wc.y, wc.z)) && itemCount(bot, "bucket") > 0 && itemCount(bot, "water_bucket") < 1) { const bfsNow = speedrunBfsReachable(bot, bot.entity.position, 420); const scooped = await scoopWaterAt(bot, sc, wc, cellVec(wc).add(worldDir(site, [0.35, 0, 0])), ctx, runAction, bfsNow); if (scooped.acted) break; } } } catch { /* best-effort cleanup */ }
+    st._speedrunBannedSites = st._speedrunBannedSites && typeof st._speedrunBannedSites === "object" ? st._speedrunBannedSites : {}; st._speedrunBannedSites[sc.siteKey || site.key] = Date.now() + 90000;
+    say?.(`banned site ${sc.siteKey || site.key} after ${sc.stalls} stalls`);
+  }
+  st._speedrunCast = null;
+  const next = planSpeedrunSite(bot, st, pool);
+  if (next) { const nsc = ensureCastState(st, sc?.poolKey || (pool?.key || "lake")); nsc.site = next; nsc.siteKey = next.key; nsc.stage = "build"; nsc.stalls = 0; nsc.phaseIdx = 0; nsc.cellIdx = 0; nsc.phaseWater = false; return { ok: true, acted: true, done: false, fallback: false, message: `speedrun-cast: site banned — switching to ${next.key}`, reason: "speedrun-resite" }; }
+  return { ok: false, acted: false, done: false, fallback: true, message: `speedrun-cast: escalating to fallback (${last?.message || "stalled"})`, reason: "speedrun-escalate" };
+}
+export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction = null, log = null) {
+  const say = (m) => { try { const f = typeof log === "function" ? log : ctx?.log; f?.(m); } catch { /* diagnostics only */ } };
+  const st = state && typeof state === "object" ? state : null, sources = lavaSourcesOf(bot, pool);
+  if (!st || !bot?.entity?.position || sources.length < 14) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: lake too small to cool" }; if (typeof bot.activateItem !== "function" || typeof bot.equip !== "function" || typeof bot.lookAt !== "function") return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: missing bot primitives" };
+  if (itemCount(bot, "water_bucket") < 1) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no water_bucket for pad cooling" };
+  const lakeY = lakeYOf(sources), lavaAtLake = sources.filter((s) => s.y === lakeY), bfs = speedrunBfsReachable(bot, bot.entity.position, 420); if (!bfs.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no reachable rim" };
+  const cells = [...bfs.keys()].map((k) => k.split(",").map(Number)), rimCells = cells.filter(([x, y, z]) => { const eye = eyeVec({ x, y, z }); return lavaAtLake.some((s) => { const c = cellVec(s); return eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { stopFluid: true }); }); }); if (!rimCells.length) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no dry rim in lava reach" };
+  const borders = new Map();
+  for (const s of lavaAtLake) for (const [dx, dz] of DIRS4) for (const by of [lakeY, lakeY + 1]) {
+    const bx = s.x + dx, bz = s.z + dz, key = keyOf(bx, by, bz); if (borders.has(key) || !isSolidSafe(blockAt(bot, bx, by, bz))) continue;
+    const tb = blockAt(bot, bx, by + 1, bz); if (!tb || !dryPassable(tb)) continue;
+    let edge = 0; for (const l of lavaAtLake) if (Math.abs(l.x - bx) <= 2 && Math.abs(l.z - bz) <= 2) edge += 1;
+    borders.set(key, { x: bx, y: by, z: bz, key, face: new Vec3(bx + 0.5, by + 1, bz + 0.5), edge });
+  }
+  if (!borders.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no solid lake border to cool" };
+  const list = [...borders.values()].sort((a, b) => (b.edge - a.edge) || (a.y - b.y) || a.key.localeCompare(b.key)), poolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`, sc = ensureCastState(st, poolKey);
+  let pick = null; for (const border of list) {
+    const options = []; for (const [x, y, z] of rimCells) { if ((x === border.x && y === border.y + 1 && z === border.z) || Number(sc.standBans?.[keyOf(x, y, z)]) > Date.now()) continue; const eye = eyeVec({ x, y, z }), d = eye.distanceTo(border.face); if (eye.y <= border.face.y || d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, border.face, border.key)) continue; options.push({ cell: { x, y, z, key: keyOf(x, y, z) }, d }); }
+    if (options.length) { options.sort((a, b) => (a.d - b.d) || a.cell.key.localeCompare(b.cell.key)); pick = { border, stand: options[0].cell }; break; }
+  }
+  const fail = (message) => { if (!sc.site) st._speedrunCast = null; return { ok: false, acted: false, unavailable: true, message }; };
+  if (!pick) return fail("speedrun-cast: no reachable border face to cool");
+  const used = await useAt(bot, sc, [{ cell: pick.stand }], "water_bucket", pick.border.face, ctx, runAction); if (!used.ok) return fail(`speedrun-cast: ${used.message}`);
+  const target = { x: pick.border.x, y: pick.border.y + 1, z: pick.border.z }; if (!WATER_RE.test((await pollBlockName(bot, target, ctx, ["water", "flowing_water"], 250)).name)) return fail("speedrun-cast: cool water did not land");
+  await pause(ctx, 400);
+  let recovered = false; if (itemCount(bot, "bucket") > 0 && (await equipItem(bot, "bucket")) && heldName(bot) === "bucket") {
+    const scoop = await withSneak(bot, async () => { try { await bot.lookAt?.(cellVec(target), true); } catch { /* aim attempted */ } try { await bot.activateItem(); return { ok: true }; } catch (err) { return { ok: false, message: err?.message || "cool scoop failed" }; } });
+    if (scoop.ok) for (let i = 0; i < 8; i += 1) { if (itemCount(bot, "water_bucket") > 0) { recovered = true; break; } await pause(ctx, 50); }
+  }
+  if (!recovered) { sc.padAttempts = (Number(sc.padAttempts) || 0) + 1; return fail("speedrun-cast: water_bucket not recovered after cooling"); }
+  sc.padCooled = true; sc.padAttempts = (Number(sc.padAttempts) || 0) + 1; sc.stalls = 0; say?.(`cooled starter pad from ${pick.stand.x},${pick.stand.y},${pick.stand.z} via border ${pick.border.x},${pick.border.y},${pick.border.z}`);
+  return { ok: true, acted: true, cooled: true, padCooled: true, message: `speedrun-cast: starter pad cooled from ${pick.stand.x},${pick.stand.y},${pick.stand.z}`, reason: "speedrun-cool" };
+}
+export async function executeSpeedrunCastStep(bot, state, pool, ctx = {}, runAction = null, log = null) {
+  const say = (m) => { try { const f = typeof log === "function" ? log : ctx?.log; f?.(m); } catch { /* diagnostics only */ } };
+  const st = state && typeof state === "object" ? state : null; if (!st || !bot?.entity?.position) return { ok: false, fallback: true, message: "speedrun-cast: no state or position" };
+  if (typeof bot.placeBlock !== "function" || typeof bot.activateItem !== "function" || typeof bot.equip !== "function" || typeof bot.lookAt !== "function") return { ok: false, fallback: true, reason: "speedrun-kit", message: "speedrun-cast: missing bot primitives" };
+  const rawSources = Array.isArray(pool?.sources) ? pool.sources.length : 0, sources = lavaSourcesOf(bot, pool); if (rawSources < 14 || sources.length < 10) return { ok: false, fallback: true, reason: "speedrun-lake", message: "speedrun-cast: lake too small" };
+  if (itemCount(bot, "water_bucket") < 1 && !(st._speedrunCast && st._speedrunCast.site)) return { ok: false, fallback: true, reason: "speedrun-kit", message: "speedrun-cast: no water_bucket" };
+  const poolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`, sc = ensureCastState(st, poolKey);
+  let site = sc.site; if (!site) {
+    site = planSpeedrunSite(bot, st, pool);
+    if (site) { sc.site = site; sc.siteKey = site.key; sc.stage = "build"; sc.stalls = 0; sc.phaseIdx = 0; sc.cellIdx = 0; sc.phaseWater = false; say?.(`selected site ${site.key} oy=${site.oy} needed=${site.needed}`); }
+    else if (!sc.padCooled && (Number(sc.padAttempts) || 0) < 2) { const cool = await coolStarterPadStep(bot, st, pool, ctx, runAction, say); if (cool?.acted) return { ok: true, acted: true, done: false, fallback: false, message: cool.message, reason: "speedrun-cool", cooled: !!cool.cooled }; st._speedrunCast = null; return { ok: false, acted: false, done: false, fallback: true, reason: "speedrun-no-site", message: cool?.message || "speedrun-cast: no valid site" }; }
+    else { st._speedrunCast = null; return { ok: false, acted: false, done: false, fallback: true, reason: "speedrun-no-site", message: "speedrun-cast: no valid site" }; }
+  }
+  const bfs = speedrunBfsReachable(bot, bot.entity.position, 420); let res;
+  if (sc.stage === "build") res = await buildStageStep(bot, sc, site, ctx, runAction, bfs, say);
+  else if (sc.stage === "prep") res = await prepStageStep(bot, sc, site, ctx, runAction, bfs);
+  else if (sc.stage === "cast") res = await castStageStep(bot, sc, site, pool, ctx, runAction, bfs, say);
+  else if (sc.stage === "clean") res = await cleanStageStep(bot, sc, site, ctx, runAction, bfs, say); else res = await lightStageStep(bot, sc, site, ctx, runAction, bfs, say);
+  if (res?.done) return { ...res, ok: res.ok !== false, acted: true, done: true, fallback: false }; if (res?.escalate) return await escalateSpeedrun(bot, st, sc, site, pool, ctx, runAction, say, res);
+  if (res?.acted) { sc.stalls = 0; return { ok: res.ok !== false, done: false, fallback: false, ...res }; } if (res?.nostall) return { ok: true, acted: false, done: false, fallback: false, message: res.message, reason: res.reason || "speedrun-budget" };
+  sc.stalls = (Number(sc.stalls) || 0) + 1; if (sc.stalls >= 3) return await escalateSpeedrun(bot, st, sc, site, pool, ctx, runAction, say, res);
+  return { ok: true, acted: false, done: false, fallback: false, message: res?.message || "speedrun-cast: waiting", reason: res?.reason || "speedrun-wait" };
+}
