@@ -3882,6 +3882,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         return await handleMoldOutcome(bot, ctx, litCast, null, { active: false, pool, beforePos: posOf(bot?.entity?.position) });
       }
       if (sr?.fallback) {
+        ctx.log?.(`[speedrun] fallback key=${srPoolKey} reason=${sr.reason || "unknown"}: ${sr.message || ""}`);
         srState._speedrunFallbackForPool = srState._speedrunFallbackForPool && typeof srState._speedrunFallbackForPool === "object" ? srState._speedrunFallbackForPool : {};
         srState._speedrunFallbackForPool[srPoolKey] = Date.now() + 90000;
         break;
