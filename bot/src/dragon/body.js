@@ -353,6 +353,8 @@ export class Body {
       const d = Math.hypot(e.x - p.x, e.z - p.z);
       if (d < 2.5 && Math.abs(e.y - y) < 3) c += (2.6 - d) * 4;
     }
+    // середина острова — место посадки: без нужды туда не заходим
+    if (this.keepOut && Math.hypot(p.x - 0.5, p.z - 0.5) < 11.5) c += this.keepOut;
     if (this._dz) {
       const me = grow(playerBox(p), 0.25);
       if (this._dz.bite.some((b) => overlap(b, me))) c += 60;

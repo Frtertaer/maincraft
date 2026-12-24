@@ -59,6 +59,7 @@ export class EndFight {
             this.log(`${this.at()}с ${plan.name} hp=${bot5(this.bot.health)} еда=${this.bot.food} стрел=${b.arrows()} дракон=${d ? `${Math.round(d.hp)}/${d.phase}` : "?"}`);
           }
           b.doing = plan.name;
+          b.keepOut = /посадку|голову|ем/.test(plan.name) ? 15 : 0;
           const before = b.ticks;
           await plan.run();
           if (b.ticks === before) await b.tick(); // план без единого такта заморозил бы бота
@@ -407,7 +408,9 @@ export class EndFight {
           if (w.hit(eye, closest(parts.head, eye))) continue;
           const burn = inCloud(p, flame, 0.4) || old.some((q) => inCloud(p, q, 0.4));
           const far = Math.hypot(p.x - b.pos.x, p.z - b.pos.z);
-          const score = (burn ? 40 : 0) + LIFT[lift] + d + far * 0.15 + (b.ents(/^enderman$/).some((e) => e.position.distanceTo(p) < 2.5) ? 8 : 0);
+          // ближе 10° к курсу дракон не поворачивается, и место остаётся годным
+          const off = Math.acos(Math.min(1, ((p.x - pos.x) * parts.f.x + (p.z - pos.z) * parts.f.z) / Math.max(0.1, Math.hypot(p.x - pos.x, p.z - pos.z)))) * 57.3;
+          const score = (burn ? 40 : 0) + Math.max(0, off - 8) * 0.6 + LIFT[lift] + d + far * 0.15 + (b.ents(/^enderman$/).some((e) => e.position.distanceTo(p) < 2.5) ? 8 : 0);
           if (!best || score < best.score) best = { x, y, z: zz, lift, base: s, burn, score, p };
         }
       }
@@ -485,9 +488,14 @@ export class EndFight {
         this.lastSpot = id;
       }
       if (b.spinning() && d.phase === PHASE.SCAN) {
+        // крутится, пока мы дальше 10° от его курса; ждём снаружи зон касания
         spot = null;
-        b.stop();
-        await b.tick();
+        const r = Math.hypot(b.pos.x - d.pos.x, b.pos.z - d.pos.z);
+        if (r < 11) await b.go((x, y, z) => Math.hypot(x + 0.5 - d.pos.x, z + 0.5 - d.pos.z) >= 11.5, (x, y, z) => Math.max(0, 11.5 - Math.hypot(x + 0.5 - d.pos.x, z + 0.5 - d.pos.z)), { maxTicks: 30, dig: false, place: false, until: () => !b.spinning() });
+        else {
+          b.stop();
+          await b.tick();
+        }
         continue;
       }
       const c = b.cell;
@@ -525,14 +533,18 @@ export class EndFight {
     const hx = d.pos.x + parts.f.x * 13.5;
     const hzz = d.pos.z + parts.f.z * 13.5;
     const c = b.startCell();
-    if (ok(c.x, c.y, c.z) && Math.hypot(b.pos.x - hx, b.pos.z - hzz) < 6) {
+    // боком от курса не дальше 8°: иначе на следующем осмотре дракон повернётся
+    const side = (x, zz) => Math.abs((x - d.pos.x) * -parts.f.z + (zz - d.pos.z) * parts.f.x);
+    const good = (x, y, zz) => ok(x, y, zz) && Math.hypot(x + 0.5 - hx, zz + 0.5 - hzz) < 4 && side(x + 0.5, zz + 0.5) < 1.7;
+    if (good(c.x, c.y, c.z)) {
       b.stop();
       if (b.needFood()) await b.eat();
       else await b.tick(2);
       return;
     }
     const ph = d.phase;
-    await b.go((x, y, zz) => ok(x, y, zz) && Math.hypot(x + 0.5 - hx, zz + 0.5 - hzz) < 5, (x, y, zz) => Math.max(0, Math.hypot(x + 0.5 - hx, zz + 0.5 - hzz) - 5), { maxTicks: 100, dig: false, place: false, until: () => b.dragon()?.phase !== ph });
+    const came = await b.go(good, (x, y, zz) => Math.max(0, Math.hypot(x + 0.5 - hx, zz + 0.5 - hzz) - 1.5), { maxTicks: 140, dig: false, place: false, until: () => b.dragon()?.phase !== ph });
+    if (!came) await b.tick(3);
   }
   // Встать на место; если нужна ступень, поставить блоки рядом и запрыгнуть.
   async mount(spot, until) {
@@ -619,7 +631,7 @@ export class EndFight {
       const [x, z] = [0.5 + f.x * 13.5, 0.5 + f.z * 13.5];
       if (Math.hypot(b.pos.x - x, b.pos.z - z) > 3) {
         const phase = d.phase;
-        await b.near(x, null, z, 2, { maxTicks: 60, dig: false, place: false, cost: (cx, cy, cz) => b.cellCost(cx, cy, cz) + (Math.hypot(cx, cz) < 11.5 ? 40 : 0), until: () => b.dragon()?.phase !== phase });
+        await b.near(x, null, z, 1.5, { maxTicks: 60, dig: false, place: false, until: () => b.dragon()?.phase !== phase });
         return;
       }
       void pod;
@@ -717,7 +729,7 @@ export class EndFight {
     const fb = this.fireball();
     if (fb) throw new Interrupt("огненный шар", fb);
     const en = b.angryEndermen(perch ? 5 : 20);
-    if (en.length) throw new Interrupt("эндермен", en);
+    if (en.length && !(perch && this.height() >= 3)) throw new Interrupt("эндермен", en);
     if (!perch) {
       const d = b.dragonNear(8);
       if (d && !(d.phase === PHASE.LANDING && Math.hypot(b.pos.x, b.pos.z) > 11.5)) throw new Interrupt("дракон рядом", d);
@@ -747,7 +759,8 @@ export class EndFight {
       const me = grow(playerBox({ x: x + 0.5, y, z: z + 0.5 }), 0.3);
       return dz.bite.some((q) => overlap(q, me)) || dz.push.some((q) => overlap(q, me));
     };
-    const safe = (x, y, z) => !bitten(x, y, z) && !hz.some((c) => (c.any ? Math.hypot(c.x - x - 0.5, c.z - z - 0.5) < c.r : inCloud({ x: x + 0.5, y, z: z + 0.5 }, c, 0.5)));
+    const center = b.keepOut && d && [PHASE.APPROACH, PHASE.LANDING, PHASE.FLAME, PHASE.SCAN, PHASE.ROAR].includes(d.phase) ? 11.5 : 0;
+    const safe = (x, y, z) => !bitten(x, y, z) && Math.hypot(x, z) >= center && !hz.some((c) => (c.any ? Math.hypot(c.x - x - 0.5, c.z - z - 0.5) < c.r : inCloud({ x: x + 0.5, y, z: z + 0.5 }, c, 0.5)));
     const t0 = b.ticks;
     const until = () => b.ticks - t0 > 6 && !this.fireball() && !b.cloudHere(1);
     // бегом, без копания: кирка в облаке стоит жизни
@@ -770,17 +783,37 @@ export class EndFight {
       this.bot.deactivateItem();
     }
   }
+  bittenNow() {
+    const d = this.b.dragon();
+    if (!d?.sitting) return false;
+    const z = contactZones(dragonParts(d.pos, d.yaw, true));
+    const me = grow(playerBox(this.b.pos), 0.1);
+    return z.bite.some((q) => overlap(q, me)) || z.push.some((q) => overlap(q, me));
+  }
+  // Высота над соседними клетками: 3 и больше — эндермен не достаёт.
+  height() {
+    const c = this.b.startCell();
+    return Math.min(...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => this.w.drop(c.x + dx, c.y, c.z + dz)));
+  }
   // Эндермен ростом 2.9 не достаёт до того, кто стоит на столбе в 3 блока, а меч сверху до него достаёт.
   async fightEnderman() {
     const { b, w } = this;
     if (b.cloudHere(0.5) || this.fireball()) return this.dodge(this.fireball()?.at);
+    if (this.inPerch && b.dragon()?.sitting && !this.bittenNow()) {
+      // мы уже у головы: достраиваем столб на месте и продолжаем бить дракона
+      const ok = await b.pillar(3 - Math.min(3, this.height()));
+      this.dbg(`столб у головы: ${ok}, высота ${this.height()}`);
+      if (ok) return;
+    }
     const t0 = b.ticks;
-    const near = () => b.angryEndermen(24);
-    const height = () => {
-      const c = b.startCell();
-      const s = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => w.drop(c.x + dx, c.y, c.z + dz));
-      return Math.min(...s);
+    // у севшего или садящегося дракона столб не строят: голова и крылья опаснее эндермена
+    const danger = () => {
+      const d = b.dragon();
+      return d && Math.hypot(b.pos.x - 0.5, b.pos.z - 0.5) < 11.3 && (d.sitting || d.phase === PHASE.LANDING || d.phase === PHASE.APPROACH);
     };
+    if (danger()) await b.go((x, y, z) => Math.hypot(x, z) >= 12.5, (x, y, z) => Math.max(0, 12.5 - Math.hypot(x, z)), { maxTicks: 60, dig: false, place: false });
+    const near = () => b.angryEndermen(24);
+    const height = () => this.height();
     if (height() < 3 && b.blocks() >= 4) {
       const ok = await b.pillar(3 - height(), { until: () => this.fireball() || b.cloudHere(0.2) });
       this.dbg(`столб от эндерменов: ${ok}, высота ${height()}`);
@@ -830,6 +863,7 @@ export class EndFight {
           await this.dodge(this.fireball()?.at);
           break;
         }
+        if (danger()) break;
         if (quiet > 60 && this.bot.food < 20 && this.bot.health < 18 && high) {
           lower();
           await b.eat();
