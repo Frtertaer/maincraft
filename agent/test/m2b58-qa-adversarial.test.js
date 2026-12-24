@@ -232,10 +232,10 @@ suite("[QA-3] recoverWaterBucket (:552,:718) and all-scoop-refused descend (:728
     const part = await runScoop(S, { count: 0, stalls: 0, dRet: "timeout" });
     eq([midless(part.r), part.r.reason, part.stalls, part.same, part.budget, part.gotoLog.length, part.ban], [true, "speedrun-budget", 0, true, 2, 2, 0], "1/2 direct timeout must roll back stalls and budgetStop");
     const f = mkScoop({ count: 0, stalls: 0, dRet: "ok" }), t = [];
-    for (let i = 1; i <= 3; i += 1) { f.w.bot.entity.position = v(...f.start); f.w.budget.count = 0; f.w.budget.used = 0; f.sc.standBans = { ...f.bans }; const r = await S.executeSpeedrunCastStep(f.w.bot, f.w.state, f.pool, f.w.ctx); t.push({ r, stalls: f.sc.stalls, goto: f.w.gotoLog.slice(), ban: f.w.state._speedrunBannedSites?.[f.site.key] || 0, state: f.w.state._speedrunCast, logs: f.w.logs.slice(), now: Date.now() }); note(f.w, `scoop t${i}`); }
-    eq([t[0].r.ok, t[0].r.acted, t[0].r.reason, t[0].stalls, t[0].goto], [true, true, "speedrun-resume-descend", 1, [f.Skey, f.Dkey]], "tick1 honest stall 1");
-    eq([t[1].r.reason, f.sc.stalls, t[1].goto], ["speedrun-resume-descend", 2, [f.Skey, f.Dkey]], "tick2 honest stall 2");
-    eq([t[2].r.fallback, t[2].r.reason, f.sc.stalls, t[2].ban > t[2].now + 60000, t[2].logs.includes("banned site qa-m2b58-scoop after 3 stalls")], [true, "speedrun-escalate", 3, true, true], "tick3 honest ban after 3 stalls");
+    for (let i = 1; i <= 3; i += 1) { f.w.bot.entity.position = v(...f.start); f.w.budget.count = 0; f.w.budget.used = 0; f.w.gotoLog.length = 0; f.sc.standBans = { ...f.bans }; const r = await S.executeSpeedrunCastStep(f.w.bot, f.w.state, f.pool, f.w.ctx); t.push({ r, stalls: f.sc.stalls, goto: f.w.gotoLog.slice(), ban: f.w.state._speedrunBannedSites?.[f.site.key] || 0, state: f.w.state._speedrunCast, logs: f.w.logs.slice(), now: Date.now() }); note(f.w, `scoop t${i}`); }
+    eq([t[0].r.ok, t[0].r.acted, t[0].r.reason, t[0].stalls, t[0].ban, t[0].goto], [true, true, "speedrun-resume-descend", 1, 0, [f.Skey, f.Dkey]], "tick1 honest stall 1, site not banned");
+    eq([t[1].r.reason, t[1].stalls, t[1].ban, t[1].goto], ["speedrun-resume-descend", 2, 0, [f.Skey, f.Dkey]], "tick2 honest stall 2, site not banned");
+    eq([t[2].r.fallback, t[2].r.reason, t[2].stalls, t[2].ban > t[2].now + 60000, t[2].logs.includes("banned site qa-m2b58-scoop after 3 stalls")], [true, "speedrun-escalate", 3, true, true], "tick3 honest ban after 3 stalls");
     ok(t[2].state === null, "escalate clears cast");
   });
 });
