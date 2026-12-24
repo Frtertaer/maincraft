@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 343 · функций: 3492 · рёбер вызова: 3911
+Файлов: 344 · функций: 3518 · рёбер вызова: 3950
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -3157,27 +3157,38 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/src/api.js · 371 строк
+## modules/show-service/src/api.js · 415 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `statusForAck` | 46–66 | 1 |  |
-| `send` | 68–78 | 5 |  |
+| `send` | 68–78 | 7 |  |
 | `readRaw` | 81–94 | 2 | `proc-sampler.mjs:ProcSampler.resolve` |
-| `readBody` | 97–108 | 3 | `readRaw` |
-| `apiHandler` | 123–370 | 1 | `control`, `emulate`, `moderation`, `webhook` |
-| `corsFor` | 128–140 | 1 |  |
-| `auth` | 143–151 | 4 |  |
-| `allow` | 153–162 | 3 |  |
-| `health` | 165–174 | 1 |  |
-| `state` | 176–191 | 1 |  |
-| `control` | 193–221 | 2 | `allow`, `auth`, `chaos-source.js:chaosForUpstream`, `readBody`, `send`, `statusForAck` |
-| `hookAllow` | 223–230 | 1 |  |
-| `webhook` | 233–263 | 2 | `hookAllow`, `readRaw`, `send`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
-| `emulate` | 266–286 | 2 | `allow`, `auth`, `readBody`, `send`, `webhook.js:parseWebhook`, `withIds` |
-| `withIds` | 280–280 | 1 | `emulator.js:emulatedId` |
-| `moderation` | 289–311 | 2 | `allow`, `auth`, `readBody`, `send` |
-| `handler` | 313–366 | 3 | `auth`, `control`, `corsFor`, `emulate`, `health`, `moderation`, `send`, `state`, `webhook` |
+| `readBody` | 97–108 | 1 | `readRaw` |
+| `RestApi.constructor` | 115–130 |  | `RestApi.table` |
+| `RestApi.table` | 138–153 | 1 | `RestApi.control`, `RestApi.emulate`, `RestApi.eventsSince`, `RestApi.health`, `RestApi.moderation`, `RestApi.state`, `RestApi.webhook`, `send` |
+| `webhookOff` | 139–139 |  |  |
+| `moderationOff` | 140–140 |  |  |
+| `RestApi.corsFor` | 155–167 | 1 |  |
+| `RestApi.auth` | 170–178 | 1 |  |
+| `RestApi.allow` | 181–190 | 3 |  |
+| `RestApi.hookAllow` | 193–201 | 1 |  |
+| `RestApi.health` | 204–215 | 2 |  |
+| `RestApi.state` | 217–233 | 1 |  |
+| `RestApi.fail` | 236–238 | 7 | `send` |
+| `RestApi.limited` | 240–243 | 4 | `RestApi.fail` |
+| `RestApi.bodyOf` | 246–251 | 3 | `RestApi.fail`, `readBody` |
+| `RestApi.eventsSince` | 253–260 | 1 | `send` |
+| `RestApi.control` | 263–281 | 1 | `RestApi.allow`, `RestApi.bodyOf`, `RestApi.fail`, `RestApi.limited`, `chaos-source.js:chaosForUpstream`, `send`, `statusForAck` |
+| `RestApi.webhook` | 284–313 | 1 | `RestApi.fail`, `RestApi.hookAllow`, `RestApi.limited`, `readRaw`, `send`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
+| `RestApi.emulate` | 316–326 | 1 | `RestApi.allow`, `RestApi.bodyOf`, `RestApi.fail`, `RestApi.limited`, `send`, `webhook.js:parseWebhook`, `withIds` |
+| `withIds` | 320–320 | 1 | `emulator.js:emulatedId` |
+| `RestApi.moderation` | 329–341 | 1 | `RestApi.allow`, `RestApi.bodyOf`, `RestApi.limited`, `send` |
+| `RestApi.dispatch` | 344–354 | 1 | `serviceError` |
+| `serviceError` | 345–347 | 1 | `RestApi.fail` |
+| `RestApi.handle` | 357–389 | 1 | `RestApi.auth`, `RestApi.corsFor`, `RestApi.dispatch`, `RestApi.fail` |
+| `apiHandler` | 406–414 | 2 | `RestApi.health` |
+| `handler` | 408–408 | 4 | `RestApi.handle` |
 
 ## modules/show-service/src/chaos-source.js · 33 строк
 
@@ -3339,20 +3350,31 @@ _нет функций_
 | `RevocationList.refresh` | 55–81 |  | `RevocationList.has`, `parseRevoked` |
 | `RevocationList.status` | 83–85 |  |  |
 
-## modules/show-service/src/service.js · 268 строк
+## modules/show-service/src/service.js · 335 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startShowService` | 47–265 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` |
-| `verify` | 59–63 |  | `token.js:verifyToken` |
-| `flushSoon` | 92–96 | 2 |  |
-| `flush` | 97–105 | 1 |  |
-| `mirrorMode` | 107–115 | 1 |  |
-| `publish` | 153–157 |  | `flushSoon` |
-| `notFound` | 160–165 | 1 |  |
-| `extraState` | 166–166 |  |  |
-| `setExtraState` | 253–255 | 1 |  |
-| `close` | 256–263 | 1 |  |
+| `notFound` | 44–49 | 1 |  |
+| `ShowService.constructor` | 56–82 |  | `ShowService.makeApi`, `ShowService.makeDonations`, `ShowService.makeHub`, `ShowService.makeUpstream`, `ShowService.makeWs` |
+| `ShowService.verify` | 84–89 | 2 | `token.js:verifyToken` |
+| `ShowService.makeHub` | 91–115 | 1 | `ShowService.verify`, `chaos-source.js:chaosForUpstream` |
+| `ShowService.makeUpstream` | 117–129 | 1 | `ShowService.onUpstream` |
+| `ShowService.makeDonations` | 131–146 | 1 | `ShowService.publish` |
+| `ShowService.makeApi` | 148–165 | 1 | `ShowService.verify`, `api.js:apiHandler` |
+| `ShowService.makeWs` | 168–188 | 1 | `ShowService.flushSoon`, `donations-e2e.mjs:api`, `notFound`, `static.js:staticHandler` |
+| `ShowService.onUpstream` | 192–210 | 1 | `ShowService.flushSoon`, `ShowService.forward`, `ShowService.mirrorMode` |
+| `ShowService.forward` | 213–219 | 1 | `ShowService.publish` |
+| `ShowService.mirrorMode` | 221–228 | 1 |  |
+| `ShowService.publish` | 231–235 | 4 | `ShowService.flushSoon` |
+| `ShowService.flushSoon` | 237–241 | 4 | `ShowService.flush` |
+| `ShowService.flush` | 243–251 | 2 |  |
+| `ShowService.pollRevoked` | 254–261 | 1 | `ShowService.flushSoon` |
+| `ShowService.start` | 265–285 | 2 | `ShowService.flush`, `ShowService.logDonations`, `ShowService.pollRevoked`, `ShowService.startDirector` |
+| `ShowService.startDirector` | 287–297 | 1 | `ShowService.publish`, `ShowService.start` |
+| `ShowService.logDonations` | 299–306 | 1 | `yes` |
+| `yes` | 300–300 | 1 |  |
+| `ShowService.close` | 308–314 | 1 |  |
+| `startShowService` | 325–332 |  | `ShowService.close`, `ShowService.publish`, `ShowService.start` |
 
 ## modules/show-service/src/static.js · 90 строк
 
@@ -3377,6 +3399,15 @@ _нет функций_
 | `Upstream.open` | 107–109 |  |  |
 | `Upstream.control` | 116–121 |  |  |
 | `Upstream.status` | 124–136 |  |  |
+
+## modules/show-service/test/api.test.mjs · 98 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `makeApi` | 12–35 |  | `api.js:apiHandler` |
+| `call` | 38–55 |  | `api.js:handler`, `end`, `writeHead` |
+| `writeHead` | 44–47 | 1 |  |
+| `end` | 48–50 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 
 ## modules/show-service/test/chaos-source.test.mjs · 26 строк
 
@@ -5153,7 +5184,7 @@ _нет функций_
 | `field` | 88–95 | 1 |  |
 | `r1` | 99–99 | 1 |  |
 | `ProcSampler.constructor` | 107–120 |  |  |
-| `ProcSampler.resolve` | 123–135 | 22 | `descendants`, `processTable` |
+| `ProcSampler.resolve` | 123–135 | 23 | `descendants`, `processTable` |
 | `ProcSampler.start` | 138–144 |  | `ProcSampler.resolve`, `procStat` |
 | `ProcSampler.sample` | 150–182 |  | `ProcSampler.resolve`, `memKb`, `procStat` |
 | `ProcSampler.summary` | 185–200 |  | `r1`, `stats.js:percentile` |

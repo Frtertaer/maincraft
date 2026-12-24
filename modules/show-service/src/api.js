@@ -108,6 +108,288 @@ async function readBody(req) {
 }
 
 /**
+ * REST API сервиса: состояние (токены, ведра, счётчики) и обработчики маршрутов — по методу на маршрут.
+ * Обработчик получает контекст запроса c = {req, res, url, cors, auth} и сам отвечает.
+ */
+class RestApi {
+  constructor({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null, verify = (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)) }) {
+    this.cfg = cfg;
+    this.hub = hub;
+    this.upstream = upstream;
+    this.events = events;
+    this.last = last;
+    this.now = now;
+    this.startedAt = startedAt;
+    this.extra = extra;
+    this.donations = donations;
+    this.verify = verify;
+    this.buckets = new Map(); // токен (sub или роль) → {tokens, at}
+    this.stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0, moderation: 0 };
+    this.hook = { tokens: WEBHOOK_BURST, at: now() };
+    this.routes = new Map(this.table().map((r) => [`${r.method} ${r.path}`, r]));
+  }
+
+  /**
+   * Таблица маршрутов: метод и путь → обработчик. Порядок проверок у всех один:
+   * 1. off — функция выключена в конфиге: 404 с причиной, до проверки токена;
+   * 2. roles — токен: null — любая роль с верной подписью, без поля — без токена (health; вебхук — по подписи);
+   * 3. run(c) — сам отвечает; исключение — 500 service_error.
+   */
+  table() {
+    const webhookOff = () => !this.donations?.cfg.webhookSecret && "webhook_off";
+    const moderationOff = () => !this.donations && "moderation_off";
+    return [
+      { method: "GET", path: "/health", run: (c) => send(c.res, 200, this.health(), c.cors) },
+      { method: "GET", path: "/state", roles: null, run: (c) => send(c.res, 200, this.state(c.url.searchParams.get("world") === "1"), c.cors) },
+      { method: "GET", path: "/events", roles: null, run: (c) => this.eventsSince(c) },
+      { method: "POST", path: "/mode", roles: MODE_ROLES, run: (c) => this.control(c, "mode") },
+      { method: "POST", path: "/chaos", roles: CONTROL_ROLES, run: (c) => this.control(c, "chaos") },
+      { method: "POST", path: "/donations/webhook", off: webhookOff, run: (c) => this.webhook(c, "generic") },
+      { method: "POST", path: "/donations/webhook/boosty", off: webhookOff, run: (c) => this.webhook(c, "boosty") },
+      { method: "POST", path: "/donations/emulate", off: () => !this.donations?.cfg.emulator && "emulator_off", roles: CONTROL_ROLES, run: (c) => this.emulate(c) },
+      { method: "GET", path: "/moderation", off: moderationOff, roles: MODERATION_ROLES, run: (c) => this.moderation(c, null) },
+      ...MODERATION_ACTIONS.map((action) => ({ method: "POST", path: `/moderation/${action}`, off: moderationOff, roles: MODERATION_ROLES, run: (c) => this.moderation(c, action) })),
+    ];
+  }
+
+  corsFor(req) {
+    const origin = req.headers.origin;
+    if (!origin) return {};
+    const allowAll = this.cfg.cors.includes("*");
+    if (!allowAll && !this.cfg.cors.includes(origin)) return {};
+    return {
+      "access-control-allow-origin": allowAll ? "*" : origin,
+      "access-control-allow-headers": "authorization, content-type, x-maincraft-signature",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-max-age": "600",
+      ...(allowAll ? {} : { vary: "origin" }),
+    };
+  }
+
+  /** Токен из Authorization: Bearer; roles — какие роли пускать (null — любая с верной подписью). */
+  auth(req, roles) {
+    const h = req.headers.authorization ?? "";
+    const m = /^Bearer\s+(\S+)$/i.exec(h);
+    if (!m) return { ok: false, status: 401, reason: "no_token" };
+    const v = this.verify(m[1]);
+    if (!v.ok) return { ok: false, status: 401, reason: v.reason };
+    if (roles && !roles.includes(v.role)) return { ok: false, status: 403, reason: "forbidden" };
+    return { ok: true, role: v.role, key: `${v.role}:${v.sub ?? ""}` };
+  }
+
+  /** Ведро запросов на токен: perSec в секунду, запас — тоже perSec. */
+  allow(key, perSec = this.cfg.restControlPerSec) {
+    const t = this.now();
+    let b = this.buckets.get(key);
+    if (!b) this.buckets.set(key, (b = { tokens: perSec, at: t }));
+    b.tokens = Math.min(perSec, b.tokens + ((t - b.at) / 1000) * perSec);
+    b.at = t;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  }
+
+  /** Общее ведро вебхука (сервис за прокси — адрес клиента у всех один). */
+  hookAllow() {
+    const t = this.now();
+    const hook = this.hook;
+    hook.tokens = Math.min(WEBHOOK_BURST, hook.tokens + ((t - hook.at) / 1000) * WEBHOOK_PER_SEC);
+    hook.at = t;
+    if (hook.tokens < 1) return false;
+    hook.tokens -= 1;
+    return true;
+  }
+
+  // ok — вся цепочка жива (сервис и мост плагина); сам ответ 200, пока жив процесс: перезапуск сервиса плагин не вернёт
+  health() {
+    return {
+      ok: this.upstream.status().state === "open",
+      live: true,
+      service: SERVICE_NAME,
+      version: SERVICE_VERSION,
+      uptimeS: Math.round((this.now() - this.startedAt) / 1000),
+      upstream: this.upstream.status().state,
+      mode: this.hub.modeState(),
+      clients: this.hub.clients.size,
+    };
+  }
+
+  state(withWorld) {
+    const world = this.upstream.world;
+    const entities = world.ready ? [...world.entities.values()] : [];
+    const last = this.last;
+    return {
+      mode: this.hub.modeState(),
+      upstream: this.upstream.status(),
+      bot: last["bot.status"] ?? null,
+      warden: last["warden.state"] ?? null,
+      director: last["director.state"] ?? null,
+      telemetry: last["telemetry.server"] ?? null,
+      world: { ready: world.ready, tick: world.tick, count: entities.length, ...(withWorld ? { entities } : {}) },
+      events: { last: this.events.nextId - 1 },
+      clients: this.hub.clients.size,
+      ...this.extra(),
+    };
+  }
+
+  /** Отказ: тело {ok: false, reason, …}. */
+  fail(c, status, reason, more = {}) {
+    send(c.res, status, { ok: false, reason, ...more }, c.cors);
+  }
+
+  limited(c) {
+    this.stats.rateLimited++;
+    this.fail(c, 429, "rate_limited");
+  }
+
+  /** Тело запроса объектом; при ошибке ответ уже отправлен и возвращается null. */
+  async bodyOf(c) {
+    const body = await readBody(c.req);
+    if (!body.error) return body.value;
+    this.fail(c, body.error === "too_big" ? 413 : 400, body.error);
+    return null;
+  }
+
+  eventsSince(c) {
+    const q = c.url.searchParams;
+    const after = Number(q.get("after") ?? 0);
+    const limit = Math.max(1, Math.min(200, Number(q.get("limit") ?? 100) || 100));
+    const typesRaw = q.get("types");
+    const types = typesRaw ? new Set(typesRaw.split(",").map((t) => t.trim()).filter(Boolean)) : null;
+    send(c.res, 200, this.events.since(Number.isFinite(after) ? after : 0, { limit, types }), c.cors);
+  }
+
+  /** Режим (только operator) и воздействия (app или operator): токен уже проверен маршрутом. */
+  async control(c, kind) {
+    const b = await this.bodyOf(c);
+    if (!b) return;
+    if (kind === "chaos" && (typeof b.effect !== "string" || !b.effect)) return this.fail(c, 400, "bad_request");
+    const chaos = kind === "chaos" ? chaosForUpstream(b) : null;
+    if (chaos && !chaos.ok) return send(c.res, 400, chaos, c.cors);
+    if (!this.allow(c.auth.key)) return this.limited(c);
+    let ack;
+    if (kind === "mode") {
+      if (!MODES.includes(b.mode)) ack = { ok: false, reason: "bad_mode" };
+      else ack = await this.upstream.control("control.mode", { mode: b.mode });
+    } else {
+      // режим проверяется и здесь: в CLEAN RUN команда мира не уходит наверх вовсе
+      if (!this.hub.isShow()) ack = { ok: false, reason: "clean_mode" };
+      else ack = await this.upstream.control("control.chaos", chaos.d);
+    }
+    this.stats.controls++;
+    send(c.res, statusForAck(ack), ack, c.cors);
+  }
+
+  /** Вебхук: подпись по байтам тела, потом разбор; ответ — сколько принято (обработка — сразу, в очереди). */
+  async webhook(c, preset) {
+    const donations = this.donations;
+    const via = preset === "boosty" ? "boosty" : "webhook";
+    this.stats.webhooks++;
+    if (!this.hookAllow()) {
+      donations.rejected(via, "rate_limited");
+      return this.limited(c);
+    }
+    const raw = await readRaw(c.req);
+    if (raw.error) return this.fail(c, raw.error === "too_big" ? 413 : 400, raw.error);
+    const v = verifyWebhook(donations.cfg.webhookSecret, c.req.headers[SIGNATURE_HEADER], raw.buf, Math.floor(this.now() / 1000));
+    if (!v.ok) {
+      donations.rejected(via, v.reason);
+      return this.fail(c, 401, v.reason);
+    }
+    let payload;
+    try {
+      payload = JSON.parse(raw.buf.toString("utf8"));
+    } catch {
+      donations.rejected(via, "bad_json");
+      return this.fail(c, 400, "bad_json");
+    }
+    const { events: list, errors } = parseWebhook(payload, { preset, now: this.now(), rates: donations.cfg.rates });
+    if (!list.length) {
+      donations.rejected(via, errors[0]?.reason ?? "empty");
+      return this.fail(c, 400, "bad_request", { errors });
+    }
+    const r = donations.accept(list, via);
+    send(c.res, 200, { ok: true, ...r, errors }, c.cors);
+  }
+
+  /** Эмулятор: донат без денег от владельца (роль app или operator). id можно не давать. */
+  async emulate(c) {
+    const b = await this.bodyOf(c);
+    if (!b) return;
+    if (!this.allow(c.auth.key)) return this.limited(c);
+    const withIds = (e) => (e && typeof e === "object" && !Array.isArray(e) && e.id == null ? { ...e, id: emulatedId() } : e);
+    const payload = Array.isArray(b.events) ? { events: b.events.map(withIds) } : withIds(b);
+    const { events: list, errors } = parseWebhook(payload, { preset: "emulator", now: this.now(), rates: this.donations.cfg.rates });
+    if (!list.length) return this.fail(c, 400, "bad_request", { errors });
+    const r = this.donations.accept(list, "emulator");
+    send(c.res, 200, { ok: true, ...r, ids: list.map((e) => `${e.source}:${e.id}`), errors }, c.cors);
+  }
+
+  /** Модерация текстов зрителей: очередь (GET) и действия (POST /moderation/<действие>). */
+  async moderation(c, action) {
+    if (!action) {
+      const limit = Math.max(1, Math.min(500, Number(c.url.searchParams.get("journal") ?? 50) || 50));
+      return send(c.res, 200, this.donations.moderationView(limit), c.cors);
+    }
+    const b = await this.bodyOf(c);
+    if (!b) return;
+    // своё ведро: модератор во время рейда снимает тексты пачкой, а управление игрой остаётся 2/с
+    if (!this.allow(`moderation:${c.auth.key}`, MODERATION_PER_SEC)) return this.limited(c);
+    this.stats.moderation++;
+    const r = this.donations.moderate(action, b, c.auth.key);
+    send(c.res, r.ok ? 200 : r.reason === "not_found" ? 404 : 400, r, c.cors);
+  }
+
+  /** Обработчик маршрута; исключение (и отказ промиса) — 500, если ответ ещё не начат. */
+  dispatch(route, c) {
+    const serviceError = () => {
+      if (!c.res.headersSent) this.fail(c, 500, "service_error");
+    };
+    try {
+      const run = route.run(c);
+      if (run && typeof run.then === "function") run.catch(serviceError);
+    } catch {
+      serviceError();
+    }
+  }
+
+  /** Запрос к /api/v1/…: true — обработан, false — не наш (статика, WebSocket моста). */
+  handle(req, res, url) {
+    if (!url.pathname.startsWith(API_PREFIX + "/")) return false;
+    const path = url.pathname.slice(API_PREFIX.length);
+    if (path === "/bridge") return false; // WebSocket: обрабатывает WsServer (на обычный GET — 426)
+    this.stats.requests++;
+    const c = { req, res, url, cors: this.corsFor(req), auth: null };
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, c.cors);
+      res.end();
+      return true;
+    }
+    const route = this.routes.get(`${req.method} ${path}`);
+    if (!route) {
+      this.fail(c, 404, "not_found");
+      return true;
+    }
+    const off = route.off?.();
+    if (off) {
+      this.fail(c, 404, off);
+      return true;
+    }
+    if (route.roles !== undefined) {
+      const a = this.auth(req, route.roles);
+      if (!a.ok) {
+        this.stats.unauthorized++;
+        this.fail(c, a.status, a.reason);
+        return true;
+      }
+      c.auth = a;
+    }
+    this.dispatch(route, c);
+    return true;
+  }
+}
+
+/**
  * @param {object} o
  * @param {object} o.cfg конфиг сервиса
  * @param {import("../../bridge/src/hub.js").BridgeHub} o.hub хаб для оверлея и сайта (режим, клиенты)
@@ -119,252 +401,14 @@ async function readBody(req) {
  * @param {() => object} [o.extra] дополнительные поля /state (очередь донатов, Директор сервиса)
  * @param {import("./donation-host.js").DonationHost|null} [o.donations] очередь донатов (SHOW_DONATIONS=1)
  * @param {(token: string) => object} [o.verify] проверка токена (сервис передаёт свою: долгие токены оверлея, отзыв)
+ * @returns {((req, res, url: URL) => boolean) & {stats: object, health: () => object, routes: string[]}}
  */
-export function apiHandler({ cfg, hub, upstream, events, last, now, startedAt, extra = () => ({}), donations = null, verify = (token) => verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000)) }) {
-  const buckets = new Map(); // токен (sub или роль) → {tokens, at}
-  const stats = { requests: 0, unauthorized: 0, controls: 0, rateLimited: 0, webhooks: 0, moderation: 0 };
-  const hook = { tokens: WEBHOOK_BURST, at: now() };
-
-  const corsFor = (req) => {
-    const origin = req.headers.origin;
-    if (!origin) return {};
-    const allowAll = cfg.cors.includes("*");
-    if (!allowAll && !cfg.cors.includes(origin)) return {};
-    return {
-      "access-control-allow-origin": allowAll ? "*" : origin,
-      "access-control-allow-headers": "authorization, content-type, x-maincraft-signature",
-      "access-control-allow-methods": "GET, POST, OPTIONS",
-      "access-control-max-age": "600",
-      ...(allowAll ? {} : { vary: "origin" }),
-    };
-  };
-
-  /** Токен из Authorization: Bearer; roles — какие роли пускать (null — любая с верной подписью). */
-  const auth = (req, roles) => {
-    const h = req.headers.authorization ?? "";
-    const m = /^Bearer\s+(\S+)$/i.exec(h);
-    if (!m) return { ok: false, status: 401, reason: "no_token" };
-    const v = verify(m[1]);
-    if (!v.ok) return { ok: false, status: 401, reason: v.reason };
-    if (roles && !roles.includes(v.role)) return { ok: false, status: 403, reason: "forbidden" };
-    return { ok: true, role: v.role, key: `${v.role}:${v.sub ?? ""}` };
-  };
-
-  const allow = (key, perSec = cfg.restControlPerSec) => {
-    const t = now();
-    let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { tokens: perSec, at: t }));
-    b.tokens = Math.min(perSec, b.tokens + ((t - b.at) / 1000) * perSec);
-    b.at = t;
-    if (b.tokens < 1) return false;
-    b.tokens -= 1;
-    return true;
-  };
-
-  // ok — вся цепочка жива (сервис и мост плагина); сам ответ 200, пока жив процесс: перезапуск сервиса плагин не вернёт
-  const health = () => ({
-    ok: upstream.status().state === "open",
-    live: true,
-    service: SERVICE_NAME,
-    version: SERVICE_VERSION,
-    uptimeS: Math.round((now() - startedAt) / 1000),
-    upstream: upstream.status().state,
-    mode: hub.modeState(),
-    clients: hub.clients.size,
-  });
-
-  const state = (withWorld) => {
-    const world = upstream.world;
-    const entities = world.ready ? [...world.entities.values()] : [];
-    return {
-      mode: hub.modeState(),
-      upstream: upstream.status(),
-      bot: last["bot.status"] ?? null,
-      warden: last["warden.state"] ?? null,
-      director: last["director.state"] ?? null,
-      telemetry: last["telemetry.server"] ?? null,
-      world: { ready: world.ready, tick: world.tick, count: entities.length, ...(withWorld ? { entities } : {}) },
-      events: { last: events.nextId - 1 },
-      clients: hub.clients.size,
-      ...extra(),
-    };
-  };
-
-  async function control(req, res, cors, kind) {
-    // режим меняет только консоль владельца (operator); воздействия — и сайт (app)
-    const a = auth(req, kind === "mode" ? MODE_ROLES : CONTROL_ROLES);
-    if (!a.ok) {
-      stats.unauthorized++;
-      return send(res, a.status, { ok: false, reason: a.reason }, cors);
-    }
-    const body = await readBody(req);
-    if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
-    const b = body.value;
-    if (kind === "chaos" && (typeof b.effect !== "string" || !b.effect)) return send(res, 400, { ok: false, reason: "bad_request" }, cors);
-    const chaos = kind === "chaos" ? chaosForUpstream(b) : null;
-    if (chaos && !chaos.ok) return send(res, 400, chaos, cors);
-    if (!allow(a.key)) {
-      stats.rateLimited++;
-      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
-    }
-    let ack;
-    if (kind === "mode") {
-      if (!MODES.includes(b.mode)) ack = { ok: false, reason: "bad_mode" };
-      else ack = await upstream.control("control.mode", { mode: b.mode });
-    } else {
-      // режим проверяется и здесь: в CLEAN RUN команда мира не уходит наверх вовсе
-      if (!hub.isShow()) ack = { ok: false, reason: "clean_mode" };
-      else ack = await upstream.control("control.chaos", chaos.d);
-    }
-    stats.controls++;
-    send(res, statusForAck(ack), ack, cors);
-  }
-
-  const hookAllow = () => {
-    const t = now();
-    hook.tokens = Math.min(WEBHOOK_BURST, hook.tokens + ((t - hook.at) / 1000) * WEBHOOK_PER_SEC);
-    hook.at = t;
-    if (hook.tokens < 1) return false;
-    hook.tokens -= 1;
-    return true;
-  };
-
-  /** Вебхук: подпись по байтам тела, потом разбор; ответ — сколько принято (обработка — сразу, в очереди). */
-  async function webhook(req, res, cors, preset) {
-    const via = preset === "boosty" ? "boosty" : "webhook";
-    if (!donations?.cfg.webhookSecret) return send(res, 404, { ok: false, reason: "webhook_off" }, cors);
-    stats.webhooks++;
-    if (!hookAllow()) {
-      stats.rateLimited++;
-      donations.rejected(via, "rate_limited");
-      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
-    }
-    const raw = await readRaw(req);
-    if (raw.error) return send(res, raw.error === "too_big" ? 413 : 400, { ok: false, reason: raw.error }, cors);
-    const v = verifyWebhook(donations.cfg.webhookSecret, req.headers[SIGNATURE_HEADER], raw.buf, Math.floor(now() / 1000));
-    if (!v.ok) {
-      donations.rejected(via, v.reason);
-      return send(res, 401, { ok: false, reason: v.reason }, cors);
-    }
-    let payload;
-    try {
-      payload = JSON.parse(raw.buf.toString("utf8"));
-    } catch {
-      donations.rejected(via, "bad_json");
-      return send(res, 400, { ok: false, reason: "bad_json" }, cors);
-    }
-    const { events: list, errors } = parseWebhook(payload, { preset, now: now(), rates: donations.cfg.rates });
-    if (!list.length) {
-      donations.rejected(via, errors[0]?.reason ?? "empty");
-      return send(res, 400, { ok: false, reason: "bad_request", errors }, cors);
-    }
-    const r = donations.accept(list, via);
-    send(res, 200, { ok: true, ...r, errors }, cors);
-  }
-
-  /** Эмулятор: донат без денег от владельца (роль app или operator). id можно не давать. */
-  async function emulate(req, res, cors) {
-    if (!donations?.cfg.emulator) return send(res, 404, { ok: false, reason: "emulator_off" }, cors);
-    const a = auth(req, CONTROL_ROLES);
-    if (!a.ok) {
-      stats.unauthorized++;
-      return send(res, a.status, { ok: false, reason: a.reason }, cors);
-    }
-    const body = await readBody(req);
-    if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
-    if (!allow(a.key)) {
-      stats.rateLimited++;
-      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
-    }
-    const b = body.value;
-    const withIds = (e) => (e && typeof e === "object" && !Array.isArray(e) && e.id == null ? { ...e, id: emulatedId() } : e);
-    const payload = Array.isArray(b.events) ? { events: b.events.map(withIds) } : withIds(b);
-    const { events: list, errors } = parseWebhook(payload, { preset: "emulator", now: now(), rates: donations.cfg.rates });
-    if (!list.length) return send(res, 400, { ok: false, reason: "bad_request", errors }, cors);
-    const r = donations.accept(list, "emulator");
-    send(res, 200, { ok: true, ...r, ids: list.map((e) => `${e.source}:${e.id}`), errors }, cors);
-  }
-
-  /** Модерация текстов зрителей: очередь и действия (только с очередью донатов). */
-  async function moderation(req, res, cors, action) {
-    if (!donations) return send(res, 404, { ok: false, reason: "moderation_off" }, cors);
-    const a = auth(req, MODERATION_ROLES);
-    if (!a.ok) {
-      stats.unauthorized++;
-      return send(res, a.status, { ok: false, reason: a.reason }, cors);
-    }
-    if (!action) {
-      const url = new URL(req.url, "http://x");
-      const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("journal") ?? 50) || 50));
-      return send(res, 200, donations.moderationView(limit), cors);
-    }
-    const body = await readBody(req);
-    if (body.error) return send(res, body.error === "too_big" ? 413 : 400, { ok: false, reason: body.error }, cors);
-    // своё ведро: модератор во время рейда снимает тексты пачкой, а управление игрой остаётся 2/с
-    if (!allow(`moderation:${a.key}`, MODERATION_PER_SEC)) {
-      stats.rateLimited++;
-      return send(res, 429, { ok: false, reason: "rate_limited" }, cors);
-    }
-    stats.moderation++;
-    const r = donations.moderate(action, body.value, a.key);
-    send(res, r.ok ? 200 : r.reason === "not_found" ? 404 : 400, r, cors);
-  }
-
-  const handler = (req, res, url) => {
-    if (!url.pathname.startsWith(API_PREFIX + "/")) return false;
-    const path = url.pathname.slice(API_PREFIX.length);
-    if (path === "/bridge") return false; // WebSocket: обрабатывает WsServer (на обычный GET — 426)
-    stats.requests++;
-    const cors = corsFor(req);
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, cors);
-      res.end();
-      return true;
-    }
-    if (req.method === "GET" && path === "/health") {
-      send(res, 200, health(), cors);
-      return true;
-    }
-    if (req.method === "GET" && (path === "/state" || path === "/events")) {
-      const a = auth(req, null);
-      if (!a.ok) {
-        stats.unauthorized++;
-        send(res, a.status, { ok: false, reason: a.reason }, cors);
-        return true;
-      }
-      if (path === "/state") send(res, 200, state(url.searchParams.get("world") === "1"), cors);
-      else {
-        const after = Number(url.searchParams.get("after") ?? 0);
-        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 100) || 100));
-        const typesRaw = url.searchParams.get("types");
-        const types = typesRaw ? new Set(typesRaw.split(",").map((s) => s.trim()).filter(Boolean)) : null;
-        send(res, 200, events.since(Number.isFinite(after) ? after : 0, { limit, types }), cors);
-      }
-      return true;
-    }
-    if (req.method === "POST" && (path === "/donations/webhook" || path === "/donations/webhook/boosty" || path === "/donations/emulate")) {
-      const run = path === "/donations/emulate" ? emulate(req, res, cors) : webhook(req, res, cors, path.endsWith("/boosty") ? "boosty" : "generic");
-      run.catch(() => {
-        if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
-      });
-      return true;
-    }
-    if ((req.method === "GET" && path === "/moderation") || (req.method === "POST" && path.startsWith("/moderation/") && MODERATION_ACTIONS.includes(path.slice("/moderation/".length)))) {
-      moderation(req, res, cors, req.method === "GET" ? null : path.slice("/moderation/".length)).catch(() => {
-        if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
-      });
-      return true;
-    }
-    if (req.method === "POST" && (path === "/mode" || path === "/chaos")) {
-      control(req, res, cors, path.slice(1)).catch(() => {
-        if (!res.headersSent) send(res, 500, { ok: false, reason: "service_error" }, cors);
-      });
-      return true;
-    }
-    send(res, 404, { ok: false, reason: "not_found" }, cors);
-    return true;
-  };
-  handler.stats = stats;
-  handler.health = health;
+export function apiHandler(o) {
+  const api = new RestApi(o);
+  const handler = (req, res, url) => api.handle(req, res, url);
+  handler.stats = api.stats;
+  handler.health = () => api.health();
+  /** Маршруты таблицы («GET /api/v1/health», …): тест сверяет их с docs/WEB_API.md. */
+  handler.routes = [...api.routes.values()].map((r) => `${r.method} ${API_PREFIX}${r.path}`);
   return handler;
 }

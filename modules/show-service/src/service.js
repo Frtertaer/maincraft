@@ -36,232 +36,299 @@ import { RevocationList } from "./revocation.js";
 const FORWARD = new Set(["bot.status", "warden.state", "director.state", "persona.update", "chaos.event", "telemetry.server"]);
 /** Что попадает в журнал событий для REST. */
 const LOGGED = new Set(["chaos.event", "persona.update"]);
+const NO_TOKENS = Object.freeze({ overlayMaxDays: 0, revoked: [], revokedFile: null, revokedPollMs: 2000 });
+/** Как часто хаб чистит затихших клиентов и отправляет накопленное, мс. */
+const PUMP_MS = 100;
+
+/** Всё, кроме пути WS и /health, — 404 (426 «только WebSocket» имеет смысл лишь на самом пути моста). */
+function notFound(req, res, url) {
+  if (url.pathname === BRIDGE_PATH || url.pathname === "/health") return false;
+  res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
+  res.end(req.method === "HEAD" ? undefined : '{"ok":false,"reason":"not_found"}');
+  return true;
+}
+
+/**
+ * Части сервиса и связи между ними: на каждую часть — свой метод make…. Конструктор только собирает (порт не занят,
+ * таймеров нет), start() занимает порт и запускает, close() останавливает.
+ */
+class ShowService {
+  constructor(cfg, { log = () => {}, now = () => Date.now(), WebSocketImpl } = {}) {
+    this.cfg = cfg;
+    this.log = log;
+    this.now = now;
+    this.WebSocketImpl = WebSocketImpl;
+    this.startedAt = now();
+    this.events = new EventLog(cfg.eventsKeep, now);
+    this.last = {}; // последнее сообщение каждого типа сверху (для REST)
+    this.worldDirty = false;
+    this.flushQueued = false;
+    this.timers = [];
+    this.director = null; // создаётся в start(): ему нужен уже работающий сервис
+    this.donations = null;
+    // пометки оверлея по профилю площадки (Kick: «ИИ» — реплики мобов пишет нейросеть); в welcome каждому клиенту
+    this.labels = cfg.labels && Object.keys(cfg.labels).length ? { ...cfg.labels } : null;
+
+    // токены сервиса: оверлею можно жить дольше 24 ч (SHOW_OVERLAY_TOKEN_MAX_DAYS), любой токен с jti отзывается
+    this.tokensCfg = cfg.tokens ?? NO_TOKENS;
+    this.revocation = new RevocationList({ ids: this.tokensCfg.revoked, file: this.tokensCfg.revokedFile, log });
+    this.revocation.refresh();
+
+    this.hub = this.makeHub();
+    this.upstream = this.makeUpstream();
+    if (cfg.donations?.enabled) this.donations = this.makeDonations(cfg.donations);
+    this.api = this.makeApi();
+    this.ws = this.makeWs();
+  }
+
+  verify(token) {
+    return verifyToken(this.cfg.apiSecret, token, Math.floor(this.now() / 1000), {
+      longTtlSec: this.tokensCfg.overlayMaxDays * 86400,
+      revoked: (jti) => this.revocation.has(jti),
+    });
+  }
+
+  makeHub() {
+    const hub = new BridgeHub({
+      verify: (token) => this.verify(token),
+      now: this.now,
+      tickRate: 20,
+      welcomeExtra: () => (this.labels ? { labels: this.labels } : {}),
+      controls: {
+        "control.mode": (d) => (MODES.includes(d.mode) ? this.upstream.control("control.mode", { mode: d.mode }) : { ok: false, reason: "bad_mode" }),
+        // источник обязателен и только из списка (chaos-source.js): незнакомый — bad_source, не «site»
+        "control.chaos": (d) => {
+          const c = chaosForUpstream(d);
+          return c.ok ? this.upstream.control("control.chaos", c.d) : c;
+        },
+        // со своим Директором (SHOW_DIRECTOR=1) сервис — единственный, кто командует мобами Директора
+        "control.director": (d) => {
+          if (this.director) return { ok: false, reason: "service_director" };
+          const { requestId: _r, ...rest } = d;
+          return this.upstream.control("control.director", rest);
+        },
+      },
+    });
+    // пока плагин не ответил, сервис считает режим CLEAN RUN: ничего не уходит наверх до welcome
+    hub.initMode("clean", "startup");
+    return hub;
+  }
+
+  makeUpstream() {
+    return new Upstream({
+      ...this.cfg.upstream,
+      now: this.now,
+      WebSocketImpl: this.WebSocketImpl,
+      onMessage: (msg) => this.onUpstream(msg),
+      onState: (state, info) => {
+        const code = typeof info?.code === "number" ? info.code : null;
+        this.events.push("service.link", { state, code });
+        this.log(`мост плагина: ${state}${code === null ? "" : ` (код ${code})`}`);
+      },
+    });
+  }
+
+  makeDonations(cfg) {
+    const m = cfg.moderation ?? {};
+    return new DonationHost({
+      upstream: this.upstream,
+      mode: () => this.hub.mode,
+      publish: (t, d, o) => this.publish(t, d, o),
+      cfg,
+      last: this.last,
+      log: this.log,
+      now: this.now,
+      classifier: m.llm ? new LlmClassifier({ llm: m.llm }) : null,
+      store: new ModerationStore({ blocklistFile: m.blocklistFile ?? null, journalFile: m.journalFile ?? null, log: this.log }),
+      ledger: cfg.ledgerFile ? new DonationLedger({ file: cfg.ledgerFile, now: this.now, log: this.log }) : null,
+      ...(this.WebSocketImpl ? { WebSocketImpl: this.WebSocketImpl } : {}),
+    });
+  }
+
+  makeApi() {
+    return apiHandler({
+      cfg: this.cfg,
+      hub: this.hub,
+      upstream: this.upstream,
+      events: this.events,
+      last: this.last,
+      now: this.now,
+      startedAt: this.startedAt,
+      donations: this.donations,
+      verify: (token) => this.verify(token),
+      extra: () => ({
+        ...(this.director ? { directorHost: this.director.status() } : {}),
+        donations: this.donations ? this.donations.status() : { enabled: false },
+        tokens: { overlayMaxDays: this.tokensCfg.overlayMaxDays, revoked: this.revocation.status(), closedByRevocation: this.hub.stats.revoked ?? 0 },
+      }),
+    });
+  }
+
+  /** HTTP и WebSocket на одном порту: REST, статика, 404 и мост для оверлея и сайта. */
+  makeWs() {
+    const { cfg, hub, api } = this;
+    const statics = staticHandler(cfg.staticRoot);
+    return new WsServer({
+      host: cfg.http.host,
+      port: cfg.http.port,
+      path: BRIDGE_PATH,
+      maxMessage: hub.limits.maxFrameBytes,
+      allowOrigins: cfg.wsOrigins,
+      health: () => ({ ok: true, proto: PROTO, service: SERVICE_NAME, upstream: this.upstream.state, mode: hub.mode, clients: hub.clients.size }),
+      onRequest: (req, res, url) => api(req, res, url) || statics(req, res, url) || notFound(req, res, url),
+      onConnection: (conn) => {
+        const client = hub.open(conn);
+        conn.onmessage = (text) => {
+          hub.message(client, text);
+          this.flushSoon(); // ack и ответы на ping — без ожидания таймера
+        };
+        conn.onclose = () => hub.closed(client);
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------- сообщения сверху и рассылка вниз
+
+  onUpstream(msg) {
+    this.director?.onUpstream(msg);
+    switch (msg.t) {
+      case "welcome":
+        this.mirrorMode(msg.d?.mode, "welcome");
+        break;
+      case "mode.state":
+        this.mirrorMode(msg.d?.mode, typeof msg.d?.source === "string" ? msg.d.source : "upstream");
+        break;
+      case "world.keyframe":
+      case "world.delta":
+        this.worldDirty = true;
+        break;
+      default:
+        this.forward(msg);
+        break;
+    }
+    this.flushSoon();
+  }
+
+  /** Сообщение плагина вниз как есть. Ответ на команду очереди донатов не идёт: её событие с id заказа уже уходит. */
+  forward(msg) {
+    if (msg.t === "chaos.event" && this.donations?.owns(msg.d)) return;
+    if (!FORWARD.has(msg.t) || !msg.d || typeof msg.d !== "object") return;
+    this.last[msg.t] = msg.d;
+    this.hub.publish(msg.t, msg.d);
+    if (LOGGED.has(msg.t)) this.events.push(msg.t, msg.d);
+  }
+
+  mirrorMode(mode, source) {
+    if (!MODES.includes(mode)) return;
+    const r = this.hub.setMode(mode, source);
+    if (!r.data?.changed) return;
+    this.events.push("mode.state", this.hub.modeState());
+    this.log(`режим плагина: ${this.hub.modeState().label} (${source})`);
+    this.donations?.onMode();
+  }
+
+  /** Публикация самого сервиса (донаты, Директор сервиса): вниз всем и в журнал событий. */
+  publish(t, d, { log: toLog = true } = {}) {
+    this.hub.publish(t, d);
+    if (toLog) this.events.push(t, d);
+    this.flushSoon();
+  }
+
+  flushSoon() {
+    if (this.flushQueued) return;
+    this.flushQueued = true;
+    setImmediate(() => this.flush());
+  }
+
+  flush() {
+    this.flushQueued = false;
+    if (this.worldDirty && this.upstream.world.ready) {
+      this.worldDirty = false;
+      this.hub.tick++;
+      this.hub.world(this.upstream.world.entities.values());
+    }
+    this.hub.flush();
+  }
+
+  /** Файл отзыва: дописанный jti закрывает соединения с этим токеном без перезапуска сервиса. */
+  pollRevoked() {
+    const added = this.revocation.refresh();
+    if (!added.length) return;
+    const closed = this.hub.revoke(added);
+    this.events.push("service.tokens", { revoked: added.length, closed });
+    if (closed) this.log(`отзыв токенов: закрыто соединений ${closed}`);
+    this.flushSoon();
+  }
+
+  // ---------------------------------------------------------------- запуск и остановка
+
+  async start() {
+    const addr = await this.ws.listen();
+    this.timers.push(
+      setInterval(() => {
+        this.hub.sweep();
+        this.flush();
+      }, PUMP_MS),
+    );
+    if (this.tokensCfg.revokedFile) {
+      const poll = setInterval(() => this.pollRevoked(), this.tokensCfg.revokedPollMs);
+      poll.unref?.();
+      this.timers.push(poll);
+    }
+    if (this.cfg.director?.enabled) this.startDirector();
+    if (this.donations) {
+      this.donations.start();
+      this.logDonations();
+    }
+    this.upstream.start();
+    return addr;
+  }
+
+  startDirector() {
+    this.director = new DirectorHost({
+      upstream: this.upstream,
+      mode: () => this.hub.mode,
+      publish: (t, d, o) => this.publish(t, d, o),
+      cfg: this.cfg.director,
+      log: this.log,
+      now: this.now,
+    });
+    this.director.start();
+  }
+
+  logDonations() {
+    const yes = (v) => (v ? "есть" : "нет");
+    const c = this.cfg.donations;
+    this.log(`донаты: очередь включена; в игру — ${c.triggerGameplay ? "да (только SHOW MODE)" : "нет"}, текст в мире — ${c.showTextInWorld ? "да" : "нет"}; вебхук ${yes(c.webhookSecret)}, DonationAlerts ${yes(c.da)}, эмулятор ${yes(c.emulator)}`);
+    const ms = this.donations.moderator.status();
+    const classifier = ms.classifier.enabled ? `есть (ошибка → ${ms.classifier.onError})` : "нет (только правила)";
+    this.log(`модерация: площадки ${ms.platforms.join("+") || "без профиля (ядро)"}${ms.adult ? ", 18+" : ""}; задержка текста ${ms.ttsDelaySec} с; классификатор ${classifier}; стоп-лист ${ms.blocked}${this.labels?.ai ? "; на оверлее пометка «ИИ»" : ""}`);
+  }
+
+  async close() {
+    for (const t of this.timers) clearInterval(t);
+    this.director?.stop();
+    this.donations?.stop();
+    this.upstream.stop();
+    await this.ws.close();
+  }
+}
+
 /**
  * @param {object} cfg конфиг (config.js)
  * @param {object} [o]
  * @param {(line: string) => void} [o.log]
  * @param {() => number} [o.now]
  * @param {typeof WebSocket} [o.WebSocketImpl]
- * @returns {Promise<{url: string, httpUrl: string, port: number, hub: BridgeHub, upstream: Upstream, events: EventLog, publish: Function, close: () => Promise<void>}>}
+ * @returns {Promise<{url: string, httpUrl: string, port: number, hub: BridgeHub, upstream: Upstream, events: EventLog, api: Function, publish: Function, director: DirectorHost|null, donations: DonationHost|null, close: () => Promise<void>}>}
  */
-export async function startShowService(cfg, { log = () => {}, now = () => Date.now(), WebSocketImpl } = {}) {
-  const startedAt = now();
-  const events = new EventLog(cfg.eventsKeep, now);
-  const last = {};
-  let upstream = null;
-  let director = null;
-  let donations = null;
-
-  // токены сервиса: оверлею можно жить дольше 24 ч (SHOW_OVERLAY_TOKEN_MAX_DAYS), любой токен с jti отзывается
-  const tokensCfg = cfg.tokens ?? { overlayMaxDays: 0, revoked: [], revokedFile: null, revokedPollMs: 2000 };
-  const revocation = new RevocationList({ ids: tokensCfg.revoked, file: tokensCfg.revokedFile, log });
-  revocation.refresh();
-  const verify = (token) =>
-    verifyToken(cfg.apiSecret, token, Math.floor(now() / 1000), {
-      longTtlSec: tokensCfg.overlayMaxDays * 86400,
-      revoked: (jti) => revocation.has(jti),
-    });
-
-  // пометки оверлея по профилю площадки (Kick: «ИИ» — реплики мобов пишет нейросеть); в welcome каждому клиенту
-  const labels = cfg.labels && Object.keys(cfg.labels).length ? { ...cfg.labels } : null;
-  const hub = new BridgeHub({
-    verify,
-    now,
-    tickRate: 20,
-    welcomeExtra: () => (labels ? { labels } : {}),
-    controls: {
-      "control.mode": (d) => (MODES.includes(d.mode) ? upstream.control("control.mode", { mode: d.mode }) : { ok: false, reason: "bad_mode" }),
-      // источник обязателен и только из списка (chaos-source.js): незнакомый — bad_source, не «site»
-      "control.chaos": (d) => {
-        const c = chaosForUpstream(d);
-        return c.ok ? upstream.control("control.chaos", c.d) : c;
-      },
-      // со своим Директором (SHOW_DIRECTOR=1) сервис — единственный, кто командует мобами Директора
-      "control.director": (d) => {
-        if (director) return { ok: false, reason: "service_director" };
-        const { requestId: _r, ...rest } = d;
-        return upstream.control("control.director", rest);
-      },
-    },
-  });
-  // пока плагин не ответил, сервис считает режим CLEAN RUN: ничего не уходит наверх до welcome
-  hub.initMode("clean", "startup");
-
-  let worldDirty = false;
-  let flushQueued = false;
-  const flushSoon = () => {
-    if (flushQueued) return;
-    flushQueued = true;
-    setImmediate(flush);
-  };
-  function flush() {
-    flushQueued = false;
-    if (worldDirty && upstream.world.ready) {
-      worldDirty = false;
-      hub.tick++;
-      hub.world(upstream.world.entities.values());
-    }
-    hub.flush();
-  }
-
-  const mirrorMode = (mode, source) => {
-    if (!MODES.includes(mode)) return;
-    const r = hub.setMode(mode, source);
-    if (r.data?.changed) {
-      events.push("mode.state", hub.modeState());
-      log(`режим плагина: ${hub.modeState().label} (${source})`);
-      donations?.onMode();
-    }
-  };
-
-  upstream = new Upstream({
-    ...cfg.upstream,
-    now,
-    WebSocketImpl,
-    onMessage: (msg) => {
-      director?.onUpstream(msg);
-      switch (msg.t) {
-        case "welcome":
-          mirrorMode(msg.d?.mode, "welcome");
-          break;
-        case "mode.state":
-          mirrorMode(msg.d?.mode, typeof msg.d?.source === "string" ? msg.d.source : "upstream");
-          break;
-        case "world.keyframe":
-        case "world.delta":
-          worldDirty = true;
-          break;
-        default:
-          // ответ плагина на команду очереди донатов: вниз уходит её собственное событие с id заказа
-          if (msg.t === "chaos.event" && donations?.owns(msg.d)) break;
-          if (FORWARD.has(msg.t) && msg.d && typeof msg.d === "object") {
-            last[msg.t] = msg.d;
-            hub.publish(msg.t, msg.d);
-            if (LOGGED.has(msg.t)) events.push(msg.t, msg.d);
-          }
-          break;
-      }
-      flushSoon();
-    },
-    onState: (state, info) => {
-      events.push("service.link", { state, code: typeof info?.code === "number" ? info.code : null });
-      log(`мост плагина: ${state}${typeof info?.code === "number" ? ` (код ${info.code})` : ""}`);
-    },
-  });
-
-  /** Публикация самого сервиса (донаты, Директор сервиса): вниз всем и в журнал событий. */
-  const publish = (t, d, { log: toLog = true } = {}) => {
-    hub.publish(t, d);
-    if (toLog) events.push(t, d);
-    flushSoon();
-  };
-
-  // всё, кроме пути WS и /health, — 404 (426 «только WebSocket» имеет смысл лишь на самом пути моста)
-  const notFound = (req, res, url) => {
-    if (url.pathname === BRIDGE_PATH || url.pathname === "/health") return false;
-    res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
-    res.end(req.method === "HEAD" ? undefined : '{"ok":false,"reason":"not_found"}');
-    return true;
-  };
-  let extraState = () => ({});
-  if (cfg.donations?.enabled) {
-    const m = cfg.donations.moderation ?? {};
-    const store = new ModerationStore({ blocklistFile: m.blocklistFile ?? null, journalFile: m.journalFile ?? null, log });
-    const classifier = m.llm ? new LlmClassifier({ llm: m.llm }) : null;
-    const ledger = cfg.donations.ledgerFile ? new DonationLedger({ file: cfg.donations.ledgerFile, now, log }) : null;
-    donations = new DonationHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.donations, last, log, now, classifier, store, ledger, ...(WebSocketImpl ? { WebSocketImpl } : {}) });
-  }
-  const api = apiHandler({
-    cfg,
-    hub,
-    upstream,
-    events,
-    last,
-    now,
-    startedAt,
-    donations,
-    verify,
-    extra: () => ({
-      ...(director ? { directorHost: director.status() } : {}),
-      donations: donations ? donations.status() : { enabled: false },
-      tokens: { overlayMaxDays: tokensCfg.overlayMaxDays, revoked: revocation.status(), closedByRevocation: hub.stats.revoked ?? 0 },
-      ...extraState(),
-    }),
-  });
-  const statics = staticHandler(cfg.staticRoot);
-  const ws = new WsServer({
-    host: cfg.http.host,
-    port: cfg.http.port,
-    path: BRIDGE_PATH,
-    maxMessage: hub.limits.maxFrameBytes,
-    allowOrigins: cfg.wsOrigins,
-    health: () => ({ ok: true, proto: PROTO, service: SERVICE_NAME, upstream: upstream.state, mode: hub.mode, clients: hub.clients.size }),
-    onRequest: (req, res, url) => api(req, res, url) || statics(req, res, url) || notFound(req, res, url),
-    onConnection: (conn) => {
-      const client = hub.open(conn);
-      conn.onmessage = (text) => {
-        hub.message(client, text);
-        flushSoon(); // ack и ответы на ping — без ожидания таймера
-      };
-      conn.onclose = () => hub.closed(client);
-    },
-  });
-  const addr = await ws.listen();
-  const pump = setInterval(() => {
-    hub.sweep();
-    flush();
-  }, 100);
-  // файл отзыва: дописанный jti закрывает соединения с этим токеном без перезапуска сервиса
-  const revokePoll = tokensCfg.revokedFile
-    ? setInterval(() => {
-        const added = revocation.refresh();
-        if (!added.length) return;
-        const closed = hub.revoke(added);
-        events.push("service.tokens", { revoked: added.length, closed });
-        if (closed) log(`отзыв токенов: закрыто соединений ${closed}`);
-        flushSoon();
-      }, tokensCfg.revokedPollMs)
-    : null;
-  revokePoll?.unref?.();
-  if (cfg.director?.enabled) {
-    director = new DirectorHost({ upstream, mode: () => hub.mode, publish, cfg: cfg.director, log, now });
-    director.start();
-  }
-  if (donations) {
-    donations.start();
-    const c = cfg.donations;
-    log(`донаты: очередь включена; в игру — ${c.triggerGameplay ? "да (только SHOW MODE)" : "нет"}, текст в мире — ${c.showTextInWorld ? "да" : "нет"}; вебхук ${c.webhookSecret ? "есть" : "нет"}, DonationAlerts ${c.da ? "есть" : "нет"}, эмулятор ${c.emulator ? "есть" : "нет"}`);
-    const ms = donations.moderator.status();
-    log(`модерация: площадки ${ms.platforms.join("+") || "без профиля (ядро)"}${ms.adult ? ", 18+" : ""}; задержка текста ${ms.ttsDelaySec} с; классификатор ${ms.classifier.enabled ? `есть (ошибка → ${ms.classifier.onError})` : "нет (только правила)"}; стоп-лист ${ms.blocked}${labels?.ai ? "; на оверлее пометка «ИИ»" : ""}`);
-  }
-  upstream.start();
+export async function startShowService(cfg, o = {}) {
+  const service = new ShowService(cfg, o);
+  const addr = await service.start();
   const httpUrl = `http://${addr.host.includes(":") ? `[${addr.host}]` : addr.host}:${addr.port}`;
-  log(`show-сервис: ${httpUrl} (оверлей: ${httpUrl}/overlay?token=…, REST: ${httpUrl}/api/v1/health)`);
-
-  return {
-    url: addr.url,
-    httpUrl,
-    port: addr.port,
-    hub,
-    upstream,
-    events,
-    api,
-    publish,
-    director,
-    donations,
-    /** Доп. поля /api/v1/state от частей сервиса (очередь донатов, Директор). */
-    setExtraState(fn) {
-      extraState = fn;
-    },
-    async close() {
-      clearInterval(pump);
-      if (revokePoll) clearInterval(revokePoll);
-      director?.stop();
-      donations?.stop();
-      upstream.stop();
-      await ws.close();
-    },
-  };
+  service.log(`show-сервис: ${httpUrl} (оверлей: ${httpUrl}/overlay?token=…, REST: ${httpUrl}/api/v1/health)`);
+  const { hub, upstream, events, api, director, donations } = service;
+  return { url: addr.url, httpUrl, port: addr.port, hub, upstream, events, api, publish: (t, d, opts) => service.publish(t, d, opts), director, donations, close: () => service.close() };
 }
 
 export { chaosForUpstream };
