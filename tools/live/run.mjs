@@ -27,6 +27,7 @@ const opt = {
   cmd: args.cmd ? String(args.cmd) : null, // или произвольная команда из корня репозитория
   difficulty: String(args.difficulty || "normal"),
   oneLife: !!args["one-life"], // первая смерть = провал при любой сложности
+  hardcore: !!args.hardcore, // настоящий хардкор: hardcore=true в server.properties, сложность hard, одна жизнь
   control: !!args.control, // контрольные сиды из control-seeds.json: на них не отлаживают, по ним считают итог
   minutes: Number(args.minutes || 45),
   lanes: Number(args.lanes || Math.max(1, Math.floor(os.cpus().length / 2))),
@@ -43,10 +44,15 @@ const opt = {
   out: path.resolve(String(args.out || path.join(ROOT, "logs", "live", new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)))),
   label: String(args.label || ""),
   keepWorld: !!args["keep-world"],
+  rate: Number(args.rate || 20), // тактов в секунду: ускоренные серии только для отладки (боту нужны часы сервера, см. bot/src/core/warp.js)
   cache: args.cache ? path.resolve(String(args.cache)) : null, // каталог готовых миров этапа: повторная серия стартует сразу с боя
 };
 const stageSpec = STAGES[opt.stage];
 if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
+// Другой набор для этапа: --kit "bow 1, arrow 32, iron_sword 1" --armor iron|diamond|leather|none [--no-shield]
+if (args.kit) stageSpec.kit = String(args.kit).split(",").map((x) => x.trim().split(/\s+/)).map(([id, n]) => [id, Number(n || 1)]);
+if (args.armor) stageSpec.armor = args.armor === "none" ? {} : Object.fromEntries(Object.entries({ head: "helmet", chest: "chestplate", legs: "leggings", feet: "boots" }).map(([k, v]) => [k, `${args.armor}_${v}`]).concat(args["no-shield"] ? [] : [["offhand", "shield"]]));
+if (args.kit || args.armor) stageSpec.note += `; набор: ${args.kit || "обычный"}; броня: ${args.armor || "железо"}${args["no-shield"] ? ", без щита" : ""}`;
 const goal = opt.goal || stageSpec.goal;
 if (opt.hardcore) Object.assign(opt, { difficulty: "hard", oneLife: true });
 if (opt.oneLife) opt.deaths = 1;
@@ -107,7 +113,7 @@ async function oneRun(seed, idx) {
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
   let live = false;
-  const at = () => Math.round((Date.now() - t0) / 1000);
+  const at = () => Math.round(((Date.now() - t0) / 1000) * (opt.rate / 20)); // секунды игры
   let finish;
   const finished = new Promise((r) => (finish = r));
   const mark = (id2, src) => {
@@ -160,10 +166,11 @@ async function oneRun(seed, idx) {
     const { cmd, argv, env, cwd } = botCommand(agentDir, dir, port, path.join(dir, "server"));
     const out = fs.openSync(path.join(dir, "bot.log"), "w");
     child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
+    if (opt.rate !== 20) paper.cmd(`tick rate ${opt.rate}`);
     t0 = Date.now();
     live = true;
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
-    const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
+    const timer = setTimeout(() => finish("TIME"), (opt.minutes * 60000 * 20) / opt.rate);
     let n = 0;
     const poll = (async () => {
       while (live) {
