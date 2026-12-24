@@ -27,13 +27,16 @@ node tools/live/run.mjs --seeds 1001,1002 --stage fresh --bot utility --minutes 
 
 Во всех этапах, кроме `fresh`, набор и место выдаёт консоль сервера. Это проверка участка, а не прохождение,
 и отчёт так и пишет. Сам бот всегда обычный игрок: `ops.json` пустой, его команды сервер отклоняет,
-а попытки попадают в `result.json` → `commands`. Победа засчитывается только по достижению «Free the End» в консоли сервера.
+а попытки попадают в `result.json` → `commands`. Стенд сам проверяет, что прав оператора не появилось и режим игры всё время survival: иначе прогон не засчитан (`cheats`). Победа засчитывается только по достижению «Free the End» в консоли сервера.
 
 ## Параметры
 
 - `--bot utility|legacy` — планировщик старого бота `clear-run.js`.
 - `--entry src/файл.js` — другой бот на Node из `agent/`; `--cmd "команда"` — вообще любой, запускается из корня репозитория.
-- `--difficulty easy|normal|hard`, `--one-life` — сложность и «первая смерть = провал». Доли для разных режимов считаются отдельными сериями.
+- `--hardcore` — настоящий хардкор: `hardcore=true`, сложность hard, одна жизнь. `--difficulty easy|normal|hard` и `--one-life` — по отдельности.
+  Доли для разных режимов считаются отдельными сериями.
+- `--control [--count N]` — контрольные сиды из `control-seeds.json`. На них не отлаживают, итоговые доли считаются только по ним.
+- `--template <каталог>` — другой сервер (другая версия Paper): нужны `paper.jar`, `libraries`, `versions`, `cache`, `config` и `server.properties`.
 - `--goal <веха>` — остановиться раньше или позже: `wood stone iron iron_pick kit nether fortress rod rods7 pearls12 stronghold end dragon`.
 - `--agent <каталог>` — другая версия `agent/` для сравнения до и после.
 - `--checkpoint split4_nether_entered` — старт с сохранения из `checkpoints/`.

@@ -34,9 +34,9 @@ export function parseSnbtItems(text) {
 }
 
 export class Paper extends EventEmitter {
-  constructor({ template, dir, port, seed, heapMb = 1800, view = 5, sim = 4, player = "OpusBot", java = process.env.MC_JAVA || "java", difficulty = "normal" }) {
+  constructor({ template, dir, port, seed, heapMb = 1800, view = 5, sim = 4, player = "OpusBot", java = process.env.MC_JAVA || "java", difficulty = "normal", hardcore = false }) {
     super();
-    Object.assign(this, { template, dir, port, seed, heapMb, view, sim, player, java, difficulty });
+    Object.assign(this, { template, dir, port, seed, heapMb, view, sim, player, java, difficulty, hardcore });
     this.lines = [];
     this.waiters = [];
     this.closed = false;
@@ -59,6 +59,7 @@ export class Paper extends EventEmitter {
       "view-distance": this.view,
       "simulation-distance": this.sim,
       difficulty: this.difficulty,
+      hardcore: String(this.hardcore),
       "sync-chunk-writes": "false",
       "online-mode": "false",
       motd: "maincraft live stand",
@@ -185,6 +186,7 @@ export class Paper extends EventEmitter {
       hp: parseFloat(await this.data("Health")),
       food: parseInt(await this.data("foodLevel"), 10),
     };
+    if (inventory) out.gamemode = parseInt(await this.data("playerGameType"), 10);
     if (inventory) out.items = parseSnbtItems((await this.data("Inventory")) || "");
     return out;
   }
