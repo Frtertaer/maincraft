@@ -287,7 +287,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       const stepF = g.f(nx, y, nz);
       if (stepF & F.STAND) {
         const u = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
-        if (u < Infinity && !headWet) add(nx, y + 1, nz, (wet ? 14 : 7) + u + hazard(nx, y + 1, nz), M.UP, i, 0);
+        if (u < Infinity && !headWet && !(raised(nx, y + 1, nz) && !(g.f(nx, y + 3, nz) & F.PASS))) add(nx, y + 1, nz, (wet ? 14 : 7) + u + hazard(nx, y + 1, nz), M.UP, i, 0);
       } else if (stock > 0 && grounded && !wet && stepF & F.REPL && !(stepF & (F.LAVA | F.WATER)) && belowF & F.STAND) {
         // поставить ступеньку и подняться
         const u = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
