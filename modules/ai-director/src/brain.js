@@ -15,6 +15,7 @@
  * Охотник (режим «Чужой») считает рывки за заход: после предела уходит в тень.
  */
 import { Rng } from "../../core/src/rng.js";
+import { clamp01 } from "../../core/src/math.js";
 import { MOBS, meleeReach } from "./mobs.js";
 import { SensoryMemory, SENSE } from "./memory.js";
 import { UtilityReasoner, utilityAction, consideration, CURVES } from "./utility.js";
@@ -60,8 +61,6 @@ export function profileOf(kind) {
   if (m.teleporter) return "ender";
   return "walker";
 }
-
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 // ---------------------------------------------------------------------------- Utility AI
 

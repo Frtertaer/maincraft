@@ -8,6 +8,7 @@
  * Время — секунды игрового времени, которые передаёт хозяин (тики / 20), а не часы.
  */
 import { TOPIC_TACTICS } from "./persona.js";
+import { clamp01 } from "../../core/src/math.js";
 
 export const EMOTIONS = Object.freeze(["calm", "interest", "irritation", "rage", "fear", "triumph", "paranoia"]);
 
@@ -43,8 +44,6 @@ export const EVENT_TYPES = Object.freeze([
   "taunted",
   "topic_seen",
 ]);
-
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** Базовые уровни эмоций по чертам. */
 export function baseline(t) {

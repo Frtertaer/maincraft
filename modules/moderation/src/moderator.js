@@ -28,7 +28,7 @@ import { scan, foldNames, nameKey, compileBanwords, warmUp } from "./check.js";
 import { decide, effectivePolicy, stricter, RANK } from "./policy.js";
 import { render, redact } from "./render.js";
 import { IMPERSONATION_NAMES, CATEGORY_TITLES } from "./rules.js";
-import { sanitizeName } from "../../character-engine/src/lines.js";
+import { sanitizeName } from "../../core/src/text.js";
 
 export const MODERATION = Object.freeze({
   ttsDelayMs: 20_000,

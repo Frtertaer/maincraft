@@ -84,4 +84,4 @@ export function lerp(out, a, b, t) {
 /** Угол рыскания (yaw) в радианах от a к b в плоскости XZ. */
 export const yawTo = (a, b) => Math.atan2(b.z - a.z, b.x - a.x);
 
-export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+export { clamp } from "./math.js";

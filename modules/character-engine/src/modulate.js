@@ -7,9 +7,8 @@
  * личность наклоняет выбор Utility AI, но не ломает его математику.
  */
 import { INTENTS } from "./intent.js";
+import { clamp, clamp01 } from "../../core/src/math.js";
 
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-const clamp01 = (v) => clamp(v, 0, 1);
 const r4 = (v) => +v.toFixed(4);
 
 /** Действия микро-мозга, которым личность задаёт множители (имена совпадают с ai-director). */

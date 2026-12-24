@@ -8,6 +8,7 @@
  * кайтинг луком, щит). Один и тот же (seed, entityId, kind) даёт одну и ту же личность на любой машине.
  */
 import { Rng, hashSeed } from "../../core/src/rng.js";
+import { clamp01 } from "../../core/src/math.js";
 
 export const TRAITS = Object.freeze(["aggression", "cunning", "cowardice", "vengefulness", "curiosity", "thrill", "sadism", "teamwork"]);
 
@@ -93,8 +94,6 @@ export const TOPIC_TACTICS = Object.freeze({
 const NAME_START = ["Гро", "Ска", "Мор", "Ве", "Ру", "Зар", "Кра", "Ил", "Тор", "Шэ", "Ну", "Вал", "Дре", "Ор", "Хал", "Сит"];
 const NAME_MID = ["ка", "ри", "до", "ше", "ла", "мо", "ви", "", "", "гу"];
 const NAME_END = ["рг", "т", "кс", "н", "ль", "д", "ш", "р", "м", "з"];
-
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** Ближайший архетип: максимум скалярного произведения весов на отклонения черт от 0.5. */
 export function archetypeOf(traits) {

@@ -7,8 +7,7 @@
  * Так одинаковые мобы в одинаковой обстановке ведут себя не по шаблону, а случайность остаётся воспроизводимой
  * (генератор с сидом).
  */
-
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : Number.isFinite(v) ? v : 0);
+import { clamp01OrZero as clamp01 } from "../../core/src/math.js";
 
 /** Кривые отклика: функции [0, 1] → [0, 1]. */
 export const CURVES = Object.freeze({

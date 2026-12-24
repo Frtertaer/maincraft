@@ -6,6 +6,7 @@ import { INTENTS } from "../src/intent.js";
 import { TACTICS } from "../src/memory.js";
 import { fallbackLine, sanitizeText, isSafeText, sanitizeName, baseOfLine, SITUATIONS, MAX_LINE } from "../src/lines.js";
 import { buildUserPrompt, parseReply, SYSTEM_PROMPT } from "../src/prompt.js";
+import * as core from "../../core/src/text.js";
 
 /** Личности всех архетипов (первые попавшиеся среди сидов). */
 function personasByArchetype() {
@@ -64,35 +65,11 @@ test("Фолбэк-реплики детерминированы, разнооб
   }
 });
 
-test("Фильтр стрима: чистит разметку и управляющие символы, отвергает ссылки, мат и выход из роли", () => {
-  assert.equal(sanitizeText('  «**Стой**,\n\tигрок!»  '), "Стой, игрок!");
-  assert.equal(sanitizeText(`— Тихо${String.fromCharCode(0x200b)}…`), "Тихо…");
-  assert.equal(sanitizeText("а".repeat(300)).length, MAX_LINE);
-  assert.ok(sanitizeText("слово ".repeat(40)).endsWith("…"));
-  assert.equal(sanitizeText(42), "");
-
-  for (const ok of ["Ребята, небо падает!", "Убежище не спасёт.", "Сукно, хутор и команда.", "Себя береги, Стив."]) assert.ok(isSafeText(ok), ok);
-  for (const bad of [
-    "Заходи на https://example.com",
-    "Смотри www.example.org",
-    "Пиши @streamer",
-    "Как языковая модель, я не могу",
-    "Я всего лишь ИИ",
-    "I am an AI model",
-    "Ты " + "су" + "ка",
-    "Ну ты и " + "му" + "дак",
-    "What the " + "fu" + "ck",
-  ]) {
-    assert.ok(!isSafeText(bad), bad);
-  }
-
-  assert.equal(sanitizeName("  Вася_2000!!! "), "Вася_2000");
-  assert.equal(sanitizeName("Очень-очень длинное имя донатера"), "Очень-очень длинное имя");
-  assert.equal(sanitizeName("   "), null);
-  assert.equal(sanitizeName("су" + "ка"), null);
-  assert.equal(sanitizeName(null), null);
-  assert.equal(sanitizeName("vk.com/spam"), null, "ссылка не становится именем после чистки точек");
-  assert.equal(sanitizeName("@streamer"), null, "упоминание — тоже");
+test("Фильтр стрима — тот же, что в core: Система A и Система B чистят текст одной функцией", () => {
+  assert.equal(sanitizeText, core.sanitizeText);
+  assert.equal(isSafeText, core.isSafeText);
+  assert.equal(sanitizeName, core.sanitizeName);
+  assert.equal(MAX_LINE, core.MAX_TEXT);
 });
 
 test("Промпт: карточка моба, ситуация и приём; без ключей и пустых значений", () => {

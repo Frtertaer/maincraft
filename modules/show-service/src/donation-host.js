@@ -49,7 +49,7 @@ import { isPaid } from "../../chaos-director/src/events.js";
 import { parseCommand, hasFreeText, EFFECT_WORDS, TRAIT_WORDS, MUTATION_WORDS, CURSE_WORDS } from "../../chaos-director/src/commands.js";
 import { AntiSpam } from "../../donations/src/antispam.js";
 import { DonationAlertsLive } from "../../donations/src/da-live.js";
-import { isSafeText } from "../../character-engine/src/lines.js";
+import { isSafeText } from "../../core/src/text.js";
 import { Moderator } from "../../moderation/src/moderator.js";
 import { MASK } from "../../moderation/src/render.js";
 

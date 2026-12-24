@@ -64,6 +64,7 @@ import { patchMinecraftData } from "../../modules/warden-killer/adapter/protocol
 import { WARDEN } from "../../modules/warden-killer/tactic/index.js";
 import { runLiveFight } from "./warden-live.mjs";
 import { printCheck } from "./checks.mjs";
+import { percentile } from "../../modules/core/src/stats.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const VERSION = "1.21.1";
@@ -113,14 +114,6 @@ function viewAngle(botPos, mineflayerYaw, p) {
   const dz = p.z - botPos.z;
   const len = Math.hypot(dx, dz) || 1;
   return (Math.acos(Math.max(-1, Math.min(1, (fx * dx + fz * dz) / len))) * 180) / Math.PI;
-}
-
-function percentile(xs, q) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const i = (s.length - 1) * q;
-  const lo = Math.floor(i);
-  return s[lo] + (s[Math.min(s.length - 1, lo + 1)] - s[lo]) * (i - lo);
 }
 
 // ---------------------------------------------------------------------------------------------- сервер
@@ -1004,7 +997,7 @@ async function main() {
     const last = tel.at(-1);
     metrics.telemetrySamples = tel.length;
     metrics.server = last && { tps: last.tps, mspt: last.mspt, bridgeMs: last.bridgeMs, entities: last.entities, clients: last.clients };
-    metrics.controlRttMs = { p50: percentile(rtt, 0.5), max: Math.max(...rtt), n: rtt.length };
+    metrics.controlRttMs = { p50: rtt.length ? percentile(rtt, 50) : null, max: Math.max(...rtt), n: rtt.length };
     check("telemetry.server: идёт раз в секунду, стример указан", tel.length >= ((Date.now() - tOpen) / 1000) * 0.8 && last?.streamer === BOT, { n: tel.length, last });
     check("telemetry: TPS ≥ 19", last && last.tps >= 19, last?.tps);
     check("клиент моста: seq не убывал, ошибок протокола нет", tool.stats.seqBackwards === 0 && tool.stats.errors === 0, tool.stats);

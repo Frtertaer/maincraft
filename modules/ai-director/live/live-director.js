@@ -37,6 +37,7 @@ import { MOBS } from "../src/mobs.js";
 import { profileOf } from "../src/brain.js";
 import { moveCost, PROFILES } from "../src/grid.js";
 import { percentile } from "../../core/src/stats.js";
+import { clamp } from "../../core/src/math.js";
 import { LiveTerrain, decodeSlice } from "./terrain.js";
 
 export const LIVE = Object.freeze({
@@ -92,7 +93,6 @@ export function facingOfYaw(yawDeg) {
 const STRESS_KINDS = ["zombie", "zombie", "husk", "skeleton", "skeleton", "spider", "creeper", "pillager", "vindicator", "witch", "enderman", "drowned"];
 const FLAG_DIRECTOR = 16;
 const round2 = (v) => Math.round(v * 100) / 100;
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 export class LiveDirector {
   /**

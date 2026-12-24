@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { startBridgeServer, issueToken } from "../../modules/bridge/src/server.js";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
+import { percentile } from "../../modules/core/src/stats.js";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -63,10 +64,8 @@ const EFFECTS = [
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const secret = () => randomBytes(32).toString("base64url");
 
-function pct(sorted, p) {
-  if (!sorted.length) return null;
-  return sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))];
-}
+/** Перцентиль задержек (линейная интерполяция, как везде в modules/core); пусто — null. */
+const pct = (sorted, p) => (sorted.length ? percentile(sorted, p) : null);
 
 async function cdpMetrics(cdp) {
   const { metrics } = await cdp.send("Performance.getMetrics");

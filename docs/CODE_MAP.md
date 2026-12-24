@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 340 · функций: 3499 · рёбер вызова: 3917
+Файлов: 343 · функций: 3493 · рёбер вызова: 3912
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1062,28 +1062,27 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `facingOfYaw` | 87–90 | 1 |  |
-| `round2` | 94–94 | 3 |  |
-| `clamp` | 95–95 | 5 |  |
+| `facingOfYaw` | 88–91 | 1 |  |
+| `round2` | 95–95 | 3 |  |
 | `LiveDirector.constructor` | 114–159 |  |  |
 | `LiveDirector.setTerrain` | 164–193 |  | `LiveDirector.drop`, `LiveDirector.makeDirector`, `LiveDirector.toGrid`, `terrain.js:decodeSlice` |
 | `LiveDirector.makeDirector` | 195–212 | 1 | `LiveDirector.personaState`, `LiveDirector.spawnProxy`, `LiveDirector.vanishProxy` |
 | `LiveDirector.terrainRequest` | 215–231 | 1 | `centered` |
 | `centered` | 221–221 | 1 |  |
-| `LiveDirector.toGrid` | 235–241 | 2 | `clamp`, `facingOfYaw` |
+| `LiveDirector.toGrid` | 235–241 | 2 | `facingOfYaw`, `math.js:clamp` |
 | `LiveDirector.observe` | 250–288 | 1 |  |
 | `LiveDirector.applyAck` | 291–316 |  | `LiveDirector.drop`, `LiveDirector.streamerState`, `LiveDirector.worldEvent` |
-| `LiveDirector.streamerState` | 319–327 | 1 | `clamp` |
-| `LiveDirector.worldEvent` | 329–375 | 1 | `LiveDirector.forget`, `clamp` |
+| `LiveDirector.streamerState` | 319–327 | 1 | `math.js:clamp` |
+| `LiveDirector.worldEvent` | 329–375 | 1 | `LiveDirector.forget`, `math.js:clamp` |
 | `LiveDirector.forget` | 378–387 | 3 |  |
 | `LiveDirector.drop` | 390–402 | 4 | `LiveDirector.forget` |
 | `LiveDirector.vanishProxy` | 408–421 | 1 | `LiveDirector.forget` |
 | `LiveDirector.spawnProxy` | 426–465 | 1 | `round2` |
 | `LiveDirector.personaState` | 467–470 | 1 |  |
-| `LiveDirector.step` | 478–531 |  | `LiveDirector.buildFrame`, `LiveDirector.command`, `LiveDirector.directorEvent`, `LiveDirector.drop`, `LiveDirector.stressFill`, `LiveDirector.terrainRequest`, `LiveDirector.toGrid`, `clamp` |
+| `LiveDirector.step` | 478–531 |  | `LiveDirector.buildFrame`, `LiveDirector.command`, `LiveDirector.directorEvent`, `LiveDirector.drop`, `LiveDirector.stressFill`, `LiveDirector.terrainRequest`, `LiveDirector.toGrid`, `math.js:clamp` |
 | `LiveDirector.stressFill` | 534–543 | 1 |  |
 | `LiveDirector.directorEvent` | 545–553 | 1 | `LiveDirector.observe` |
-| `LiveDirector.command` | 559–591 | 1 | `LiveDirector.abilityCommand`, `LiveDirector.label`, `LiveDirector.lookahead`, `clamp`, `round2` |
+| `LiveDirector.command` | 559–591 | 1 | `LiveDirector.abilityCommand`, `LiveDirector.label`, `LiveDirector.lookahead`, `math.js:clamp`, `round2` |
 | `LiveDirector.abilityCommand` | 594–610 | 1 |  |
 | `LiveDirector.lookahead` | 613–626 | 1 | `brain.js:profileOf`, `grid.js:moveCost`, `round2` |
 | `LiveDirector.label` | 628–633 | 1 |  |
@@ -1253,43 +1252,42 @@ _нет функций_
 | `AlienLayer.shift` | 546–563 |  |  |
 | `AlienLayer.state` | 565–576 |  | `AlienLayer.branches` |
 
-## modules/ai-director/src/brain.js · 810 строк
+## modules/ai-director/src/brain.js · 809 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `profileOf` | 56–62 | 2 |  |
-| `clamp01` | 64–64 | 1 |  |
-| `f` | 68–68 |  |  |
-| `approach` | 137–140 | 3 |  |
-| `lookAtMem` | 143–146 | 1 |  |
-| `strike` | 153–208 | 7 | `MobBrain.windupTicks`, `lookAtMem` |
-| `rangedEngage` | 211–223 | 1 |  |
-| `creeperEngage` | 226–237 |  | `approach`, `breachExplode` |
-| `underPillar` | 249–256 | 1 |  |
-| `search` | 263–265 |  | `search.js:searchStep` |
-| `flankSlot` | 268–275 | 2 |  |
-| `gotoFlank` | 277–281 |  | `flankSlot` |
-| `ambushPoint` | 284–295 |  |  |
-| `holdCover` | 309–319 | 1 |  |
-| `fallBack` | 322–328 |  | `holdCover` |
-| `feint` | 331–339 |  | `strike`, `underPillar` |
-| `rangedFocus` | 344–360 |  | `engageTick`, `rangedEngage` |
-| `tower` | 363–374 |  | `MobBrain.abilityBuf`, `approach`, `strike` |
-| `breach` | 377–402 |  | `MobBrain.abilityBuf`, `approach`, `engageTick`, `strike` |
-| `bridge` | 405–429 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
-| `teleport` | 432–443 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
-| `breachExplode` | 446–468 | 1 |  |
-| `zigzag` | 471–482 |  | `strike` |
-| `surround` | 485–490 |  | `flankSlot`, `strike` |
-| `syncStrike` | 493–499 |  | `engageTick` |
-| `engageTick` | 501–503 | 5 |  |
-| `MobBrain.constructor` | 603–663 |  | `profileOf` |
-| `MobBrain.abilityBuf` | 665–669 | 4 |  |
-| `MobBrain.windupTicks` | 672–675 | 1 |  |
-| `MobBrain.features` | 678–725 | 1 | `clamp01`, `mobs.js:meleeReach` |
-| `MobBrain.think` | 728–754 |  | `MobBrain.features` |
-| `MobBrain.waitsExit` | 760–764 | 1 |  |
-| `MobBrain.act` | 767–808 |  | `MobBrain.waitsExit`, `mobs.js:meleeReach` |
+| `profileOf` | 57–63 | 2 |  |
+| `f` | 67–67 |  |  |
+| `approach` | 136–139 | 3 |  |
+| `lookAtMem` | 142–145 | 1 |  |
+| `strike` | 152–207 | 7 | `MobBrain.windupTicks`, `lookAtMem` |
+| `rangedEngage` | 210–222 | 1 |  |
+| `creeperEngage` | 225–236 |  | `approach`, `breachExplode` |
+| `underPillar` | 248–255 | 1 |  |
+| `search` | 262–264 |  | `search.js:searchStep` |
+| `flankSlot` | 267–274 | 2 |  |
+| `gotoFlank` | 276–280 |  | `flankSlot` |
+| `ambushPoint` | 283–294 |  |  |
+| `holdCover` | 308–318 | 1 |  |
+| `fallBack` | 321–327 |  | `holdCover` |
+| `feint` | 330–338 |  | `strike`, `underPillar` |
+| `rangedFocus` | 343–359 |  | `engageTick`, `rangedEngage` |
+| `tower` | 362–373 |  | `MobBrain.abilityBuf`, `approach`, `strike` |
+| `breach` | 376–401 |  | `MobBrain.abilityBuf`, `approach`, `engageTick`, `strike` |
+| `bridge` | 404–428 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
+| `teleport` | 431–442 |  | `MobBrain.abilityBuf`, `engageTick`, `strike` |
+| `breachExplode` | 445–467 | 1 |  |
+| `zigzag` | 470–481 |  | `strike` |
+| `surround` | 484–489 |  | `flankSlot`, `strike` |
+| `syncStrike` | 492–498 |  | `engageTick` |
+| `engageTick` | 500–502 | 5 |  |
+| `MobBrain.constructor` | 602–662 |  | `profileOf` |
+| `MobBrain.abilityBuf` | 664–668 | 4 |  |
+| `MobBrain.windupTicks` | 671–674 | 1 |  |
+| `MobBrain.features` | 677–724 | 1 | `math.js:clamp01`, `mobs.js:meleeReach` |
+| `MobBrain.think` | 727–753 |  | `MobBrain.features` |
+| `MobBrain.waitsExit` | 759–763 | 1 |  |
+| `MobBrain.act` | 766–807 |  | `MobBrain.waitsExit`, `mobs.js:meleeReach` |
 
 ## modules/ai-director/src/bt.js · 114 строк
 
@@ -1590,17 +1588,16 @@ _нет функций_
 | `SquadManager.leave` | 145–155 | 1 |  |
 | `SquadManager.update` | 162–171 |  | `update` |
 
-## modules/ai-director/src/utility.js · 128 строк
+## modules/ai-director/src/utility.js · 127 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `clamp01` | 11–11 | 1 |  |
-| `consideration` | 37–41 |  |  |
-| `utilityAction` | 44–46 |  |  |
-| `scoreAction` | 49–63 | 1 | `clamp01` |
-| `UtilityReasoner.constructor` | 71–75 |  |  |
-| `UtilityReasoner.choose` | 86–119 |  | `scoreAction` |
-| `UtilityReasoner.lastScores` | 122–126 |  |  |
+| `consideration` | 36–40 |  |  |
+| `utilityAction` | 43–45 |  |  |
+| `scoreAction` | 48–62 | 1 | `math.js:clamp01OrZero` |
+| `UtilityReasoner.constructor` | 70–74 |  |  |
+| `UtilityReasoner.choose` | 85–118 |  | `scoreAction` |
+| `UtilityReasoner.lastScores` | 121–125 |  |  |
 
 ## modules/ai-director/test/alien.test.mjs · 500 строк
 
@@ -2090,15 +2087,15 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ChaosDirector.constructor` | 67–92 |  | `lines.js:sanitizeName` |
+| `ChaosDirector.constructor` | 67–92 |  | `text.js:sanitizeName` |
 | `ChaosDirector.ingest` | 97–101 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
 | `ChaosDirector.ingestChat` | 103–112 | 1 | `commands.js:parseCommand` |
-| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `text.js:isSafeText`, `text.js:sanitizeText` |
 | `ChaosDirector.chooseFreeform` | 162–174 | 1 |  |
 | `ChaosDirector.contribute` | 177–185 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
 | `ChaosDirector.firePool` | 188–206 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
 | `ChaosDirector.newOrder` | 211–243 | 2 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.resolveArgs` | 246–280 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
+| `ChaosDirector.resolveArgs` | 246–280 | 1 | `text.js:isSafeText`, `text.js:sanitizeName`, `text.js:sanitizeText` |
 | `ChaosDirector.priority` | 283–286 | 1 |  |
 | `ChaosDirector.update` | 298–364 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
 | `ChaosDirector.resolveText` | 375–397 |  | `merge` |
@@ -2227,35 +2224,34 @@ _нет функций_
 | `ev` | 8–8 |  |  |
 | `run` | 90–95 |  |  |
 
-## modules/character-engine/src/emotion.js · 231 строк
+## modules/character-engine/src/emotion.js · 230 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `clamp01` | 47–47 | 4 |  |
-| `baseline` | 50–60 | 1 | `clamp01` |
-| `impulse` | 69–167 | 1 | `add`, `clamp01`, `tacticTopic` |
-| `add` | 71–71 | 1 |  |
-| `tacticTopic` | 169–173 | 1 |  |
-| `EmotionState.constructor` | 180–184 |  | `EmotionState.setTraits` |
-| `EmotionState.setTraits` | 187–190 | 1 | `baseline` |
-| `EmotionState.apply` | 193–196 |  | `clamp01`, `impulse` |
-| `EmotionState.decay` | 199–205 |  |  |
-| `EmotionState.values` | 207–211 |  |  |
-| `EmotionState.dominant` | 214–225 |  |  |
-| `EmotionState.restore` | 227–229 |  | `clamp01` |
+| `baseline` | 49–59 | 1 | `math.js:clamp01` |
+| `impulse` | 68–166 | 1 | `add`, `math.js:clamp01`, `tacticTopic` |
+| `add` | 70–70 | 1 |  |
+| `tacticTopic` | 168–172 | 1 |  |
+| `EmotionState.constructor` | 179–183 |  | `EmotionState.setTraits` |
+| `EmotionState.setTraits` | 186–189 | 1 | `baseline` |
+| `EmotionState.apply` | 192–195 |  | `impulse`, `math.js:clamp01` |
+| `EmotionState.decay` | 198–204 |  |  |
+| `EmotionState.values` | 206–210 |  |  |
+| `EmotionState.dominant` | 213–224 |  |  |
+| `EmotionState.restore` | 226–228 |  | `math.js:clamp01` |
 
 ## modules/character-engine/src/engine.js · 574 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `CharacterEngine.constructor` | 86–114 |  | `lines.js:sanitizeName` |
-| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `lines.js:sanitizeName`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
+| `CharacterEngine.constructor` | 86–114 |  |  |
+| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
 | `CharacterEngine.unregister` | 174–180 | 1 |  |
 | `CharacterEngine.has` | 182–184 |  |  |
 | `CharacterEngine.observe` | 187–192 | 1 |  |
 | `CharacterEngine.context` | 195–200 |  |  |
-| `CharacterEngine.rename` | 203–211 |  | `lines.js:sanitizeName` |
-| `CharacterEngine.setPlayer` | 213–217 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.rename` | 203–211 |  |  |
+| `CharacterEngine.setPlayer` | 213–217 |  |  |
 | `CharacterEngine.mutate` | 220–230 | 1 | `CharacterEngine.better`, `persona.js:mutateTraits` |
 | `CharacterEngine.update` | 235–247 |  | `CharacterEngine.step` |
 | `CharacterEngine.step` | 249–304 | 1 | `CharacterEngine.applyContext`, `CharacterEngine.better`, `CharacterEngine.emit`, `CharacterEngine.situationOf`, `CharacterEngine.speak`, `CharacterEngine.talk`, `CharacterEngine.wantsToSpeak`, `intent.js:chooseIntent`, `modulate.js:personaState` |
@@ -2287,21 +2283,16 @@ _нет функций_
 |---|---|---|---|
 | `chooseIntent` | 36–60 | 1 |  |
 
-## modules/character-engine/src/lines.js · 321 строк
+## modules/character-engine/src/lines.js · 277 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fill` | 206–208 | 1 |  |
-| `capFirst` | 210–210 | 1 |  |
-| `baseOfLine` | 215–219 | 2 |  |
-| `pickNoRepeat` | 221–230 | 1 | `baseOfLine`, `render` |
-| `fallbackLine` | 247–272 | 3 | `clip`, `pickNoRepeat`, `rng.js:hashSeed` |
-| `render` | 263–263 | 1 | `capFirst`, `fill` |
-| `clip` | 274–279 | 2 |  |
-| `cc` | 283–283 |  |  |
-| `sanitizeText` | 297–303 | 5 | `clip` |
-| `isSafeText` | 306–309 | 6 |  |
-| `sanitizeName` | 315–320 | 8 | `isSafeText` |
+| `fill` | 210–212 | 1 |  |
+| `capFirst` | 214–214 | 1 |  |
+| `baseOfLine` | 219–223 | 2 |  |
+| `pickNoRepeat` | 225–234 | 1 | `baseOfLine`, `render` |
+| `fallbackLine` | 251–276 | 3 | `pickNoRepeat`, `rng.js:hashSeed`, `text.js:clip` |
+| `render` | 267–267 | 1 | `capFirst`, `fill` |
 
 ## modules/character-engine/src/llm.js · 374 строк
 
@@ -2328,45 +2319,41 @@ _нет функций_
 | `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
 | `clientFromEnv` | 362–373 | 2 |  |
 
-## modules/character-engine/src/memory.js · 164 строк
+## modules/character-engine/src/memory.js · 165 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `clamp01` | 8–8 | 2 |  |
-| `GrudgeMemory.constructor` | 21–25 |  |  |
-| `GrudgeMemory.record` | 28–67 |  | `ensure` |
-| `ensure` | 33–39 | 1 | `GrudgeMemory.evict` |
-| `GrudgeMemory.seed` | 73–88 |  | `GrudgeMemory.evict`, `GrudgeMemory.level`, `clamp01` |
-| `GrudgeMemory.level` | 91–97 | 2 | `clamp01` |
-| `GrudgeMemory.top` | 100–111 |  | `GrudgeMemory.level` |
-| `GrudgeMemory.favoriteTactic` | 114–126 |  |  |
-| `GrudgeMemory.evict` | 129–141 | 3 |  |
-| `GrudgeMemory.toJSON` | 143–145 |  |  |
-| `GrudgeMemory.fromJSON` | 147–162 |  | `GrudgeMemory.evict` |
+| `GrudgeMemory.constructor` | 22–26 |  |  |
+| `GrudgeMemory.record` | 29–68 |  | `ensure` |
+| `ensure` | 34–40 | 1 | `GrudgeMemory.evict` |
+| `GrudgeMemory.seed` | 74–89 |  | `GrudgeMemory.evict`, `GrudgeMemory.level`, `math.js:clamp01` |
+| `GrudgeMemory.level` | 92–98 | 2 | `math.js:clamp01` |
+| `GrudgeMemory.top` | 101–112 |  | `GrudgeMemory.level` |
+| `GrudgeMemory.favoriteTactic` | 115–127 |  |  |
+| `GrudgeMemory.evict` | 130–142 | 3 |  |
+| `GrudgeMemory.toJSON` | 144–146 |  |  |
+| `GrudgeMemory.fromJSON` | 148–163 |  | `GrudgeMemory.evict` |
 
-## modules/character-engine/src/modulate.js · 90 строк
-
-| Функция | Строки | ← | Вызывает |
-|---|---|---|---|
-| `clamp` | 11–11 | 2 |  |
-| `clamp01` | 12–12 | 1 | `clamp` |
-| `r4` | 13–13 | 1 |  |
-| `personaState` | 50–83 | 2 | `clamp`, `clamp01`, `r4` |
-
-## modules/character-engine/src/persona.js · 215 строк
+## modules/character-engine/src/modulate.js · 89 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `clamp01` | 97–97 | 6 |  |
-| `archetypeOf` | 100–112 | 2 |  |
-| `makePersona` | 120–138 | 4 | `archetypeOf`, `clamp01`, `rng.js:hashSeed` |
-| `withTraits` | 145–150 | 1 | `archetypeOf`, `cleanTraits` |
-| `cleanTraits` | 153–161 | 2 | `clamp01` |
-| `mutateTraits` | 164–171 | 1 | `clamp01` |
-| `pct` | 173–173 | 1 | `clamp01` |
-| `toAppCharacterFields` | 179–194 | 1 | `pct` |
-| `fromAppTraits` | 197–214 |  | `clamp01`, `r` |
-| `r` | 203–203 | 5 | `clamp01` |
+| `r4` | 12–12 | 1 |  |
+| `personaState` | 49–82 | 2 | `math.js:clamp`, `math.js:clamp01`, `r4` |
+
+## modules/character-engine/src/persona.js · 214 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `archetypeOf` | 99–111 | 2 |  |
+| `makePersona` | 119–137 | 4 | `archetypeOf`, `math.js:clamp01`, `rng.js:hashSeed` |
+| `withTraits` | 144–149 | 1 | `archetypeOf`, `cleanTraits` |
+| `cleanTraits` | 152–160 | 2 | `math.js:clamp01` |
+| `mutateTraits` | 163–170 | 1 | `math.js:clamp01` |
+| `pct` | 172–172 | 1 | `math.js:clamp01` |
+| `toAppCharacterFields` | 178–193 | 1 | `pct` |
+| `fromAppTraits` | 196–213 |  | `math.js:clamp01`, `r` |
+| `r` | 202–202 | 5 | `math.js:clamp01` |
 
 ## modules/character-engine/src/profile-tuner.js · 119 строк
 
@@ -2385,7 +2372,7 @@ _нет функций_
 |---|---|---|---|
 | `level` | 49–49 | 1 |  |
 | `buildUserPrompt` | 65–93 | 1 | `level` |
-| `parseReply` | 99–117 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `parseReply` | 99–117 | 1 |  |
 
 ## modules/character-engine/test/engine.test.mjs · 291 строк
 
@@ -2397,12 +2384,12 @@ _нет функций_
 | `flush` | 120–120 |  |  |
 | `complete` | 152–155 | 1 |  |
 
-## modules/character-engine/test/lines.test.mjs · 137 строк
+## modules/character-engine/test/lines.test.mjs · 114 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `personasByArchetype` | 11–18 |  | `persona.js:makePersona` |
-| `byTactic` | 60–60 |  | `lines.js:baseOfLine`, `lines.js:fallbackLine` |
+| `personasByArchetype` | 12–19 |  | `persona.js:makePersona` |
+| `byTactic` | 61–61 |  | `lines.js:baseOfLine`, `lines.js:fallbackLine` |
 
 ## modules/character-engine/test/llm.test.mjs · 206 строк
 
@@ -2462,9 +2449,17 @@ _нет функций_
 | `FixedStepClock.constructor` | 6–12 |  |  |
 | `FixedStepClock.advance` | 18–33 |  |  |
 
-## modules/core/src/index.js · 19 строк
+## modules/core/src/index.js · 21 строк
 
 _нет функций_
+
+## modules/core/src/math.js · 13 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clamp` | 6–6 | 6 |  |
+| `clamp01` | 9–9 | 14 |  |
+| `clamp01OrZero` | 12–12 | 1 |  |
 
 ## modules/core/src/pool.js · 42 строк
 
@@ -2514,7 +2509,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `percentile` | 7–16 | 17 | `isSorted` |
+| `percentile` | 7–16 | 19 | `isSorted` |
 | `isSorted` | 18–21 | 1 |  |
 | `summarize` | 23–42 | 4 | `percentile` |
 | `RunningStats.constructor` | 46–52 |  |  |
@@ -2530,6 +2525,16 @@ _нет функций_
 | `kolmogorovQ` | 180–191 | 1 |  |
 | `Histogram.constructor` | 195–200 |  |  |
 | `Histogram.push` | 202–209 |  |  |
+
+## modules/core/src/text.js · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clip` | 15–20 | 2 |  |
+| `cc` | 22–22 |  |  |
+| `sanitizeText` | 36–42 | 4 | `clip` |
+| `isSafeText` | 45–48 | 5 |  |
+| `sanitizeName` | 54–59 | 4 | `isSafeText` |
 
 ## modules/core/src/vec3.js · 88 строк
 
@@ -2551,9 +2556,12 @@ _нет функций_
 | `normalize` | 71–75 |  | `len`, `scale` |
 | `lerp` | 77–82 |  |  |
 | `yawTo` | 85–85 |  |  |
-| `clamp` | 87–87 |  |  |
 
 ## modules/core/test/core.test.mjs · 156 строк
+
+_нет функций_
+
+## modules/core/test/text.test.mjs · 43 строк
 
 _нет функций_
 
@@ -3004,10 +3012,10 @@ _нет функций_
 | `touch` | 60–64 | 4 |  |
 | `Moderator.constructor` | 80–106 |  | `Moderator.scan`, `check.js:compileBanwords`, `check.js:foldNames`, `check.js:warmUp`, `policy.js:effectivePolicy`, `unique` |
 | `Moderator.scan` | 108–110 | 5 |  |
-| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide`, `lines.js:sanitizeName` |
+| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide`, `text.js:sanitizeName` |
 | `hide` | 121–124 | 1 |  |
 | `bad` | 131–131 | 1 | `Moderator.scan` |
-| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan`, `lines.js:sanitizeName` |
+| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan`, `text.js:sanitizeName` |
 | `Moderator.submit` | 152–180 |  | `Moderator.allowRate`, `Moderator.classify`, `Moderator.close`, `Moderator.count`, `Moderator.hold`, `Moderator.impersonationHits`, `Moderator.raidHits`, `Moderator.scan`, `Moderator.schedule`, `Moderator.strike` +3 |
 | `Moderator.inline` | 187–197 |  | `Moderator.impersonationHits`, `Moderator.scan`, `policy.js:decide`, `render.js:render` |
 | `Moderator.note` | 200–203 |  | `Moderator.journal` |
@@ -3093,8 +3101,8 @@ _нет функций_
 |---|---|---|---|
 | `mergeSpans` | 15–27 | 2 |  |
 | `calm` | 30–39 | 1 |  |
-| `render` | 47–66 | 3 | `calm`, `lines.js:sanitizeText`, `mergeSpans` |
-| `redact` | 72–88 | 1 | `lines.js:sanitizeText`, `mark`, `mergeSpans` |
+| `render` | 47–66 | 3 | `calm`, `mergeSpans`, `text.js:sanitizeText` |
+| `redact` | 72–88 | 1 | `mark`, `mergeSpans`, `text.js:sanitizeText` |
 | `mark` | 78–78 | 1 |  |
 
 ## modules/moderation/src/rules.js · 501 строк
@@ -3262,14 +3270,14 @@ _нет функций_
 | `DonationHost.live` | 530–532 | 2 |  |
 | `DonationHost.cancelAll` | 534–538 | 2 | `DonationHost.flushEvents`, `DonationHost.time` |
 | `DonationHost.chaosAlive` | 540–546 | 1 |  |
-| `DonationHost.worldParams` | 549–566 | 1 | `lines.js:isSafeText` |
+| `DonationHost.worldParams` | 549–566 | 1 | `text.js:isSafeText` |
 | `DonationHost.send` | 568–578 | 1 | `DonationHost.onAck`, `DonationHost.worldParams` |
 | `DonationHost.onAck` | 580–593 | 1 | `DonationHost.flushEvents`, `bump` |
 | `DonationHost.owns` | 596–600 |  |  |
 | `DonationHost.flushEvents` | 604–610 | 7 | `DonationHost.donationEvent`, `DonationHost.publishChaos`, `DonationHost.publishDonation`, `DonationHost.settle` |
 | `DonationHost.donationEvent` | 612–631 | 1 | `donationTitle` |
 | `DonationHost.publishDonation` | 633–638 | 3 |  |
-| `DonationHost.publishChaos` | 640–676 | 1 | `lines.js:isSafeText` |
+| `DonationHost.publishChaos` | 640–676 | 1 | `text.js:isSafeText` |
 | `DonationHost.moderationView` | 681–683 |  | `DonationHost.status` |
 | `DonationHost.moderate` | 689–711 |  | `DonationHost.flushEvents`, `str` |
 | `str` | 691–691 | 1 |  |
@@ -4524,29 +4532,29 @@ _нет функций_
 | `sum` | 322–333 |  | `mean`, `q`, `round`, `sorted` |
 | `pct` | 352–352 |  |  |
 
-## scripts/bench/linux-overlay.mjs · 381 строк
+## scripts/bench/linux-overlay.mjs · 380 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 40–43 |  |  |
-| `sleep` | 63–63 | 1 |  |
-| `secret` | 64–64 | 1 |  |
-| `pct` | 66–69 | 1 |  |
-| `cdpMetrics` | 71–74 | 2 |  |
-| `pluginEmulator` | 77–174 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
-| `chaosSent` | 160–162 | 1 |  |
-| `startEvents` | 163–165 | 2 |  |
-| `stopEvents` | 166–168 | 2 |  |
-| `close` | 169–172 | 3 |  |
-| `donationFeed` | 177–202 | 1 | `one`, `sent`, `stop` |
-| `one` | 181–184 | 1 |  |
-| `sent` | 195–197 | 1 |  |
-| `stop` | 198–200 | 2 |  |
-| `runLinuxOverlay` | 204–299 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `pct`, `pluginEmulator`, `secret`, `sleep`, `startEvents`, `stop` +1 |
-| `busy` | 257–257 | 2 |  |
-| `redactUrl` | 302–306 | 1 |  |
-| `runExternal` | 309–340 |  | `busy`, `cdpMetrics`, `close`, `redactUrl` |
-| `busy` | 328–328 | 2 |  |
+| `opt` | 41–44 |  |  |
+| `sleep` | 64–64 | 1 |  |
+| `secret` | 65–65 | 1 |  |
+| `pct` | 68–68 | 1 | `stats.js:percentile` |
+| `cdpMetrics` | 70–73 | 2 |  |
+| `pluginEmulator` | 76–173 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
+| `chaosSent` | 159–161 | 1 |  |
+| `startEvents` | 162–164 | 2 |  |
+| `stopEvents` | 165–167 | 2 |  |
+| `close` | 168–171 | 3 |  |
+| `donationFeed` | 176–201 | 1 | `one`, `sent`, `stop` |
+| `one` | 180–183 | 1 |  |
+| `sent` | 194–196 | 1 |  |
+| `stop` | 197–199 | 2 |  |
+| `runLinuxOverlay` | 203–298 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `pct`, `pluginEmulator`, `secret`, `sleep`, `startEvents`, `stop` +1 |
+| `busy` | 256–256 | 2 |  |
+| `redactUrl` | 301–305 | 1 |  |
+| `runExternal` | 308–339 |  | `busy`, `cdpMetrics`, `close`, `redactUrl` |
+| `busy` | 327–327 | 2 |  |
 
 ## scripts/bench/serve.mjs · 70 строк
 
@@ -4605,17 +4613,18 @@ _нет функций_
 |---|---|---|---|
 | `fail` | 80–83 |  |  |
 
-## scripts/check-invariants.mjs · 210 строк
+## scripts/check-invariants.mjs · 226 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rel` | 38–38 |  |  |
-| `git` | 39–39 |  |  |
-| `walk` | 41–50 |  |  |
-| `isCode` | 52–52 |  |  |
-| `stripCommentsAndStrings` | 55–60 |  |  |
-| `check` | 63–63 |  |  |
-| `runChecks` | 185–199 |  |  |
+| `rel` | 47–47 |  |  |
+| `git` | 48–48 |  |  |
+| `walk` | 50–59 |  |  |
+| `isCode` | 61–61 |  |  |
+| `stripComments` | 64–68 | 1 |  |
+| `stripCommentsAndStrings` | 71–73 |  | `stripComments` |
+| `check` | 76–76 |  |  |
+| `runChecks` | 201–215 |  |  |
 
 ## scripts/ci-log-tail.mjs · 67 строк
 
@@ -5084,54 +5093,53 @@ _нет функций_
 | `groups` | 288–288 |  |  |
 | `fmt` | 325–325 |  |  |
 
-## server-pack/scripts/paper-it.mjs · 1100 строк
+## server-pack/scripts/paper-it.mjs · 1093 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sleep` | 78–78 | 20 |  |
-| `until` | 81–89 | 21 | `sleep` |
-| `freePort` | 91–100 | 4 |  |
-| `hdist` | 102–102 | 2 |  |
-| `viewAngle` | 108–116 | 1 |  |
-| `percentile` | 118–124 | 1 |  |
-| `Paper.constructor` | 129–134 |  |  |
-| `Paper.start` | 136–163 | 1 | `persona.js:r` |
-| `onLine` | 150–154 |  |  |
-| `Paper.command` | 165–167 | 4 |  |
-| `Paper.waitLine` | 169–178 | 2 | `until` |
-| `Paper.query` | 181–185 | 3 | `Paper.command`, `Paper.waitLine` |
-| `Paper.stop` | 187–194 | 1 | `Paper.command`, `sleep` |
-| `paperBuild` | 197–203 | 7 | `fetch-paper.mjs:fetchPaper` |
-| `pluginJar` | 205–210 | 7 |  |
-| `prepareServer` | 216–261 | 4 | `sub` |
-| `sub` | 252–255 | 1 |  |
-| `connectBot` | 265–293 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
-| `fail` | 273–278 | 1 |  |
-| `item` | 295–298 | 2 |  |
-| `hotbar` | 299–299 | 1 | `item` |
-| `sameItems` | 300–300 | 1 |  |
-| `countOf` | 301–301 | 1 |  |
-| `main` | 305–1091 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
-| `opt` | 307–310 | 1 |  |
-| `check` | 319–322 | 1 | `checks.mjs:printCheck` |
-| `waitFeed` | 414–414 | 1 | `until` |
-| `cmd` | 434–441 | 1 | `sleep` |
-| `invSnap` | 452–452 | 1 |  |
-| `invIs` | 627–627 | 1 |  |
-| `dctl` | 745–745 | 4 |  |
-| `withFrames` | 747–756 | 1 | `dctl`, `until` |
-| `directorNow` | 776–779 | 1 | `Paper.query` |
-| `hurtBy` | 801–801 | 2 |  |
-| `damageByHusk` | 812–812 | 1 | `Paper.command` |
-| `noHurt` | 813–820 | 1 | `dctl`, `hurtBy`, `sleep` |
-| `strikesNow` | 821–824 | 1 | `Paper.query` |
-| `blockName` | 868–868 | 2 |  |
-| `floorFree` | 869–869 | 1 | `blockName` |
-| `around` | 873–873 | 1 |  |
-| `awayFromBot` | 874–874 | 1 |  |
-| `ability` | 876–876 | 1 | `dctl` |
-| `enderAt` | 916–919 | 1 | `hdist` |
-| `worst` | 1030–1030 | 1 |  |
+| `sleep` | 79–79 | 20 |  |
+| `until` | 82–90 | 21 | `sleep` |
+| `freePort` | 92–101 | 4 |  |
+| `hdist` | 103–103 | 2 |  |
+| `viewAngle` | 109–117 | 1 |  |
+| `Paper.constructor` | 122–127 |  |  |
+| `Paper.start` | 129–156 | 1 | `persona.js:r` |
+| `onLine` | 143–147 |  |  |
+| `Paper.command` | 158–160 | 4 |  |
+| `Paper.waitLine` | 162–171 | 2 | `until` |
+| `Paper.query` | 174–178 | 3 | `Paper.command`, `Paper.waitLine` |
+| `Paper.stop` | 180–187 | 1 | `Paper.command`, `sleep` |
+| `paperBuild` | 190–196 | 7 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 198–203 | 7 |  |
+| `prepareServer` | 209–254 | 4 | `sub` |
+| `sub` | 245–248 | 1 |  |
+| `connectBot` | 258–286 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
+| `fail` | 266–271 | 1 |  |
+| `item` | 288–291 | 2 |  |
+| `hotbar` | 292–292 | 1 | `item` |
+| `sameItems` | 293–293 | 1 |  |
+| `countOf` | 294–294 | 1 |  |
+| `main` | 298–1084 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
+| `opt` | 300–303 | 1 |  |
+| `check` | 312–315 | 1 | `checks.mjs:printCheck` |
+| `waitFeed` | 407–407 | 1 | `until` |
+| `cmd` | 427–434 | 1 | `sleep` |
+| `invSnap` | 445–445 | 1 |  |
+| `invIs` | 620–620 | 1 |  |
+| `dctl` | 738–738 | 4 |  |
+| `withFrames` | 740–749 | 1 | `dctl`, `until` |
+| `directorNow` | 769–772 | 1 | `Paper.query` |
+| `hurtBy` | 794–794 | 2 |  |
+| `damageByHusk` | 805–805 | 1 | `Paper.command` |
+| `noHurt` | 806–813 | 1 | `dctl`, `hurtBy`, `sleep` |
+| `strikesNow` | 814–817 | 1 | `Paper.query` |
+| `blockName` | 861–861 | 2 |  |
+| `floorFree` | 862–862 | 1 | `blockName` |
+| `around` | 866–866 | 1 |  |
+| `awayFromBot` | 867–867 | 1 |  |
+| `ability` | 869–869 | 1 | `dctl` |
+| `enderAt` | 909–912 | 1 | `hdist` |
+| `worst` | 1023–1023 | 1 |  |
 
 ## server-pack/scripts/proc-sampler.mjs · 202 строк
 
