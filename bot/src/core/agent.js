@@ -1,0 +1,138 @@
+/**
+ * The context `c` that every stage gets:
+ *   c.bot      mineflayer bot           c.cells    fast world reads, find(), digTicks()
+ *   c.nav      go(goal, {mode})         c.sight    what was honestly seen: scan(), known()
+ *   c.act      dig place craft smelt    c.inv      counts, best tool, food, armour
+ *   c.survive  the layer on top         c.journal  events
+ *   c.memory   plain JSON facts (portal position, ...), saved to disk
+ *   c.tick(n)  the ONLY way to wait: counts game ticks and lets the survival layer interrupt
+ */
+import "./warp.js"; // first: the clock
+import { createRequire } from "node:module";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import mineflayer from "mineflayer";
+import { followServer, getSpeed, wall } from "./warp.js";
+import { Journal } from "./journal.js";
+import { Alarm, Dead, Fail } from "./errors.js";
+import { Cells } from "./cells.js";
+import { Nav } from "./nav.js";
+import { Act } from "./act.js";
+import { Inv } from "./inv.js";
+import { Sight } from "./sight.js";
+import { Survive } from "./survive.js";
+import { fixData } from "./versions.js";
+
+const require = createRequire(import.meta.url);
+
+export async function connect({ host = "127.0.0.1", port = 25565, username = "Mole", version = false, journal = new Journal(), memoryFile = null, fair = true, hardcore = false } = {}) {
+  if (version) fixData(require("minecraft-data"), version);
+  const bot = mineflayer.createBot({ host, port, username, version, auth: "offline", hideErrors: true, checkTimeoutInterval: 3_600_000, viewDistance: 12, maxCatchupTicks: 2 });
+  followServer(bot._client);
+  const c = new Agent(bot, { journal, memoryFile, fair, hardcore });
+  await new Promise((res, rej) => {
+    bot.once("spawn", res);
+    bot.once("kicked", (r) => rej(new Error(`kicked: ${JSON.stringify(r).slice(0, 300)}`)));
+    bot.once("error", rej);
+    bot.once("end", (r) => rej(new Error(`end: ${r}`)));
+  });
+  c.init();
+  await c.chunksLoaded();
+  return c;
+}
+
+export class Agent {
+  constructor(bot, { journal, memoryFile, fair, hardcore }) {
+    this.bot = bot;
+    this.journal = journal;
+    this.hardcore = hardcore;
+    this.fair = fair;
+    this.ticks = 0;
+    this.stage = null;
+    this.deadline = Infinity;
+    this.stats = { dug: 0, placed: 0, deaths: 0 };
+    this.killer = null;
+    this.gone = null;
+    this.waiters = [];
+    this.memoryFile = memoryFile;
+    this.memory = memoryFile && existsSync(memoryFile) ? JSON.parse(readFileSync(memoryFile, "utf8")) : {};
+    journal.tick = () => this.ticks;
+  }
+
+  init() {
+    const { bot } = this;
+    this.cells = new Cells(bot);
+    this.inv = new Inv(this);
+    this.act = new Act(this);
+    this.nav = new Nav(this);
+    this.sight = new Sight(this, { fair: this.fair });
+    this.survive = new Survive(this);
+    bot.on("physicsTick", () => {
+      this.ticks++;
+      if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
+      const w = this.waiters;
+      this.waiters = [];
+      for (const f of w) f();
+    });
+    bot.on("death", () => {
+      this.stats.deaths++;
+      this.dead = true;
+      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths });
+      this.wake();
+    });
+    bot.on("respawn", () => this.sight.forgetWorld());
+    bot.on("messagestr", (m, pos) => { if (m.startsWith(`${bot.username} `)) { this.killer = m; this.journal.log("chat", { text: m }); } });
+    bot.on("end", (r) => { this.gone = `end: ${r}`; this.wake(); });
+    bot.on("kicked", (r) => { this.gone = `kicked: ${JSON.stringify(r).slice(0, 200)}`; this.wake(); });
+  }
+  wake() { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
+
+  /** Wait n game ticks. Throws Alarm / Dead / Fail("budget"); real-time guard against a frozen server. */
+  async tick(n = 1) {
+    for (let i = 0; i < n; i++) {
+      if (this.gone) throw new Error(this.gone);
+      if (this.dead) throw new Dead();
+      await new Promise((res, rej) => {
+        const t = wall.setTimeout(() => rej(new Error("server frozen for 120 s")), 120_000);
+        this.waiters.push(() => { clearTimeout(t); res(); });
+      });
+      if (this.gone) throw new Error(this.gone);
+      if (this.dead) throw new Dead();
+      const threat = this.survive.check();
+      if (threat) throw new Alarm(threat);
+      if (this.ticks > this.deadline && this.survive.enabled) { this.deadline = Infinity; throw new Fail("budget"); }
+    }
+  }
+
+  /** Library calls that may hang or reject: bounded, logged, never fatal. Returns their value or null. */
+  async quietly(what, fn, ticks = 100) {
+    const ms = ticks * 50;
+    let timer;
+    try {
+      return await Promise.race([Promise.resolve().then(fn).then((v) => v ?? true), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout")), ms); })]);
+    } catch (e) {
+      if (e instanceof Alarm || e instanceof Dead) throw e;
+      this.journal.log("lib", { what, error: String(e.message).slice(0, 160) });
+      return null;
+    } finally { clearTimeout(timer); }
+  }
+
+  /** After a join or a change of world: wait until chunks stop arriving. */
+  async chunksLoaded() {
+    let n = -1, same = 0;
+    for (let i = 0; i < 300 && same < 3; i += 10) {
+      await this.tick(10);
+      const k = this.bot.world.getColumns().length;
+      same = k === n && k > 8 && this.bot.entity.onGround ? same + 1 : 0;
+      n = k;
+    }
+  }
+
+  remember(facts) {
+    Object.assign(this.memory, facts);
+    if (this.memoryFile) { mkdirSync(dirname(this.memoryFile), { recursive: true }); writeFileSync(this.memoryFile, JSON.stringify(this.memory, null, 1)); }
+  }
+  where() { const p = this.bot.entity?.position; return p ? [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)] : null; }
+  get dimension() { return String(this.bot.game?.dimension ?? "").replace("minecraft:", "").replace(/^the_/, ""); }
+  speed() { return getSpeed(); }
+}

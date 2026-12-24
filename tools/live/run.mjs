@@ -25,7 +25,9 @@ const opt = {
   entry: args.entry ? String(args.entry) : null, // любой другой бот: файл внутри agent/
   cmd: args.cmd ? String(args.cmd) : null, // или произвольная команда из корня репозитория
   difficulty: String(args.difficulty || "normal"),
-  oneLife: !!args["one-life"], // первая смерть = провал; это и есть «хард» вместе с --difficulty hard
+  hardcore: !!args.hardcore, // настоящий хардкор сервера: hardcore=true, сложность hard, одна жизнь
+  oneLife: !!args["one-life"], // первая смерть = провал при любой сложности
+  control: !!args.control, // контрольные сиды из control-seeds.json: на них не отлаживают, по ним считают итог
   minutes: Number(args.minutes || 45),
   lanes: Number(args.lanes || Math.max(1, Math.floor(os.cpus().length / 2))),
   port: Number(args.port || 25610),
@@ -45,8 +47,10 @@ const opt = {
 const stageSpec = STAGES[opt.stage];
 if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
 const goal = opt.goal || stageSpec.goal;
+if (opt.hardcore) Object.assign(opt, { difficulty: "hard", oneLife: true });
 if (opt.oneLife) opt.deaths = 1;
-opt.mode = `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`;
+if (opt.control) opt.seeds = JSON.parse(fs.readFileSync(path.join(ROOT, "tools/live/control-seeds.json"), "utf8")).seeds.slice(0, Number(args.count || 20)).map(String);
+opt.mode = opt.hardcore ? "hardcore" : `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -97,8 +101,8 @@ async function oneRun(seed, idx) {
   const dir = path.join(opt.out, id);
   fs.mkdirSync(dir, { recursive: true });
   const port = opt.port + idx;
-  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty });
-  const res = { id, seed, stage: opt.stage, assisted: stageSpec.assisted || !!opt.checkpoint, checkpoint: opt.checkpoint, bot: opt.cmd || opt.entry || opt.bot, mode: opt.mode, difficulty: opt.difficulty, oneLife: opt.oneLife, label: opt.label, goal, milestones: {}, deaths: [], lag: 0, commands: [], pass: false, stop: null };
+  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore });
+  const res = { id, seed, stage: opt.stage, assisted: stageSpec.assisted || !!opt.checkpoint, checkpoint: opt.checkpoint, bot: opt.cmd || opt.entry || opt.bot, mode: opt.mode, difficulty: opt.difficulty, oneLife: opt.oneLife, control: opt.control, label: opt.label, goal, milestones: {}, deaths: [], lag: 0, commands: [], cheats: [], pass: false, stop: null };
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
   let live = false;
@@ -152,6 +156,7 @@ async function oneRun(seed, idx) {
           last = t;
           trace.write(`${JSON.stringify({ t: at(), ...t })}\n`);
           if (t.dim === "the_nether" && !["nether", "fortress", "pearls"].includes(opt.stage)) mark("nether", "измерение");
+          if (t.gamemode != null && t.gamemode !== 0 && !(opt.hardcore && res.deaths.length)) res.cheats.push(`gamemode ${t.gamemode} на ${at()} с`);
           if (t.items) {
             res.last = { t: at(), pos: t.pos, dim: t.dim, hp: t.hp, food: t.food, items: Object.fromEntries(Object.entries(t.items.reduce((m, i) => ((m[i.id] = (m[i.id] || 0) + i.count), m), {}))) };
             for (const l of LADDER) if (l.truth?.(t)) mark(l.id, "инвентарь");
@@ -181,6 +186,10 @@ async function oneRun(seed, idx) {
   try {
     const con = fs.readFileSync(path.join(dir, "server", "console.log"), "utf8");
     res.commands = [...new Set([...con.matchAll(/OpusBot issued server command: (\S+)/g)].map((m) => m[1]))];
+    // Честность проверяет сам стенд: права оператора, режим игры и выполненные сервером команды бота.
+    if (JSON.parse(fs.readFileSync(path.join(dir, "server", "ops.json"), "utf8") || "[]").length) res.cheats.push("игрок получил права оператора");
+    for (const m of con.matchAll(/\[OpusBot: (.+)\]/g)) res.cheats.push(`команда выполнена: ${m[1]}`);
+    if (res.cheats.length) res.pass = false;
     fs.renameSync(path.join(dir, "server", "console.log"), path.join(dir, "console.log"));
   } catch { /* сервер не поднялся */ }
   res.why = whyStuck(path.join(dir, "bot.log"));

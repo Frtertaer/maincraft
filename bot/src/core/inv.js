@@ -1,0 +1,93 @@
+/** Inventory questions and choices: counts, best tool, weapon, armour, food. Names only, never numeric ids. */
+const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt"];
+const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
+const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
+const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew", "chorus_fruit", "golden_apple", "enchanted_golden_apple"]);
+
+export class Inv {
+  constructor(ctx) { this.ctx = ctx; }
+  get items() { return this.ctx.bot.inventory.items(); }
+
+  match(what) {
+    if (what instanceof RegExp) return (n) => what.test(n);
+    if (Array.isArray(what)) { const s = new Set(what); return (n) => s.has(n); }
+    return (n) => n === what;
+  }
+  count(what) {
+    const m = this.match(what);
+    let c = this.items.reduce((s, i) => s + (m(i.name) ? i.count : 0), 0);
+    const off = this.ctx.bot.inventory.slots[45];
+    if (off && m(off.name)) c += off.count;
+    return c;
+  }
+  has(what, n = 1) { return this.count(what) >= n; }
+  find(what) { const m = this.match(what); return this.items.find((i) => m(i.name)) ?? null; }
+
+  fill() { for (const n of FILL) { const it = this.find(n); if (it) return it; } return null; }
+  countBlocks() { return this.count(FILL); }
+
+  usesLeft(item) {
+    const max = item.maxDurability ?? this.ctx.cells.mc.itemsByName[item.name]?.maxDurability;
+    return max ? max - (item.durabilityUsed ?? 0) : Infinity;
+  }
+
+  /** Best carried item for a block state: must drop the block if anything can, then fastest, then cheapest. */
+  toolFor(state, { mustHarvest = false } = {}) {
+    const C = this.ctx.cells;
+    let best = null, bestT = C.digTicks(state, null), bestH = C.harvests(state, null);
+    for (const it of this.items) {
+      if (!/_(pickaxe|axe|shovel|sword|hoe)$|^shears$/.test(it.name)) continue;
+      if (this.usesLeft(it) <= 1) continue;
+      const t = C.digTicks(state, it), h = C.harvests(state, it);
+      const better = h !== bestH ? h : t !== bestT ? t < bestT : best && rank(it.name) < rank(best.name);
+      if (better) { best = it; bestT = t; bestH = h; }
+    }
+    if (mustHarvest && !bestH) return undefined;
+    return best;
+  }
+
+  weapon() { for (const n of WEAPONS) { const it = this.items.find((i) => i.name === n && this.usesLeft(i) > 1); if (it) return it; } return null; }
+
+  foodPoints(item) { return this.ctx.cells.mc.foodsByName?.[item.name]?.foodPoints ?? 0; }
+  /** Best thing to eat now. `safe` skips raw chicken, flesh and the apples kept for emergencies. */
+  food({ safe = true } = {}) {
+    let best = null;
+    for (const it of this.items) {
+      const p = this.foodPoints(it);
+      if (!p || (safe && BAD_FOOD.has(it.name))) continue;
+      if (!best || p > this.foodPoints(best)) best = it;
+    }
+    return best;
+  }
+  /** Total nourishment carried, in hunger points. */
+  foodBank() { return this.items.reduce((s, i) => s + (BAD_FOOD.has(i.name) ? 0 : this.foodPoints(i) * i.count), 0); }
+
+  /** Put on the best armour and shield. Cheap to call often. */
+  async wear({ goldFeet = false } = {}) {
+    const { bot } = this.ctx;
+    for (const [dest, names] of Object.entries(ARMOR)) {
+      const slot = bot.getEquipmentDestSlot(dest);
+      const on = bot.inventory.slots[slot];
+      const order = goldFeet && dest === "feet" ? ["golden_boots", ...names] : names;
+      const cur = on ? order.indexOf(on.name) : 99;
+      const idx = order.findIndex((n, i) => i < (cur < 0 ? 99 : cur) && this.find(n));
+      if (idx >= 0) await this.ctx.quietly("wear", () => bot.equip(this.find(order[idx]), dest));
+    }
+    if (bot.inventory.slots[45]?.name !== "shield" && this.find("shield")) await this.ctx.quietly("shield", () => bot.equip(this.find("shield"), "off-hand"));
+  }
+  armorPoints() {
+    const P = { leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2, 0, 0, 0] };
+    return ["head", "torso", "legs", "feet"].reduce((s, d, i) => {
+      const it = this.ctx.bot.inventory.slots[this.ctx.bot.getEquipmentDestSlot(d)];
+      return s + (it ? P[it.name.split("_")[0]]?.[i] ?? 0 : 0);
+    }, 0);
+  }
+  freeSlots() { return this.ctx.bot.inventory.emptySlotCount(); }
+  summary() {
+    const m = {};
+    for (const i of this.items) m[i.name] = (m[i.name] ?? 0) + i.count;
+    return m;
+  }
+}
+const TIER = ["wooden", "golden", "stone", "iron", "diamond", "netherite"];
+const rank = (n) => TIER.indexOf(n.split("_")[0]);
