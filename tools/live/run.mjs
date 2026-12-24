@@ -6,9 +6,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Paper } from "./lib/paper.mjs";
-import { LADDER, STAGES, setupStage } from "./lib/stages.mjs";
+import { LADDER, STAGES, STAGE_REV, setupStage } from "./lib/stages.mjs";
 import { renderSummary, whyStuck } from "./lib/report.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -41,12 +42,18 @@ const opt = {
   out: path.resolve(String(args.out || path.join(ROOT, "logs", "live", new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)))),
   label: String(args.label || ""),
   keepWorld: !!args["keep-world"],
+  cache: args.cache ? path.resolve(String(args.cache)) : null, // каталог готовых миров этапа: повторная серия стартует сразу с боя
+  hardcore: !!args.hardcore, // настоящий хардкор сервера: hardcore=true, сложность hard, одна жизнь
 };
 const stageSpec = STAGES[opt.stage];
 if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
 const goal = opt.goal || stageSpec.goal;
+if (opt.hardcore) {
+  opt.oneLife = true;
+  opt.difficulty = "hard";
+}
 if (opt.oneLife) opt.deaths = 1;
-opt.mode = `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`;
+opt.mode = opt.hardcore ? "хардкор" : `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -97,7 +104,7 @@ async function oneRun(seed, idx) {
   const dir = path.join(opt.out, id);
   fs.mkdirSync(dir, { recursive: true });
   const port = opt.port + idx;
-  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty });
+  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore });
   const res = { id, seed, stage: opt.stage, assisted: stageSpec.assisted || !!opt.checkpoint, checkpoint: opt.checkpoint, bot: opt.cmd || opt.entry || opt.bot, mode: opt.mode, difficulty: opt.difficulty, oneLife: opt.oneLife, label: opt.label, goal, milestones: {}, deaths: [], lag: 0, commands: [], pass: false, stop: null };
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
@@ -132,10 +139,26 @@ async function oneRun(seed, idx) {
   let child = null;
   try {
     const worlds = opt.checkpoint ? ["", "_nether", "_the_end"].map((s) => [path.join(ROOT, "checkpoints", opt.checkpoint, `speedrun1${s}`), `world${s}`]) : null;
-    paper.prepare({ worlds });
-    await paper.start();
     const agentDir = botCopy(dir);
-    res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log: (m) => say(`${id} ${m}`) });
+    const log = (m) => say(`${id} ${m}`);
+    const slot = opt.cache && stageSpec.assisted && !worlds ? path.join(opt.cache, `${opt.stage}-${seed}-${createHash("sha1").update(JSON.stringify([stageSpec, opt.hardcore, STAGE_REV])).digest("hex").slice(0, 8)}`) : null;
+    if (slot && fs.existsSync(path.join(slot, "setup.json"))) {
+      res.setup = JSON.parse(fs.readFileSync(path.join(slot, "setup.json"), "utf8"));
+      paper.prepare({ worlds: ["world", "world_nether", "world_the_end"].filter((d) => fs.existsSync(path.join(slot, d))).map((d) => [path.join(slot, d), d]) });
+      await paper.start();
+    } else {
+      paper.prepare({ worlds });
+      await paper.start();
+      res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log });
+      if (slot) {
+        const file = await paper.freeze(); // мир остановлен и записан: снимаем копию и поднимаем его же снова
+        fs.rmSync(slot, { recursive: true, force: true });
+        fs.mkdirSync(slot, { recursive: true });
+        for (const d of ["world", "world_nether", "world_the_end"]) if (fs.existsSync(path.join(file, d))) fs.cpSync(path.join(file, d), path.join(slot, d), { recursive: true });
+        fs.writeFileSync(path.join(slot, "setup.json"), JSON.stringify(res.setup));
+        await paper.start();
+      }
+    }
     const { cmd, argv, env, cwd } = botCommand(agentDir, dir, port, path.join(dir, "server"));
     const out = fs.openSync(path.join(dir, "bot.log"), "w");
     child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
