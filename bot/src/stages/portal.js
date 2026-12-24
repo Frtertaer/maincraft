@@ -201,7 +201,9 @@ export const lava = {
     }
     const stop = () => seen() || (c.nav.feet().y < 45 && cave());
     if (c.nav.feet().y > level + 1) {
-      if (!dry(c)) return ashore(c);
+      // inside the rock the navigator keeps away from water by itself; from a shore or a sea floor it would dig a well
+      const p = c.nav.feet(), C = c.cells.refresh();
+      if (C.at(p.x, p.y, p.z) & F.WATER || (p.y > 50 && !dryAt(C, p.x, p.y, p.z))) return ashore(c);
       c.journal.note(`digging down from ${c.nav.feet().y}`);
       await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 0, openAir: 0 } });
       return;
@@ -466,17 +468,20 @@ async function light(c, fr) {
   throw new Fail("not_lit", INSIDE.map(([u, v]) => c.cells.nameAt(fr.at(u, v))).join());
 }
 
-/** No open water around the feet: a shaft here stays dry. */
-function dry(c, r = 2) {
-  const f = c.nav.feet(), C = c.cells.refresh();
-  for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (const dy of [0, -1, -2]) if (C.at(f.x + dx, f.y + dy, f.z + dz) & F.WATER) return false;
+/** No open water around a stand: a shaft here stays dry. */
+function dryAt(C, x, y, z, r = 2) {
+  for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = 1; dy >= -2; dy--) if (C.at(x + dx, y + dy, z + dz) & F.WATER) return false;
   return true;
 }
+/** A puddle is stepped out of, a sea is crossed along one heading. */
 async function ashore(c) {
   const f = c.nav.feet();
+  const C = c.cells.refresh();
+  c.journal.note("water around, looking for a dry place");
+  if (await c.nav.go({ done: (x, y, z) => dryAt(C, x, y, z), h: () => 0 }, { timeout: 900, soft: true, plan: { maxNodes: 15000 } })) return;
   const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-  c.journal.note("water all around, looking for land");
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 48), z: Math.round(f.z + Math.sin(a) * 48) }, 6), { timeout: 1600, soft: true, until: () => dry(c, 4) });
+  const here = () => { const p = c.nav.feet(); return !(C.refresh().at(p.x, p.y, p.z) & F.WATER) && dryAt(C, p.x, p.y, p.z); };
+  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 48), z: Math.round(f.z + Math.sin(a) * 48) }, 6), { timeout: 1600, soft: true, until: here });
   if (!ok) c.memory.heading = (c.memory.heading + 3) % 8;
 }
 

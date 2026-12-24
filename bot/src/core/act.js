@@ -136,6 +136,28 @@ export class Act {
     this.bot.swingArm();
   }
 
+  /** Put a block on top of the one below `pos`, which is above the eyes: clicked at the top of a jump, as a player does. */
+  async placeInJump(pos, { item = null } = {}) {
+    const { ctx, bot } = this;
+    const C = ctx.cells.refresh();
+    const below = pos.offset(0, -1, 0);
+    if (!(C.at(pos.x, pos.y, pos.z) & F.REPL) || C.at(below.x, below.y, below.z) & (F.PASS | F.LAVA | F.REPL)) return false;
+    const it = item ? ctx.inv.find(item) : ctx.inv.fill();
+    if (!it || !(await this.hold(it))) return false;
+    const top = new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5);
+    for (let k = 0; k < 3; k++) {
+      for (let t = 0; t < 10 && !bot.entity.onGround; t++) await ctx.tick();
+      try {
+        bot.setControlState("jump", true);
+        for (let t = 0; t < 12 && this.eye().y < pos.y + 0.25; t++) await ctx.tick();
+        bot.setControlState("jump", false);
+        if (this.eye().y > pos.y) { await bot.lookAt(top, true); this.clickFace(below, new Vec3(0, 1, 0)); }
+        for (let t = 0; t < 12; t++) { await ctx.tick(); if (!(C.refresh().at(pos.x, pos.y, pos.z) & F.REPL)) { ctx.stats.placed++; return true; } }
+      } finally { bot.setControlState("jump", false); }
+    }
+    return false;
+  }
+
   /** Put a block (filler by default) into a cell. */
   place(pos, opt) { return this.ctx.spend("place", () => this._place(pos, opt)); }
   async _place(pos, { item = null, sneak = false, tries = 3 } = {}) {

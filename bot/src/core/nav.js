@@ -136,6 +136,8 @@ export class Nav {
   async plug(cell) {
     const { cells: C, act } = this.ctx;
     let ok = true;
+    // over a drop there is nothing to lean the wall on: lay its foot against our own floor first
+    if (C.refresh().at(cell.x, cell.y, cell.z) & (F.PASS | F.LOW) && C.at(cell.x, cell.y - 1, cell.z) & F.PASS) await act.place(new Vec3(cell.x, cell.y - 1, cell.z));
     for (const y of [cell.y, cell.y + 1]) if (C.refresh().at(cell.x, y, cell.z) & (F.PASS | F.LOW)) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
     return ok;
   }
@@ -147,7 +149,14 @@ export class Nav {
     const f = this.feet();
     let ok = true;
     for (const [dx, dz] of DIRS) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
-    for (const y of [f.y - 1, f.y + 2]) if (C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW)) ok = (await act.place(new Vec3(f.x, y, f.z))) && ok;
+    const open = (y) => C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW);
+    if (open(f.y - 1)) ok = (await act.place(new Vec3(f.x, f.y - 1, f.z))) && ok;
+    if (open(f.y + 2) && !(await act.place(new Vec3(f.x, f.y + 2, f.z), { tries: 1 }))) {
+      // open sky: a block on top of one wall, put there in a jump, then the roof leans on it
+      let up = false;
+      for (const [dx, dz] of DIRS) if ((up = await act.placeInJump(new Vec3(f.x + dx, f.y + 2, f.z + dz)))) break;
+      ok = up && (await act.place(new Vec3(f.x, f.y + 2, f.z))) && ok;
+    }
     return ok;
   }
   sealed() {
