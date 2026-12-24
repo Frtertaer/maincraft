@@ -5,6 +5,7 @@
  */
 import vec3 from "vec3";
 import { F } from "./cells.js";
+import { goal } from "./nav.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -46,7 +47,10 @@ export class Survive {
     const c = this.ctx;
     const b = c.bot;
     if (!this.enabled || !b.entity) return null;
-    if (b.health < this.lastHp - 0.01) this.hurtAt = c.ticks;
+    if (b.health < this.lastHp - 0.01) {
+      this.hurtAt = c.ticks;
+      c.journal.log("hurt", { from: +this.lastHp.toFixed(1), to: +b.health.toFixed(1), air: b.oxygenLevel ?? 20, food: b.food, pos: c.where(), near: this.hostiles().slice(0, 3).map((x) => `${x.e.name}@${x.d.toFixed(1)}`) });
+    }
     this.lastHp = b.health;
     const muted = (kind) => (this.cool.get(kind) ?? -1) > c.ticks;
     const f = c.nav.feet();
@@ -58,15 +62,17 @@ export class Survive {
       const t = this.hostiles().find((x) => this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
-    const hungry = b.food <= 6 || (b.health <= 12 && b.food < 18);
-    if (hungry && !muted("eat") && c.inv.food({ safe: b.food > 2 })) return { kind: "eat" };
+    // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
+    const bite = b.food <= 14 && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
+    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 12)) return { kind: "eat" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest")) return { kind: "rest" };
     return null;
   }
 
   mute(kind, ticks) { this.cool.set(kind, this.ctx.ticks + ticks); }
 
-  async handle(threat) {
+  handle(threat) { return this.ctx.spend(`survive.${threat.kind}`, () => this._handle(threat)); }
+  async _handle(threat) {
     const c = this.ctx;
     const was = this.enabled;
     this.enabled = false; // no alarms inside the handler
@@ -166,9 +172,16 @@ export class Survive {
     if (c.bot.health < to) this.mute("rest", 1200);
   }
 
+  /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
-    const { bot } = this.ctx;
-    for (let t = 0; t < 200 && (bot.oxygenLevel ?? 20) < 18; t++) { bot.setControlState("jump", true); await this.ctx.tick(); }
+    const c = this.ctx, { bot } = c;
+    const ok = () => (bot.oxygenLevel ?? 20) >= 16;
+    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    c.nav.halt();
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000 } });
+    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
+    c.nav.halt();
+    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
   }
   async outOfLava() {
     const c = this.ctx;

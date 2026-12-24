@@ -136,8 +136,12 @@ export class Fighter {
     for (const e of this.mobs(/^blaze$/, 32)) {
       if (Number(e.metadata?.[16] ?? 0) & 1) { if (!this.glow.has(e.id)) this.glow.set(e.id, ticks); } else this.glow.delete(e.id);
     }
-    const me = bot.entity.position;
-    return this.watchers().filter((w) => this.glow.has(w.e.id) && ticks - this.glow.get(w.e.id) > 44).sort((a, b) => a.e.position.distanceTo(me) - b.e.position.distanceTo(me))[0]?.e ?? null;
+    // closer than two blocks it bites instead; and a threat that does not come true within two seconds is no threat
+    this.aimed ??= new Map();
+    const list = this.watchers().filter((w) => w.e.name === "blaze" && this.glow.has(w.e.id) && ticks - this.glow.get(w.e.id) > 44 && w.e.position.distanceTo(bot.entity.position) > 2.05);
+    for (const id of this.aimed.keys()) if (!list.some((w) => w.e.id === id)) this.aimed.delete(id);
+    for (const w of list) if (!this.aimed.has(w.e.id)) this.aimed.set(w.e.id, ticks);
+    return list.filter((w) => ticks - this.aimed.get(w.e.id) < 45).sort((x, y) => x.d - y.d)[0]?.e ?? null;
   }
 
   /** Damage of a blow struck after `t` ticks of charge. */

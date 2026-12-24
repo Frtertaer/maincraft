@@ -469,6 +469,8 @@ export class Farm {
       const ox = cx - S.x, oz = cz - S.z;
       const ux = S.x + clamp(ox), uz = S.z + clamp(oz);
       const n0 = inv.count("blaze_rod");
+      const opened = [];
+      const was = `${(e.position.x - S.x - 0.5).toFixed(1)}/${(e.position.y - S.y).toFixed(1)}/${(e.position.z - S.z - 0.5).toFixed(1)}`;
       const open = [[ux, uz]];
       if (ux !== cx && uz !== cz) open.push([cx, uz]);
       if (ux !== cx || uz !== cz) open.push([cx, cz]);
@@ -476,8 +478,18 @@ export class Farm {
       if (there) {
         await nav.center();
         for (let w = 0; w < 100 && open.some(([a, b]) => this.taken(a, y, b)); w++) await c.tick(); // nobody falls on the head
-        for (const [a, b] of open) if (this.solid(a, y - 1, b)) await act.dig(V(a, y - 1, b));
-        for (let w = 0; w < 24 && inv.count("blaze_rod") === n0; w++) await c.tick();
+        for (const [a, b] of open) { if (this.solid(a, y - 1, b)) await act.dig(V(a, y - 1, b)); opened.push([a - S.x, b - S.z, +!this.solid(a, y - 1, b)]); }
+        for (let w = 0; w < 30 && inv.count("blaze_rod") === n0; w++) {
+          await c.tick();
+          if (w !== 10 || !c.bot.entities[e.id] || e.position.y < y - 0.3) continue;
+          // it hangs on the edge of the next block: take that one out as well
+          for (const [dx, dz] of [[0.13, 0], [-0.13, 0], [0, 0.13], [0, -0.13]]) {
+            const a = Math.floor(e.position.x + dx), b = Math.floor(e.position.z + dz);
+            if (!this.solid(a, y - 1, b) || Math.max(Math.abs(a - S.x), Math.abs(b - S.z)) > 2) continue;
+            open.push([a, b]);
+            opened.push([a - S.x, b - S.z, +(await act.dig(V(a, y - 1, b)))]);
+          }
+        }
         for (let w = 0; w < 14; w++) {
           const hole = [...open].reverse().find(([a, b]) => !this.solid(a, y - 1, b));
           if (!hole) break;
@@ -486,7 +498,7 @@ export class Farm {
           await c.tick(4);
         }
       }
-      if (inv.count("blaze_rod") === n0) { e.lost = true; this.stats.lost++; c.journal.log("cell", { what: "rod out of reach", at: `${(e.position.x - S.x - 0.5).toFixed(1)}/${(e.position.y - S.y).toFixed(1)}/${(e.position.z - S.z - 0.5).toFixed(1)}`, there: !!there }); }
+      if (inv.count("blaze_rod") === n0) { e.lost = true; this.stats.lost++; c.journal.log("cell", { what: "rod out of reach", at: was, there: !!there, now: c.bot.entities[e.id] ? `${(e.position.x - S.x - 0.5).toFixed(1)}/${(e.position.y - S.y).toFixed(1)}/${(e.position.z - S.z - 0.5).toFixed(1)}` : "gone", opened: opened.map((q) => q.join(",")).join(" ") }); }
     }
     const got = inv.count("blaze_rod") - n00;
     c.journal.log("cell", { what: "collect", got, rods: inv.count("blaze_rod"), left: this.drops().length });
