@@ -60,6 +60,8 @@ export function speedrunBfsReachable(bot, from, maxNodes = 420) {
   out.truncated = head < queue.length;
   return out;
 }
+function predictedWaterKeys(site, ph) { const keys = new Set(), wc = siteCell(site, ph.water); keys.add(keyOf(wc.x, wc.y, wc.z)); for (let v = 1; v <= ph.water[1]; v += 1) { const c = siteCell(site, [ph.water[0], v, 0]); keys.add(keyOf(c.x, c.y, c.z)); } return keys; }
+function standSafeAfterWater(stand, waterKeys) { const c = stand?.cell || stand, x = Math.floor(c.x), y = Math.floor(c.y), z = Math.floor(c.z); if (waterKeys.has(keyOf(x, y, z)) || waterKeys.has(keyOf(x, y + 1, z))) return false; for (const [dx, dz] of DIRS4) for (const yy of [y, y + 1]) if (waterKeys.has(keyOf(x + dx, yy, z + dz))) return false; return true; }
 function rayClear(bot, eye, point, ignoreKey = null, opts = {}) {
   const dx = point.x - eye.x, dy = point.y - eye.y, dz = point.z - eye.z, len = Math.hypot(dx, dy, dz); if (!(len > 1e-6)) return true;
   let x = Math.floor(eye.x), y = Math.floor(eye.y), z = Math.floor(eye.z);
@@ -377,6 +379,12 @@ function liveLavaAroundSite(bot, site) {
 function lavaReachableFrom(bot, sc, sources, bfs) {
   const now = Date.now(), pos = bot?.entity?.position, curKey = pos ? keyOf(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) : null; for (const key of bfs.keys()) { if (Number(sc?.standBans?.[key]) > now) continue; const [x, y, z] = key.split(",").map(Number), eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false); for (const s of sources) { const c = cellVec(s); if (eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { noSource: true })) return true; } } return false;
 }
+function nearestSafeStepOff(bot, banned, liveLava) {
+  const me = bot?.entity?.position; if (!me) return null; const bx = Math.floor(me.x), by = Math.floor(me.y), bz = Math.floor(me.z), now = Date.now(), bans = banned && typeof banned === "object" ? banned : {}, lava = Array.isArray(liveLava) && liveLava.length > 0 ? liveLava : null, cands = [];
+  for (let dx = -2; dx <= 2; dx += 1) for (let dy = -1; dy <= 1; dy += 1) for (let dz = -2; dz <= 2; dz += 1) { const x = bx + dx, y = by + dy, z = bz + dz, k = keyOf(x, y, z); if ((!dx && !dy && !dz) || Number(bans[k]) > now || !speedrunFootSafe(bot, x, y, z)) continue;
+    const reachesLava = lava ? lavaReachableFrom(bot, { standBans: bans }, lava, speedrunBfsReachable(bot, { x, y, z }, 420)) : false; cands.push({ x, y, z, key: k, dy, dist: Math.hypot(dx, dy, dz), reachesLava }); }
+  cands.sort((a, b) => (Number(b.reachesLava) - Number(a.reachesLava)) || (Math.abs(a.dy) - Math.abs(b.dy)) || (a.dist - b.dist) || a.key.localeCompare(b.key)); return cands[0] || null;
+}
 async function buildStageStep(bot, sc, site, ctx, runAction, bfs, say) {
   const pending = [];
   for (const uv of P.mold) {
@@ -417,10 +425,10 @@ async function prepStageStep(bot, sc, site, ctx, runAction, bfs) {
 async function placePhaseWater(bot, sc, site, phase, ctx, runAction, bfs, say) {
   const wc = siteCell(site, phase.water); if (isWaterLike(blockAt(bot, wc.x, wc.y, wc.z))) { sc.phaseWater = true; return { ok: true, acted: false, already: true }; }
   if (itemCount(bot, "water_bucket") < 1) { const rec = await recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say); return rec.acted ? rec : { acted: false, nostall: !!rec.nostall, message: rec.message || "speedrun-cast: water_bucket missing", reason: "speedrun-water" }; }
-  const refs = [[phase.water[0], phase.water[1], phase.water[2] - 1], [phase.water[0] - 1, phase.water[1], phase.water[2]], [phase.water[0], phase.water[1] - 1, phase.water[2]]], dirs = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+  const refs = [[phase.water[0], phase.water[1], phase.water[2] - 1], [phase.water[0] - 1, phase.water[1], phase.water[2]], [phase.water[0], phase.water[1] - 1, phase.water[2]]], dirs = [[0, 0, 1], [1, 0, 0], [0, 1, 0]], pKeys = predictedWaterKeys(site, phase);
   for (let i = 0; i < refs.length; i += 1) { const refCell = siteCell(site, refs[i]), refB = blockAt(bot, refCell.x, refCell.y, refCell.z); if (!isSolidSafe(refB)) continue;
     const d = worldDir(site, dirs[i]), face = new Vec3(refCell.x + 0.5 + d.x * 0.5, refCell.y + 0.5 + d.y * 0.5, refCell.z + 0.5 + d.z * 0.5);
-    const stands = standCells(bot, bfs, sc, [wc], face, { rayIgnore: keyOf(refCell.x, refCell.y, refCell.z), faceNormal: d }); if (!stands.length) continue; const used = await useAt(bot, sc, stands, "water_bucket", face, ctx, runAction);
+    const stands = standCells(bot, bfs, sc, [wc], face, { rayIgnore: keyOf(refCell.x, refCell.y, refCell.z), faceNormal: d }); if (!stands.length) continue; const safe = stands.filter((s) => standSafeAfterWater(s, pKeys)), list = safe.length ? safe : stands, used = await useAt(bot, sc, list, "water_bucket", face, ctx, runAction);
     if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}` };
     if (WATER_RE.test((await pollBlockName(bot, wc, ctx, ["water", "flowing_water"], 300)).name)) { sc.phaseWater = true; say?.(`water placed at ${wc.x},${wc.y},${wc.z}`); return { ok: true, acted: true, message: `speedrun-cast: water placed at ${wc.x},${wc.y},${wc.z}`, reason: "speedrun-water" }; }
     return { acted: false, message: `speedrun-cast: water did not land at ${wc.x},${wc.y},${wc.z}` };
@@ -456,7 +464,8 @@ async function recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say) {
   const me = bot.entity.position, cx = Math.floor(me.x), cy = Math.floor(me.y), cz = Math.floor(me.z);
   for (let dx = -8; dx <= 8; dx += 1) for (let dz = -8; dz <= 8; dz += 1) for (let dy = -4; dy <= 4; dy += 1) add(cx + dx, cy + dy, cz + dz);
   if (site) for (const ph of P.phases) { const wc = siteCell(site, ph.water); for (let dx = -2; dx <= 2; dx += 1) for (let dz = -2; dz <= 2; dz += 1) for (let dy = -2; dy <= 2; dy += 1) add(wc.x + dx, wc.y + dy, wc.z + dz); }
-  for (const src of candidates) { const res = await scoopWaterAt(bot, sc, src, cellVec(src), ctx, runAction, bfs); if (res.acted) { say?.(`recovered water_bucket from ${src.x},${src.y},${src.z}`); return res; } }
+  const safeRoot = !bfs || bfs.size === 0 ? nearestSafeStepOff(bot, sc?.banned || sc?.standBans, null) : null, workBfs = safeRoot ? speedrunBfsReachable(bot, safeRoot, 420) : bfs;
+  for (const src of candidates) { const res = await scoopWaterAt(bot, sc, src, cellVec(src), ctx, runAction, workBfs); if (res.acted) { say?.(`recovered water_bucket from ${src.x},${src.y},${src.z}`); return res; } }
   return { acted: false, message: "speedrun-cast: water_bucket missing and no water source in reach" };
 }
 async function scoopLavaStep(bot, sc, site, pool, ctx, runAction, bfs, say) {
@@ -614,6 +623,8 @@ export async function executeSpeedrunCastStep(bot, state, pool, ctx = {}, runAct
         if (live.length > 0 && bfs.truncated) { const curKey = keyOf(Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)); let desc = null, best = Infinity;
           for (const k of bfs.keys()) { if (k === curKey) continue; const [x, y, z] = k.split(",").map(Number), s = Math.abs(y - (site.oy + 1)) * 4 + Math.hypot(x - site.ox, z - site.oz); if (s < best) { best = s; desc = { x, y, z }; } }
           if (desc && sc.stalls < 2) { const moved = await speedrunGoto(bot, { x: desc.x + 0.5, y: desc.y, z: desc.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 }); if (moved?.ok !== false) { sc.stalls = (Number(sc.stalls) || 0) + 1; return { ok: true, acted: true, done: false, fallback: false, reason: "speedrun-resume-descend", message: `speedrun-cast: descending toward lake stand ${desc.x},${desc.y},${desc.z}` }; } } }
+        if (missingFrame > 0 && live.length > 0 && bfs.size === 0 && (Number(sc.stalls) || 0) < 2) { const step = nearestSafeStepOff(bot, sc.banned || sc.standBans, live);
+          if (step) { const moved = await speedrunGoto(bot, { x: step.x + 0.5, y: step.y, z: step.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 }); if (moved?.ok !== false) { sc.stalls = (Number(sc.stalls) || 0) + 1; return { ok: true, acted: true, done: false, fallback: false, reason: "speedrun-resume-stepoff", message: `speedrun-cast: stepping off to safe stand ${step.x},${step.y},${step.z}` }; } } }
         if (itemCount(bot, "water_bucket") < 1) await recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say); st._speedrunCast = null;
         say?.(`[speedrun] fallback reason=speedrun-resume-no-lava site=${site.key || ""} missing=${missingFrame} liveLava=${live.length} bfsSize=${bfs.size} truncated=${Boolean(bfs.truncated)}`); return { ok: false, acted: false, done: false, fallback: true, reason: "speedrun-resume-no-lava", message: `speedrun-cast: no reachable lava to resume (missing=${missingFrame})` }; } }
   }
