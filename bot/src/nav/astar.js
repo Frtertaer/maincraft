@@ -164,6 +164,9 @@ export async function findPath(bot, start, goal, opts = {}) {
     return n === "soul_sand" || n === "honey_block" ? 1.9 : 1;
   };
 
+  // Полублок и слой снега поднимают ноги, а с ними и голову: такому шагу нужна третья клетка над обоими местами.
+  const raised = (x, y, z) => !!(g.f(x, y, z) & F.LOW) && g.top(x, y, z) > 0.2;
+
   let best = 0;
   let bestScore = Infinity;
   const add = (x, y, z, cost, t, from, placed) => {
@@ -232,6 +235,8 @@ export async function findPath(bot, start, goal, opts = {}) {
     const headWet = wet && !!(g.f(x, y + 1, z) & F.WATER);
     const slow = floorSlow(x, y, z);
     const stock = blocks - B[i];
+    const high = raised(x, y, z);
+    const roof = !!(g.f(x, y + 2, z) & F.PASS);
     const grounded = !wet || !!(g.f(x, y - 1, z) & F.STAND);
 
     for (const [dx, dz] of DIRS) {
@@ -246,8 +251,8 @@ export async function findPath(bot, start, goal, opts = {}) {
         if (feet & F.WATER) {
           add(nx, y, nz, SWIM + c + (g.f(nx, y + 1, nz) & F.WATER ? 6 : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
         } else if ((belowF & F.STAND && !(belowF & F.HURT)) || feet & F.LOW) {
-          add(nx, y, nz, (wet ? SWIM : RUN * slow) + c + hazard(nx, y, nz), M.WALK, i, 0);
-        } else if (!(belowF & (F.LAVA | F.HURT | F.VOID))) {
+          if (!(high || raised(nx, y, nz)) || (roof && g.f(nx, y + 2, nz) & F.PASS)) add(nx, y, nz, (wet ? SWIM : RUN * slow) + c + hazard(nx, y, nz), M.WALK, i, 0);
+        } else if (!(belowF & (F.LAVA | F.HURT | F.VOID)) && !(high && !(g.f(nx, y + 2, nz) & F.PASS))) {
           // спуск: падаем до первой опоры
           let d = 1;
           let landed = false;
@@ -320,6 +325,7 @@ export async function findPath(bot, start, goal, opts = {}) {
         const nz = z + dz;
         const a = g.f(nx, y, z), a1 = g.f(nx, y + 1, z), b = g.f(x, y, nz), b1 = g.f(x, y + 1, nz);
         if (!(a & F.PASS) || !(a1 & F.PASS) || !(b & F.PASS) || !(b1 & F.PASS)) continue;
+        if ((high || raised(nx, y, nz)) && !(roof && g.f(nx, y + 2, nz) & F.PASS && g.f(nx, y + 2, z) & F.PASS && g.f(x, y + 2, nz) & F.PASS)) continue;
         if ((a | b | g.f(nx, y - 1, z) | g.f(x, y - 1, nz)) & (F.LAVA | F.WATER | F.HURT)) continue;
         if (g.standable(nx, y, nz) && !(g.f(nx, y, nz) & F.WATER)) add(nx, y, nz, RUN * 1.4142 * slow + hazard(nx, y, nz), M.DIAG, i, 0);
         else if (g.f(nx, y, nz) & F.PASS && g.f(nx, y + 1, nz) & F.PASS && g.standable(nx, y - 1, nz) && !(g.f(nx, y - 1, nz) & F.WATER)) add(nx, y - 1, nz, RUN * 1.4142 + 3 + hazard(nx, y - 1, nz), M.DIAG, i, 0);
