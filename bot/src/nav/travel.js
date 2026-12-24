@@ -32,6 +32,9 @@ export class Traveller {
     this.scars.push({ x, y, z, r, cost, until: Date.now() + ms });
   }
 
+  start(bot) { return startCell(bot); }
+  plan(...a) { return findPath(...a); }
+
   /** @returns {{ok:boolean, reason:string}} */
   async go(goal, { timeoutMs = 600000, plan = {}, stall = 90000, until = null, sprint = true } = {}) {
     const bot = this.bot;
@@ -50,7 +53,7 @@ export class Traveller {
       }
       if (until?.()) return { ok: true, reason: "until" };
       for (let i = 0; i < 20 && !bot.entity.onGround && !bot.entity.isInWater; i += 1) await tick(bot);
-      const s = startCell(bot);
+      const s = this.start(bot);
       if (goal.done(s.x, s.y, s.z)) return { ok: true, reason: "goal" };
       const h = goal.h(s.x, s.y, s.z);
       if (h < bestH - 6) {
@@ -58,7 +61,7 @@ export class Traveller {
         bestT = Date.now();
         fails = 0;
       } else if (Date.now() - bestT > stall) return { ok: false, reason: "stall" };
-      const p = await findPath(bot, s, goal, { avoid: this._avoid(), guard: this.guard, ...plan });
+      const p = await this.plan(bot, s, goal, { avoid: this._avoid(), guard: this.guard, ...plan });
       if (p.stopped) continue; // причину разберёт начало цикла
       this.stats.plans += 1;
       this.stats.planMs += p.ms;
@@ -71,8 +74,15 @@ export class Traveller {
       }
       // последние шаги частичного пути уже видны лучше после подхода
       const cut = p.ok ? 0 : Math.min(6, Math.floor(p.path.length / 4));
+      const was = bot.entity.position.clone();
       const r = await this.walker.follow(p.path, { guard: () => this.guard?.() || (until?.() ? "until" : null), stopBefore: cut, sprint });
       if (r.ok) {
+        // шаги «уже выполнены», а мы на месте (так бывает в воде): без тика цикл заморозил бы всю программу
+        if (bot.entity.position.distanceTo(was) < 0.3) {
+          await tick(bot, 2);
+          fails += 1;
+          if (fails > 12) return { ok: false, reason: "stuck" };
+        }
         // частичный путь, который не приблизил: это тупик, пометить
         if (!p.ok && p.h0 - p.h < 8) {
           const e = p.path.at(-1);

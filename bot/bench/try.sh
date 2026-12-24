@@ -20,7 +20,7 @@ if [ ! -d "$CACHE" ]; then
   for i in $(seq 150); do sleep 0.5; grep -q 'Done (' "$DIR/server/server.log" 2>/dev/null && break; done
 fi
 sleep 1.5
-node "$HERE/src/main.js" --port "$PORT" --until "$UNTIL" --minutes "$MIN" --out "$DIR" --seed "$SEED" > "$DIR/bot.log" 2>&1
+node ${NODE_ARGS:-} "$HERE/src/main.js" --port "$PORT" --until "$UNTIL" --minutes "$MIN" --out "$DIR" --seed "$SEED" > "$DIR/bot.log" 2>&1
 echo stop > "$DIR/server/console"
 for i in $(seq 20); do sleep 0.5; kill -0 $SRV 2>/dev/null || break; done
 kill $SRV 2>/dev/null

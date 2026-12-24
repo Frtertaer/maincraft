@@ -14,7 +14,7 @@ export default {
 
   async run(c) {
     if (!c.inv.has(/_pickaxe$/) && !(await c.act.make("wooden_pickaxe"))) throw new Fail("no_wood");
-    const need = async (n) => { if (c.inv.count(COBBLE) < n) await dig(c, n); };
+    const need = async (n) => { for (let k = 0; c.inv.count(COBBLE) < n; k++) { if (k > 6) throw new Fail("no_stone"); await dig(c, n); } };
     if (!c.inv.has(PICK)) {
       await need(3);
       if (!(await c.act.make("stone_pickaxe"))) throw new Fail("no_wood", "stone pickaxe");
@@ -37,17 +37,24 @@ async function dig(c, n) {
   await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * (ok ? 12 : 30)), z: Math.round(f.z + Math.sin(a) * (ok ? 12 : 30)) }, 2), { mode: ok ? "mole" : "walk", timeout: 2500, until: enough, soft: true });
 }
 
-/** Cook everything raw behind closed walls. Fuel: coal, else planks. */
+/** Cook everything raw behind closed walls, up to three kinds at once. Fuel: coal, else planks. */
 export async function cook(c) {
   if (!c.nav.sealed()) await c.nav.bunker();
-  for (let n = raw(c); n; n = raw(c)) {
-    const k = c.inv.count(n);
+  for (let guard = 0; raw(c) && guard < 6; guard++) {
+    const jobs = Object.keys(RAW).filter((n) => c.inv.has(n)).map((n) => [n, c.inv.count(n)]);
+    const total = jobs.reduce((x, [, n]) => x + n, 0);
     let fuel = ["coal", "charcoal"];
     if (!c.inv.has(fuel)) {
-      const p = await c.act.planks(Math.min(8, Math.ceil(k / 1.5)));
+      const p = await c.act.planks(Math.min(12, Math.ceil(total / 1.5) + jobs.length));
       if (!p) throw new Fail("no_fuel");
       fuel = [p];
     }
-    if (!(await c.act.smelt(n, RAW[n], k, { fuel })) && c.inv.count(n) >= k) throw new Fail("cook", n);
+    await furnaces(c, Math.ceil(total / 3));
+    if (!(await c.act.smeltAll(jobs, { fuel }))) throw new Fail("cook");
   }
+}
+/** Up to three furnaces, as long as cobblestone is not needed for walls. */
+export async function furnaces(c, want) {
+  const can = Math.floor((c.inv.count(["cobblestone", "cobbled_deepslate"]) - 16) / 8) + c.inv.count("furnace");
+  if (!(await c.act.make("furnace", Math.max(1, Math.min(3, want, can)))) && !c.inv.has("furnace")) throw new Fail("no_furnace");
 }

@@ -312,32 +312,47 @@ export class Act {
     }
   }
 
-  /** Smelt n of `input` in one furnace: loads it, waits behind closed walls, takes everything out. */
-  smelt(input, output, n, opt) { return this.ctx.spend("smelt", () => this._smelt(input, output, n, opt)); }
-  async _smelt(input, output, n, { fuel = ["coal", "charcoal"], furnaces = 3 } = {}) {
+  /** Smelt n of `input`. Returns true when all of it came out. */
+  async smelt(input, output, n, opt) {
+    const { inv } = this.ctx;
+    n = Math.min(n, inv.count(input));
+    const before = inv.count(output);
+    if (!n || !(await this.smeltAll([[input, n]], opt))) return false;
+    return inv.count(output) >= before + n;
+  }
+  /**
+   * Smelt several things side by side: jobs = [[name, count], ...]. Waiting is the most expensive part of the iron age,
+   * a furnace is 8 cobblestone. The bot stands behind its own walls meanwhile.
+   */
+  smeltAll(jobs, opt) { return this.ctx.spend("smelt", () => this._smeltAll(jobs, opt)); }
+  async _smeltAll(jobs, { fuel = ["coal", "charcoal"], furnaces = 3 } = {}) {
     const { ctx } = this;
-    n = Math.min(n, ctx.inv.count(input), 64);
     const fuelItem = ctx.inv.find(fuel);
-    if (!n || !fuelItem) return false;
-    const before = ctx.inv.count(output);
+    if (!fuelItem || !jobs.length) return false;
     const per = /coal$/.test(fuelItem.name) ? 8 : /planks|_log|_wood|_stem/.test(fuelItem.name) ? 1.5 : 0.5;
-    // several furnaces side by side: a furnace is 8 cobblestone, waiting is the most expensive part of the iron age
-    const k = Math.max(1, Math.min(furnaces, Math.ceil(n / 3), ctx.inv.count(fuelItem.name)));
+    // the longest job is halved while there is a furnace left for it
+    const parts = jobs.map(([name, n]) => ({ name, n: Math.min(n, 64) }));
+    while (parts.length < furnaces) {
+      const big = parts.reduce((x, y) => (y.n > x.n ? y : x));
+      if (big.n < 4) break;
+      const half = big.n >> 1;
+      big.n -= half;
+      parts.push({ name: big.name, n: half });
+    }
+    parts.sort((x, y) => y.n - x.n).splice(furnaces);
     const load = [];
     try {
-      let left = n;
-      for (let i = 0; i < k && left > 0; i++) {
+      for (const { name, n } of parts) {
+        if (!ctx.inv.has(fuelItem.name)) break;
         const spot = await this.station("furnace", load.map((l) => l.spot));
         if (!spot) break;
-        const part = Math.ceil(left / (k - i));
         const loaded = await this.window(spot, async (win, w) => {
-          this.moveIn(win, w, input, 0, part);
-          if (!win.slots[1]) this.moveIn(win, w, fuelItem.name, 1, Math.ceil(part / per));
+          this.moveIn(win, w, name, 0, n);
+          if (!win.slots[1]) this.moveIn(win, w, fuelItem.name, 1, Math.ceil(n / per));
           await w.settle();
           return win.slots[0]?.count ?? 0;
         });
         load.push({ spot, loaded: loaded ?? 0 });
-        left -= loaded ?? 0;
       }
       const most = Math.max(0, ...load.map((l) => l.loaded));
       if (!most) return false;
@@ -347,8 +362,8 @@ export class Act {
         for (const s of [2, 0, 1]) if (win.slots[s]) w.shift(s);
         await w.settle();
       });
+      return true;
     } finally { if (!ctx.dead) for (const { spot } of load) await this.takeBack(spot); }
-    return ctx.inv.count(output) >= before + n;
   }
 
   /** Open the window of a block, run fn(win, clicks), close it. Returns null when it did not open. */

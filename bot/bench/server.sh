@@ -10,6 +10,7 @@ BASE=${PAPER_BASE:-/home/claude/srv/base}
 mkdir -p "$DIR"; cd "$DIR" || exit 1
 for f in paper.jar cache libraries versions; do [ -e "$f" ] || ln -s "$BASE/$f" "$f"; done
 for f in eula.txt config spigot.yml bukkit.yml; do [ -e "$f" ] || cp -r "$BASE/$f" . 2>/dev/null; done
+mkdir -p plugins/bStats && printf 'enabled: false\nserverUuid: "00000000-0000-0000-0000-000000000000"\nlogFailedRequests: false\n' > plugins/bStats/config.yml
 [ -f server.properties ] || cat > server.properties <<P
 server-ip=127.0.0.1
 server-port=$PORT
