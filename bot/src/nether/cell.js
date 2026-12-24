@@ -186,6 +186,8 @@ export class Farm {
     this.c.nav.halt();
     while (this.intruder() && this.c.ticks - t0 < 400) { if (!this.f.douse()) this.f.step(); await this.c.tick(); }
     this.stats.guests = (this.stats.guests ?? 0) + 1;
+    this.skipHoles = null;
+    this.leaky = true;
     this.c.journal.log("cell", { what: "guest", mob: first.name, phase: this.phase, at: `${(first.position.x - this.L.S.x - 0.5).toFixed(1)}/${(first.position.y - this.L.S.y).toFixed(1)}/${(first.position.z - this.L.S.z - 0.5).toFixed(1)}`, lost: +(hp - this.c.bot.health).toFixed(1), holes: this.holes().join(" ") });
     return true;
   }
@@ -196,6 +198,41 @@ export class Farm {
     for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const y of [low, low + 1, low + 2]) if (!this.solid(S.x + dx, y, S.z + dz)) out.push(`${dx},${y - S.y},${dz}`);
     return out;
   }
+  /** Is the bot already in the gallery? */
+  under() {
+    const { S, low } = this.L;
+    const f = this.c.nav.feet();
+    return Math.abs(f.x - S.x) <= 1 && Math.abs(f.z - S.z) <= 1 && f.y >= low && f.y <= low + 2;
+  }
+
+  /** Close every way from the inner 3x3 of the gallery to the outside: the bot's own entrance first of all. */
+  async seal() {
+    const { S, low } = this.L;
+    const C = this.c.cells;
+    const inner = (x, z) => Math.abs(x - S.x) <= 1 && Math.abs(z - S.z) <= 1;
+    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW)) !== 0;
+    let closed = 0;
+    for (let round = 0; round < 12; round++) {
+      C.refresh();
+      let hole = null;
+      for (let dx = -1; dx <= 1 && !hole; dx++) for (let dz = -1; dz <= 1 && !hole; dz++) for (const y of [low, low + 1]) {
+        const x = S.x + dx, z = S.z + dz;
+        if (hole || !open(x, y, z)) continue;
+        for (const [ax, ay, az] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) {
+          const h = V(x + ax, y + ay, z + az);
+          if ((ay === 0 && inner(h.x, h.z)) || (ay < 0 && y !== low) || !open(h.x, h.y, h.z) || this.skipHoles?.has(`${h}`)) continue;
+          hole = { h, x, z };
+          break;
+        }
+      }
+      if (!hole) return closed;
+      const there = await this.walk(hole.x, hole.z, { timeout: 200, soft: true });
+      if (there && (await this.c.act.place(hole.h))) closed++;
+      else (this.skipHoles ??= new Set()).add(`${hole.h}`);
+    }
+    return closed;
+  }
+
   /** Walk in the gallery, fighting whoever is met. */
   async walk(x, z, { timeout = 400, soft = false } = {}) {
     const { low } = this.L;
@@ -514,9 +551,12 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
   const c = this.c;
   const t0 = c.ticks;
   let inside = false, lost = 0;
+  const n = await this.seal();
+  if (n) c.journal.log("cell", { what: "sealed", holes: n });
   while (this.need() > 0) {
     if (c.ticks - t0 > limit) throw new Fail("farm_slow", JSON.stringify(this.f.stats));
     if (!inside) {
+      if (this.leaky && this.y <= this.L.low) { this.leaky = false; await this.seal(); }
       if (c.bot.health < 16) { await this.heal(); if (c.bot.health < 12 && ++lost > 6) throw new Fail("farm_weak"); }
       inside = await this.enter();
       if (!inside) { await this.heal(); if (++lost > 8) throw new Fail("farm_shell"); continue; }

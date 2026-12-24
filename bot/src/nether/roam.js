@@ -21,13 +21,66 @@ export function install(c) {
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   const s = c.survive;
   const mob = s.mob.bind(s);
-  s.mob = async (threat) => (threat.name === "ghast" ? ghast(c, threat.id) : mob(threat));
+  s.mob = async (threat) => {
+    if (threat.name === "ghast") return ghast(c, threat.id);
+    const crowd = s.hostiles(16).filter((x) => x.e.name !== "ghast" && s.canSee(x.e)).length;
+    if (/^(magma_cube|skeleton|piglin|wither_skeleton|zombified_piglin)$/.test(threat.name) && crowd <= 2 && c.bot.health >= 11) return mob(threat);
+    const ok = (await burrow(c)) || (await c.nav.bunker());
+    c.journal.log("survive", { what: "burrow", mob: threat.name, crowd, ok, hp: +c.bot.health.toFixed(1) });
+    if (!ok) return mob(threat);
+    await s.rest({ min: 10, max: 900, to: 16 });
+    s.mute("mob", 30);
+  };
   const hostiles = s.hostiles.bind(s);
   // gold on the feet or the head makes piglins friendly
   s.hostiles = (range) => hostiles(range === undefined && c.dimension === "nether" ? 60 : range).filter((x) => x.e.name !== "piglin" || !gilded(c));
 }
 const gilded = (c) => c.bot.inventory.slots.slice(5, 9).some((i) => i?.name.startsWith("golden_"));
 export const hot = (c) => c.ticks - c.heat < HOT;
+
+/** Three blocks down and a lid overhead: nothing in the Nether digs. False when the ground does not allow it. */
+export async function burrow(c) {
+  const { cells: C, act, nav, bot } = c;
+  await nav.settle();
+  const f = nav.feet();
+  C.refresh();
+  for (let d = 1; d <= 4; d++) {
+    if (!(C.at(f.x, f.y - d, f.z) & F.STAND)) return false;
+    if (d < 4) for (const [dx, dz] of SIDES) if (C.at(f.x + dx, f.y - d, f.z + dz) & F.LAVA) return false;
+  }
+  await nav.center();
+  for (let d = 1; d <= 3; d++) {
+    if (!(await act.dig(new Vec3(f.x, f.y - d, f.z)))) return false;
+    for (let w = 0; w < 14 && !(bot.entity.onGround && bot.entity.position.y < f.y - d + 0.1); w++) await c.tick();
+  }
+  C.refresh();
+  // the lid leans on the walls of the shaft
+  if (!(await act.place(new Vec3(f.x, f.y - 1, f.z)))) return false;
+  return nav.sealed() || nav.bunker();
+}
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+/** From inside the rock: open a hole at the height of the eyes towards the nearest open space, look, close it. */
+export async function peek(c, look) {
+  const { cells: C, act, nav } = c;
+  const f = nav.feet();
+  const eye = f.y + 1;
+  C.refresh();
+  let saw = false;
+  for (const [dx, dz] of SIDES) {
+    let n = 0;
+    while (n < 4 && !(C.at(f.x + dx * (n + 1), eye, f.z + dz * (n + 1)) & (F.PASS | F.LAVA))) n++;
+    if (n === 4 || C.at(f.x + dx * (n + 1), eye, f.z + dz * (n + 1)) & F.LAVA) continue;
+    let ok = true;
+    for (let k = 1; ok && k <= n; k++) ok = await act.dig(new Vec3(f.x + dx * k, eye, f.z + dz * k));
+    if (!ok) continue;
+    await c.tick(2);
+    saw = look() || saw;
+    if (n) await act.place(new Vec3(f.x + dx, eye, f.z + dz));
+    if (saw) break;
+  }
+  return saw;
+}
 
 /** Stand still, face the ghast and return its fireballs. Ends when it is dead, gone or out of sight for a while. */
 async function ghast(c, id) {
@@ -68,8 +121,12 @@ async function ghast(c, id) {
 /** Price of a cell for the navigator. */
 export function price(c) {
   const depth = new Map();
+  // bastions are guarded by brutes: two blows and the run is over
+  const bastion = [];
+  for (const p of c.sight.known(["polished_blackstone_bricks", "gilded_blackstone"], { radius: 90, limit: 4000 })) if (!bastion.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 12)) bastion.push(p);
   return (x, y, z, g) => {
     let p = 0;
+    for (const q of bastion) { const d = Math.hypot(q.x - x, (q.y - y) * 0.7, q.z - z); if (d < 34) p += 5 + (34 - d) * 2; }
     const floor = g.f(x, y - 1, z);
     if (!(floor & F.STAND)) {
       // a bridge: over the lava sea a slip or one ghast is the end of the run

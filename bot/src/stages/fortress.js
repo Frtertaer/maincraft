@@ -5,7 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { install, leg, picks } from "../nether/roam.js";
+import { hot, install, leg, peek, picks } from "../nether/roam.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
 
@@ -65,11 +65,19 @@ async function inspect(c, bricks) {
   let best = null;
   for (const p of bricks) {
     const f = fresh(p);
-    if (f < 22) continue;
+    if (f < 18) continue;
     const s = f - Math.hypot(p.x - me.x, p.z - me.z) * 0.6;
     if (!best || s > best.s) best = { p, s };
   }
-  if (!best || from.length > 40) {
+  if (!best) {
+    // nothing new in sight: go round the seen part, near ring first
+    const mx = bricks.reduce((q, b) => q + b.x, 0) / bricks.length, mz = bricks.reduce((q, b) => q + b.z, 0) / bricks.length;
+    const ring = [];
+    for (const r of [34, 68]) for (let k = 0; k < 8; k++) ring.push({ x: Math.round(mx + r * Math.cos((k * Math.PI) / 4)), y: bricks[0].y, z: Math.round(mz + r * Math.sin((k * Math.PI) / 4)), r });
+    const next = ring.filter((p) => from.every((q) => Math.hypot(p.x - q.x, p.z - q.z) > 18)).sort((a, b) => a.r - b.r || Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0];
+    if (next) best = { p: next };
+  }
+  if (!best || from.length > 45) {
     c.journal.log("fortress", { what: "empty", looks: from.length });
     c.remember({ emptyForts: [...(m.emptyForts ?? []), { x: m.fort.x, z: m.fort.z }], fort: null });
     return true;
@@ -81,6 +89,7 @@ async function inspect(c, bricks) {
   // beside the bricks, a little lower or level, never on the floors
   const ok = await leg(c, goal.near(new Vec3(p.x, p.y, p.z), 9), { timeout: 1500, until: found });
   look(c);
+  if (!found() && (c.nav.sealed() || hot(c))) { lastLook = -99; await peek(c, () => { lastLook = -99; return found(); }); }
   if (!ok && c.ticks - t0 < 40) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
   return true;
 }

@@ -5,7 +5,8 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { Farm, layouts } from "../nether/cell.js";
+import { Farm } from "../nether/cell.js";
+import { install, leg, picks } from "../nether/roam.js";
 const { Vec3 } = vec3;
 
 export const RODS = 7; // 14 powder: 12 eyes for the frame and two to find it
@@ -22,16 +23,20 @@ export default {
   async run(c) {
     const S = c.memory.spawner;
     if (c.cells.refresh().name(S.x, S.y, S.z) !== "unloaded" && c.cells.name(S.x, S.y, S.z) !== "spawner") { c.remember({ spawner: null }); throw new Fail("spawner_gone"); }
+    install(c);
+    await picks(c, 200);
     await stock(c);
     // near the platform the open air belongs to blazes: come from below, through rock and masonry
     const at = c.bot.entity.position;
-    if (Math.hypot(at.x - S.x, at.z - S.z) > 24) await c.nav.go(goal.near(new Vec3(S.x, S.y - 10, S.z), 20), { mode: "mole", timeout: 8000 });
-    const L = layouts(c, S)[0];
-    const top = S.y - 3;
-    await c.nav.go(goal.at(new Vec3(L.x, L.low, L.z)), { mode: "mole", timeout: 6000, plan: { maxY: Math.max(top, c.nav.feet().y), cave: 40, openAir: 30, maxNodes: 150000, maxMs: 6000 } });
-    c.survive.enabled = false;
+    if (Math.hypot(at.x - S.x, at.z - S.z) > 30 && !(await leg(c, goal.near(new Vec3(S.x, S.y - 12, S.z), 22), { timeout: 3000 })) && Math.hypot(at.x - S.x, at.z - S.z) > 60) return true;
     const farm = new Farm(c, S, { need: () => RODS - rodsLike(c) });
+    const { x, z, low } = farm.cell;
     try {
+      if (!farm.under()) {
+        const ok = await leg(c, goal.at(new Vec3(x, low, z)), { mode: "mole", timeout: 5000, plan: { maxY: Math.max(low, c.nav.feet().y), cave: 20, openAir: 25, weight: 1.5, maxNodes: 200000, maxMs: 8000 * c.speed() } });
+        if (!ok && !farm.under()) throw new Fail("under_platform", `at ${c.nav.feet()} to ${x},${low},${z}`);
+      }
+      c.survive.enabled = false;
       await farm.work();
       c.journal.log("cell", { what: "done", ...farm.f.stats, ...farm.stats });
     } finally {
