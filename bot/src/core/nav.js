@@ -16,6 +16,7 @@ import { F } from "./cells.js";
 
 const { Vec3 } = vec3;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const RUN = 3.6;
 const flat = (dx, dz) => (Math.abs(dx) + Math.abs(dz)) * RUN;
 
@@ -38,6 +39,22 @@ export const goal = {
     },
     h: (x, y, z) => flat(Math.max(0, Math.abs(x - p.x) + Math.abs(z - p.z) - 1), 0) + Math.max(0, Math.abs(y - p.y) - 2) * 3,
   }),
+  /** In arm's reach with a clear line from the eyes to an open face: enough for a log, a chest, a furnace. */
+  sight: (c, p) => {
+    const C = c.cells.refresh();
+    return {
+      done: (x, y, z) => {
+        const eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
+        if (eye.distanceTo(new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5)) > 4.2) return false;
+        return SIX.some(([dx, dy, dz]) => {
+          if (!(C.at(p.x + dx, p.y + dy, p.z + dz) & F.PASS)) return false;
+          const f = new Vec3(p.x + 0.5 + dx * 0.5, p.y + 0.5 + dy * 0.5, p.z + 0.5 + dz * 0.5);
+          return (eye.x - f.x) * dx + (eye.y - f.y) * dy + (eye.z - f.z) * dz > 0 && c.act.clearLine(eye, f, p, C);
+        });
+      },
+      h: (x, y, z) => Math.max(0, Math.abs(x - p.x) + Math.abs(z - p.z) - 4) * RUN + Math.max(0, Math.abs(y - p.y) - 5) * 3,
+    };
+  },
   any: (list) => ({ done: (x, y, z) => list.some((g) => g.done(x, y, z)), h: (x, y, z) => Math.min(...list.map((g) => g.h(x, y, z))) }),
 };
 

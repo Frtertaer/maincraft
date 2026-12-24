@@ -32,6 +32,7 @@ export const LADDER = [
   { id: "iron", title: "первый слиток", adv: "Acquire Hardware" },
   { id: "iron_pick", title: "железная кирка", adv: "Isn't It Iron Pick" },
   { id: "kit", title: "ведро и огниво", truth: (t) => has(t.items, /^(water_|lava_)?bucket$/) && has(t.items, /^(flint_and_steel|fire_charge)$/) },
+  { id: "armor", title: "железная броня и щит", truth: (t) => ["iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots", "shield"].every((n) => has(t.items, new RegExp(`^${n}$`))) },
   { id: "nether", title: "вход в Нижний мир", adv: "We Need to Go Deeper" },
   { id: "fortress", title: "крепость", adv: "A Terrible Fortress" },
   { id: "rod", title: "первый стержень", adv: "Into Fire" },

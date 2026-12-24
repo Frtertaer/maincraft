@@ -16,7 +16,11 @@ const logBlocks = (c) => c.bot.registry.blocksArray.filter((b) => LOG.test(b.nam
 export default {
   name: "wood",
   budget: 9000,
-  done: (c) => logs(c) >= NEED || c.inv.has(/^(stone|iron|diamond)_pickaxe$/),
+  // after the first full bag the tools eat into it: come back only when it runs low before stone tools exist
+  done: (c) => {
+    if (logs(c) >= NEED) c.memory.wood = true;
+    return logs(c) >= (c.memory.wood ? 5 : NEED) || c.inv.has(/^(stone|iron|diamond|netherite)_pickaxe$/);
+  },
 
   async run(c) {
     const names = logBlocks(c);
@@ -31,7 +35,7 @@ export default {
     const base = lowest(c, tree, names);
     c.journal.note(`tree at ${base} from ${me}`);
     try {
-      await c.nav.go(goal.reach(base), { timeout: 1200, stall: 500 });
+      await c.nav.go(goal.any([goal.reach(base), goal.sight(c, base)]), { timeout: 1200, stall: 500, plan: { maxNodes: 25000 } });
     } catch (e) {
       if (e instanceof Fail) skip(c, base);
       throw e;

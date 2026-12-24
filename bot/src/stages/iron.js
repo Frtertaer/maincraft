@@ -3,6 +3,7 @@
  * Result = the hand-over to the portal stage, see README.
  */
 import { Fail } from "../core/errors.js";
+import { furnaces } from "./stone.js";
 
 /** name, how many, ingots each, extra condition of being done */
 const ORDER = [
@@ -39,7 +40,7 @@ export default {
       const raw = c.inv.find(["raw_iron", "iron_ore", "deepslate_iron_ore"]);
       let fuel = ["coal", "charcoal"];
       if (!c.inv.has(fuel)) { const p = await c.act.planks(Math.min(8, Math.ceil(raw.count / 1.5))); if (!p) throw new Fail("no_fuel"); fuel = [p]; }
-      if (!c.inv.has("furnace") && !(await c.act.make("furnace"))) throw new Fail("no_furnace");
+      await furnaces(c, Math.ceil(raw.count / 3));
       const before = ingots(c);
       await c.act.smelt(raw.name, "iron_ingot", raw.count, { fuel });
       if (ingots(c) <= before) throw new Fail("smelt");

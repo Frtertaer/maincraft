@@ -85,6 +85,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.weight вес эвристики (1.0 — точно, 1.5 — быстро)
  * @param opts.cave цена вскрыть стенку пещеры, opts.openAir цена клетки чужого воздуха, opts.wet цена копать у воды
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
+ * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
  * @returns {{ok, partial, path:[{x,y,z,t}], cost, nodes, ms, reason}}
  */
@@ -106,7 +107,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const cave = opts.cave ?? 0;
   const openAir = opts.openAir ?? 0;
   const SWIM = opts.swim ?? SWIM_COST;
-  const under = opts.dive ?? 16; // голова под водой: воздуха на 15 секунд
+  const under = opts.dive ?? 25; // голова под водой: воздух кончается, утопленники рядом; плывём по поверхности
   const wetDig = opts.wet ?? 40;
   const own = opts.own || (() => false);
   const nether = /nether/.test(String(bot.game?.dimension || ""));
@@ -229,6 +230,8 @@ export async function findPath(bot, start, goal, opts = {}) {
       if (opts.signal?.aborted) return { ok: false, partial: false, path: [], reason: "aborted", nodes: n };
       if (now - slice > 12) {
         await breathe();
+        const why = opts.guard?.();
+        if (why) return { ok: false, partial: false, path: [], reason: why, nodes: n, stopped: true };
         slice = performance.now();
       }
     }

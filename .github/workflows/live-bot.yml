@@ -62,6 +62,11 @@ jobs:
         working-directory: agent
         run: npm ci --no-audit --no-fund --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=always
 
+      - name: Packages of the new bot
+        if: hashFiles('bot/package-lock.json') != ''
+        working-directory: bot
+        run: npm ci --no-audit --no-fund --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=always
+
       - name: Live runs
         env:
           ARGS: ${{ matrix.args }}

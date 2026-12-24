@@ -1,6 +1,39 @@
 {
-  "note": "Правка этого файла и пуш запускают живые прогоны в GitHub Actions, если branch совпадает с именем ветки. Пустой jobs ничего не запускает.",
-  "branch": "claude/dragon-run",
-  "example": { "name": "portal", "seeds": [2011, 2012, 2013, 2014], "perMachine": 2, "ref": "", "args": { "stage": "portal", "bot": "utility", "minutes": 45 } },
-  "jobs": []
+ "note": "Правка этого файла и пуш запускают живые прогоны в GitHub Actions, если branch совпадает с именем ветки. Пустой jobs ничего не запускает.",
+ "branch": "claude/bot-fresh",
+ "jobs": [
+  {
+   "name": "early",
+   "seeds": [
+    3001,
+    3002,
+    3003,
+    3004,
+    3005,
+    3006,
+    3007,
+    3008,
+    3009,
+    3010,
+    3011,
+    3012,
+    3013,
+    3014,
+    3015,
+    3016,
+    3017,
+    3018,
+    3019,
+    3020
+   ],
+   "perMachine": 2,
+   "ref": "",
+   "args": {
+    "stage": "fresh",
+    "goal": "armor",
+    "minutes": 70,
+    "cmd": "node bot/src/main.js"
+   }
+  }
+ ]
 }

@@ -46,7 +46,10 @@ export class Survive {
     const c = this.ctx;
     const b = c.bot;
     if (!this.enabled || !b.entity) return null;
-    if (b.health < this.lastHp - 0.01) this.hurtAt = c.ticks;
+    if (b.health < this.lastHp - 0.01) {
+      this.hurtAt = c.ticks;
+      c.journal.log("hurt", { from: +this.lastHp.toFixed(1), to: +b.health.toFixed(1), air: b.oxygenLevel ?? 20, food: b.food, pos: c.where(), near: this.hostiles().slice(0, 3).map((x) => `${x.e.name}@${x.d.toFixed(1)}`) });
+    }
     this.lastHp = b.health;
     const muted = (kind) => (this.cool.get(kind) ?? -1) > c.ticks;
     const f = c.nav.feet();
@@ -58,8 +61,9 @@ export class Survive {
       const t = this.hostiles().find((x) => this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
-    const hungry = b.food <= 6 || (b.health <= 12 && b.food < 18);
-    if (hungry && !muted("eat") && c.inv.food({ safe: b.food > 2 })) return { kind: "eat" };
+    // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
+    const bite = b.food <= 14 && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
+    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 12)) return { kind: "eat" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest")) return { kind: "rest" };
     return null;
   }

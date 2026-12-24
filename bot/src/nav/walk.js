@@ -232,7 +232,7 @@ export class Walker {
       const dist = Math.hypot(rx, rz);
       const along = (rx * dx + rz * dz) / (dx && dz ? Math.SQRT2 : 1); // сколько осталось вдоль шага
       const inWater = e.isInWater;
-      const vertOk = wetB ? Math.abs(p.y - b.y) < 1.1 : Math.abs(p.y - feetB) < 0.35 || (p.y > feetB && p.y - feetB < 0.6 && b.t !== M.UP);
+      const vertOk = b.t === M.SWIM_DOWN ? p.y < b.y + 0.6 : b.t === M.SWIM_UP ? p.y > b.y - 0.35 : wetB ? Math.abs(p.y - b.y) < 1.1 : Math.abs(p.y - feetB) < 0.35 || (p.y > feetB && p.y - feetB < 0.6 && b.t !== M.UP);
       const landed = e.onGround || inWater;
       const tol = edge || deepDrop ? 0.22 : straight ? 0.55 : 0.32;
       if (vertOk && (landed || (straight && b.t === M.WALK)) && (dist < tol || (along < 0.1 && dist < 0.5) || (straight && along < 0.35 && dist < 0.75))) return { ok: true };

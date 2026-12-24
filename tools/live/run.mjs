@@ -197,7 +197,15 @@ async function oneRun(seed, idx) {
   fs.rmSync(path.join(dir, "bot", "agent"), { recursive: true, force: true });
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify(res, null, 1));
   const best = [...LADDER].reverse().find((l) => res.milestones[l.id] != null);
-  say(`${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`);
+  const line = `${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`;
+  say(line);
+  // в Actions итог и хвост журнала видны через API проверок, без скачивания архива
+  if (process.env.GITHUB_ACTIONS) {
+    let tail = "";
+    try { tail = fs.readFileSync(path.join(dir, "bot.log"), "utf8").split("\n").filter((l) => /^(\[|RESULT|Error|\s+at )/.test(l)).map((l) => l.slice(0, 260)).slice(res.pass ? -12 : -70).join("\n"); } catch { /* журнала нет */ }
+    const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+    console.log(`::notice title=${esc(line).replace(/[:,]/g, " ")}::${esc(`${line}\n${tail}`)}`);
+  }
   return res;
 }
 

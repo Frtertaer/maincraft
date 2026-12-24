@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import mineflayer from "mineflayer";
-import { followServer, getSpeed, wall } from "./warp.js";
+import { followServer, watchStalls, getSpeed, wall } from "./warp.js";
 import { Journal } from "./journal.js";
 import { Alarm, Dead, Fail } from "./errors.js";
 import { Cells } from "./cells.js";
@@ -73,11 +73,13 @@ export class Agent {
     this.mine = new Mine(this);
     bot.on("physicsTick", () => {
       this.ticks++;
+      if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
       const w = this.waiters;
       this.waiters = [];
       for (const f of w) f();
     });
+    watchStalls((ms) => this.journal.log("stall", { ms, ticks: Math.round((ms / 50) * getSpeed()), during: this._spending ?? this.stage }));
     bot.on("death", () => {
       this.stats.deaths++;
       this.dead = true;

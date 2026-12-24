@@ -212,13 +212,14 @@ export class Act {
   // ---- stations ---------------------------------------------------------------------------------------------------
 
   /** A crafting table / furnace within reach, or one placed next to the bot from the inventory. */
-  async station(name) {
+  async station(name, busy = []) {
     const { ctx, bot } = this;
     const C = ctx.cells;
-    const near = C.find(name, { radius: 5, limit: 5, minY: Math.floor(bot.entity.position.y) - 3, maxY: Math.floor(bot.entity.position.y) + 4 }).find((p) => this.visibleFace(p));
+    const near = C.find(name, { radius: 5, limit: 5, minY: Math.floor(bot.entity.position.y) - 3, maxY: Math.floor(bot.entity.position.y) + 4 }).find((p) => this.visibleFace(p) && !busy.some((b) => b.x === p.x && b.y === p.y && b.z === p.z));
     if (near) return new Vec3(near.x, near.y, near.z);
     if (!ctx.inv.has(name)) return null;
     await ctx.nav.settle();
+    await ctx.nav.center(); // a body leaning over the edge of its cell blocks the neighbour cell
     const f = ctx.nav.feet();
     const spots = [];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1]) spots.push(new Vec3(f.x + dx, f.y + dy, f.z + dz));
@@ -311,33 +312,58 @@ export class Act {
     }
   }
 
-  /** Smelt n of `input` in one furnace: loads it, waits behind closed walls, takes everything out. */
-  smelt(input, output, n, opt) { return this.ctx.spend("smelt", () => this._smelt(input, output, n, opt)); }
-  async _smelt(input, output, n, { fuel = ["coal", "charcoal"] } = {}) {
-    const { ctx, bot } = this;
-    n = Math.min(n, ctx.inv.count(input), 64);
+  /** Smelt n of `input`. Returns true when all of it came out. */
+  async smelt(input, output, n, opt) {
+    const { inv } = this.ctx;
+    n = Math.min(n, inv.count(input));
+    const before = inv.count(output);
+    if (!n || !(await this.smeltAll([[input, n]], opt))) return false;
+    return inv.count(output) >= before + n;
+  }
+  /**
+   * Smelt several things side by side: jobs = [[name, count], ...]. Waiting is the most expensive part of the iron age,
+   * a furnace is 8 cobblestone. The bot stands behind its own walls meanwhile.
+   */
+  smeltAll(jobs, opt) { return this.ctx.spend("smelt", () => this._smeltAll(jobs, opt)); }
+  async _smeltAll(jobs, { fuel = ["coal", "charcoal"], furnaces = 3 } = {}) {
+    const { ctx } = this;
     const fuelItem = ctx.inv.find(fuel);
-    if (!n || !fuelItem) return false;
-    const spot = await this.station("furnace");
-    if (!spot) return false;
-    const before = ctx.inv.count(output);
+    if (!fuelItem || !jobs.length) return false;
+    const per = /coal$/.test(fuelItem.name) ? 8 : /planks|_log|_wood|_stem/.test(fuelItem.name) ? 1.5 : 0.5;
+    // the longest job is halved while there is a furnace left for it
+    const parts = jobs.map(([name, n]) => ({ name, n: Math.min(n, 64) }));
+    while (parts.length < furnaces) {
+      const big = parts.reduce((x, y) => (y.n > x.n ? y : x));
+      if (big.n < 4) break;
+      const half = big.n >> 1;
+      big.n -= half;
+      parts.push({ name: big.name, n: half });
+    }
+    parts.sort((x, y) => y.n - x.n).splice(furnaces);
+    const load = [];
     try {
-      const per = /coal$/.test(fuelItem.name) ? 8 : /planks|_log|_wood|_stem/.test(fuelItem.name) ? 1.5 : 0.5;
-      const loaded = await this.window(spot, async (win, k) => {
-        this.moveIn(win, k, input, 0, n);
-        if (!win.slots[1]) this.moveIn(win, k, fuelItem.name, 1, Math.ceil(n / per));
-        await k.settle();
-        return win.slots[0]?.count ?? 0;
+      for (const { name, n } of parts) {
+        if (!ctx.inv.has(fuelItem.name)) break;
+        const spot = await this.station("furnace", load.map((l) => l.spot));
+        if (!spot) break;
+        const loaded = await this.window(spot, async (win, w) => {
+          this.moveIn(win, w, name, 0, n);
+          if (!win.slots[1]) this.moveIn(win, w, fuelItem.name, 1, Math.ceil(n / per));
+          await w.settle();
+          return win.slots[0]?.count ?? 0;
+        });
+        load.push({ spot, loaded: loaded ?? 0 });
+      }
+      const most = Math.max(0, ...load.map((l) => l.loaded));
+      if (!most) return false;
+      await ctx.tick(most * 200 + 20);
+      for (const { spot, loaded } of load) await this.window(spot, async (win, w) => {
+        for (let t = 0; t < 600 && win.slots[0] && win.slots[2]?.count !== loaded; t += 20) { await ctx.tick(20); await w.settle(); }
+        for (const s of [2, 0, 1]) if (win.slots[s]) w.shift(s);
+        await w.settle();
       });
-      if (!loaded) return false;
-      await ctx.tick(loaded * 200 + 20);
-      await this.window(spot, async (win, k) => {
-        for (let t = 0; t < 400 && win.slots[0] && win.slots[2]?.count !== loaded; t += 20) { await ctx.tick(20); await k.settle(); }
-        for (const s of [2, 0, 1]) if (win.slots[s]) k.shift(s);
-        await k.settle();
-      });
-    } finally { if (!ctx.dead) await this.takeBack(spot); }
-    return ctx.inv.count(output) >= before + n;
+      return true;
+    } finally { if (!ctx.dead) for (const { spot } of load) await this.takeBack(spot); }
   }
 
   /** Open the window of a block, run fn(win, clicks), close it. Returns null when it did not open. */
