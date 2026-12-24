@@ -1,0 +1,12 @@
+{
+  "note": "Правка этого файла и пуш в ветку claude/dragon-* запускают живые прогоны в GitHub Actions.",
+  "jobs": [
+    { "name": "base-fresh", "seeds": [2001, 2002, 2003, 2004, 2005, 2006], "perMachine": 2, "args": { "stage": "fresh", "bot": "utility", "minutes": 90 } },
+    { "name": "base-portal", "seeds": [2011, 2012, 2013, 2014, 2015, 2016], "perMachine": 2, "args": { "stage": "portal", "bot": "utility", "minutes": 45 } },
+    { "name": "base-nether", "seeds": [2021, 2022, 2023, 2024], "perMachine": 2, "args": { "stage": "nether", "bot": "utility", "minutes": 45 } },
+    { "name": "base-fortress", "seeds": [2031, 2032, 2033, 2034], "perMachine": 2, "args": { "stage": "fortress", "bot": "utility", "minutes": 30 } },
+    { "name": "base-pearls", "seeds": [2041, 2042], "perMachine": 2, "args": { "stage": "pearls", "bot": "utility", "minutes": 45 } },
+    { "name": "base-stronghold", "seeds": [2051, 2052], "perMachine": 2, "args": { "stage": "stronghold", "bot": "utility", "minutes": 45 } },
+    { "name": "base-end", "seeds": [2061, 2062], "perMachine": 2, "args": { "stage": "end", "bot": "utility", "minutes": 25 } }
+  ]
+}

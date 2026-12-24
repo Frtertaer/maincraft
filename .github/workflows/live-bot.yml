@@ -1,0 +1,84 @@
+name: Live bot (Paper 1.21.1)
+
+# Живые прогоны бота на настоящем Paper: каждая машина ведёт несколько сидов параллельно.
+# Запуск — пуш в ветку claude/dragon-**, если изменился tools/live/plan.json: план и есть кнопка «пуск».
+# Сервер берётся из репозитория (server-lane2/paper.jar), слушает только 127.0.0.1; секретов нет.
+
+on:
+  push:
+    branches: ['claude/dragon-**', 'claude/bot-**']
+    paths: ['tools/live/plan.json']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-bot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/live
+      - id: m
+        run: echo "matrix=$(node tools/live/plan.mjs)" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12 # остальные машины остаются остальным проверкам репозитория
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Second version of the bot, for comparison
+        if: matrix.ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: other
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Bot packages by package-lock.json
+        working-directory: agent
+        run: npm ci --no-audit --no-fund --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=always
+
+      - name: Live runs
+        env:
+          ARGS: ${{ matrix.args }}
+          REF: ${{ matrix.ref }}
+        run: |
+          extra=""
+          if [ -n "$REF" ]; then ln -s "$PWD/agent/node_modules" other/agent/node_modules; extra="--agent other/agent"; fi
+          node tools/live/run.mjs $ARGS $extra --out out
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-${{ matrix.name }}
+          path: |
+            out/summary.*
+            out/*/result.json
+            out/*/bot.log
+            out/*/console.log
+            out/*/trace.jsonl
+          retention-days: 14

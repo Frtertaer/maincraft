@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+// Стенд живых прогонов: N сидов параллельно на настоящем Paper 1.21.1, старт с любого этапа.
+//   node tools/live/run.mjs --seeds 1001,1002,1003 --stage fresh --bot utility --minutes 45 --lanes 2
+// Итог: <out>/summary.md, summary.json и каталог на каждый прогон (result.json, bot.log, console.log, trace.jsonl).
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Paper } from "./lib/paper.mjs";
+import { LADDER, STAGES, setupStage } from "./lib/stages.mjs";
+import { renderSummary, whyStuck } from "./lib/report.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const args = Object.fromEntries(
+  process.argv.slice(2).join(" ").split(/(?:^|\s)--/).filter(Boolean).map((s) => {
+    const [k, ...v] = s.trim().split(/[\s=]+/);
+    return [k, v.length ? v.join(" ") : true];
+  })
+);
+const opt = {
+  seeds: String(args.seeds || "1001,1002").split(",").map((s) => s.trim()).filter(Boolean),
+  stage: String(args.stage || "fresh"),
+  bot: String(args.bot || "utility"), // legacy | utility | runner (agent/src/<file> через --entry)
+  entry: args.entry ? String(args.entry) : null,
+  minutes: Number(args.minutes || 45),
+  lanes: Number(args.lanes || Math.max(1, Math.floor(os.cpus().length / 2))),
+  port: Number(args.port || 25610),
+  view: Number(args.view || 5),
+  sim: Number(args.sim || 4),
+  deaths: Number(args.deaths || 0), // 0 — смерть не останавливает прогон
+  goal: args.goal ? String(args.goal) : null,
+  heap: Number(args.heap || 1800),
+  botHeap: Number(args["bot-heap"] || 3072),
+  checkpoint: args.checkpoint ? String(args.checkpoint) : null,
+  agent: path.resolve(String(args.agent || path.join(ROOT, "agent"))), // другой каталог agent/ — для сравнения версий
+  template: path.resolve(String(args.template || path.join(ROOT, "server-lane2"))),
+  out: path.resolve(String(args.out || path.join(ROOT, "logs", "live", new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)))),
+  label: String(args.label || ""),
+  keepWorld: !!args["keep-world"],
+};
+const stageSpec = STAGES[opt.stage];
+if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
+const goal = opt.goal || stageSpec.goal;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+// Бот пишет журналы и память рядом со своим src, поэтому каждому прогону — своя копия кода.
+function botCopy(dir) {
+  const dst = path.join(dir, "bot", "agent");
+  fs.mkdirSync(dst, { recursive: true });
+  for (const f of ["src", "config.json", "package.json"]) fs.cpSync(path.join(opt.agent, f), path.join(dst, f), { recursive: true });
+  fs.symlinkSync(fs.realpathSync(path.join(opt.agent, "node_modules")), path.join(dst, "node_modules"));
+  fs.mkdirSync(path.join(dir, "bot", "logs"), { recursive: true });
+  return dst;
+}
+
+function botCommand(agentDir, dir, port, serverDir) {
+  const big = String(6 * 3600 * 1000);
+  const env = {
+    ...process.env,
+    MC_HOST: "127.0.0.1",
+    MC_PORT: String(port),
+    MC_SERVER_DIR: serverDir,
+    MC_WORLD_NAME: "world",
+    RUN_REPORTS_DIR: path.join(dir, "reports"),
+    RUN_CHECKPOINTS_DIR: path.join(dir, "checkpoints"),
+    RUN_NO_CHECKPOINT: "1",
+    RUN_MAX_MS: String(opt.minutes * 60000 + 120000),
+    CLEAR_MAX_MS: String(opt.minutes * 60000 + 120000),
+    // Судит стенд по событиям сервера: собственные дедлайны бота не должны обрывать прогон раньше.
+    RUN_SPLIT1_MS: big, RUN_SPLIT2_MS: big, RUN_SPLIT3_MS: big, RUN_SPLIT4_MS: big, RUN_SPLIT5_MS: big, RUN_SPLIT6_MS: big,
+    RUN_STALL_MS: String(15 * 60000),
+    RUN_MAX_DEATHS: String(opt.deaths || 999),
+    RUN_TARGET: "full",
+    CLEAR_PLANNER: opt.bot === "utility" ? "utility" : "",
+    MC_SERVER_START: "/nonexistent",
+  };
+  delete env.JAVA_TOOL_OPTIONS;
+  const entry = opt.entry || "src/clear-run.js";
+  return { cmd: process.execPath, argv: [`--max-old-space-size=${opt.botHeap}`, entry], env, cwd: agentDir };
+}
+
+async function oneRun(seed, idx) {
+  const id = `${opt.stage}-${seed}`;
+  const dir = path.join(opt.out, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const port = opt.port + idx;
+  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim });
+  const res = { id, seed, stage: opt.stage, assisted: stageSpec.assisted || !!opt.checkpoint, checkpoint: opt.checkpoint, bot: opt.bot, entry: opt.entry, label: opt.label, goal, milestones: {}, deaths: [], lag: 0, commands: [], pass: false, stop: null };
+  const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
+  let t0 = Date.now();
+  let live = false;
+  const at = () => Math.round((Date.now() - t0) / 1000);
+  let finish;
+  const finished = new Promise((r) => (finish = r));
+  const mark = (id2, src) => {
+    if (!live || res.milestones[id2] != null) return;
+    res.milestones[id2] = at();
+    say(`${id} +${(at() / 60).toFixed(1)}m ${LADDER.find((l) => l.id === id2)?.title || id2} (${src})`);
+    if (id2 === goal) {
+      res.pass = true;
+      finish("GOAL");
+    }
+  };
+  let last = null;
+  paper.on("advancement", (name) => {
+    trace.write(`${JSON.stringify({ t: at(), adv: name })}\n`);
+    const l = LADDER.find((x) => x.adv === name);
+    if (l) mark(l.id, "достижение");
+  });
+  paper.on("death", (text) => {
+    if (!live) return;
+    res.deaths.push({ t: at(), text, pos: last?.pos, dim: last?.dim });
+    trace.write(`${JSON.stringify({ t: at(), death: text, pos: last?.pos })}\n`);
+    say(`${id} +${(at() / 60).toFixed(1)}m смерть: ${text}`);
+    if (opt.deaths && res.deaths.length >= opt.deaths) finish("DEATHS");
+  });
+  paper.on("lag", () => live && (res.lag += 1));
+  paper.on("exit", () => finish("SERVER_EXIT"));
+  let child = null;
+  try {
+    const worlds = opt.checkpoint ? ["", "_nether", "_the_end"].map((s) => [path.join(ROOT, "checkpoints", opt.checkpoint, `speedrun1${s}`), `world${s}`]) : null;
+    paper.prepare({ worlds });
+    await paper.start();
+    const agentDir = botCopy(dir);
+    res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log: (m) => say(`${id} ${m}`) });
+    const { cmd, argv, env, cwd } = botCommand(agentDir, dir, port, path.join(dir, "server"));
+    const out = fs.openSync(path.join(dir, "bot.log"), "w");
+    child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
+    t0 = Date.now();
+    live = true;
+    child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
+    const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
+    let n = 0;
+    const poll = (async () => {
+      while (live) {
+        const t = await paper.truth({ inventory: n % 4 === 0 }).catch(() => null);
+        n += 1;
+        if (t && live) {
+          last = t;
+          trace.write(`${JSON.stringify({ t: at(), ...t })}\n`);
+          if (t.dim === "the_nether" && !["nether", "fortress", "pearls"].includes(opt.stage)) mark("nether", "измерение");
+          if (t.items) {
+            res.last = { t: at(), pos: t.pos, dim: t.dim, hp: t.hp, food: t.food, items: Object.fromEntries(Object.entries(t.items.reduce((m, i) => ((m[i.id] = (m[i.id] || 0) + i.count), m), {}))) };
+            for (const l of LADDER) if (l.truth?.(t)) mark(l.id, "инвентарь");
+          }
+        }
+        await sleep(5000);
+      }
+    })();
+    res.stop = await finished;
+    clearTimeout(timer);
+    live = false;
+    res.seconds = at();
+    await Promise.race([poll, sleep(6000)]);
+  } catch (err) {
+    res.stop = `STAND_ERROR ${err?.message || err}`;
+    say(`${id} ошибка стенда: ${err?.stack || err}`);
+  } finally {
+    live = false;
+    if (child && child.exitCode == null) {
+      child.kill("SIGINT");
+      await Promise.race([new Promise((r) => child.once("exit", r)), sleep(8000)]);
+      if (child.exitCode == null) child.kill("SIGKILL");
+    }
+    await paper.stop().catch(() => {});
+    trace.end();
+  }
+  try {
+    const con = fs.readFileSync(path.join(dir, "server", "console.log"), "utf8");
+    res.commands = [...new Set([...con.matchAll(/OpusBot issued server command: (\S+)/g)].map((m) => m[1]))];
+    fs.renameSync(path.join(dir, "server", "console.log"), path.join(dir, "console.log"));
+  } catch { /* сервер не поднялся */ }
+  res.why = whyStuck(path.join(dir, "bot.log"));
+  if (!opt.keepWorld) fs.rmSync(path.join(dir, "server"), { recursive: true, force: true });
+  fs.rmSync(path.join(dir, "bot", "agent"), { recursive: true, force: true });
+  fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify(res, null, 1));
+  const best = [...LADDER].reverse().find((l) => res.milestones[l.id] != null);
+  say(`${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`);
+  return res;
+}
+
+fs.mkdirSync(opt.out, { recursive: true });
+say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, бот ${opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
+const queue = opt.seeds.map((s, i) => [s, i]);
+const results = [];
+await Promise.all(
+  Array.from({ length: Math.min(opt.lanes, queue.length) }, async (_, lane) => {
+    await sleep(lane * 4000); // старты серверов не накладываются
+    while (queue.length) {
+      const [seed, i] = queue.shift();
+      results[i] = await oneRun(seed, i);
+    }
+  })
+);
+fs.writeFileSync(path.join(opt.out, "summary.json"), JSON.stringify({ opt: { ...opt, goal }, results }, null, 1));
+const md = renderSummary({ opt: { ...opt, goal }, results, LADDER, stageSpec });
+fs.writeFileSync(path.join(opt.out, "summary.md"), md);
+console.log(`\n${md}`);
+process.exit(0);
