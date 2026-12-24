@@ -318,14 +318,20 @@ const near = (c, list, r) => { const e = c.act.eye(); return list.filter((p) => 
 
 /** Fill every empty bucket from the lake (up to `want` lava buckets in the bag). */
 async function fill(c, lake, fr, want = 9) {
-  for (let k = 0; k < 8 && c.inv.has("bucket") && c.inv.count("lava_bucket") < want; k++) {
+  const bad = new Set(); // sources that could not be scooped from the place chosen for them
+  for (let k = 0; k < 10 && c.inv.has("bucket") && c.inv.count("lava_bucket") < want; k++) {
     c.cells.refresh();
-    const live = lake.filter((p) => isSource(c.cells, p.x, p.y, p.z) && !(c.cells.at(p.x, p.y + 1, p.z) & F.LAVA));
+    const live = lake.filter((p) => !bad.has(`${p.x},${p.y},${p.z}`) && isSource(c.cells, p.x, p.y, p.z) && !(c.cells.at(p.x, p.y + 1, p.z) & F.LAVA));
     if (!live.length) throw new Fail("lake_empty");
     await c.nav.go(scoopGoal(c, live), { timeout: 3000, plan: fr ? { keep: fr.keep } : {} });
+    await c.nav.center(); // the aim was computed for the middle of the cell
     let got = false;
     for (const p of near(c, live, 4.6)) if ((got = await scoop(c, p))) break;
-    if (!got) { await c.tick(5); if (k >= 3) throw new Fail("lava_out_of_reach"); }
+    if (!got) {
+      for (const p of near(c, live, 4.6)) bad.add(`${p.x},${p.y},${p.z}`);
+      await c.tick(5);
+      if (k >= 6) throw new Fail("lava_out_of_reach");
+    }
   }
 }
 
