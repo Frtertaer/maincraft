@@ -317,14 +317,17 @@ async function reachStand(bot, sc, cell, runAction, ctx, bfs) {
   const me = bot?.entity?.position; if (!me) return { ok: false, message: "no position" };
   const key = keyOf(cell.x, cell.y, cell.z); if (Math.floor(me.x) === cell.x && Math.floor(me.y) === cell.y && Math.floor(me.z) === cell.z) return { ok: true };
   const now = Date.now(); if (Number(sc?.standBans?.[key]) > now) return { ok: false, banned: true, message: "stand banned" };
-  const path = bfs && typeof bfs.get === "function" ? bfsPath(bfs, key) : null, hops = path ? path.length - 1 : 0, wpReady = !!(sc && sc.waypointModeUntil > now && path && hops > 3);
+  const path = bfs && typeof bfs.get === "function" ? bfsPath(bfs, key) : null, hops = path ? path.length - 1 : 0, wpActive = !!(sc && Number(sc.waypointModeUntil) > now), wpHop = Number(sc?.waypointHopCap) || 3, wpSteps = Number(sc?.waypointSteps) || 0;
+  const wpReady = !!(wpActive && path && wpSteps < 24 && hops > 1 && (hops > 3 || wpHop === 1));
   if (!wpReady) {
     const res = await speedrunGoto(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 });
     if (res?.ok !== false) { if (sc) { sc.waypointModeUntil = 0; sc.waypointSteps = 0; sc.waypointHopCap = 3; } return { ok: true }; }
     if (res.reason === "goto-budget" || res.reason === "no-goto") return { ok: false, budget: res.reason === "goto-budget", message: res.message || "goto unavailable" };
     if (!(isTimeoutReason(res) && path && hops > 3 && (sc?.waypointSteps || 0) < 24)) {
-      if (sc) { sc.standBans = sc.standBans || {}; sc.standBans[key] = Date.now() + 90000; }
-      return { ok: false, message: res.message || "goto refused", reason: res.reason };
+      if (sc && wpActive && isTimeoutReason(res) && hops > 1 && hops <= 3 && wpHop > 1 && wpSteps < 24) { sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = 1; } else {
+        if (sc) { sc.standBans = sc.standBans || {}; sc.standBans[key] = Date.now() + 90000; sc.waypointModeUntil = 0; sc.waypointHopCap = 3; }
+        return { ok: false, message: res.message || "goto refused", reason: res.reason };
+      }
     }
     if (sc) { sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = sc.waypointHopCap || 3; }
   }
