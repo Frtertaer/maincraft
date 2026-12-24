@@ -406,12 +406,14 @@ if [ "$ACTION" = install ]; then
   else
     BUILD_PLUGIN=1
     BUILD_AS=$(stat -c %U "$ROOT/server-pack/paper-plugin")
-    if ! command -v javac >/dev/null 2>&1; then
-      fail "$PLUGIN_STATE, а для сборки нужен JDK 21 (javac): apt install openjdk-21-jdk-headless — или --plugin-jar"
+    # тот же выбор JDK, что у сборки: JAVA_HOME, если там JDK 21+, иначе javac из PATH (под sudo JAVA_HOME бывает старым)
+    if ! BUILD_JDK=$("$ROOT/scripts/build-plugin.sh" --jdk); then
+      fail "$PLUGIN_STATE, а для сборки $BUILD_JDK — или --plugin-jar"
     elif [ "$(id -un)" != "$BUILD_AS" ] && { [ "$IS_ROOT" != 1 ] || ! command -v runuser >/dev/null 2>&1; }; then
       fail "$PLUGIN_STATE, а рабочая копия принадлежит $BUILD_AS: соберите плагин от него (scripts/build-plugin.sh) или --plugin-jar"
     else
       note "$PLUGIN_STATE — плагин будет собран: scripts/build-plugin.sh от $BUILD_AS (тесты JUnit, Paper — из той же сборки)"
+      note "сборка: $BUILD_JDK"
     fi
   fi
   if [ -n "$PLUGIN_JAR" ] && [ -f "$PLUGIN_JAR" ]; then ok "плагин: $(basename "$PLUGIN_JAR")"; fi

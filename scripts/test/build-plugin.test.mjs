@@ -1,10 +1,11 @@
-// scripts/build-plugin.sh: параметры, справка и --check (свежий ли jar) на копии скрипта с поддельным деревом плагина.
-// Сама сборка (Gradle, JUnit, Paper) здесь не запускается: её проверяют CI (задание plugin) и установка staging.
+// scripts/build-plugin.sh: параметры, справка, --check (свежий ли jar) и выбор JDK (--jdk и JAVA_HOME для gradlew) на
+// копии скрипта с поддельным деревом плагина и поддельными JDK. Сама сборка (Gradle, JUnit, Paper) здесь не запускается:
+// её проверяют CI (задание plugin) и установки staging и production.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, readdirSync, rmSync, utimesSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, readdirSync, rmSync, utimesSync, statSync, chmodSync, symlinkSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +37,38 @@ function fakeTree(version = "9.9.1") {
 function run(t, ...args) {
   const r = spawnSync("bash", [join(t.dir, "scripts/build-plugin.sh"), ...args], { encoding: "utf8", timeout: 30_000 });
   return { code: r.status, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+
+/** Запуск с заданным окружением: только PATH и (если задан) JAVA_HOME — как после sudo, без окружения теста. */
+function runEnv(t, env, ...args) {
+  const r = spawnSync("/bin/bash", [join(t.dir, "scripts/build-plugin.sh"), ...args], { encoding: "utf8", timeout: 30_000, env });
+  return { code: r.status, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+
+/** Каталог с ссылками на нужные скрипту утилиты, без javac: PATH из него и каталогов поддельных JDK. */
+function toolsDir(dir) {
+  const tools = join(dir, "tools");
+  mkdirSync(tools);
+  for (const name of ["sed", "head", "awk", "readlink", "find", "sort", "xargs", "sha256sum", "cut", "mkdir", "dirname", "cat", "basename", "rm"]) {
+    const r = spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" });
+    assert.equal(r.status, 0, `нет утилиты ${name}`);
+    symlinkSync(r.stdout.trim(), join(tools, name));
+  }
+  symlinkSync(process.execPath, join(tools, "node"));
+  return tools;
+}
+
+/** Поддельный JDK: bin/javac печатает «javac VERSION» (как настоящий, после «Picked up …»), bin/java — пустышка. */
+function fakeJdk(dir, name, version, { java = true } = {}) {
+  const home = join(dir, name);
+  mkdirSync(join(home, "bin"), { recursive: true });
+  const put = (file, text) => {
+    writeFileSync(join(home, "bin", file), text);
+    chmodSync(join(home, "bin", file), 0o755);
+  };
+  put("javac", `#!/bin/sh\necho "Picked up JAVA_TOOL_OPTIONS: -Dx=y" >&2\necho "javac ${version}"\n`);
+  if (java) put("java", "#!/bin/sh\nexit 0\n");
+  return home;
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -124,4 +157,89 @@ test("--check с хешом исходников: время файлов не �
   assert.equal(r.code, 1);
   assert.match(r.out, /плагин 9\.9\.2 не собран/);
   assert.ok(statSync(tree.jar).isFile(), "--check ничего не удаляет");
+});
+
+test("--jdk: JAVA_HOME — старый JDK, а первый javac в PATH (ссылка, как /usr/bin/javac) — JDK 21: берётся JDK из PATH, и сказано почему", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const tools = toolsDir(tree.dir);
+  const old = fakeJdk(tree.dir, "jdk-17", "17.0.13");
+  const jdk = fakeJdk(tree.dir, "jdk-21", "21.0.5");
+  const bin = join(tree.dir, "usr-bin");
+  mkdirSync(bin);
+  symlinkSync(join(jdk, "bin/javac"), join(bin, "javac"));
+  const r = runEnv(tree, { PATH: `${bin}:${tools}`, JAVA_HOME: old }, "--jdk");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.out.trim(), `JDK 21.0.5: ${realpathSync(jdk)} (JAVA_HOME=${old} — JDK 17.0.13, нужен 21+: берём JDK из PATH)`);
+});
+
+test("--jdk: JAVA_HOME с JDK 21 главнее javac в PATH; без JAVA_HOME — JDK первого javac в PATH", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const tools = toolsDir(tree.dir);
+  const old = fakeJdk(tree.dir, "jdk-17", "17.0.13");
+  const jdk = fakeJdk(tree.dir, "jdk-21", "21.0.5");
+  let r = runEnv(tree, { PATH: `${join(old, "bin")}:${tools}`, JAVA_HOME: jdk }, "--jdk");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.out.trim(), `JDK 21.0.5: ${jdk}`);
+  r = runEnv(tree, { PATH: `${join(jdk, "bin")}:${join(old, "bin")}:${tools}` }, "--jdk");
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.out.trim(), `JDK 21.0.5: ${realpathSync(jdk)}`);
+});
+
+test("--jdk: нет JDK 21+ — код 1 и причина по JAVA_HOME и по PATH; JRE в JAVA_HOME и javac без java рядом — не JDK", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const tools = toolsDir(tree.dir);
+  const old = fakeJdk(tree.dir, "jdk-17", "17.0.13");
+  let r = runEnv(tree, { PATH: `${join(old, "bin")}:${tools}`, JAVA_HOME: old }, "--jdk");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /^нужен JDK 21\+ \(javac\), например apt install openjdk-21-jdk-headless: /);
+  assert.ok(r.out.includes(`JAVA_HOME=${old} — JDK 17.0.13, нужен 21+`), r.out);
+  assert.ok(r.out.includes(`javac в PATH (${realpathSync(join(old, "bin/javac"))}) — JDK 17.0.13`), r.out);
+  // JRE: java есть, javac нет; в PATH javac нет вовсе
+  const jre = join(tree.dir, "jre-21");
+  mkdirSync(join(jre, "bin"), { recursive: true });
+  writeFileSync(join(jre, "bin/java"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(jre, "bin/java"), 0o755);
+  r = runEnv(tree, { PATH: tools, JAVA_HOME: jre }, "--jdk");
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(`JAVA_HOME=${jre} — не JDK (нет bin/javac или bin/java); javac в PATH нет`), r.out);
+  // javac 21 без java рядом (обёртка-«шим»): каталог JDK не угадать — просим JAVA_HOME
+  const shim = fakeJdk(tree.dir, "shim", "21.0.5", { java: false });
+  r = runEnv(tree, { PATH: `${join(shim, "bin")}:${tools}` }, "--jdk");
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /нет рядом bin\/java: задайте JAVA_HOME каталогом JDK 21/);
+});
+
+test("сборка: gradlew получает JAVA_HOME выбранного JDK 21, а не старого JDK из окружения (как под sudo на раннере)", { skip: !LINUX && "только Linux" }, (t) => {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const tools = toolsDir(tree.dir);
+  const old = fakeJdk(tree.dir, "jdk-17", "17.0.13");
+  const jdk = fakeJdk(tree.dir, "jdk-21", "21.0.5");
+  // поддельные fetch-paper.mjs (библиотеки Paper) и gradlew: gradlew пишет, с каким JAVA_HOME и параметрами его позвали
+  const libs = join(tree.dir, "paper-libs");
+  mkdirSync(libs);
+  mkdirSync(join(tree.dir, "server-pack/scripts"), { recursive: true });
+  writeFileSync(join(tree.dir, "server-pack/scripts/fetch-paper.mjs"), `console.log(JSON.stringify({ libraries: ${JSON.stringify(libs)} }));\n`);
+  writeFileSync(
+    join(tree.plugin, "gradlew"),
+    '#!/bin/sh\nprintf "%s\\n" "$JAVA_HOME" > gradlew-java-home.txt\nprintf "%s\\n" "$@" > gradlew-args.txt\nmkdir -p build/libs && printf jar > build/libs/MaincraftBridge-9.9.1.jar\n',
+  );
+  chmodSync(join(tree.plugin, "gradlew"), 0o755);
+  const r = runEnv(tree, { PATH: `${join(jdk, "bin")}:${tools}`, JAVA_HOME: old, HOME: tree.dir });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(readFileSync(join(tree.plugin, "gradlew-java-home.txt"), "utf8").trim(), realpathSync(jdk));
+  assert.deepEqual(readFileSync(join(tree.plugin, "gradlew-args.txt"), "utf8").trim().split("\n"), ["build", `-PpaperLibs=${libs}`, "--no-daemon", "--console=plain", "-q"]);
+  assert.ok(r.out.includes(`gradlew build (JDK 21.0.5: ${realpathSync(jdk)})`), r.out);
+  assert.ok(r.out.includes(`JAVA_HOME=${old} — JDK 17.0.13, нужен 21+: берём JDK из PATH`), r.out);
+  assert.ok(existsSync(tree.stamp), "рядом с jar — хеш исходников");
+  assert.equal(run(tree, "--check").code, 0, "после сборки jar свежий");
+  // нет JDK 21+: сборка не начинается, gradlew не зовётся
+  rmSync(join(tree.plugin, "gradlew-java-home.txt"));
+  const bad = runEnv(tree, { PATH: `${join(old, "bin")}:${tools}`, JAVA_HOME: old, HOME: tree.dir });
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /build-plugin: нужен JDK 21\+/);
+  assert.ok(!existsSync(join(tree.plugin, "gradlew-java-home.txt")), "gradlew не звали");
 });

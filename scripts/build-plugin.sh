@@ -10,17 +10,23 @@
 #   scripts/build-plugin.sh                # собрать с тестами, напечатать путь jar и SHA-256
 #   scripts/build-plugin.sh --skip-tests   # только jar
 #   scripts/build-plugin.sh --check        # jar собран из текущих исходников? да — путь и код 0, нет — причина, код 1
+#   scripts/build-plugin.sh --jdk          # каким JDK пойдёт сборка: версия и каталог — код 0; нет JDK 21+ — причина, код 1
 #
 # Параметры:
 #   --skip-tests   без тестов JUnit (быстрее; установка staging их не пропускает)
 #   --offline      Gradle без сети: обёртка, JUnit и Paper уже скачаны
 #   --check        ничего не собирать, только проверить jar
+#   --jdk          ничего не собирать, только выбрать JDK
 #
 # Нужны JDK 21 (javac: apt install openjdk-21-jdk-headless) и Node.js 22+. Сеть нужна один раз: services.gradle.org
 # (Gradle), repo.maven.apache.org (JUnit), fill.papermc.io и fill-data.papermc.io (Paper), piston-data.mojang.com.
+# JDK один и для проверки версии, и для Gradle: JAVA_HOME, если там JDK 21+, иначе JDK того javac, что первый в PATH.
+# Выбранный передаётся gradlew в JAVA_HOME. sudo сбрасывает окружение, и JAVA_HOME приходит из /etc/environment
+# (pam_env): там бывает старый JDK, хотя в PATH JDK 21 (так в CI на раннере GitHub). Без выбора Gradle собирал бы
+# старым JDK и падал: «release version 21 not supported».
 #
-# Код выхода: 0 — готово; 1 — сборка не удалась или (--check) jar нет либо он не из текущих исходников;
-# 2 — неверные параметры.
+# Код выхода: 0 — готово; 1 — сборка не удалась, (--check) jar нет либо он не из текущих исходников, (--jdk) нет
+# JDK 21+; 2 — неверные параметры.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,6 +43,7 @@ die() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK=1; shift ;;
+    --jdk) CHECK=jdk; shift ;;
     --skip-tests) TASK=assemble; shift ;;
     --offline) OFFLINE=(--offline); shift ;;
     -h | --help) usage; exit 0 ;;
@@ -79,14 +86,62 @@ check_jar() {
   echo "$JAR"
 }
 
+# «Picked up JAVA_TOOL_OPTIONS…» JVM печатает тем же потоком раньше версии: берём строку «javac <версия>»
+javac_version() { "$1" -version 2>&1 | awk '$1 == "javac" {print $2; exit}'; }
+jdk21() { [[ "${1%%.*}" =~ ^[0-9]+$ ]] && [ "${1%%.*}" -ge 21 ]; }
+
+# JDK для сборки: JDK_HOME и JDK_VER, код 0; JDK_NOTE — почему не JAVA_HOME (или почему JDK нет, тогда код 1)
+JDK_HOME=""
+JDK_VER=""
+JDK_NOTE=""
+pick_jdk() {
+  local v javac home
+  if [ -n "${JAVA_HOME:-}" ]; then
+    if [ -x "$JAVA_HOME/bin/javac" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+      v=$(javac_version "$JAVA_HOME/bin/javac")
+      if jdk21 "$v"; then
+        JDK_HOME=$JAVA_HOME JDK_VER=$v
+        return 0
+      fi
+      JDK_NOTE="JAVA_HOME=$JAVA_HOME — JDK ${v:-?}, нужен 21+"
+    else
+      JDK_NOTE="JAVA_HOME=$JAVA_HOME — не JDK (нет bin/javac или bin/java)"
+    fi
+  fi
+  if ! javac=$(command -v javac); then
+    JDK_NOTE="${JDK_NOTE:+$JDK_NOTE; }javac в PATH нет"
+    return 1
+  fi
+  # /usr/bin/javac — ссылка через alternatives на <JDK>/bin/javac: каталог JDK — на два уровня выше
+  javac=$(readlink -f "$javac")
+  home=${javac%/*}
+  home=${home%/*}
+  v=$(javac_version "$javac")
+  if ! jdk21 "$v"; then
+    JDK_NOTE="${JDK_NOTE:+$JDK_NOTE; }javac в PATH ($javac) — JDK ${v:-?}"
+    return 1
+  fi
+  if [ ! -x "$home/bin/java" ]; then
+    JDK_NOTE="${JDK_NOTE:+$JDK_NOTE; }у javac в PATH ($javac) нет рядом bin/java: задайте JAVA_HOME каталогом JDK 21"
+    return 1
+  fi
+  JDK_HOME=$home JDK_VER=$v
+  if [ -n "$JDK_NOTE" ]; then JDK_NOTE="$JDK_NOTE: берём JDK из PATH"; fi
+}
+
 if [ "$CHECK" = 1 ]; then
   if check_jar; then exit 0; else exit 1; fi
 fi
+if [ "$CHECK" = jdk ]; then
+  if pick_jdk; then
+    echo "JDK $JDK_VER: $JDK_HOME${JDK_NOTE:+ ($JDK_NOTE)}"
+    exit 0
+  fi
+  echo "нужен JDK 21+ (javac), например apt install openjdk-21-jdk-headless: $JDK_NOTE"
+  exit 1
+fi
 
-command -v javac > /dev/null 2>&1 || die "нужен JDK 21 (javac), например apt install openjdk-21-jdk-headless"
-# «Picked up JAVA_TOOL_OPTIONS…» JVM печатает тем же потоком раньше версии: берём строку «javac <версия>»
-JAVAC_VER=$(javac -version 2>&1 | awk '$1 == "javac" {print $2; exit}')
-[[ "${JAVAC_VER%%.*}" =~ ^[0-9]+$ ]] && [ "${JAVAC_VER%%.*}" -ge 21 ] || die "нужен JDK 21+, сейчас javac ${JAVAC_VER:-?}"
+pick_jdk || die "нужен JDK 21+ (javac), например apt install openjdk-21-jdk-headless: $JDK_NOTE"
 command -v node > /dev/null 2>&1 || die "нужен Node.js 22+ (fetch-paper.mjs)"
 [ "$(node -e 'console.log(process.versions.node.split(".")[0])')" -ge 22 ] || die "нужен Node.js 22+, сейчас $(node -v)"
 
@@ -97,8 +152,9 @@ LIBS=$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", 
 [ -d "$LIBS" ] || die "fetch-paper.mjs не разложил библиотеки Paper: $LIBS"
 echo "   $LIBS"
 
-echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER)"
-(cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}")
+echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JDK_VER: $JDK_HOME)"
+if [ -n "$JDK_NOTE" ]; then echo "   $JDK_NOTE"; fi
+(cd "$PLUGIN" && JAVA_HOME="$JDK_HOME" ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}")
 [ -f "$JAR" ] || die "после сборки нет $JAR"
 # прежние версии jar в build/libs не оставляем: установка берёт ровно один jar
 find "$PLUGIN/build/libs" -maxdepth 1 -name 'MaincraftBridge-*.jar' ! -name "$(basename "$JAR")" -delete
