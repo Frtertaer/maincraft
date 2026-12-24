@@ -14,6 +14,7 @@ export class Traveller {
   constructor(bot, { guard = null, handle = null, log = () => {}, avoid = () => [] } = {}) {
     this.bot = bot;
     this.walker = new Walker(bot, { log });
+    this.now = null; // для отладки: что делается сейчас
     this.guard = guard;
     this.handle = handle;
     this.log = log;
@@ -70,6 +71,7 @@ export class Traveller {
       }
       // последние шаги частичного пути уже видны лучше после подхода
       const cut = p.ok ? 0 : Math.min(6, Math.floor(p.path.length / 4));
+      this.now = p;
       const r = await this.walker.follow(p.path, { guard: () => this.guard?.() || (until?.() ? "until" : null), stopBefore: cut, sprint });
       if (r.ok) {
         // частичный путь, который не приблизил: это тупик, пометить

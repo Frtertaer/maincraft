@@ -96,6 +96,7 @@ function botCommand(agentDir, dir, port, serverDir) {
   return { cmd: process.execPath, argv: [`--max-old-space-size=${opt.botHeap}`, entry], env, cwd: agentDir };
 }
 
+const stops = new Set();
 async function oneRun(seed, idx) {
   const id = `${opt.stage}-${seed}`;
   const dir = path.join(opt.out, id);
@@ -109,6 +110,7 @@ async function oneRun(seed, idx) {
   const at = () => Math.round((Date.now() - t0) / 1000);
   let finish;
   const finished = new Promise((r) => (finish = r));
+  stops.add(finish);
   const mark = (id2, src) => {
     if (!live || res.milestones[id2] != null) return;
     res.milestones[id2] = at();
@@ -204,6 +206,11 @@ async function oneRun(seed, idx) {
 fs.mkdirSync(opt.out, { recursive: true });
 say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, ${opt.mode}, бот ${opt.cmd || opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
 const queue = opt.seeds.map((s, i) => [s, i]);
+// остановка стенда гасит и ботов, и серверы, а сводка пишется по тому, что успели
+for (const sig of ["SIGTERM", "SIGINT"]) process.once(sig, () => {
+  queue.length = 0;
+  for (const f of stops) f("STOPPED");
+});
 const results = [];
 await Promise.all(
   Array.from({ length: Math.min(opt.lanes, queue.length) }, async (_, lane) => {

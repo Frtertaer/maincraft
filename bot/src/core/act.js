@@ -3,6 +3,7 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
+import { getSpeed } from "./warp.js";
 
 const { Vec3 } = vec3;
 const SIDES = [new Vec3(0, -1, 0), new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1), new Vec3(0, 1, 0)];
@@ -74,6 +75,8 @@ export class Act {
         const eye = this.eye();
         if (C.at(Math.floor(eye.x), Math.floor(eye.y), Math.floor(eye.z)) & F.WATER) ticks *= 5;
       }
+      // Paper times digging by the wall clock (20 per second), so in a world sped up with /tick rate it takes more ticks
+      if (getSpeed() > 1.2) ticks = Math.ceil(ticks * getSpeed());
       const dir = dirOf(face.face);
       const seq = () => bot._nextSequence();
       bot._client.write("block_dig", { status: 0, location: pos, face: dir, sequence: seq() });
@@ -91,13 +94,19 @@ export class Act {
         bot._client.write("block_dig", { status: 2, location: pos, face: dir, sequence: seq() });
       }
       let gone = false;
-      for (let t = 0; t < 14; t++) {
+      // a lagging server gets our "done" too early, keeps the swing going and breaks the block later on its own:
+      // wait that out, or it would break whatever stands in this cell by then
+      for (let t = 0; t < 14 + ticks; t++) {
         await ctx.tick();
         C.refresh();
         const now = C.state(pos.x, pos.y, pos.z);
         if (now !== s && now >= 0 && C.at(pos.x, pos.y, pos.z) & (F.PASS | F.LAVA)) { gone = true; break; }
       }
-      if (!gone) { if (round >= 3) return false; continue; }
+      if (!gone) {
+        ctx.journal.log("dig.miss", { block: C.name(pos.x, pos.y, pos.z), at: [pos.x, pos.y, pos.z], ticks, held: bot.heldItem?.name ?? null, water: !!bot.entity.isInWater, ground: !!bot.entity.onGround });
+        if (round >= 3) return false;
+        continue;
+      }
       ctx.stats.dug++;
       ctx.nav.markTunnel(pos.x, pos.y, pos.z);
       // sand and gravel come down after 2+ ticks
@@ -254,7 +263,7 @@ export class Act {
         const before = ctx.inv.count(name);
         const times = Math.max(1, Math.min(8, Math.ceil((want - before) / r.result.count)));
         await ctx.quietly(`craft ${name}`, () => this.bot.craft(r, k < 3 ? times : 1, table ? this.bot.blockAt(table) : null), 200);
-        for (let t = 0; t < 10 && ctx.inv.count(name) <= before; t++) await ctx.tick();
+        for (let t = 0; t < 30 && ctx.inv.count(name) <= before; t++) await ctx.tick();
       }
     } finally { if (table && !keepTable) await this.takeBack(table); }
     return ctx.inv.count(name) >= want;

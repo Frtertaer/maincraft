@@ -84,6 +84,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.avoid [{x,y,z,r,cost}] — мобы и места, где уже застревали
  * @param opts.weight вес эвристики (1.0 — точно, 1.5 — быстро)
  * @param opts.cave цена вскрыть стенку пещеры, opts.openAir цена клетки чужого воздуха, opts.wet цена копать у воды
+ * @param opts.keep (x,y,z) => bool — клетки, которые нельзя копать (стенки будущего портала)
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
  * @returns {{ok, partial, path:[{x,y,z,t}], cost, nodes, ms, reason}}
  */
@@ -106,6 +107,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const openAir = opts.openAir ?? 0;
   const wetDig = opts.wet ?? 40;
   const own = opts.own || (() => false);
+  const keep = opts.keep || null;
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
   // узлы
@@ -122,7 +124,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     const f = g.f(x, y, z);
     if (f & (F.PASS | F.LOW) && !(f & F.LAVA)) return (f & F.WATER ? 1 : 0) + (openAir && !own(x, y, z) ? openAir : 0);
     if (f & (F.VOID | F.LAVA | F.HURT)) return Infinity;
-    if (!canDig || !(f & F.DIG)) return Infinity;
+    if (!canDig || !(f & F.DIG) || keep?.(x, y, z)) return Infinity;
     const k = key(x, y, z);
     let c = digMemo.get(k);
     if (c !== undefined) return c;
@@ -338,7 +340,7 @@ export async function findPath(bot, start, goal, opts = {}) {
         const u = clear(x, y + 2, z);
         if (u < Infinity) add(x, y + 1, z, 9 + PLACE + u + hazard(x, y + 1, z), M.PILLAR, i, 1);
       }
-      if (canDig && floorF & F.DIG && !(hereF & F.LOW)) {
+      if (canDig && floorF & F.DIG && !(hereF & F.LOW) && !keep?.(x, y - 1, z)) {
         const sides = g.f(x + 1, y - 1, z) | g.f(x - 1, y - 1, z) | g.f(x, y - 1, z + 1) | g.f(x, y - 1, z - 1);
         if (!(sides & F.LAVA)) {
           let d = 1;

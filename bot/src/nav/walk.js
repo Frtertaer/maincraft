@@ -216,6 +216,9 @@ export class Walker {
     const straight = next && Math.sign(next.x - b.x) === dx && Math.sign(next.z - b.z) === dz && next.t !== M.BRIDGE && next.t !== M.PILLAR && next.t !== M.DOWN;
     const feetB = grid.feetY(b.x, b.y, b.z);
     const wetB = !!(grid.f(b.x, b.y, b.z) & F.WATER);
+    // мелкая вода с дном под ногами: идём вброд, иначе в низком ходе бот всплывает и упирается головой в притолоку
+    const shallow = (q) => !!(grid.f(q.x, q.y - 1, q.z) & F.STAND) && !(grid.f(q.x, q.y + 1, q.z) & F.WATER);
+    const wade = a.y === b.y && shallow(a) && shallow(b);
     // опасный край за клеткой: лава или глубокий обрыв — не разгоняться
     const edge = !straight && this._danger(grid, b.x + dx, b.y, b.z + dz);
     const deepDrop = b.t === M.DROP && a.y - b.y >= 2;
@@ -238,7 +241,10 @@ export class Walker {
       if (vertOk && (landed || (straight && b.t === M.WALK)) && (dist < tol || (along < 0.1 && dist < 0.5) || (straight && along < 0.35 && dist < 0.75))) return { ok: true };
       if (p.y < Math.min(a.y, b.y) - 1.6 && !inWater) return { ok: false, reason: "fell" };
       if (dist > len + 1.8) return { ok: false, reason: "off" };
-      this._face(tx, tz, inWater ? 0 : -0.1);
+      // угол стены и встречное течение уравновешивают косой ход: сначала встать на линию шага
+      const side = dx && dz ? 0 : dx ? rz : rx;
+      if (inWater && e.isCollidedHorizontally && Math.abs(side) > 0.18) this._face(dx ? p.x : tx, dx ? tz : p.z);
+      else this._face(tx, tz, inWater ? 0 : -0.1);
       bot.setControlState("forward", true);
       const slow = edge && along < 1.0;
       bot.setControlState("sneak", !!(edge === "lava" && along < 0.6 && !inWater && e.onGround && b.t === M.WALK));
@@ -251,7 +257,7 @@ export class Walker {
         else if (rise > 0.3 && !e.onGround) jump = false;
       } else if (inWater) {
         jump = wetB ? p.y < b.y + 0.35 || b.t === M.SWIM_UP : true;
-        if (b.t === M.SWIM_DOWN) jump = false;
+        if (b.t === M.SWIM_DOWN || wade) jump = false;
       } else if (b.t === M.WALK && e.isCollidedHorizontally && e.onGround && t > 8 && jumped < 3) {
         jump = true; // порог из полублока или края ковра
         jumped += 1;
@@ -343,7 +349,7 @@ export class Walker {
       const v = Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z);
       if (d < tol && v < 0.05) break;
       this._face(x + 0.5, z + 0.5);
-      bot.setControlState("sneak", true);
+      bot.setControlState("sneak", !bot.entity.isInWater); // крадучись течение не пересилить
       bot.setControlState("forward", d >= tol);
       await tick(bot);
     }

@@ -60,9 +60,12 @@ export class Survive {
     }
     const hungry = b.food <= 6 || (b.health <= 12 && b.food < 18);
     if (hungry && !muted("eat") && c.inv.food({ safe: b.food > 2 })) return { kind: "eat" };
-    if (b.health <= 8 && b.food >= 17 && !muted("rest")) return { kind: "rest" };
+    if (b.health <= 8 && b.food >= 17 && !muted("rest") && !this.headWet()) return { kind: "rest" };
     return null;
   }
+
+  /** Under water nobody rests or walls himself in: that is how one drowns. */
+  headWet() { const e = this.ctx.act.eye(); return !!(this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)) & F.WATER); }
 
   mute(kind, ticks) { this.cool.set(kind, this.ctx.ticks + ticks); }
 
@@ -87,7 +90,9 @@ export class Survive {
     const weapon = c.inv.weapon();
     const strong = c.bot.health >= 10 && weapon && !/pickaxe/.test(weapon.name);
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
-    if ((k.flee || k.blast || !strong) && c.inv.countBlocks() >= 8 && c.bot.entity.onGround) {
+    // a creeper waits outside for as long as it takes: with a sword and a shield it is hit first, the shield eats the blast
+    const shield = c.bot.inventory.slots[45]?.name === "shield";
+    if ((k.flee || (k.blast && !shield) || !strong) && c.inv.countBlocks() >= 8 && c.bot.entity.onGround && !this.headWet()) {
       const ok = await c.nav.bunker();
       c.journal.log("survive", { what: "bunker", mob: e.name, ok });
       if (ok) { await this.rest({ min: 60, max: 600 }); this.mute("mob", 40); return; }
@@ -127,7 +132,7 @@ export class Survive {
         bot.setControlState("back", !!back && this.safeBack(t));
         bot.setControlState("forward", !!fwd);
         await c.tick();
-        if (bot.health <= 6 && inv.countBlocks() >= 8) { guard(false); nav.halt(); if (await nav.bunker()) { await this.rest({ min: 60, max: 900 }); break; } }
+        if (bot.health <= 6 && inv.countBlocks() >= 8 && !this.headWet()) { guard(false); nav.halt(); if (await nav.bunker()) { await this.rest({ min: 60, max: 900 }); break; } }
       }
     } finally { guard(false); nav.halt(); }
     c.journal.log("survive", { what: "fight", mob: e.name, hits, hp: bot.health, killed: !bot.entities[e.id] });
@@ -159,6 +164,7 @@ export class Survive {
       if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
       if (c.ticks - t0 >= min && c.bot.health >= to) break;
       if (c.bot.food < 17 && !c.inv.food()) break;
+      if ((c.bot.oxygenLevel ?? 20) < 12) break;
       const near = this.hostiles(3).find((x) => this.canSee(x.e));
       if (near) break;
       await c.tick(10);
