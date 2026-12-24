@@ -181,6 +181,14 @@ suite("[QA-2] phase-1 early water return + drainWaits (:712-713) + hadPhaseWater
     eq([r.ok, r.acted, r.done, r.fallback, r.reason], [true, true, false, false, "speedrun-water"], "must return acted speedrun-water");
     eq([f.w.state._speedrunCast === f.sc, f.w.state._speedrunCast === null, f.w.worldAt(f.wc.x, f.wc.y, f.wc.z).name, f.sc.phaseWater, f.sc.drainWaits, f.w.count("water_bucket"), f.w.count("bucket")], [true, false, "air", false, 2, 1, 0], "must preserve cast + drainWaits=2");
   });
+  await check("(e) REPRO aeb43c7 alias: wc->air with wb=0, bucket=1 after scoop confirmation timeout -> must NOT preserve as speedrun-water (clean water_bucket>=1 falls to resume-no-lava)", async () => {
+    const f = mkCastWorld({ ox: -30, oy: 41, oz: -28, phaseIdx: 1, wb: 0, bk: 1, lb: 0, wcWet: true, lava: "far", startCell: [1, 0, 1] });
+    Object.assign(f.sc, { phaseWater: true, drainWaits: 0 });
+    f.w.bot.activateItem = async () => { const c = f.wc; f.w.ops.push("activate"); if (f.w.worldAt(c.x, c.y, c.z).name === "water") f.w.blocks.set(kk(c.x, c.y, c.z), AIR); return true; };
+    const r = await S.executeSpeedrunCastStep(f.w.bot, f.w.state, f.pool, f.w.ctx);
+    eq([f.w.worldAt(f.wc.x, f.wc.y, f.wc.z).name, f.w.count("water_bucket"), f.w.count("bucket"), f.w.bot._speedrunBucketAlias], ["air", 0, 1, true], "repro precondition: wc air, wb=0, bucket=1, alias stuck true");
+    eq([r.ok, r.acted, r.reason, f.w.state._speedrunCast === null, f.sc.drainWaits, f.sc.phaseWater], [false, false, "speedrun-resume-no-lava", true, 0, true], "recovered water_bucket>=1 contract: wb=0 must NOT preserve site as speedrun-water");
+  });
 });
 
 suite("[QA-3] resume-descend 3->1 compression (:716,:718) and anti-loop branches", async (check) => {
@@ -250,7 +258,7 @@ suite("[QA-4] negative controls by in-memory mutation for all 3 branches (no dis
     const M = await loadMod("neg-early", (s) => { s = rep(s, A713, 'itemCount(bot, "water_bucket") < 1 && false) { const wcP = siteCell(site, P.phases[sc.phaseIdx].water);'); return rep(s, A723, '&& false) { sc.phaseWater = false; sc.stalls = 0; sc.waypointModeUntil = 0; sc.waypointSteps = 0; sc.waypointHopCap = 3; sc.drainWaits = 2; return { ok: true, acted: true, done: false, fallback: false, reason: "speedrun-water", message: "speedrun-cast: recovered phase water to retry lava" }; }'); });
     const b2a = await run2a(S), m2a = await run2a(M), b2d = await run2d1(S), m2d = await run2d1(M);
     ok(good2a(b2a), "baseline QA-2a must preserve"); ok(!good2a(m2a) && m2a.isNull && m2a.reason === "speedrun-resume-no-lava" && m2a.drain !== 2, "early-return mutant must wipe cast");
-    ok(!good2d(b2d), "baseline QA-2d already fails preservation (defect reported in QA-2)"); ok(!good2d(m2d) && m2d.isNull && m2d.reason === "speedrun-resume-no-lava" && m2d.drain !== 2, "hadPhaseWater mutant also fails QA-2d");
+    ok(good2d(b2d), "baseline QA-2d preserves cast after aeb43c7 fix"); ok(!good2d(m2d) && m2d.isNull && m2d.reason === "speedrun-resume-no-lava" && m2d.drain !== 2, "hadPhaseWater mutant also fails QA-2d");
   });
   await check("(c) disable 3->1 compression (:718) -> QA-3a tick1 drops to resume-no-lava, never compresses cap=1", async () => {
     const A = 'if (wpHop > 1 && (sc.waypointSteps || 0) < 24) {', M = await loadMod("neg-comp", (s) => rep(s, A, "if (false) {"));
