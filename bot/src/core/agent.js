@@ -27,7 +27,7 @@ const require = createRequire(import.meta.url);
 
 export async function connect({ host = "127.0.0.1", port = 25565, username = "Mole", version = false, journal = new Journal(), memoryFile = null, fair = true, hardcore = false } = {}) {
   if (version) fixData(require("minecraft-data"), version);
-  const bot = mineflayer.createBot({ host, port, username, version, auth: "offline", hideErrors: true, checkTimeoutInterval: 3_600_000, viewDistance: 12 });
+  const bot = mineflayer.createBot({ host, port, username, version, auth: "offline", hideErrors: true, checkTimeoutInterval: 3_600_000, viewDistance: 12, maxCatchupTicks: 2 });
   followServer(bot._client);
   const c = new Agent(bot, { journal, memoryFile, fair, hardcore });
   await new Promise((res, rej) => {
@@ -117,10 +117,14 @@ export class Agent {
     } finally { clearTimeout(timer); }
   }
 
-  async chunksLoaded(min = 60) {
-    for (let i = 0; i < 200; i++) {
-      if (Object.keys(this.bot.world.async?.columns ?? this.bot.world.columns ?? {}).length >= min && this.bot.entity.onGround) return;
-      await this.tick();
+  /** After a join or a change of world: wait until chunks stop arriving. */
+  async chunksLoaded() {
+    let n = -1, same = 0;
+    for (let i = 0; i < 300 && same < 3; i += 10) {
+      await this.tick(10);
+      const k = this.bot.world.getColumns().length;
+      same = k === n && k > 8 && this.bot.entity.onGround ? same + 1 : 0;
+      n = k;
     }
   }
 
