@@ -48,12 +48,13 @@ export function speedrunBfsReachable(bot, from, maxNodes = 420) {
   const sx = Math.floor(Number(p.x)), sz = Math.floor(Number(p.z)); let sy = Math.floor(Number(p.y));
   if (!speedrunFootSafe(bot, sx, sy, sz)) { let ok = false; for (const dy of [-1, 1]) if (speedrunFootSafe(bot, sx, sy + dy, sz)) { sy += dy; ok = true; break; } if (!ok) return out; }
   const limit = Math.max(1, Number(maxNodes) || 420), queue = [[sx, sy, sz]]; let head = 0; out.set(keyOf(sx, sy, sz), { x: sx, y: sy, z: sz, hops: 0 });
-  for (; head < queue.length && out.size < limit; head += 1) {
+  outer: for (; head < queue.length; head += 1) {
     const [x, y, z, h0] = queue[head], d = (Number(h0) || 0) + 1;
     for (const [dx, dz] of DIRS4) for (const ny of [y, y - 1, y + 1]) {
       const nx = x + dx, nz = z + dz, k = keyOf(nx, ny, nz); if (out.has(k) || !speedrunFootSafe(bot, nx, ny, nz)) continue;
       if (ny !== y) { const h = blockAt(bot, nx, Math.max(y, ny) + 1, nz); if (!h || !dryPassable(h)) continue; }
-      out.set(k, { x: nx, y: ny, z: nz, hops: d }); queue.push([nx, ny, nz, d]); if (out.size >= limit) break;
+      if (out.size >= limit) break outer;
+      out.set(k, { x: nx, y: ny, z: nz, hops: d }); queue.push([nx, ny, nz, d]);
     }
   }
   out.truncated = head < queue.length;
