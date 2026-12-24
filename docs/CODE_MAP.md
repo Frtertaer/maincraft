@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 344 · функций: 3518 · рёбер вызова: 3950
+Файлов: 345 · функций: 3533 · рёбер вызова: 3986
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -764,7 +764,7 @@ _нет функций_
 | `updateSettings` | 154–158 | 6 |  |
 | `reloadCharacters` | 160–163 | 1 |  |
 | `reloadCommands` | 165–167 |  |  |
-| `attempt` | 171–180 | 23 | `toast` |
+| `attempt` | 171–180 | 24 | `toast` |
 | `SpeechQueue.enqueue` | 188–196 | 1 | `SpeechQueue.next` |
 | `SpeechQueue.next` | 198–216 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `isBotActive` | 221–223 | 6 |  |
@@ -2795,7 +2795,7 @@ _нет функций_
 | `dig_down` | 121–155 |  | `box`, `lava`, `pocket` |
 | `pocket` | 141–143 | 1 | `lava` |
 | `night_siege` | 157–194 |  | `box` |
-| `edge` | 170–178 | 1 | `standable` |
+| `edge` | 170–178 |  | `standable` |
 | `lava_lake_archers` | 196–217 |  | `box`, `lava` |
 | `starving` | 219–241 |  | `box`, `spawnPoint` |
 | `creeper_tunnel` | 243–260 |  | `box` |
@@ -3828,22 +3828,35 @@ _нет функций_
 | `SimBot.showWarden` | 452–482 | 3 |  |
 | `runAdapterEpisode` | 489–499 |  | `SimBot.tick`, `sim.js:summarize` |
 
-## modules/warden-killer/src/arena.js · 342 строк
+## modules/warden-killer/src/arena.js · 391 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `smooth` | 17–19 | 1 |  |
 | `valueNoise` | 22–40 | 1 | `smooth` |
-| `fillBox` | 42–44 | 1 |  |
-| `generateArena` | 51–57 | 1 | `tryGenerate` |
-| `tryGenerate` | 59–316 | 1 | `col`, `fillBox`, `footprintFree`, `inside`, `mark`, `maxFloor`, `minCeil`, `scenarios.js:edge`, `spawnWarden`, `valueNoise` |
-| `col` | 82–82 | 6 |  |
-| `inside` | 99–99 | 2 | `col` |
-| `footprintFree` | 120–123 | 1 | `col`, `inside` |
-| `mark` | 124–126 | 1 | `col` |
-| `maxFloor` | 127–131 | 1 | `col` |
-| `minCeil` | 132–136 | 1 | `col` |
-| `spawnWarden` | 319–341 | 1 |  |
+| `fillBox` | 42–44 | 5 |  |
+| `ArenaBuilder.constructor` | 62–86 |  | `fillBox`, `valueNoise` |
+| `ArenaBuilder.build` | 89–103 | 1 | `ArenaBuilder.botSpot`, `ArenaBuilder.carveCave`, `ArenaBuilder.chamber`, `ArenaBuilder.house`, `ArenaBuilder.plaza`, `ArenaBuilder.scatter`, `ArenaBuilder.sculkPatches`, `ArenaBuilder.tower`, `ArenaBuilder.walkway`, `spawnWarden` |
+| `ArenaBuilder.col` | 105–107 | 12 |  |
+| `ArenaBuilder.inside` | 110–112 | 5 | `ArenaBuilder.col` |
+| `ArenaBuilder.scatter` | 115–117 | 1 | `store.ts:attempt` |
+| `ArenaBuilder.free` | 120–123 | 3 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
+| `ArenaBuilder.mark` | 125–127 | 3 | `ArenaBuilder.col` |
+| `ArenaBuilder.maxFloor` | 129–133 | 3 | `ArenaBuilder.col` |
+| `ArenaBuilder.minCeil` | 135–139 | 3 | `ArenaBuilder.col` |
+| `ArenaBuilder.carveCave` | 142–158 | 1 | `ArenaBuilder.col`, `fillBox` |
+| `ArenaBuilder.plaza` | 161–180 | 1 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
+| `ArenaBuilder.footprint` | 183–187 | 3 |  |
+| `ArenaBuilder.house` | 190–214 | 1 | `ArenaBuilder.col`, `ArenaBuilder.door`, `ArenaBuilder.footprint`, `ArenaBuilder.free`, `ArenaBuilder.mark`, `ArenaBuilder.maxFloor`, `ArenaBuilder.minCeil` |
+| `ArenaBuilder.door` | 216–232 | 1 |  |
+| `ArenaBuilder.tower` | 235–247 | 1 | `ArenaBuilder.footprint`, `ArenaBuilder.free`, `ArenaBuilder.mark`, `ArenaBuilder.maxFloor`, `ArenaBuilder.minCeil`, `fillBox` |
+| `ArenaBuilder.walkway` | 250–272 | 1 | `ArenaBuilder.col`, `ArenaBuilder.footprint`, `ArenaBuilder.free`, `ArenaBuilder.mark`, `ArenaBuilder.maxFloor`, `ArenaBuilder.minCeil`, `fillBox` |
+| `ArenaBuilder.chamber` | 275–298 | 1 | `ArenaBuilder.col`, `ArenaBuilder.wallFrom`, `fillBox` |
+| `ArenaBuilder.wallFrom` | 301–316 | 1 | `ArenaBuilder.inside` |
+| `ArenaBuilder.sculkPatches` | 319–328 | 1 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
+| `ArenaBuilder.botSpot` | 331–351 | 1 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
+| `generateArena` | 359–365 | 2 | `ArenaBuilder.build` |
+| `spawnWarden` | 368–390 | 1 |  |
 
 ## modules/warden-killer/src/ballistics.js · 131 строк
 
@@ -4291,6 +4304,13 @@ _нет функций_
 | `enchants` | 99–101 |  |  |
 | `finish` | 145–148 |  |  |
 | `near` | 180–180 |  |  |
+
+## modules/warden-killer/test/arena.test.mjs · 34 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `digest` | 11–20 |  | `arena.js:generateArena` |
+| `corpus` | 22–22 |  |  |
 
 ## modules/warden-killer/test/controller.test.mjs · 118 строк
 
