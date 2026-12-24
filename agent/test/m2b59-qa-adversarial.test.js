@@ -186,7 +186,7 @@ suite("[QA-2] phase-1 early water return + drainWaits (:712-713) + hadPhaseWater
     Object.assign(f.sc, { phaseWater: true, drainWaits: 0 });
     f.w.bot.activateItem = async () => { const c = f.wc; f.w.ops.push("activate"); if (f.w.worldAt(c.x, c.y, c.z).name === "water") f.w.blocks.set(kk(c.x, c.y, c.z), AIR); return true; };
     const r = await S.executeSpeedrunCastStep(f.w.bot, f.w.state, f.pool, f.w.ctx);
-    eq([f.w.worldAt(f.wc.x, f.wc.y, f.wc.z).name, f.w.count("water_bucket"), f.w.count("bucket"), f.w.bot._speedrunBucketAlias], ["air", 0, 1, true], "repro precondition: wc air, wb=0, bucket=1, alias stuck true");
+    eq([f.w.worldAt(f.wc.x, f.wc.y, f.wc.z).name, f.w.count("water_bucket"), f.w.count("bucket"), "_speedrunBucketAlias" in f.w.bot], ["air", 0, 1, false], "repro precondition: wc air, wb=0, bucket=1, no removed alias property on bot");
     eq([r.ok, r.acted, r.reason, f.w.state._speedrunCast === null, f.sc.drainWaits, f.sc.phaseWater], [false, false, "speedrun-resume-no-lava", true, 0, true], "recovered water_bucket>=1 contract: wb=0 must NOT preserve site as speedrun-water");
   });
 });
