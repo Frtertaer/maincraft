@@ -23,8 +23,8 @@ performance.now = virtual;
 Date.now = () => Math.floor(virtual() + dateOffset);
 globalThis.setTimeout = (fn, ms = 0, ...a) => real.setTimeout(fn, ms / speed, ...a);
 // mineflayer runs physics from a 50 ms interval and catches up several ticks at once when the timer is late. A controller
-// needs to act between two ticks, so that interval is polled three times as often: its own accumulator keeps the rate.
-globalThis.setInterval = (fn, ms = 0, ...a) => real.setInterval(fn, ms / speed / (ms === 50 ? 3 : 1), ...a);
+// needs to act between two ticks, so that interval is polled every few real milliseconds: its own accumulator keeps the rate.
+globalThis.setInterval = (fn, ms = 0, ...a) => real.setInterval(fn, ms === 50 ? 4 : ms / speed, ...a);
 Object.assign(globalThis.setTimeout, real.setTimeout);
 
 export function setSpeed(s) {
@@ -36,20 +36,26 @@ export function setSpeed(s) {
 export const getSpeed = () => speed;
 export const wall = real;
 
-/** Follow the server: every `update_time` packet carries the world age, so age/real time is the true tick rate. */
-export function followServer(client, { onTps } = {}) {
-  let last = null;
+/** Follow the server: every `update_time` packet carries the world age, so age / real time is the true tick rate. */
+export function followServer(client) {
+  const seen = [];
   client.on("update_time", (p) => {
     const age = Number(p.age);
     const t = real.now();
-    if (last && age > last.age) {
-      const ticks = age - last.age;
-      const tps = (ticks * 1000) / Math.max(1, t - last.t);
-      // one packet can be late: move half way, never jump
-      const target = tps / 20;
-      if (ticks <= 400) setSpeed(speed + (target - speed) * 0.4);
-      onTps?.(tps);
-    }
-    last = { age, t };
+    if (seen.length && age <= seen.at(-1).age) seen.length = 0; // another world
+    seen.push({ age, t });
+    if (seen.length > 8) seen.shift();
+    const a = seen[0];
+    // packets that waited in the queue arrive together: only a window of real time says anything
+    if (age - a.age >= 40 && t - a.t >= 100) setSpeed(speed + ((((age - a.age) * 1000) / (t - a.t)) / 20 - speed) * 0.4);
   });
+}
+/** Report every freeze of the event loop: while it lasts the game goes on without the bot. */
+export function watchStalls(report, limitMs = 250) {
+  let last = real.now();
+  real.setInterval(() => {
+    const t = real.now();
+    if (t - last > limitMs) report(Math.round(t - last));
+    last = t;
+  }, 20).unref();
 }

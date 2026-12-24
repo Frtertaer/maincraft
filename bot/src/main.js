@@ -25,6 +25,14 @@ const opt = {
 };
 const out = args.out ?? env.LIVE_OUT ?? null; // the live stand (tools/live) passes MC_* and LIVE_OUT
 const journal = new Journal({ file: out ? `${out}/journal.jsonl` : null, meta: args.seed ? { seed: String(args.seed) } : {} });
+process.on("SIGINT", () => process.exit(0));
+/** Route finished under the stand: stay alive behind walls until it says stop. */
+async function idle(c) {
+  journal.log("run.done", { inventory: c.inv.summary() });
+  for (;;) {
+    try { if (!c.nav.sealed()) await c.nav.bunker(); await c.tick(100); } catch (e) { if (e?.threat) await c.survive.handle(e.threat); else throw e; }
+  }
+}
 const finish = (code, r) => { console.log("RESULT " + JSON.stringify(r)); wall.setTimeout(() => process.exit(code), 300); };
 
 process.on("unhandledRejection", (e) => journal.log("lib", { what: "unhandled", error: String(e?.stack ?? e).slice(0, 400) }));
@@ -44,9 +52,11 @@ try {
     // normal mode: a new life, the runner finds the first stage that is not done any more
     await new Promise((r) => c.bot.once("spawn", r));
     c.dead = false;
+    c.remember({ kit: false });
     await c.chunksLoaded();
   }
-  const r = { ...res, ticks: c.ticks, deaths: c.stats.deaths, hp: c.bot.health, food: c.bot.food, pos: c.where(), dimension: c.dimension, stages: runner.table, inventory: c.inv.summary() };
+  if (res.ok && env.LIVE_OUT) await idle(c); // the stand stops the run itself once it has seen the goal
+  const r = { ...res, ticks: c.ticks, deaths: c.stats.deaths, hp: c.bot.health, food: c.bot.food, pos: c.where(), dimension: c.dimension, stages: runner.table, spent: c.spent, inventory: c.inv.summary() };
   journal.log("run.end", r);
   finish(res.ok ? 0 : 1, r);
 } catch (e) {

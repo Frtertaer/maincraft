@@ -150,6 +150,7 @@ async function oneRun(seed, idx) {
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
     const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
     let n = 0;
+    let netherSince = null;
     const poll = (async () => {
       while (live) {
         const t = await paper.truth({ inventory: n % 4 === 0 }).catch(() => null);
@@ -158,6 +159,8 @@ async function oneRun(seed, idx) {
           last = t;
           trace.write(`${JSON.stringify({ t: at(), ...t })}\n`);
           if (t.dim === "the_nether" && !["nether", "fortress", "pearls"].includes(opt.stage)) mark("nether", "измерение");
+          netherSince = t.dim === "the_nether" && t.hp > 0 ? netherSince ?? at() : null;
+          if (netherSince != null && at() - netherSince >= 60) mark("nether60", "измерение");
           if (t.gamemode != null && t.gamemode !== 0 && !(opt.hardcore && res.deaths.length)) res.cheats.push(`gamemode ${t.gamemode} на ${at()} с`);
           if (t.items) {
             res.last = { t: at(), pos: t.pos, dim: t.dim, hp: t.hp, food: t.food, items: Object.fromEntries(Object.entries(t.items.reduce((m, i) => ((m[i.id] = (m[i.id] || 0) + i.count), m), {}))) };

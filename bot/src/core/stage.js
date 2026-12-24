@@ -8,6 +8,7 @@
  *             Never "I ran it". Called before every attempt, so a lost item simply brings its stage back.
  *   ready(c)  optional: true, or a string with the reason why the stage cannot start (missing item, wrong dimension)
  *   run(c)    one attempt. Must be restartable: look at what is already there and do the next thing.
+ *             Return true when a part of the work is done and run() should be called again ("one more tree").
  *             Throw new Fail("reason") when this attempt is lost. Do not catch Alarm or Dead.
  *   attempts  optional: how many Fails in a row before the runner gives up (default 6)
  *   budget    optional: ticks for one attempt (default 24000, one Minecraft day)
@@ -58,6 +59,8 @@ export class Runner {
         c.journal.log("stage.fail", { stage: s.name, reason: res.fail, detail: res.detail, pos: c.where() });
         if (++streak.n >= (s.attempts ?? 6)) return { ok: false, stage: s.name, reason: res.fail };
         await this.breathe();
+      } else if (res.more && !s.done(c)) {
+        streak.n = 0;
       } else if (!s.done(c)) {
         // run() came back without its result: a silent failure is still a failure
         r.fails.no_result = (r.fails.no_result ?? 0) + 1;
@@ -71,15 +74,17 @@ export class Runner {
   async attempt(s) {
     const c = this.ctx;
     const deadline = c.ticks + (s.budget ?? 24000);
+    const seen = {};
     for (;;) {
       try {
         c.deadline = deadline;
-        await s.run(c);
-        return {};
+        return { more: (await s.run(c)) === true };
       } catch (e) {
         c.nav.halt();
         if (e instanceof Alarm) {
           c.journal.log("alarm", { ...e.threat, stage: s.name, hp: c.bot.health });
+          // the same trouble again and again: the step itself leads into it, let the stage choose another way
+          if ((seen[e.threat.kind] = (seen[e.threat.kind] ?? 0) + 1) > 15) return { fail: `alarms_${e.threat.kind}`, detail: `${seen[e.threat.kind]} times` };
           try { await c.survive.handle(e.threat); } catch (x) { if (x instanceof Dead) return { dead: true }; if (!(x instanceof Fail)) throw x; }
           continue;
         }
