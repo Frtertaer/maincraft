@@ -58,7 +58,8 @@ export class Traveller {
         bestT = Date.now();
         fails = 0;
       } else if (Date.now() - bestT > stall) return { ok: false, reason: "stall" };
-      const p = await findPath(bot, s, goal, { avoid: this._avoid(), ...plan });
+      const p = await findPath(bot, s, goal, { avoid: this._avoid(), guard: this.guard, ...plan });
+      if (p.stopped) continue; // причину разберёт начало цикла
       this.stats.plans += 1;
       this.stats.planMs += p.ms;
       if (!p.path.length || p.path.length < 2) {

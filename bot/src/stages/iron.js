@@ -39,7 +39,8 @@ export default {
       const raw = c.inv.find(["raw_iron", "iron_ore", "deepslate_iron_ore"]);
       let fuel = ["coal", "charcoal"];
       if (!c.inv.has(fuel)) { const p = await c.act.planks(Math.min(8, Math.ceil(raw.count / 1.5))); if (!p) throw new Fail("no_fuel"); fuel = [p]; }
-      if (!c.inv.has("furnace") && !(await c.act.make("furnace"))) throw new Fail("no_furnace");
+      const want = Math.min(3, Math.ceil(raw.count / 3), Math.floor((c.inv.count(["cobblestone", "cobbled_deepslate"]) - 16) / 8) + c.inv.count("furnace"));
+      if (!(await c.act.make("furnace", Math.max(1, want))) && !c.inv.has("furnace")) throw new Fail("no_furnace");
       const before = ingots(c);
       await c.act.smelt(raw.name, "iron_ingot", raw.count, { fuel });
       if (ingots(c) <= before) throw new Fail("smelt");
