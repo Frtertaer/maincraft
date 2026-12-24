@@ -31,12 +31,21 @@ node tools/live/run.mjs --seeds 1001,1002 --stage fresh --bot utility --minutes 
 
 ## Параметры
 
-- `--bot utility|legacy` — планировщик `clear-run.js`; `--entry src/файл.js` — другой бот (получает `MC_HOST`, `MC_PORT`).
+- `--bot utility|legacy` — планировщик старого бота `clear-run.js`.
+- `--entry src/файл.js` — другой бот на Node из `agent/`; `--cmd "команда"` — вообще любой, запускается из корня репозитория.
+- `--difficulty easy|normal|hard`, `--one-life` — сложность и «первая смерть = провал». Доли для разных режимов считаются отдельными сериями.
 - `--goal <веха>` — остановиться раньше или позже: `wood stone iron iron_pick kit nether fortress rod rods7 pearls12 stronghold end dragon`.
 - `--agent <каталог>` — другая версия `agent/` для сравнения до и после.
 - `--checkpoint split4_nether_entered` — старт с сохранения из `checkpoints/`.
 - `--deaths N` — остановить на N-й смерти (по умолчанию смерть только записывается).
 - `--view`, `--sim` — дальности сервера (по умолчанию 5 и 4, как в `server-lane2`).
+
+## Договор с ботом
+
+Стенд не зависит от устройства бота. Бот получает окружение `MC_HOST`, `MC_PORT`, `MC_USERNAME`, `LIVE_STAGE` (с какого этапа старт),
+`LIVE_GOAL` (веха, на которой стенд его остановит), `LIVE_OUT` (каталог прогона для своих файлов), пишет журнал в stdout и получает SIGINT в конце.
+Сид боту не передаётся. Всё остальное стенд узнаёт у сервера и пишет в `result.json`:
+`pass`, `stop` (`GOAL`, `TIME`, `DEATHS`, `BOT_EXIT n`), `milestones` в секундах от старта, `deaths`, `last` (позиция и инвентарь), `why` (частые строки бота перед остановкой).
 
 ## GitHub Actions
 

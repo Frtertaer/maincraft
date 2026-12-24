@@ -32,9 +32,10 @@ export function renderSummary({ opt, results, LADDER, stageSpec }) {
   const ok = rs.filter((r) => !String(r.stop).startsWith("STAND_ERROR"));
   const goalTitle = LADDER.find((l) => l.id === opt.goal)?.title || opt.goal;
   const out = [`## Стенд: этап \`${opt.stage}\`${opt.label ? `, ${opt.label}` : ""}`, ""];
-  out.push(`${stageSpec.assisted || opt.checkpoint ? "**Старт с выданным набором, это не прохождение.** " : "Честный старт: новый мир, пустые руки, бот без прав оператора. "}Цель: ${goalTitle}. Дошли **${ok.filter((r) => r.pass).length} из ${ok.length}**, лимит ${opt.minutes} мин, бот \`${opt.entry || opt.bot}\`.`, "");
+  out.push(`${stageSpec.assisted || opt.checkpoint ? "**Старт с выданным набором, это не прохождение.** " : "Честный старт: новый мир, пустые руки, бот без прав оператора. "}Цель: ${goalTitle}. Дошли **${ok.filter((r) => r.pass).length} из ${ok.length}**, сложность ${opt.mode}, лимит ${opt.minutes} мин, бот \`${opt.cmd || opt.entry || opt.bot}\`.`, "");
   out.push("| Веха (по событиям сервера) | Дошли | Медиана времени |", "|---|---|---|");
-  for (const l of LADDER) {
+  const from = LADDER.findIndex((l) => l.id === stageSpec.from);
+  for (const l of LADDER.slice(Math.max(0, from))) {
     const hit = ok.filter((r) => r.milestones[l.id] != null);
     if (!hit.length && !ok.some((r) => LADDER.findIndex((x) => x.id === l.id) <= LADDER.findIndex((x) => x.id === opt.goal))) continue;
     out.push(`| ${l.title} | ${hit.length}/${ok.length} | ${mmss(median(hit.map((r) => r.milestones[l.id])))} |`);

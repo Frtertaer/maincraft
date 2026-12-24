@@ -21,8 +21,11 @@ const args = Object.fromEntries(
 const opt = {
   seeds: String(args.seeds || "1001,1002").split(",").map((s) => s.trim()).filter(Boolean),
   stage: String(args.stage || "fresh"),
-  bot: String(args.bot || "utility"), // legacy | utility | runner (agent/src/<file> через --entry)
-  entry: args.entry ? String(args.entry) : null,
+  bot: String(args.bot || "utility"), // legacy | utility — планировщики clear-run.js
+  entry: args.entry ? String(args.entry) : null, // любой другой бот: файл внутри agent/
+  cmd: args.cmd ? String(args.cmd) : null, // или произвольная команда из корня репозитория
+  difficulty: String(args.difficulty || "normal"),
+  oneLife: !!args["one-life"], // первая смерть = провал; это и есть «хард» вместе с --difficulty hard
   minutes: Number(args.minutes || 45),
   lanes: Number(args.lanes || Math.max(1, Math.floor(os.cpus().length / 2))),
   port: Number(args.port || 25610),
@@ -42,6 +45,8 @@ const opt = {
 const stageSpec = STAGES[opt.stage];
 if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
 const goal = opt.goal || stageSpec.goal;
+if (opt.oneLife) opt.deaths = 1;
+opt.mode = `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -49,7 +54,7 @@ const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 function botCopy(dir) {
   const dst = path.join(dir, "bot", "agent");
   fs.mkdirSync(dst, { recursive: true });
-  for (const f of ["src", "config.json", "package.json"]) fs.cpSync(path.join(opt.agent, f), path.join(dst, f), { recursive: true });
+  for (const f of ["src", "config.json", "package.json"]) if (fs.existsSync(path.join(opt.agent, f))) fs.cpSync(path.join(opt.agent, f), path.join(dst, f), { recursive: true });
   fs.symlinkSync(fs.realpathSync(path.join(opt.agent, "node_modules")), path.join(dst, "node_modules"));
   fs.mkdirSync(path.join(dir, "bot", "logs"), { recursive: true });
   return dst;
@@ -75,8 +80,14 @@ function botCommand(agentDir, dir, port, serverDir) {
     RUN_TARGET: "full",
     CLEAR_PLANNER: opt.bot === "utility" ? "utility" : "",
     MC_SERVER_START: "/nonexistent",
+    // Договор с любым ботом: адрес, имя, этап и каталог для своих журналов. Сид боту не сообщается.
+    MC_USERNAME: "OpusBot",
+    LIVE_STAGE: opt.stage,
+    LIVE_GOAL: goal,
+    LIVE_OUT: dir,
   };
   delete env.JAVA_TOOL_OPTIONS;
+  if (opt.cmd) return { cmd: "bash", argv: ["-c", `exec ${opt.cmd}`], env, cwd: ROOT };
   const entry = opt.entry || "src/clear-run.js";
   return { cmd: process.execPath, argv: [`--max-old-space-size=${opt.botHeap}`, entry], env, cwd: agentDir };
 }
@@ -86,8 +97,8 @@ async function oneRun(seed, idx) {
   const dir = path.join(opt.out, id);
   fs.mkdirSync(dir, { recursive: true });
   const port = opt.port + idx;
-  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim });
-  const res = { id, seed, stage: opt.stage, assisted: stageSpec.assisted || !!opt.checkpoint, checkpoint: opt.checkpoint, bot: opt.bot, entry: opt.entry, label: opt.label, goal, milestones: {}, deaths: [], lag: 0, commands: [], pass: false, stop: null };
+  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty });
+  const res = { id, seed, stage: opt.stage, assisted: stageSpec.assisted || !!opt.checkpoint, checkpoint: opt.checkpoint, bot: opt.cmd || opt.entry || opt.bot, mode: opt.mode, difficulty: opt.difficulty, oneLife: opt.oneLife, label: opt.label, goal, milestones: {}, deaths: [], lag: 0, commands: [], pass: false, stop: null };
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
   let live = false;
@@ -182,7 +193,7 @@ async function oneRun(seed, idx) {
 }
 
 fs.mkdirSync(opt.out, { recursive: true });
-say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, бот ${opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
+say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, ${opt.mode}, бот ${opt.cmd || opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
 const queue = opt.seeds.map((s, i) => [s, i]);
 const results = [];
 await Promise.all(

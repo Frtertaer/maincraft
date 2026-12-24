@@ -13,13 +13,13 @@ const ARMOR = { head: "iron_helmet", chest: "iron_chestplate", legs: "iron_leggi
 
 export const STAGES = {
   fresh: { assisted: false, goal: "dragon", note: "новый мир, пустые руки" },
-  iron: { assisted: true, goal: "iron_pick", kit: [["stone_pickaxe", 1], ["stone_sword", 1], ["stone_axe", 1], ["crafting_table", 1], ["furnace", 1], ["cooked_beef", 16], ["cobblestone", 40], ["oak_log", 12], ["coal", 6]], note: "каменные инструменты на поверхности" },
-  portal: { assisted: true, goal: "nether", kit: IRON, armor: ARMOR, note: "железный набор на поверхности, портала нет" },
-  nether: { assisted: true, goal: "fortress", kit: IRON, armor: ARMOR, place: "nether", note: "вход в Нижний мир через настоящий портал" },
-  fortress: { assisted: true, goal: "rods7", kit: IRON, armor: ARMOR, place: "fortress", note: "внутри крепости Нижнего мира" },
-  pearls: { assisted: true, goal: "pearls12", kit: [...IRON, ["blaze_rod", 7]], armor: ARMOR, place: "nether", note: "Нижний мир, семь стержней уже есть" },
-  stronghold: { assisted: true, goal: "end", kit: [...IRON, ["ender_eye", 15]], armor: ARMOR, note: "поверхность, 15 глаз Края" },
-  end: { assisted: true, goal: "dragon", kit: [...IRON, ["cobblestone", 64], ["cobblestone", 64], ["bow", 1], ["arrow", 64]], armor: ARMOR, place: "end", note: "Край, железный набор, лук и 64 стрелы" },
+  iron: { assisted: true, from: "iron", goal: "iron_pick", kit: [["stone_pickaxe", 1], ["stone_sword", 1], ["stone_axe", 1], ["crafting_table", 1], ["furnace", 1], ["cooked_beef", 16], ["cobblestone", 40], ["oak_log", 12], ["coal", 6]], note: "каменные инструменты на поверхности" },
+  portal: { assisted: true, from: "nether", goal: "nether", kit: IRON, armor: ARMOR, note: "железный набор на поверхности, портала нет" },
+  nether: { assisted: true, from: "fortress", goal: "fortress", kit: IRON, armor: ARMOR, place: "nether", note: "вход в Нижний мир через настоящий портал" },
+  fortress: { assisted: true, from: "rod", goal: "rods7", kit: IRON, armor: ARMOR, place: "fortress", note: "внутри крепости Нижнего мира" },
+  pearls: { assisted: true, from: "pearls12", goal: "pearls12", kit: [...IRON, ["blaze_rod", 7]], armor: ARMOR, place: "nether", note: "Нижний мир, семь стержней уже есть" },
+  stronghold: { assisted: true, from: "stronghold", goal: "end", kit: [...IRON, ["ender_eye", 15]], armor: ARMOR, note: "поверхность, 15 глаз Края" },
+  end: { assisted: true, from: "dragon", goal: "dragon", kit: [...IRON, ["cobblestone", 64], ["cobblestone", 64], ["bow", 1], ["arrow", 64]], armor: ARMOR, place: "end", note: "Край, железный набор, лук и 64 стрелы" },
 };
 
 const has = (items, re, n = 1) => (items || []).filter((i) => re.test(i.id)).reduce((s, i) => s + i.count, 0) >= n;
