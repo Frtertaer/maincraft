@@ -119,7 +119,14 @@ async function search(c, est) {
     if (saw(c)) return;
     const f = c.nav.feet();
     const t = x.next(f);
-    if (!t) break;
+    if (!t) {
+      // a floor in sight with no walkable way to it: dig or climb down there
+      const isle = x.islands(f)[0];
+      if (!isle) break;
+      x.gaveUp(isle);
+      await c.nav.go(goal.near(isle, 0), { timeout: 900, stall: 300, soft: true, until: () => saw(c), plan: { maxNodes: 30000 } });
+      continue;
+    }
     if (t.d > 0) await c.nav.go(goal.near(t, 0), { timeout: 900, stall: 300, soft: true, until: watch, plan: { maxNodes: 20000 } });
     x.look();
     c.sight.scan();

@@ -133,8 +133,22 @@ export class Explorer {
         if (!best || score < best.score) best = { x: p.x, y: p.y, z: p.z, open, door, d: p.d, score };
       }
     }
+    this.reach = seen;
     return best;
   }
+  /** Floors of the building that were seen but have no seen way to them from the last next(): the shaft came down beside or above a room. */
+  islands(from) {
+    this.tried ??= new Set();
+    const out = [];
+    for (const k of this.air) {
+      if (this.reach?.has(k)) continue;
+      const p = un(k);
+      if (!this.walk(p.x, p.y, p.z) || !this.home.test(this.solid.get(key(p.x, p.y - 1, p.z)) ?? "") || this.tried.has(key(p.x >> 2, p.y >> 2, p.z >> 2))) continue;
+      out.push({ ...p, d: Math.abs(p.x - from.x) + Math.abs(p.y - from.y) + Math.abs(p.z - from.z) });
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+  gaveUp(p) { this.tried.add(key(p.x >> 2, p.y >> 2, p.z >> 2)); }
   /**
    * Walls worth a hole, best first: {x, y, z, dx, dz}. The five-way crossing of a stronghold often opens its doorway in
    * the wrong place, so the next corridor starts right behind a blank wall of the same room, a few blocks from a doorway
