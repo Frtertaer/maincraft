@@ -21,6 +21,13 @@ function fan(n) {
   return out;
 }
 
+/** Way back through the search queue, thinned to every tenth cell: the navigator gets short errands instead of a maze. */
+function trail(q, i, step = 10) {
+  const out = [];
+  for (let n = 0; i !== undefined; i = q[i].up, n++) if (n % step === 0) out.push(q[i]);
+  return out.reverse();
+}
+
 export class Explorer {
   /** @param home RegExp of the building's own blocks: only cells near them are explored, caves outside are left alone */
   constructor(c, { home, range = 40, door = /_door$/ }) {
@@ -102,7 +109,7 @@ export class Explorer {
     let best = null;
     for (let i = 0; i < q.length && i < 30000; i++) {
       const p = q[i];
-      if (best && p.d > best.d + 14) break;
+      if (best && p.d - 8 > best.score) break; // 8 is the largest discount below
       const k = key(p.x, p.y, p.z);
       const wasted = this.duds.get(k) ?? 0;
       let open = 0, door = null;
@@ -124,16 +131,19 @@ export class Explorer {
           if (y > p.y && !this.sawAir(p.x, p.y + 2, p.z)) continue;
           if (y < p.y && !this.sawAir(nx, p.y + 1, nz)) continue;
           seen.add(nk);
-          q.push({ x: nx, y, z: nz, d: p.d + 1 + Math.abs(y - p.y) });
+          q.push({ x: nx, y, z: nz, d: p.d + 1 + Math.abs(y - p.y), up: i });
           break;
         }
       }
       if ((open || door) && wasted < 2 && this.indoors(p.x, p.y, p.z)) {
-        const score = p.d + wasted * 12 - Math.min(open, 3) * 2 - (door ? 2 : 0);
-        if (!best || score < best.score) best = { x: p.x, y: p.y, z: p.z, open, door, d: p.d, score };
+        // a cave that cuts into the building is looked at last
+        const wild = this.home.test(this.solid.get(key(p.x, p.y - 1, p.z)) ?? this.c.cells.name(p.x, p.y, p.z)) ? 0 : 40;
+        const score = p.d + wild + wasted * 12 - Math.min(open, 3) * 2 - (door ? 2 : 0);
+        if (!best || score < best.score) best = { x: p.x, y: p.y, z: p.z, open, door, d: p.d, score, i };
       }
     }
     this.reach = seen;
+    if (best) best.way = (step) => trail(q, best.i, step);
     return best;
   }
   /** Floors of the building that were seen but have no seen way to them from the last next(): the shaft came down beside or above a room. */
@@ -165,13 +175,13 @@ export class Explorer {
         const nx = p.x + dx, nz = p.z + dz;
         const a = name(nx, p.y, nz), b = name(nx, p.y + 1, nz);
         if (a && b && this.indoors(p.x, p.y, p.z)) {
-          if (this.home.test(b)) { if (!this.known(nx + dx, p.y + 1, nz + dz)) list.push({ ...p, dx, dz }); } else if (!this.home.test(a)) dead.push({ ...p, dx, dz });
+          if (this.home.test(b)) { if (!this.known(nx + dx, p.y + 1, nz + dz)) list.push({ ...p, dx, dz, i }); } else if (!this.home.test(a)) dead.push({ ...p, dx, dz });
         }
         for (const y of [p.y, p.y + 1, p.y - 1, p.y - 2, p.y - 3]) {
           const nk = key(nx, y, nz);
           if (seen.has(nk) || !this.walk(nx, y, nz)) continue;
           seen.add(nk);
-          q.push({ x: nx, y, z: nz, d: p.d + 1 });
+          q.push({ x: nx, y, z: nz, d: p.d + 1, up: i });
           break;
         }
       }
@@ -183,6 +193,7 @@ export class Explorer {
     }
     list.sort((a, b) => a.score - b.score);
     this.holes ??= [];
+    this.route = (w, step) => trail(q, w.i, step);
     return list.filter((w) => !this.holes.some((h) => h.dx === w.dx && h.dz === w.dz && Math.abs(h.x - w.x) + Math.abs(h.z - w.z) < 3 && Math.abs(h.y - w.y) < 3));
   }
 

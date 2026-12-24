@@ -119,6 +119,7 @@ async function search(c, est) {
     if (saw(c)) return;
     const f = c.nav.feet();
     const t = x.next(f);
+    if (k % 25 === 24) c.journal.log("end", { what: "explore", step: k + 1, air: x.air.size, pos: c.where(), to: t && [t.x, t.y, t.z], d: t?.d });
     if (!t) {
       // a floor in sight with no walkable way to it: dig or climb down there
       const isle = x.islands(f)[0];
@@ -127,19 +128,31 @@ async function search(c, est) {
       await c.nav.go(goal.near(isle, 0), { timeout: 900, stall: 300, soft: true, until: () => saw(c), plan: { maxNodes: 30000 } });
       continue;
     }
-    if (t.d > 0) await c.nav.go(goal.near(t, 0), { timeout: 900, stall: 300, soft: true, until: watch, plan: { maxNodes: 20000 } });
+    if (t.d > 0) await follow(c, t.way(), watch);
     x.look();
     c.sight.scan();
     if (saw(c)) return;
     if (t.door) await openDoor(c, t.door);
     x.spent(t, t.door ? 0 : 1);
   }
+  c.journal.log("end", { what: "explored", air: x.air.size, rooms: x.rooms(), pos: c.where() });
   if (await probe(c, x)) return true; // a hole opened something: the next attempt goes on from there
   // nothing behind the walls either: forget the place and ask the eyes again
   c.remember({ tries: (c.memory.tries ?? 0) + 1 });
   if (c.memory.tries >= 2) { c.remember({ stronghold: null, rays: [], tries: 0 }); explorers.delete(c); }
   x.duds.clear();
   throw new Fail("explored_out", `rooms ${x.rooms()}`);
+}
+
+/** Along the seen cells to the last of them. */
+async function follow(c, trail, until) {
+  let ok = true;
+  for (const [i, p] of trail.entries()) {
+    const last = i === trail.length - 1;
+    ok = await c.nav.go(goal.near(p, last ? 0 : 1.5), { timeout: 400, stall: 200, soft: true, until, plan: { maxNodes: 12000 } });
+    if (until?.()) return false;
+  }
+  return ok;
 }
 
 /** Dig holes at head height through blank walls until one shows a room. */
@@ -149,7 +162,7 @@ async function probe(c, x) {
     const w = x.walls(c.nav.feet())[0];
     if (!w) return false;
     x.holes.push(w);
-    if (!(await c.nav.go(goal.at(new Vec3(w.x, w.y, w.z)), { timeout: 900, stall: 300, soft: true, plan: { maxNodes: 20000 } }))) continue;
+    if (!(await follow(c, x.route(w)))) continue;
     for (let n = 1; n <= 4; n++) {
       const p = new Vec3(w.x + w.dx * n, w.y + 1, w.z + w.dz * n);
       if (c.cells.is(p, F.PASS)) {

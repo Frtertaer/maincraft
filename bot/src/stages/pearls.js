@@ -25,9 +25,11 @@ export default {
   async run(c) {
     notePortal(c);
     const hut = (c.hut ??= new Hut(c));
-    const near = c.sight.known(FOREST, { radius: 40, limit: 1 })[0];
-    if (!near && !hut.targets(40).length) return search(c);
-    return hunt(c, hut);
+    while (!this.done(c)) {
+      const near = c.sight.known(FOREST, { radius: 40, limit: 1 })[0];
+      if (!near && !hut.targets(40).length) await search(c);
+      else await hunt(c, hut);
+    }
   },
 };
 
@@ -45,7 +47,7 @@ async function search(c) {
   let to;
   if (known) to = { x: known.x, z: known.z };
   else {
-    const home = c.memory.netherPortal ?? f;
+    const home = c.memory.netherPortal ?? (c.netherHome ??= { x: f.x, z: f.z }); // the squares must not move with the bot
     let best = null;
     const gx = Math.round((f.x - home.x) / STEP), gz = Math.round((f.z - home.z) / STEP);
     seen[`${gx},${gz}`] = true;
