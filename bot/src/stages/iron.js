@@ -4,6 +4,7 @@
  */
 import { Fail } from "../core/errors.js";
 import { furnaces } from "./stone.js";
+import { fuelFor } from "./fuel.js";
 
 /** name, how many, ingots each, extra condition of being done */
 const ORDER = [
@@ -36,10 +37,9 @@ export default {
     // smelt in batches: the first ingots at once, armour in bigger loads
     const batch = Math.min(cost(c) - ingots(c), name === "shield" || name === "iron_pickaxe" ? 4 : 12);
     if (rawIron(c) >= batch) {
-      if (!c.nav.sealed()) await c.nav.bunker();
       const raw = c.inv.find(["raw_iron", "iron_ore", "deepslate_iron_ore"]);
-      let fuel = ["coal", "charcoal"];
-      if (!c.inv.has(fuel)) { const p = await c.act.planks(Math.min(8, Math.ceil(raw.count / 1.5))); if (!p) throw new Fail("no_fuel"); fuel = [p]; }
+      const fuel = await fuelFor(c, raw.count);
+      if (!c.nav.sealed()) await c.nav.bunker();
       await furnaces(c, Math.ceil(raw.count / 3));
       const before = ingots(c);
       await c.act.smelt(raw.name, "iron_ingot", raw.count, { fuel });
