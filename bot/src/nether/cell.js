@@ -17,7 +17,7 @@ import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
 import { Fail } from "../core/errors.js";
 import { Fighter } from "./fighter.js";
-import { hitPoint } from "./rays.js";
+import { hitPoint, seesMe } from "./rays.js";
 const { Vec3 } = vec3;
 
 const V = (x, y, z) => new Vec3(x, y, z);
@@ -172,12 +172,51 @@ export class Farm {
     return out;
   }
 
+  /** A mob that got into the masonry and stands on the bot's level with a clear line. */
+  intruder() {
+    const y = this.c.bot.entity.position.y;
+    const g = this.f.grid;
+    return this.f.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin|zombified_piglin)$/, 5).find((e) => Math.abs(e.position.y - y) < 1.4 && (e.name !== "zombified_piglin" || (this.f.angry && this.c.ticks - this.f.angry < 600)) && seesMe(g, this.c.bot, e)) ?? null;
+  }
+  /** Under the floor there is nowhere to run and no need to: one on one, the axe is faster. */
+  async repel() {
+    const first = this.intruder();
+    if (!first) return false;
+    const t0 = this.c.ticks, hp = this.c.bot.health;
+    this.c.nav.halt();
+    while (this.intruder() && this.c.ticks - t0 < 400) { if (!this.f.douse()) this.f.step(); await this.c.tick(); }
+    this.stats.guests = (this.stats.guests ?? 0) + 1;
+    this.c.journal.log("cell", { what: "guest", mob: first.name, phase: this.phase, at: `${(first.position.x - this.L.S.x - 0.5).toFixed(1)}/${(first.position.y - this.L.S.y).toFixed(1)}/${(first.position.z - this.L.S.z - 0.5).toFixed(1)}`, lost: +(hp - this.c.bot.health).toFixed(1), holes: this.holes().join(" ") });
+    return true;
+  }
+  /** Where the gallery lost its walls: passable cells of the outer ring at the level of the gallery, relative to the spawner. */
+  holes() {
+    const { S, low } = this.L;
+    const out = [];
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const y of [low, low + 1, low + 2]) if (!this.solid(S.x + dx, y, S.z + dz)) out.push(`${dx},${y - S.y},${dz}`);
+    return out;
+  }
+  /** Walk in the gallery, fighting whoever is met. */
+  async walk(x, z, { timeout = 400, soft = false } = {}) {
+    const { low } = this.L;
+    for (let k = 0; k < 6; k++) {
+      await this.repel();
+      const ok = await this.c.nav.go(goal.at(V(x, low, z)), { timeout, plan: { minY: low, maxY: low }, soft: true, until: () => !!this.intruder() });
+      const f = this.c.nav.feet();
+      if (f.x === x && f.z === z) return true;
+      if (!ok && !this.intruder()) break;
+    }
+    if (soft) return false;
+    throw new Fail("cell_walk");
+  }
+
   /**
    * A blaze that has lost sight of the bot keeps its charge for three seconds and shoots at the first glimpse. Under the
    * floor the bot waits until the glow is gone: after that every one of them starts its three second windup anew.
    */
   async calm() {
     for (let w = 0; w < 110; w++) {
+      if (await this.repel()) continue;
       if (!this.f.mobs(/^blaze$/, 12).some((e) => Number(e.metadata?.[16] ?? 0) & 1)) return;
       await this.c.tick();
     }
@@ -262,6 +301,7 @@ export class Farm {
 
   /** Down to the gallery and close the floor overhead. */
   async duck() {
+    if (this.y <= this.L.low) await this.repel();
     if (this.y <= this.L.low && this.solid(this.L.x, this.L.y - 1, this.L.z)) return true;
     const { x, y, z, low } = this.L;
     this.phase = "duck";
@@ -307,7 +347,7 @@ export class Farm {
     const { x, y, z, low } = this.L;
     const k0 = this.f.stats.kills;
     try {
-      await c.nav.go(goal.at(V(x, low, z)), { timeout: 400, plan: { minY: low, maxY: low } });
+      await this.walk(x, z);
       await this.bar();
       await this.calm();
       if (this.solid(x, y - 1, z) && !(await c.act.dig(V(x, y - 1, z)))) return;
@@ -330,8 +370,8 @@ export class Farm {
 
   /** From the gallery into the current cell. False when the shell could not be raised. */
   async enter() {
-    const { x, y, z, low } = this.L;
-    await this.c.nav.go(goal.at(V(x, low, z)), { timeout: 600, plan: { minY: low, maxY: low } });
+    const { x, y, z } = this.L;
+    await this.walk(x, z);
     await this.calm();
     if (this.missing().length) {
       if (!(await this.build())) return false;
@@ -432,7 +472,7 @@ export class Farm {
       const open = [[ux, uz]];
       if (ux !== cx && uz !== cz) open.push([cx, uz]);
       if (ux !== cx || uz !== cz) open.push([cx, cz]);
-      const there = await nav.go(goal.at(V(ux, low, uz)), { timeout: 300, plan: { minY: low, maxY: low }, soft: true });
+      const there = await this.walk(ux, uz, { timeout: 300, soft: true });
       if (there) {
         await nav.center();
         for (let w = 0; w < 100 && open.some(([a, b]) => this.taken(a, y, b)); w++) await c.tick(); // nobody falls on the head
@@ -484,6 +524,7 @@ Farm.prototype.heal = async function heal() {
   const c = this.c;
   await this.duck();
   for (let i = 0; i < 80; i++) {
+    await this.repel();
     if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
     if (c.bot.health >= 19 || (c.bot.food < 18 && !c.inv.food())) break;
     if (!this.f.douse()) this.f.step();
