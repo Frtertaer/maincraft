@@ -40,6 +40,7 @@ process.on("unhandledRejection", (e) => journal.log("lib", { what: "unhandled", 
 try {
   const c = await connect({ ...opt, journal, memoryFile: out ? `${out}/memory.json` : null, fair: !args.xray });
   const outlet = new Outlet(c);
+  if (env.TRACE) globalThis.ctx = c; // debugging: node --inspect, then look at `ctx`
   journal.log("run.start", { version: c.bot.version, pos: c.where() });
   const runner = new Runner(c, ROUTE, { until: args.until ?? null });
   const limit = Number(args.minutes ?? 0) * 1200;
@@ -51,6 +52,7 @@ try {
     // normal mode: a new life, the runner finds the first stage that is not done any more
     await new Promise((r) => c.bot.once("spawn", r));
     c.dead = false;
+    c.remember({ kit: false });
     await c.chunksLoaded();
   }
   if (res.ok && env.LIVE_OUT) await idle(c); // the stand stops the run itself once it has seen the goal

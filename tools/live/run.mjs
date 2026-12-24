@@ -96,6 +96,7 @@ function botCommand(agentDir, dir, port, serverDir) {
   return { cmd: process.execPath, argv: [`--max-old-space-size=${opt.botHeap}`, entry], env, cwd: agentDir };
 }
 
+const stops = new Set();
 async function oneRun(seed, idx) {
   const id = `${opt.stage}-${seed}`;
   const dir = path.join(opt.out, id);
@@ -109,6 +110,7 @@ async function oneRun(seed, idx) {
   const at = () => Math.round((Date.now() - t0) / 1000);
   let finish;
   const finished = new Promise((r) => (finish = r));
+  stops.add(finish);
   const mark = (id2, src) => {
     if (!live || res.milestones[id2] != null) return;
     res.milestones[id2] = at();
@@ -148,6 +150,7 @@ async function oneRun(seed, idx) {
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
     const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
     let n = 0;
+    let netherSince = null;
     const poll = (async () => {
       while (live) {
         const t = await paper.truth({ inventory: n % 4 === 0 }).catch(() => null);
@@ -156,6 +159,8 @@ async function oneRun(seed, idx) {
           last = t;
           trace.write(`${JSON.stringify({ t: at(), ...t })}\n`);
           if (t.dim === "the_nether" && !["nether", "fortress", "pearls"].includes(opt.stage)) mark("nether", "измерение");
+          netherSince = t.dim === "the_nether" && t.hp > 0 ? netherSince ?? at() : null;
+          if (netherSince != null && at() - netherSince >= 60) mark("nether60", "измерение");
           if (t.gamemode != null && t.gamemode !== 0 && !(opt.hardcore && res.deaths.length)) res.cheats.push(`gamemode ${t.gamemode} на ${at()} с`);
           if (t.items) {
             res.last = { t: at(), pos: t.pos, dim: t.dim, hp: t.hp, food: t.food, items: Object.fromEntries(Object.entries(t.items.reduce((m, i) => ((m[i.id] = (m[i.id] || 0) + i.count), m), {}))) };
@@ -204,6 +209,11 @@ async function oneRun(seed, idx) {
 fs.mkdirSync(opt.out, { recursive: true });
 say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, ${opt.mode}, бот ${opt.cmd || opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
 const queue = opt.seeds.map((s, i) => [s, i]);
+// остановка стенда гасит и ботов, и серверы, а сводка пишется по тому, что успели
+for (const sig of ["SIGTERM", "SIGINT"]) process.once(sig, () => {
+  queue.length = 0;
+  for (const f of stops) f("STOPPED");
+});
 const results = [];
 await Promise.all(
   Array.from({ length: Math.min(opt.lanes, queue.length) }, async (_, lane) => {

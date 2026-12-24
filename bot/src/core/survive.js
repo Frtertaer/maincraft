@@ -21,6 +21,7 @@ export class Survive {
     this.enabled = true;
     this.hurtAt = -1e9;
     this.lastHp = 20;
+    this.ignore = new Map(); // mob id -> tick until which it is let be: out of reach and already walled off
     this.cool = new Map(); // kind -> tick until which the alarm is muted (it was handled and nothing better can be done)
   }
 
@@ -68,17 +69,20 @@ export class Survive {
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
     if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
-      const t = this.hostiles().find((x) => this.canSee(x.e));
+      const t = this.hostiles().find((x) => ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
     const bite = (b.food <= 14 || (b.food <= 17 && b.health <= 14)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
-    if (b.health <= 8 && b.food >= 17 && !muted("rest")) return { kind: "rest" };
+    if (b.health <= 8 && b.food >= 17 && !muted("rest") && !this.headWet()) return { kind: "rest" };
     return null;
   }
 
   buried(f) { const h = this.ctx.cells.at(f.x, f.y + 1, f.z); return !!(h & F.DIG) && !(h & (F.PASS | F.LOW | F.WATER | F.LAVA)); }
+  /** Under water nobody rests or walls himself in: that is how one drowns. */
+  headWet() { const e = this.ctx.act.eye(); return !!(this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)) & F.WATER); }
+
   mute(kind, ticks) { this.cool.set(kind, this.ctx.ticks + ticks); }
 
   handle(threat) { return this.ctx.spend(`survive.${threat.kind}`, () => this._handle(threat)); }
@@ -112,11 +116,28 @@ export class Survive {
     const k = MOBS[e.name] ?? {};
     const pack = this.hostiles(9).filter((x) => !x.k.shoots && this.canSee(x.e)).length;
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
-    // a shooter that is not in reach only gets free shots at a shield: break the line of sight
-    if ((k.flee || k.blast || pack > this.courage() || (k.shoots && (this.gap(e) > 4 || !this.courage()))) && c.inv.countBlocks() >= 4) {
+    const shield = c.bot.inventory.slots[45]?.name === "shield";
+    const brave = this.courage();
+    // a shooter that is not in reach only gets free shots at a shield: break the line of sight. In iron he is walked down.
+    // a creeper waits outside for as long as it takes: with a sword and a shield it is hit first, the shield eats the blast
+    const hide = k.flee || pack > brave || (k.blast && !shield) || (k.shoots && (!brave || (this.gap(e) > 4 && !(shield && c.inv.armorPoints() >= 10))));
+    if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
     }
-    await this.fight(e, k);
+    if ((await this.fight(e, k)) === "unreached") await this.screen(e);
+  }
+
+  /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
+  async screen(e) {
+    const c = this.ctx;
+    const f = c.nav.feet();
+    const dx = e.position.x - f.x - 0.5, dz = e.position.z - f.z - 0.5;
+    const cells = [new Vec3(f.x + Math.sign(dx), f.y, f.z), new Vec3(f.x, f.y, f.z + Math.sign(dz))];
+    if (Math.abs(dz) > Math.abs(dx)) cells.reverse();
+    let n = 0;
+    for (const p of cells) if (this.canSee(e) && c.inv.countBlocks() >= 4) n += (await c.nav.plug(p)) ? 1 : 0;
+    this.ignore.set(e.id, c.ticks + 120);
+    c.journal.log("survive", { what: "screen", mob: e.name, walls: n, hidden: !this.canSee(e) });
   }
 
   /** Wall in although they are already here: what stands in the way of a block is hit back first. */
@@ -158,7 +179,7 @@ export class Survive {
     const shield = bot.inventory.slots[45]?.name === "shield";
     const speed = this.charge(weapon);
     const t0 = c.ticks;
-    let hits = 0, seenAt = c.ticks;
+    let hits = 0, seenAt = c.ticks, best = Infinity, bestAt = t0, result = "done";
     let up = false;
     const guard = (on) => { if (!shield || on === up) return; if (on) bot.activateItem(true); else bot.deactivateItem(); up = on; };
     try {
@@ -166,10 +187,12 @@ export class Survive {
         const near = this.hostiles(8).filter((x) => this.canSee(x.e)).map((x) => ({ ...x, g: this.gap(x.e) })).sort((a, b) => a.g - b.g);
         const first = bot.entities[e.id]?.isValid ? { e, k, g: this.gap(e) } : null;
         const t = near[0] ?? (first && first.g < (k.near ?? 8) + 6 ? first : null);
-        if (near.length) seenAt = c.ticks;
+        if (near.length || (first && this.canSee(e))) seenAt = c.ticks;
         if (!t || c.ticks - seenAt > 30) break;
+        if (t.g < best - 0.4 || t.g <= 3.2) { best = Math.min(best, t.g); bestAt = c.ticks; }
+        if (t.k.shoots && c.ticks - bestAt > 60) { result = "unreached"; break; }
         // one blow away from trouble, or more of them than expected: behind a wall
-        if ((bot.health <= 8 || near.length > this.courage() + 1) && inv.countBlocks() >= 4) {
+        if ((bot.health <= 8 || near.filter((x) => !x.k.shoots).length > this.courage() + 1) && inv.countBlocks() >= 4 && !this.headWet()) {
           guard(false); nav.halt();
           if (await this.fort(t.e)) { await this.rest({ min: 60, max: 1200 }); break; }
         }
@@ -187,10 +210,12 @@ export class Survive {
         const fwd = t.g > 2.6 && (t.k.shoots || c.ticks - t0 > 80) && !t.k.blast && this.safeStep(t.e);
         bot.setControlState("back", !!back && this.safeBack(t.e));
         bot.setControlState("forward", !!fwd);
+        bot.setControlState("jump", !!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround);
         await c.tick();
       }
     } finally { guard(false); nav.halt(); }
     c.journal.log("survive", { what: "fight", mob: e.name, hits, hp: bot.health, killed: !bot.entities[e.id] });
+    return bot.entities[e.id] && !hits ? result : "done";
   }
   /** Eye to the nearest point of the mob's box: the distance the server checks for reach. */
   gap(e) {
@@ -219,6 +244,7 @@ export class Survive {
       if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
       if (c.ticks - t0 >= min && c.bot.health >= to) break;
       if (c.bot.food < 17 && !c.inv.food()) break;
+      if ((c.bot.oxygenLevel ?? 20) < 12) break;
       const near = this.hostiles(3).find((x) => this.canSee(x.e));
       if (near) break;
       await c.tick(10);
