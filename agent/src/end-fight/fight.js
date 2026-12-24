@@ -475,12 +475,22 @@ export class EndFight {
         spot = this.perchSpot(d.pos, d.yaw);
         bornAt = b.ticks;
         idle = 0;
-        this.dbg(`место у головы: ${spot ? `${spot.x},${spot.y},${spot.z} столб=${spot.lift} дыхание=${spot.burn}` : "нет"}; дракон ${d.pos.x.toFixed(1)},${d.pos.y.toFixed(1)},${d.pos.z.toFixed(1)} угол ${(d.yaw * 57.3).toFixed(0)} фаза ${d.phase}; я в ${b.pos.x.toFixed(1)},${b.pos.y.toFixed(1)},${b.pos.z.toFixed(1)}`);
+        const id = spot ? `${spot.x},${spot.y},${spot.z}` : "нет";
+        if (id !== this.lastSpot) this.dbg(`место у головы: ${spot ? `${spot.x},${spot.y},${spot.z} столб=${spot.lift} дыхание=${spot.burn}` : "нет"}; дракон ${d.pos.x.toFixed(1)},${d.pos.y.toFixed(1)},${d.pos.z.toFixed(1)} угол ${(d.yaw * 57.3).toFixed(0)} фаза ${d.phase}; я в ${b.pos.x.toFixed(1)},${b.pos.y.toFixed(1)},${b.pos.z.toFixed(1)}`);
+        this.lastSpot = id;
+      }
+      if (b.spinning() && d.phase === PHASE.SCAN) {
+        spot = null;
+        b.stop();
+        await b.tick();
+        continue;
       }
       const c = b.cell;
       const there = spot && c.x === spot.x && c.z === spot.z;
+      const walk = spot ? Math.hypot(spot.x + 0.5 - b.pos.x, spot.z + 0.5 - b.pos.z) : 0;
+      const need = there ? 0 : walk * 4 + (spot?.lift === 3 ? 38 : 14);
       // дышит, а мы ещё внизу: ждём конца выдоха снаружи облака и зон касания
-      if (!spot || spot.burn || (d.phase === PHASE.FLAME && !there)) {
+      if (!spot || spot.burn || (!there && b.toFlame() + 15 < need)) {
         await this.standOff(d);
         spot = null;
         continue;
@@ -668,7 +678,7 @@ export class EndFight {
     const fb = this.fireball();
     if (fb) throw new Interrupt("огненный шар", fb);
     const en = b.angryEndermen(perch ? 5 : 20);
-    if (en.length && !(this.muteEnder > b.ticks && en[0].position.distanceTo(b.pos) > 3.5)) throw new Interrupt("эндермен", en);
+    if (en.length) throw new Interrupt("эндермен", en);
     if (!perch) {
       const d = b.dragonNear(8);
       if (d && !(d.phase === PHASE.LANDING && Math.hypot(b.pos.x, b.pos.z) > 11.5)) throw new Interrupt("дракон рядом", d);
@@ -724,6 +734,7 @@ export class EndFight {
   // Эндермен ростом 2.9 не достаёт до того, кто стоит на столбе в 3 блока, а меч сверху до него достаёт.
   async fightEnderman() {
     const { b, w } = this;
+    if (b.cloudHere(0.5) || this.fireball()) return this.dodge(this.fireball()?.at);
     const t0 = b.ticks;
     const near = () => b.angryEndermen(24);
     const height = () => {
@@ -732,8 +743,6 @@ export class EndFight {
       return Math.min(...s);
     };
     if (height() < 3 && b.blocks() >= 4) {
-      const [e0] = near();
-      if (e0 && e0.position.distanceTo(b.pos) < 5) this.dbg(`вода под ноги: ${await b.splash()}`);
       const ok = await b.pillar(3 - height(), { until: () => this.fireball() || b.cloudHere(0.2) });
       this.dbg(`столб от эндерменов: ${ok}, высота ${height()}`);
     }
@@ -787,8 +796,8 @@ export class EndFight {
           await b.eat();
           if (wp) await b.hold(new RegExp(`^${wp.name}$`));
         }
-        if (quiet > 100) {
-          this.muteEnder = b.ticks + 100; // не подходит — не ждём его вечно
+        if (quiet > 70) {
+          b.mine.delete(en.id); // не подходит — значит, занят не нами
           break;
         }
         const d = b.dragon();

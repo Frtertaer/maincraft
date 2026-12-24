@@ -36,6 +36,12 @@ export class Body {
         const last = this.trail.at(-1);
         if (!last || last.p.distanceTo(d.position) > 0.01) this.trail.push({ t: this.ticks, p: d.position.clone(), id: d.id });
         if (this.trail.length > 14) this.trail.shift();
+        const phase = this.meta(d, "phase", 0);
+        if (phase !== this.phase) {
+          this.phase = phase;
+          this.phaseAt = this.ticks;
+        }
+        this.yaws = [d.yaw, ...(this.yaws || [])].slice(0, 6);
       }
       this.noteAnger();
     };
@@ -44,6 +50,7 @@ export class Body {
       if (p.entityId !== bot.entity?.id) return;
       const cause = bot.entities[p.sourceCauseId - 1]?.name || null;
       const direct = bot.entities[p.sourceDirectId - 1]?.name || null;
+      if (cause === "enderman") (this.mine ||= new Set()).add(p.sourceCauseId - 1);
       this.lastDamage = { at: this.ticks, type: this.damageName(p.sourceTypeId), cause, direct };
     };
     bot._client.on("damage_event", this._damage);
@@ -108,18 +115,29 @@ export class Body {
   // Журнал: кто из эндерменов разозлился и куда мы в этот миг смотрели.
   noteAnger() {
     this.angry = this.angry || new Map();
+    this.mine = this.mine || new Set();
     const dir = dirOf(this.bot.entity.yaw, this.bot.entity.pitch);
-    this.dirs = [dir, ...(this.dirs || [])].slice(0, 4);
+    this.dirs = [{ q: dir, t: this.ticks, w: this.doing }, ...(this.dirs || [])].slice(0, 30);
     for (const e of this.ents(/^enderman$/)) {
       const mad = !!this.meta(e, "creepy", false);
       if (mad && !this.angry.get(e.id)) {
         const v = e.position.offset(0, ENDERMAN_EYE, 0).minus(this.eye);
         const d = v.norm();
-        const deg = Math.min(...this.dirs.map((q) => Math.acos(Math.min(1, v.dot(q) / d)) * 57.3));
+        const seen = this.dirs.map((r) => ({ ...r, a: Math.acos(Math.max(-1, Math.min(1, v.dot(r.q) / d))) * 57.3 })).sort((x, y) => x.a - y.a)[0];
         const lim = Math.acos(1 - 0.025 / Math.max(d, 0.03)) * 57.3;
+        // разозлиться он мог и на дракона (крыло, дыхание): наш — только тот, кому мы смотрели в глаза
+        if (seen.a < lim * 1.6 && this.ticks - seen.t < 14) this.mine.add(e.id);
         this.anger = (this.anger || 0) + 1;
-        this.log(`эндермен ${e.id} разозлился: d=${d.toFixed(1)} взгляд мимо глаз на ${deg.toFixed(1)}° (порог ${lim.toFixed(1)}°), занят: ${this.doing || "?"}`);
+        if (process.env.END_DEBUG || this.mine.has(e.id)) this.log(`эндермен ${e.id} разозлился${this.mine.has(e.id) ? " на нас" : ""}: d=${d.toFixed(1)} ближе всего взгляд был на ${seen.a.toFixed(1)}° от глаз ${this.ticks - seen.t} тактов назад (порог ${lim.toFixed(1)}°), занят: ${seen.w || "?"} -> ${this.doing || "?"}; удар ${this.ticks - this.lastHit} тактов назад`);
       }
+      if (!mad) this.mine.delete(e.id);
+      else if (!this.mine.has(e.id)) {
+        // идёт прямо на нас
+        const d = e.position.distanceTo(this.pos);
+        const was = this.enderD?.get(e.id);
+        if (d < 5 && was != null && was - d > 0.12) this.mine.add(e.id);
+      }
+      (this.enderD ||= new Map()).set(e.id, e.position.distanceTo(this.pos));
       this.angry.set(e.id, mad);
     }
   }
@@ -177,6 +195,20 @@ export class Body {
     }
     return p;
   }
+  // Дракон ещё докручивается после посадки: место у головы считать рано.
+  spinning() {
+    const y = this.yaws || [];
+    if (y.length < 6 || this.ticks - (this.phaseAt ?? 0) < 8) return true;
+    const a = y[0] - y[5];
+    return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) > 0.17;
+  }
+  // Сколько тактов до выдоха: осмотр 25, рёв 40, облако появляется на 10-м такте.
+  toFlame() {
+    const el = this.ticks - (this.phaseAt ?? this.ticks);
+    if (this.phase === PHASE.SCAN) return 75 - el;
+    if (this.phase === PHASE.ROAR) return 50 - el;
+    return this.phase === PHASE.FLAME ? 10 - el : 999;
+  }
   crystals() {
     return this.ents(/^end(er)?_crystal$/);
   }
@@ -186,7 +218,7 @@ export class Body {
   angryEndermen(maxD = 24) {
     return this.ents(/^enderman$/)
       // «stared_at» — ещё не злость: взгляд короче 5 тактов прощается, злой только «creepy»
-      .filter((e) => this.meta(e, "creepy", false) && e.position.distanceTo(this.pos) < maxD)
+      .filter((e) => this.meta(e, "creepy", false) && this.mine?.has(e.id) && e.position.distanceTo(this.pos) < maxD)
       .sort((a, b) => a.position.distanceTo(this.pos) - b.position.distanceTo(this.pos));
   }
 
@@ -491,16 +523,6 @@ export class Body {
     }
     return false;
   }
-  // Вода под ноги: эндермен от воды получает урон и телепортируется прочь.
-  async splash() {
-    if (!(await this.hold(/^water_bucket$/))) return false;
-    this.stop();
-    this.bot.look(this.bot.entity.yaw, -Math.PI / 2 + 0.01, true);
-    await this.tick();
-    this.bot.activateItem();
-    await this.tick(2);
-    return !this.find(/^water_bucket$/);
-  }
   // Столб под собой: n прыжков с блоком под ноги. С высоты 3 эндермен (рост 2.9) уже не достаёт.
   async pillar(n, { sturdy = true, until = null } = {}) {
     for (let k = 0; k < n; k += 1) {
@@ -608,6 +630,7 @@ export class Body {
     this.bot._client.write("use_entity", { target: id, mouse: 1, sneaking: this.bot.getControlState("sneak") });
     this.bot.swingArm();
     this.lastHit = this.ticks;
+    if (this.bot.entities[id]?.name === "enderman") this.mine?.add(id);
   }
 
   // ---------- лук ----------

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { runEnd } from "./end-fight/fight.js";
 
+process.env.END_DEBUG ??= "1"; // подробный журнал: по нему разбираем каждую смерть
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const bot = mineflayer.createBot({
   host: process.env.MC_HOST || "127.0.0.1",
