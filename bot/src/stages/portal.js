@@ -333,6 +333,8 @@ async function fill(c, lake, fr, want = 9) {
 async function leave(c, fr) {
   if (!inside(c, fr)) return;
   await drain(c, fr);
+  // the way out may be walled up: that is how the bot sits out a creeper
+  for (const p of [fr.at(1, 1, 1), fr.at(1, 0, 1), fr.at(1, 1, 2), fr.at(1, 0, 2)]) if (!c.cells.is(p, F.PASS)) await c.act.dig(p);
   for (const p of [fr.at(1, 0), fr.at(1, 0, 1), fr.at(1, 0, 2)]) await stepTo(c, p);
 }
 
@@ -450,6 +452,7 @@ async function cast1(c, fr, n) {
 
 async function light(c, fr) {
   if (!inside(c, fr)) await enter(c, fr);
+  for (const [u, v] of INSIDE) if (!c.cells.is(fr.at(u, v), F.PASS)) await c.act.dig(fr.at(u, v));
   if (waterInside(c, fr) !== "top") await takeWater(c, fr);
   const wet = () => INSIDE.some(([u, v]) => c.cells.is(fr.at(u, v), F.WATER));
   for (let t = 0; t < 300 && wet(); t += 5) await c.tick(5);

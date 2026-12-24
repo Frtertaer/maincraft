@@ -21,6 +21,7 @@ export class Survive {
     this.enabled = true;
     this.hurtAt = -1e9;
     this.lastHp = 20;
+    this.ignore = new Map(); // mob id -> tick until which it is let be: out of reach and already walled off
     this.cool = new Map(); // kind -> tick until which the alarm is muted (it was handled and nothing better can be done)
   }
 
@@ -59,11 +60,11 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
-      const t = this.hostiles().find((x) => this.canSee(x.e));
+      const t = this.hostiles().find((x) => ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
-    const bite = b.food <= 14 && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
+    const bite = (b.food <= 14 || (b.health <= 12 && b.food < 18)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 12)) return { kind: "eat" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !this.headWet()) return { kind: "rest" };
     return null;
@@ -103,7 +104,20 @@ export class Survive {
       c.journal.log("survive", { what: "bunker", mob: e.name, ok });
       if (ok) { await this.rest({ min: 60, max: 600 }); this.mute("mob", 40); return; }
     }
-    await this.fight(e, k, weapon);
+    if ((await this.fight(e, k, weapon)) === "unreached") await this.screen(e);
+  }
+
+  /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
+  async screen(e) {
+    const c = this.ctx;
+    const f = c.nav.feet();
+    const dx = e.position.x - f.x - 0.5, dz = e.position.z - f.z - 0.5;
+    const cells = [new Vec3(f.x + Math.sign(dx), f.y, f.z), new Vec3(f.x, f.y, f.z + Math.sign(dz))];
+    if (Math.abs(dz) > Math.abs(dx)) cells.reverse();
+    let n = 0;
+    for (const p of cells) if (this.canSee(e) && c.inv.countBlocks() >= 4) n += (await c.nav.plug(p)) ? 1 : 0;
+    this.ignore.set(e.id, c.ticks + 120);
+    c.journal.log("survive", { what: "screen", mob: e.name, walls: n, hidden: !this.canSee(e) });
   }
 
   /** Melee with the full attack cooldown, shield up between the blows. */
@@ -114,7 +128,7 @@ export class Survive {
     const shield = bot.inventory.slots[45]?.name === "shield";
     const speed = /sword/.test(weapon?.name ?? "") ? 13 : /axe/.test(weapon?.name ?? "") && !/pick/.test(weapon.name) ? 22 : 10;
     const t0 = c.ticks;
-    let last = -100, hits = 0;
+    let last = -100, hits = 0, best = Infinity, bestAt = t0, result = "done";
     let up = false;
     const guard = (on) => { if (!shield || on === up) return; if (on) bot.activateItem(true); else bot.deactivateItem(); up = on; };
     try {
@@ -123,6 +137,8 @@ export class Survive {
         if (!t || !t.isValid) break;
         const d = this.gap(t);
         if (d > (k.near ?? 8) + 6 || (!this.canSee(t) && c.ticks - t0 > 30)) break;
+        if (d < best - 0.4 || d <= 3.2) { best = Math.min(best, d); bestAt = c.ticks; }
+        if (k.shoots && c.ticks - bestAt > 60) { result = "unreached"; break; }
         await bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true);
         const ready = c.ticks - last >= speed;
         if (d <= 2.9 && ready) {
@@ -137,11 +153,13 @@ export class Survive {
         const fwd = d > 2.6 && (k.shoots || c.ticks - t0 > 80) && !k.blast && this.safeStep(t);
         bot.setControlState("back", !!back && this.safeBack(t));
         bot.setControlState("forward", !!fwd);
+        bot.setControlState("jump", !!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround);
         await c.tick();
         if (bot.health <= 6 && inv.countBlocks() >= 8 && !this.headWet()) { guard(false); nav.halt(); if (await nav.bunker()) { await this.rest({ min: 60, max: 900 }); break; } }
       }
     } finally { guard(false); nav.halt(); }
     c.journal.log("survive", { what: "fight", mob: e.name, hits, hp: bot.health, killed: !bot.entities[e.id] });
+    return bot.entities[e.id] && !hits ? result : "done";
   }
   /** Eye to the nearest point of the mob's box: the distance the server checks for reach. */
   gap(e) {
