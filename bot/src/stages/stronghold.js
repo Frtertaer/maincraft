@@ -1,6 +1,6 @@
 /**
  * Find the stronghold and its portal room.
- * In: overworld, eyes of ender, pickaxe, blocks, food. Out: c.memory.portal = {x, y, z, missing}, the ring was seen.
+ * In: overworld, eyes of ender, pickaxe, blocks, food. Out: c.memory.endPortal = {x, y, z, missing}, the ring was seen.
  * Fails: ray_unread, ambiguous, nav_*, no_masonry (nothing at the computed place), explored_out.
  */
 import vec3 from "vec3";
@@ -22,7 +22,7 @@ export default {
   name: "stronghold",
   budget: 72000,
   attempts: 8,
-  done: (c) => c.dimension === "end" || !!c.memory.portal,
+  done: (c) => c.dimension === "end" || !!c.memory.endPortal,
   ready: (c) => (c.dimension !== "overworld" ? "not_overworld" : !c.memory.stronghold && !c.inv.has("ender_eye") ? "no_eyes" : true),
 
   async run(c) {
@@ -41,8 +41,8 @@ export default {
 function saw(c) {
   const r = ring(c);
   if (!r) return false;
-  c.remember({ portal: { x: r.cx, y: r.y, z: r.cz, missing: missing(c, r).length } });
-  c.journal.log("end", { what: "portal_seen", ...c.memory.portal });
+  c.remember({ endPortal: { x: r.cx, y: r.y, z: r.cz, missing: missing(c, r).length } });
+  c.journal.log("end", { what: "portal_seen", ...c.memory.endPortal });
   return true;
 }
 

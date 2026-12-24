@@ -5,6 +5,7 @@
  *   c.act      dig place craft smelt    c.inv      counts, best tool, food, armour
  *   c.survive  the layer on top         c.journal  events
  *   c.memory   plain JSON facts (portal position, ...), saved to disk
+ *   c.mine     ore(kind, n): seen ore first, then a strip mine
  *   c.tick(n)  the ONLY way to wait: counts game ticks and lets the survival layer interrupt
  */
 import "./warp.js"; // first: the clock
@@ -21,6 +22,7 @@ import { Act } from "./act.js";
 import { Inv } from "./inv.js";
 import { Sight } from "./sight.js";
 import { Survive } from "./survive.js";
+import { Mine } from "./mine.js";
 import { fixData } from "./versions.js";
 
 const require = createRequire(import.meta.url);
@@ -54,6 +56,7 @@ export class Agent {
     this.killer = null;
     this.gone = null;
     this.waiters = [];
+    this.spent = {};
     this.memoryFile = memoryFile;
     this.memory = memoryFile && existsSync(memoryFile) ? JSON.parse(readFileSync(memoryFile, "utf8")) : {};
     journal.tick = () => this.ticks;
@@ -67,6 +70,7 @@ export class Agent {
     this.nav = new Nav(this);
     this.sight = new Sight(this, { fair: this.fair });
     this.survive = new Survive(this);
+    this.mine = new Mine(this);
     bot.on("physicsTick", () => {
       this.ticks++;
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
@@ -104,6 +108,14 @@ export class Agent {
     }
   }
 
+  /** Where the time goes: ticks per kind of work, printed at the end of the run. Nested work counts in the outer kind. */
+  async spend(kind, fn) {
+    if (this._spending) return fn();
+    this._spending = kind;
+    const t0 = this.ticks;
+    try { return await fn(); } finally { this._spending = null; this.spent[kind] = (this.spent[kind] ?? 0) + this.ticks - t0; }
+  }
+
   /** Library calls that may hang or reject: bounded, logged, never fatal. Returns their value or null. */
   async quietly(what, fn, ticks = 100) {
     const ms = ticks * 50;
@@ -119,6 +131,10 @@ export class Agent {
 
   /** After a join or a change of world: wait until chunks stop arriving. */
   async chunksLoaded() {
+    this.survive.enabled = false;
+    try { await this._chunksLoaded(); } finally { this.survive.enabled = true; }
+  }
+  async _chunksLoaded() {
     let n = -1, same = 0;
     for (let i = 0; i < 300 && same < 3; i += 10) {
       await this.tick(10);

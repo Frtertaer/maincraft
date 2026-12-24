@@ -5,7 +5,6 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { F } from "../core/cells.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
@@ -20,27 +19,38 @@ export default {
   done: (c) => logs(c) >= NEED || c.inv.has(/^(stone|iron|diamond)_pickaxe$/),
 
   async run(c) {
-    // trees stand in the open: the nearest log that has air or leaves beside it
     const names = logBlocks(c);
     const me = c.nav.feet();
-    const tree = c.cells.find(names, { radius: 100, limit: 400, minY: 50 }).find((p) => !tried(c, p));
+    const tree = seenTree(c, names);
     if (!tree) {
       // nothing in sight: walk on along one direction and look again
       const a = (c.memory.heading ??= Math.floor(Math.random() * 4)) * (Math.PI / 2);
-      await c.nav.go(goal.xz({ x: Math.round(me.x + Math.cos(a) * 60), z: Math.round(me.z + Math.sin(a) * 60) }, 6), { timeout: 1200, soft: true });
-      return;
+      await c.nav.go(goal.xz({ x: Math.round(me.x + Math.cos(a) * 60), z: Math.round(me.z + Math.sin(a) * 60) }, 6), { timeout: 1200, soft: true, until: () => c.ticks % 40 === 0 && !!seenTree(c, names) });
+      return true;
     }
     const base = lowest(c, tree, names);
+    c.journal.note(`tree at ${base} from ${me}`);
     try {
-      await c.nav.go(goal.reach(base), { timeout: 1200 });
+      await c.nav.go(goal.reach(base), { timeout: 1200, stall: 500 });
     } catch (e) {
       if (e instanceof Fail) skip(c, base);
       throw e;
     }
     await fell(c, base, names);
     await c.act.collect(new Vec3(base.x, base.y, base.z), { radius: 6, names: LOG, timeout: 160 });
+    return true;
   },
 };
+
+/** The nearest trunk that belongs to a crown or a log in plain sight. */
+function seenTree(c, names) {
+  const leaves = c.bot.registry.blocksArray.filter((b) => b.name.endsWith("_leaves")).map((b) => b.name);
+  for (const s of c.sight.look([...names, ...leaves], { radius: 72, limit: 12, tries: 900 })) {
+    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p));
+    if (log) return log;
+  }
+  return null;
+}
 
 const key = (p) => `${p.x},${p.z}`;
 const tried = (c, p) => c.badTrees?.has(key(p));
@@ -53,16 +63,21 @@ function lowest(c, p, names) {
   return new Vec3(p.x, y, p.z);
 }
 
-/** Take the trunk: first what is in reach from the side, then stand in its place and take the rest from below. */
+/** Take the whole tree: from the side what the arm reaches, then stand in the trunk's place and take the rest from below. */
 async function fell(c, base, names) {
   const set = new Set(names);
-  const isLog = (y) => (c.cells.refresh(), set.has(c.cells.name(base.x, y, base.z)));
-  for (const y of [base.y, base.y + 1]) if (isLog(y) && !(await c.act.dig(new Vec3(base.x, y, base.z)))) { skip(c, base); throw new Fail("log_out_of_reach"); }
-  if (isLog(base.y + 2)) {
-    await c.nav.go(goal.at(base), { timeout: 200 });
-    for (let y = base.y + 2; y < base.y + 7; y++) {
-      if (isLog(y)) { if (!(await c.act.dig(new Vec3(base.x, y, base.z)))) break; } else if (!(c.cells.at(base.x, y, base.z) & F.PASS)) break;
-    }
+  const C = c.cells;
+  const mine = () => C.refresh().find(names, { from: base, radius: 7, limit: 40 }).map((p) => new Vec3(p.x, p.y, p.z));
+  const near = (p) => c.act.eye().distanceTo(p.offset(0.5, 0.5, 0.5)) < 4.9 && c.act.visibleFace(p);
+  const sweep = async () => {
+    let n = 0;
+    for (let p = mine().find(near); p && n < 24; p = mine().find(near), n++) if (!(await c.act.dig(p))) break;
+    return n;
+  };
+  let n = await sweep();
+  if (set.has(C.refresh().name(base.x, base.y + 2, base.z)) || mine().some((p) => p.x === base.x && p.z === base.z)) {
+    if (await c.nav.go(goal.at(base), { timeout: 200, stall: 120, soft: true, plan: { maxNodes: 3000 } })) n += await sweep();
   }
   skip(c, base);
+  if (!n) throw new Fail("log_out_of_reach");
 }

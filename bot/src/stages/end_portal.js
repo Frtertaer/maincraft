@@ -1,6 +1,6 @@
 /**
  * Fill the frame and step in.
- * In: c.memory.portal, eyes. Out: the End. Fails: need_eyes, not_open, nav_*.
+ * In: c.memory.endPortal, eyes. Out: the End. Fails: need_eyes, not_open, nav_*.
  */
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
@@ -13,16 +13,16 @@ export default {
   budget: 12000,
   attempts: 10,
   done: (c) => c.dimension === "end",
-  ready: (c) => (c.dimension === "end" || c.memory.portal ? true : "no_portal_known"),
+  ready: (c) => (c.dimension === "end" || c.memory.endPortal ? true : "no_portal_known"),
 
   async run(c) {
-    const p = c.memory.portal;
+    const p = c.memory.endPortal;
     let r = ring(c);
     if (!r) {
       await c.nav.go(goal.near({ x: p.x, y: p.y + 2, z: p.z }, 7), { timeout: 6000, until: () => c.ticks % 20 === 0 && !!ring(c) });
       c.sight.scan();
       r = ring(c);
-      if (!r) { c.remember({ portal: null }); throw new Fail("ring_lost"); }
+      if (!r) { c.remember({ endPortal: null }); throw new Fail("ring_lost"); }
     }
     await killSpawner(c, r);
     if (missing(c, r).length) await fill(c, r);
@@ -44,7 +44,7 @@ async function fill(c, r) {
     }
   } finally { c.bot.setControlState("sneak", false); }
   const left = missing(c, r).length;
-  c.remember({ portal: { ...c.memory.portal, missing: left } });
+  c.remember({ endPortal: { ...c.memory.endPortal, missing: left } });
   c.journal.log("end", { what: "frames", left, eyes: c.inv.count("ender_eye") });
   if (left) throw new Fail(c.inv.has("ender_eye") ? "frame_reach" : "need_eyes", `left ${left}`);
 }
@@ -56,7 +56,7 @@ async function stepIn(c, r) {
   if (c.dimension === "end") return;
   if (c.cells.nameAt(mid) !== "end_portal") throw new Fail("not_open");
   c.journal.log("end", { what: "open" });
-  c.remember({ portal: { ...c.memory.portal, missing: 0 } });
+  c.remember({ endPortal: { ...c.memory.endPortal, missing: 0 } });
   const f = c.nav.feet();
   if (!onRing(r).done(f.x, f.y, f.z)) await c.nav.go(onRing(r), { timeout: 1200, soft: true });
   c.survive.enabled = false;

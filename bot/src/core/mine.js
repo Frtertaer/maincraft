@@ -1,0 +1,100 @@
+/**
+ * Mining without X-ray: take ore that was seen, else drive a straight 1x2 tunnel at the best height and watch the walls.
+ */
+import vec3 from "vec3";
+import { Fail } from "./errors.js";
+import { goal } from "./nav.js";
+import { F } from "./cells.js";
+import { oreLevels, oreBlocks, oreDrop } from "./versions.js";
+const { Vec3 } = vec3;
+const HEAD = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+
+export class Mine {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.dir = Math.floor(Math.random() * 4);
+    this.bad = new Map(); // ore that could not be reached -> tick when it may be tried again
+    this.far = 0;
+  }
+
+  /** Mine until the inventory holds n of what this ore drops (or `until` says enough). */
+  async ore(kind, n, { until = null, y = null } = {}) {
+    const c = this.ctx;
+    const drop = oreDrop(c.bot.registry, kind);
+    const level = y ?? oreLevels(c.bot.registry)[kind].best;
+    while (c.inv.count(drop) < n && !until?.()) {
+      if (c.inv.freeSlots() < 4) await c.inv.tidy();
+      this.needPick(kind);
+      const o = this.next([kind]);
+      if (o) { await this.take(o); continue; }
+      await this.strip(level, [kind]);
+    }
+    return true;
+  }
+
+  /** Stop and say so when no carried pickaxe can harvest this ore. */
+  needPick(kind) {
+    const c = this.ctx;
+    const b = c.bot.registry.blocksByName[oreBlocks(kind)[0]];
+    if (c.inv.toolFor(b.minStateId, { mustHarvest: true }) === undefined) throw new Fail("no_pickaxe", kind);
+  }
+
+  next(kinds, radius = 40) {
+    const c = this.ctx;
+    const names = kinds.flatMap(oreBlocks);
+    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks })[0] ?? null;
+  }
+
+  async take(o) {
+    const c = this.ctx;
+    const p = new Vec3(o.x, o.y, o.z);
+    try {
+      await c.nav.go(goal.reach(p), { mode: "mole", timeout: 1500, stall: 500 });
+      if (!(await c.act.dig(p, { mustHarvest: true }))) throw new Fail("ore_dig");
+    } catch (e) {
+      if (!(e instanceof Fail) || e.reason === "budget" || e.reason === "no_tool") throw e;
+      this.bad.set(k(o), c.ticks + 24000);
+      return false;
+    }
+    c.sight.scan();
+    await c.act.collect(p.offset(0.5, 0.5, 0.5), { radius: 3, mode: "mole", timeout: 100 });
+    return true;
+  }
+
+  /** One leg of a strip mine: down (or up) to the level, then 8 blocks ahead; turns when the way is not solid rock. */
+  async strip(level, kinds) {
+    const c = this.ctx;
+    const f = c.nav.feet();
+    const found = () => !!this.next(kinds, 12);
+    if (Math.abs(f.y - level) > 2) {
+      await c.nav.go(goal.y(level), { mode: "mole", timeout: 6000, until: found });
+      return;
+    }
+    const legs = 8;
+    for (let turn = 0; turn < 4; turn++) {
+      const [dx, dz] = HEAD[this.dir];
+      const to = { x: f.x + dx * legs, z: f.z + dz * legs };
+      const ok = await c.nav.go({ done: (x, y, z) => x === to.x && z === to.z, h: (x, y, z) => (Math.abs(x - to.x) + Math.abs(z - to.z)) * 3.6 }, { mode: "mole", timeout: 900, stall: 500, soft: true, until: found, plan: { minY: level - 2, maxY: level + 2, maxNodes: 6000 } });
+      if (ok) {
+        this.far += legs;
+        await this.closeBehind(dx, dz);
+        if (this.far > 160) { this.far = 0; this.dir = (this.dir + 1) % 4; }
+        return;
+      }
+      this.dir = (this.dir + 1) % 4;
+      this.far = 0;
+    }
+    // boxed in by caves or water: move to another place first
+    const [dx, dz] = HEAD[this.dir];
+    await c.nav.go(goal.xz({ x: f.x + dx * 32, z: f.z + dz * 32 }, 3), { mode: "mole", timeout: 3000, until: found });
+  }
+
+  /** Two blocks behind: nothing that spawns in the old tunnel can follow. */
+  async closeBehind(dx, dz) {
+    const c = this.ctx;
+    const f = c.nav.feet();
+    const cell = new Vec3(f.x - dx, f.y, f.z - dz);
+    if (c.inv.countBlocks() > 8 && c.cells.refresh().at(cell.x, cell.y, cell.z) & F.PASS) await c.nav.plug(cell);
+  }
+}
+const k = (p) => `${p.x},${p.y},${p.z}`;

@@ -3,10 +3,14 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
+import { craftOnServer, openWindow, Clicks } from "./craft.js";
 
 const { Vec3 } = vec3;
 const SIDES = [new Vec3(0, -1, 0), new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1), new Vec3(0, 1, 0)];
 const REACH = 4.5;
+/** Wooden parts of recipes, and what fits the 2x2 grid of the inventory. */
+const PARTS = { stick: { planks: 2 }, crafting_table: { planks: 4 }, shield: { planks: 6 }, torch: { stick: 1 }, chest: { planks: 8 }, bow: { stick: 3 }, arrow: { stick: 1 }, ladder: { stick: 7 } };
+const SMALL = new Set(["stick", "crafting_table", "torch", "flint_and_steel", "ender_eye", "blaze_powder"]);
 
 export class Act {
   constructor(ctx) { this.ctx = ctx; }
@@ -36,20 +40,28 @@ export class Act {
     }
     return best;
   }
-  clearLine(a, b, skip, C = this.ctx.cells) {
-    const n = Math.ceil(a.distanceTo(b) / 0.1);
-    C.refresh();
-    for (let i = 1; i < n; i++) {
-      const t = i / n;
-      const x = Math.floor(a.x + (b.x - a.x) * t), y = Math.floor(a.y + (b.y - a.y) * t), z = Math.floor(a.z + (b.z - a.z) * t);
-      if (skip && x === skip.x && y === skip.y && z === skip.z) continue;
+  /** No block between two points (voxel walk). `skip` is the target block itself. */
+  clearLine(a, b, skip = null, C = this.ctx.cells) {
+    let x = Math.floor(a.x), y = Math.floor(a.y), z = Math.floor(a.z);
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    const sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
+    const tx = dx ? Math.abs(1 / dx) : Infinity, ty = dy ? Math.abs(1 / dy) : Infinity, tz = dz ? Math.abs(1 / dz) : Infinity;
+    let mx = dx ? (dx > 0 ? x + 1 - a.x : a.x - x) * tx : Infinity;
+    let my = dy ? (dy > 0 ? y + 1 - a.y : a.y - y) * ty : Infinity;
+    let mz = dz ? (dz > 0 ? z + 1 - a.z : a.z - z) * tz : Infinity;
+    for (let n = 0; n < 400; n++) {
+      if (mx <= my && mx <= mz) { if (mx >= 0.9999) return true; x += sx; mx += tx; }
+      else if (my <= mz) { if (my >= 0.9999) return true; y += sy; my += ty; }
+      else { if (mz >= 0.9999) return true; z += sz; mz += tz; }
+      if (skip && x === skip.x && y === skip.y && z === skip.z) return true;
       if (!(C.at(x, y, z) & F.PASS)) return false;
     }
-    return true;
+    return false;
   }
 
   /** Dig one block (and whatever falls into its place). True when the cell is passable afterwards. */
-  async dig(pos, { mustHarvest = false, tool } = {}) {
+  dig(pos, opt) { return this.ctx.spend("dig", () => this._dig(pos, opt)); }
+  async _dig(pos, { mustHarvest = false, tool } = {}) {
     const { ctx, bot } = this;
     const C = ctx.cells;
     for (let round = 0; round < 16; round++) {
@@ -80,9 +92,9 @@ export class Act {
       bot.swingArm();
       if (ticks > 0) {
         try {
-          for (let t = 0; t < ticks; t++) {
+          for (const t0 = ctx.ticks; ctx.ticks - t0 < ticks; ) {
             await ctx.tick();
-            if (t % 6 === 5) bot.swingArm();
+            if ((ctx.ticks - t0) % 6 === 5) bot.swingArm();
           }
         } catch (e) {
           bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 });
@@ -91,7 +103,7 @@ export class Act {
         bot._client.write("block_dig", { status: 2, location: pos, face: dir, sequence: seq() });
       }
       let gone = false;
-      for (let t = 0; t < 14; t++) {
+      for (let t = 0; t < 14 + ticks * 0.6; t++) { // a server that is a little behind finishes the block on its own
         await ctx.tick();
         C.refresh();
         const now = C.state(pos.x, pos.y, pos.z);
@@ -116,7 +128,8 @@ export class Act {
   }
 
   /** Put a block (filler by default) into a cell. */
-  async place(pos, { item = null, sneak = false, tries = 3 } = {}) {
+  place(pos, opt) { return this.ctx.spend("place", () => this._place(pos, opt)); }
+  async _place(pos, { item = null, sneak = false, tries = 3 } = {}) {
     const { ctx, bot } = this;
     const C = ctx.cells;
     for (let k = 0; k < tries; k++) {
@@ -171,7 +184,8 @@ export class Act {
   }
 
   /** Walk over dropped items around a point. */
-  async collect(at, { radius = 5, names = null, timeout = 200, mode = "walk" } = {}) {
+  collect(at, opt) { return this.ctx.spend("collect", () => this._collect(at, opt)); }
+  async _collect(at, { radius = 5, names = null, timeout = 200, mode = "walk" } = {}) {
     const { ctx, bot } = this;
     const m = names ? ctx.inv.match(names) : () => true;
     const t0 = ctx.ticks;
@@ -226,23 +240,50 @@ export class Act {
     return this.ctx.inv.count(name) > had;
   }
 
-  /** How many of `name` can be crafted right now (table assumed reachable). */
   recipe(name, table) {
     const item = this.ctx.cells.mc.itemsByName[name];
     if (!item) throw new Fail("unknown_item", name);
     return this.bot.recipesFor(item.id, null, 1, table ? this.bot.blockAt(table) : null)[0] ?? null;
   }
 
+  /** At least n planks of ONE wood type (recipe data does not mix types). */
+  async planks(n) {
+    const { inv } = this.ctx;
+    const kinds = {};
+    for (const i of inv.items) {
+      const m = i.name.match(/^(?:stripped_)?(.+?)_(log|wood|stem|hyphae|planks)$/);
+      if (m) kinds[m[1]] = (kinds[m[1]] ?? 0) + (m[2] === "planks" ? i.count : i.count * 4);
+    }
+    const have = Object.keys(kinds).filter((k) => inv.count(`${k}_planks`) >= n);
+    if (have.length) return `${have[0]}_planks`;
+    const kind = Object.entries(kinds).filter(([, v]) => v >= n).sort((x, y) => inv.count(`${y[0]}_planks`) - inv.count(`${x[0]}_planks`))[0]?.[0];
+    if (!kind) return null;
+    return (await this.craft(`${kind}_planks`, n)) ? `${kind}_planks` : null;
+  }
+
+  /** Craft with the wooden parts made on the way: make("stone_pickaxe") needs only logs and cobblestone. */
+  async make(name, want = 1, opt = {}) {
+    const { inv } = this.ctx;
+    const lack = want - inv.count(name);
+    if (lack <= 0) return true;
+    const part = PARTS[name] ?? (/_(pickaxe|axe)$/.test(name) ? { stick: 2 } : /_(shovel|hoe)$/.test(name) ? { stick: 2 } : /_sword$/.test(name) ? { stick: 1 } : {});
+    const wooden = /^wooden_/.test(name) ? { pickaxe: 3, axe: 3, sword: 2, shovel: 1, hoe: 2 }[name.split("_")[1]] ?? 0 : 0;
+    const table = !SMALL.has(name) && !inv.has("crafting_table") && !this.ctx.cells.find("crafting_table", { radius: 4, limit: 1 }).length;
+    if (table && !(await this.make("crafting_table"))) return false;
+    if (part.stick && inv.count("stick") < part.stick * lack && !(await this.make("stick", part.stick * lack))) return false;
+    const planks = (part.planks ?? 0) * (name === "stick" ? Math.ceil(lack / 4) : lack) + wooden * lack;
+    if (planks && !(await this.planks(planks))) return false;
+    return this.craft(name, want, opt);
+  }
+
   /** Craft until the inventory holds `want` of `name`. Returns true on success, false when materials are missing. */
-  async craft(name, want = 1, { keepTable = false } = {}) {
+  craft(name, want, opt) { return this.ctx.spend("craft", () => this._craft(name, want, opt)); }
+  async _craft(name, want = 1, { keepTable = false } = {}) {
     const { ctx } = this;
     if (ctx.inv.count(name) >= want) return true;
     let table = null;
     let r = this.recipe(name, null);
     if (!r) {
-      if (name !== "crafting_table" && !ctx.inv.has("crafting_table") && !ctx.cells.find("crafting_table", { radius: 5, limit: 1 }).length) {
-        if (!(await this.craft("crafting_table", 1))) return false;
-      }
       table = await this.station("crafting_table");
       if (!table) return false;
       r = this.recipe(name, table);
@@ -253,45 +294,71 @@ export class Act {
         if (!r) return false;
         const before = ctx.inv.count(name);
         const times = Math.max(1, Math.min(8, Math.ceil((want - before) / r.result.count)));
-        await ctx.quietly(`craft ${name}`, () => this.bot.craft(r, k < 3 ? times : 1, table ? this.bot.blockAt(table) : null), 200);
+        await ctx.quietly(`craft ${name}`, () => craftOnServer(ctx, r, k < 3 ? times : 1, table), 300);
         for (let t = 0; t < 10 && ctx.inv.count(name) <= before; t++) await ctx.tick();
       }
-    } finally { if (table && !keepTable) await this.takeBack(table); }
+    } finally { if (table && !keepTable && !ctx.dead) { if (this.bench) this.bench.pos = table; else await this.takeBack(table); } }
     return ctx.inv.count(name) >= want;
   }
+  /** Several crafts at one table: it is put down once and taken back at the end. */
+  async atBench(fn) {
+    if (this.bench) return fn();
+    this.bench = { pos: null };
+    try { return await fn(); } finally {
+      const { pos } = this.bench;
+      this.bench = null;
+      if (pos && !this.ctx.dead) await this.takeBack(pos);
+    }
+  }
 
-  /** Smelt: feeds a furnace, waits next to it, takes the result. */
-  async smelt(input, output, n, { fuel = ["coal", "charcoal"] } = {}) {
+  /** Smelt n of `input` in one furnace: loads it, waits behind closed walls, takes everything out. */
+  smelt(input, output, n, opt) { return this.ctx.spend("smelt", () => this._smelt(input, output, n, opt)); }
+  async _smelt(input, output, n, { fuel = ["coal", "charcoal"] } = {}) {
     const { ctx, bot } = this;
-    n = Math.min(n, ctx.inv.count(input));
-    if (!n) return false;
+    n = Math.min(n, ctx.inv.count(input), 64);
+    const fuelItem = ctx.inv.find(fuel);
+    if (!n || !fuelItem) return false;
     const spot = await this.station("furnace");
     if (!spot) return false;
-    const goalCount = ctx.inv.count(output) + n;
-    const furnace = await ctx.quietly("open furnace", () => bot.openFurnace(bot.blockAt(spot)), 100);
-    if (!furnace) return false;
+    const before = ctx.inv.count(output);
     try {
-      const inItem = ctx.inv.find(input);
-      const fuelItem = ctx.inv.find(fuel);
-      if (!fuelItem) return false;
-      const per = /coal/.test(fuelItem.name) ? 8 : /planks|_log|_wood/.test(fuelItem.name) ? 1.5 : 0.5;
-      const need = Math.min(fuelItem.count, Math.ceil(n / per));
-      if (!furnace.fuelItem()) await ctx.quietly("fuel", () => furnace.putFuel(fuelItem.type, null, need), 60);
-      if (!furnace.inputItem()) await ctx.quietly("input", () => furnace.putInput(inItem.type, null, Math.min(n, 64)), 60);
-      const limit = n * 220 + 200;
-      for (let t = 0; t < limit; t += 20) {
-        await ctx.tick(20);
-        const out = furnace.outputItem();
-        if ((out?.count ?? 0) >= n || (out && !furnace.inputItem())) break;
-        if (!furnace.inputItem() && !out && t > 60) break;
-      }
-      if (furnace.outputItem()) await ctx.quietly("output", () => furnace.takeOutput(), 60);
-      if (furnace.inputItem()) await ctx.quietly("unused", () => furnace.takeInput(), 60);
-      if (furnace.fuelItem()) await ctx.quietly("unused fuel", () => furnace.takeFuel(), 60);
-    } finally { try { furnace.close(); } catch { /* already closed */ } }
-    await ctx.tick(3);
-    await this.takeBack(spot);
-    return ctx.inv.count(output) >= goalCount;
+      const per = /coal$/.test(fuelItem.name) ? 8 : /planks|_log|_wood|_stem/.test(fuelItem.name) ? 1.5 : 0.5;
+      const loaded = await this.window(spot, async (win, k) => {
+        this.moveIn(win, k, input, 0, n);
+        if (!win.slots[1]) this.moveIn(win, k, fuelItem.name, 1, Math.ceil(n / per));
+        await k.settle();
+        return win.slots[0]?.count ?? 0;
+      });
+      if (!loaded) return false;
+      await ctx.tick(loaded * 200 + 20);
+      await this.window(spot, async (win, k) => {
+        for (let t = 0; t < 400 && win.slots[0] && win.slots[2]?.count !== loaded; t += 20) { await ctx.tick(20); await k.settle(); }
+        for (const s of [2, 0, 1]) if (win.slots[s]) k.shift(s);
+        await k.settle();
+      });
+    } finally { if (!ctx.dead) await this.takeBack(spot); }
+    return ctx.inv.count(output) >= before + n;
+  }
+
+  /** Open the window of a block, run fn(win, clicks), close it. Returns null when it did not open. */
+  async window(pos, fn) {
+    const win = await openWindow(this.ctx, pos);
+    if (!win) return null;
+    const k = new Clicks(this.ctx, win);
+    try { await k.settle(); return await fn(win, k); } finally { k.end(); if (!this.ctx.dead) { this.bot.closeWindow(win); await this.ctx.tick(2); } }
+  }
+  /** Clicks that move n items of a name from the bag into one slot. */
+  moveIn(win, k, name, slot, n) {
+    for (let s = win.inventoryStart; s < win.inventoryEnd && n > 0; s++) {
+      const it = win.slots[s];
+      if (it?.name !== name) continue;
+      const take = Math.min(n, it.count);
+      k.left(s);
+      if (take === it.count) k.left(slot);
+      else { for (let i = 0; i < take; i++) k.right(slot); k.left(s); }
+      n -= take;
+    }
+    return n === 0;
   }
 
   /** Eat until the bar is full enough. */
