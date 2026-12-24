@@ -254,8 +254,8 @@ suite("[QA-4] negative controls by in-memory mutation for all 3 branches (no dis
   });
   await check("(b) disable early return :712-713 AND hadPhaseWater keep :721-723 -> QA-2a breaks, QA-2d fails preservation", async () => {
     const A713 = 'itemCount(bot, "water_bucket") < 1 && itemCount(bot, "bucket") >= 2) { const wcP = siteCell(site, P.phases[sc.phaseIdx].water);';
-    const A723 = '&& itemCount(bot, "bucket") >= 1) { sc.phaseWater = false; sc.stalls = 0; sc.waypointModeUntil = 0; sc.waypointSteps = 0; sc.waypointHopCap = 3; sc.drainWaits = 2; return { ok: true, acted: true, done: false, fallback: false, reason: "speedrun-water", message: "speedrun-cast: recovered phase water to retry lava" }; }';
-    const M = await loadMod("neg-early", (s) => { s = rep(s, A713, 'itemCount(bot, "water_bucket") < 1 && false) { const wcP = siteCell(site, P.phases[sc.phaseIdx].water);'); return rep(s, A723, '&& false) { sc.phaseWater = false; sc.stalls = 0; sc.waypointModeUntil = 0; sc.waypointSteps = 0; sc.waypointHopCap = 3; sc.drainWaits = 2; return { ok: true, acted: true, done: false, fallback: false, reason: "speedrun-water", message: "speedrun-cast: recovered phase water to retry lava" }; }'); });
+    const A723 = /(&& live\.length > 0 )&& itemCount\(bot,\s*"(?:water_)?bucket"\)\s*>=\s*1\)\s*\{/;
+    const M = await loadMod("neg-early", (s) => { s = rep(s, A713, 'itemCount(bot, "water_bucket") < 1 && false) { const wcP = siteCell(site, P.phases[sc.phaseIdx].water);'); if (!A723.test(s)) throw new Error("anchor missing: A723"); return s.replace(A723, '$1&& false) {'); });
     const b2a = await run2a(S), m2a = await run2a(M), b2d = await run2d1(S), m2d = await run2d1(M);
     ok(good2a(b2a), "baseline QA-2a must preserve"); ok(!good2a(m2a) && m2a.isNull && m2a.reason === "speedrun-resume-no-lava" && m2a.drain !== 2, "early-return mutant must wipe cast");
     ok(good2d(b2d), "baseline QA-2d preserves cast after aeb43c7 fix"); ok(!good2d(m2d) && m2d.isNull && m2d.reason === "speedrun-resume-no-lava" && m2d.drain !== 2, "hadPhaseWater mutant also fails QA-2d");
