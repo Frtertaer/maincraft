@@ -8,7 +8,7 @@ import { goal } from "../core/nav.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
-const NEED = 14; // table 1, tools 3, shield 2, spare tables and sticks, a few for fuel
+const NEED = 22; // table 1, tools 3, shield 2, spare tables and sticks 5; the rest is fuel for ~45 smelts: a tree is faster than looking for coal
 
 const logs = (c) => c.inv.count(LOG) + c.inv.count(/_planks$/) / 4;
 const logBlocks = (c) => c.bot.registry.blocksArray.filter((b) => LOG.test(b.name) && !b.name.startsWith("stripped")).map((b) => b.name);
@@ -19,6 +19,7 @@ export default {
   // after the first full bag the tools eat into it: come back only when it runs low before stone tools exist
   done: (c) => {
     if (logs(c) >= NEED) c.memory.wood = true;
+    if (logs(c) < 5) c.memory.wood = false; // everything was lost: the full bag again
     return logs(c) >= (c.memory.wood ? 5 : NEED) || c.inv.has(/^(stone|iron|diamond|netherite)_pickaxe$/);
   },
 
@@ -34,6 +35,9 @@ export default {
     }
     const base = lowest(c, tree, names);
     c.journal.note(`tree at ${base} from ${me}`);
+    // an alarm on the way starts the step again; the third start for the same tree means the tree is the trouble
+    const n = ((c.treeTries ??= {})[key(base)] = (c.treeTries[key(base)] ?? 0) + 1);
+    if (n > 3) { skip(c, base); return true; }
     try {
       await c.nav.go(goal.any([goal.reach(base), goal.sight(c, base)]), { timeout: 1200, stall: 500, plan: { maxNodes: 25000 } });
     } catch (e) {

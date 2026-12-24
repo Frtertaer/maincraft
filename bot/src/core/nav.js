@@ -18,6 +18,11 @@ const { Vec3 } = vec3;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const RUN = 3.6;
+/** Work needs a floor: swimming on the spot sinks, and a dig there takes 25 times longer. */
+const onFloor = (C, g) => (g.list ? goal.any(g.list.map((x) => onFloor(C, x))) : !g.floor ? g : {
+  h: g.h,
+  done: (x, y, z) => !(C.at(x, y + 1, z) & F.WATER) && (!(C.at(x, y, z) & F.WATER) || !!(C.at(x, y - 1, z) & F.STAND)) && g.done(x, y, z),
+});
 const flat = (dx, dz) => (Math.abs(dx) + Math.abs(dz)) * RUN;
 
 export const MODES = {
@@ -33,6 +38,7 @@ export const goal = {
   y: (level) => ({ done: (x, y) => y === level, h: (x, y) => Math.abs(y - level) * 5 }),
   /** Beside the block with the arm in reach, or under / above it. */
   reach: (p) => ({
+    floor: true,
     done: (x, y, z) => {
       const d = Math.abs(x - p.x) + Math.abs(z - p.z), dy = p.y - y;
       return (d === 1 && dy >= -1 && dy <= 2) || (d === 0 && dy >= 2 && dy <= 3) || (d === 0 && dy === -1);
@@ -43,6 +49,7 @@ export const goal = {
   sight: (c, p) => {
     const C = c.cells.refresh();
     return {
+      floor: true,
       done: (x, y, z) => {
         const eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
         if (eye.distanceTo(new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5)) > 4.2) return false;
@@ -72,7 +79,7 @@ export const goal = {
       }),
     };
   },
-  any: (list) => ({ done: (x, y, z) => list.some((g) => g.done(x, y, z)), h: (x, y, z) => Math.min(...list.map((g) => g.h(x, y, z))) }),
+  any: (list) => ({ list, done: (x, y, z) => list.some((g) => g.done(x, y, z)), h: (x, y, z) => Math.min(...list.map((g) => g.h(x, y, z))) }),
 };
 
 export class Nav {
@@ -105,7 +112,7 @@ export class Nav {
   go(target, opt) { return this.ctx.spend(`go.${opt?.mode ?? "walk"}`, () => this._go(target, opt)); }
   async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false } = {}) {
     const c = this.ctx;
-    const r = await this.trip.go(target, {
+    const r = await this.trip.go(onFloor(c.cells.refresh(), target), {
       timeoutMs: timeout * 50, stall: stall * 50, until, sprint: sprint && mode === "walk",
       plan: { maxMs: 3000 * c.speed(), ...MODES[mode], own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
     });
