@@ -533,9 +533,17 @@ if [ "$ACTION" = uninstall ]; then
   fi
   if [ "$PURGE" = 1 ]; then
     if [ -z "$PROD_UNIT" ]; then warn "если скрипт запуска сервера читает $PREFIX/bridge.env, уберите эту строку до перезапуска: файла больше не будет"; fi
+    # метка установки — в самом каталоге: кто создал пользователя службы, узнаём до того, как каталог удалён
+    USER_CREATED=$(marker_get user_created)
     run rm -rf --one-file-system -- "${PREFIX:?}"
-    if [ "$SYSTEMD" = 1 ] && [ "$(marker_get user_created)" = 1 ] && id "$SVC_USER" >/dev/null 2>&1; then
-      run userdel "$SVC_USER" || warn "userdel $SVC_USER не удался: уберите пользователя службы вручную"
+    if [ "$SYSTEMD" = 1 ] && id "$SVC_USER" >/dev/null 2>&1; then
+      if [ "$USER_CREATED" != 1 ]; then
+        note "пользователь службы $SVC_USER остался: его создал не этот скрипт"
+      elif run userdel "$SVC_USER"; then
+        [ "$DRY" = 1 ] || note "пользователь службы $SVC_USER удалён (его создал этот скрипт)"
+      else
+        warn "userdel $SVC_USER не удался: уберите пользователя службы вручную"
+      fi
     fi
   else
     for x in "$REL_DIR" "$CURRENT" "$PREFIX/start.sh" "$PREFIX/stop.sh" "$PREFIX/run"; do

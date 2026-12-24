@@ -34,16 +34,17 @@
  *   - TPS ≥ 19.5, P99 MSPT < 35 мс, ошибок цикла Директора и плагина нет.
  * Затем фаза привычек (--habits — её предел в секундах, 0 — пропустить): свой show-сервис (счётчики привычек с нуля)
  * и подставной LLM на 127.0.0.1 (протокол ollama), который на запрос профиля охотников отвечает FAKE_PROFILE.
- * Командами fill рядом строятся хижина (тёмный угол, дверь 2 × 2) и освещённый пруд. Стример прячется в угол
+ * Командами fill рядом строятся хижина (тёмный угол, дверь 2 × 2), чулан за ней и освещённый пруд. Стример прячется в угол
  * хижины, пока не будет трёх засчитанных эпизодов «прятался» (или ветка не откроется раньше от LLM), потом ждёт
  * охотника на берегу и переплывает пруд, пока не будет трёх эпизодов «убегал по воде». Проверки:
  *   - профиль от LLM принят с теми же числами; ветки в нём, пока привычка не доказана (< 2 эпизодов), отброшены;
  *     в запросах к LLM — только профиль, счётчики привычек и сводка сессии без смертей игрока;
  *   - ветки check_hideouts и wait_exit открылись от поведения стримера;
  *   - место укрытия запомнено в координатах мира (у угла хижины), и после ветки охотник кладёт его в план поиска
- *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример прячется за хижиной невидимым — чтобы
- *     охотник не нашёл его по дороге и проверялась память мест, а не погоня;
+ *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример сидит в чулане за хижиной, откуда его не
+ *     видно ни с одной клетки снаружи, — чтобы охотник не нашёл его по дороге и проверялась память мест, а не погоня;
  *   - после ветки wait_exit охотник ближнего боя ждал у выхода из воды (exitWaits), а не плыл следом;
+ *   - плагин передаёт Директору невидимость стримера (зелье) и её снятие;
  *   - те же правила честности (удар только после предупреждения), TPS/MSPT, ошибок нет, CLEAN RUN.
  * Код выхода 0 — все проверки прошли.
  */
@@ -346,36 +347,60 @@ async function fill(ctx, args) {
  * - ровная трава 33 × 33 без деревьев;
  * - хижина 7 × 7 на западе: стены и крыша из булыжника, внутри темно, дверь 2 × 2 на восток (паук проходит).
  *   Прятаться — в дальнем от двери углу;
+ * - чулан 3 × 3 под крышей к северу от хижины (её северная стена — его южная), дверь 1 × 2 на восток у самой стены
+ *   хижины, перед дверью — тупик шириной в блок вдоль его восточной стены, открытый на север. Стример сидит в дальнем
+ *   от двери углу (behind). Карта Директора плоская (2.5D), стены — сплошные столбы, и линия из этого угла через
+ *   дверь упирается в стены: стримера видно только из самого чулана и с порога его двери. Туда охотников не ведёт
+ *   поиск: чулан с дверью и тупиком — зона без взгляда (noLook, SHOW_DIRECTOR_NO_LOOK). Наглухо закрытый чулан не
+ *   годится: срез рельефа ищет проходимые клетки от ног стримера, и без выхода вся площадка стала бы стенами;
  * - пруд 7 × 7 глубиной 2 на востоке в каменной чаше, по углам фонари (у воды светло — охотник видит стримера).
  *   Стример ждёт на западном берегу и плывёт на восточный.
+ * Раскладка — данными (команды fill по порядку и точки): по ним же scripts/test/director-alien-layout.test.mjs
+ * проверяет на карте Директора, что угол чулана не виден снаружи зоны, а сам чулан связан с площадкой.
+ * @returns {{fills: {from: number[], to: number[], block: string, hollow?: boolean}[], corner: object, behind: object,
+ *   noLook: {x: number, z: number, r: number}, outside: object, westBank: object, eastBank: object}}
  */
-async function buildHabitsArena(ctx, { x, y, z }) {
-  const ok = [];
-  ok.push(await fill(ctx, `${x - 16} ${y} ${z - 16} ${x + 16} ${y + 10} ${z + 16} minecraft:air`));
-  ok.push(await fill(ctx, `${x - 16} ${y - 1} ${z - 16} ${x + 16} ${y - 1} ${z + 16} minecraft:grass_block`));
-  ok.push(await fill(ctx, `${x - 13} ${y} ${z - 3} ${x - 7} ${y + 3} ${z + 3} minecraft:cobblestone hollow`));
-  ok.push(await fill(ctx, `${x - 12} ${y} ${z - 2} ${x - 8} ${y} ${z + 2} minecraft:air`)); // пол хижины — трава площадки
-  ok.push(await fill(ctx, `${x - 7} ${y} ${z} ${x - 7} ${y + 1} ${z + 1} minecraft:air`)); // дверь
-  ok.push(await fill(ctx, `${x + 6} ${y - 3} ${z - 4} ${x + 14} ${y - 1} ${z + 4} minecraft:stone`));
-  ok.push(await fill(ctx, `${x + 7} ${y - 2} ${z - 3} ${x + 13} ${y - 1} ${z + 3} minecraft:water`));
-  for (const [dx, dz] of [
-    [6, -4],
-    [14, -4],
-    [6, 4],
-    [14, 4],
-  ]) {
-    ok.push(await fill(ctx, `${x + dx} ${y} ${z + dz} ${x + dx} ${y} ${z + dz} minecraft:lantern`));
-  }
+export function habitsLayout({ x, y, z }) {
+  const box = (x1, y1, z1, x2, y2, z2, block, hollow = false) => ({ from: [x1, y1, z1], to: [x2, y2, z2], block, ...(hollow ? { hollow } : {}) });
+  const fills = [
+    box(x - 16, y, z - 16, x + 16, y + 10, z + 16, "minecraft:air"),
+    box(x - 16, y - 1, z - 16, x + 16, y - 1, z + 16, "minecraft:grass_block"),
+    box(x - 13, y, z - 3, x - 7, y + 3, z + 3, "minecraft:cobblestone", true),
+    box(x - 12, y, z - 2, x - 8, y, z + 2, "minecraft:air"), // пол хижины — трава площадки
+    box(x - 7, y, z, x - 7, y + 1, z + 1, "minecraft:air"), // дверь
+    // чулан: стены, крыша, пол — трава площадки; дверь на восток у северной стены хижины; тупик перед дверью
+    box(x - 13, y, z - 7, x - 9, y + 3, z - 3, "minecraft:cobblestone", true),
+    box(x - 12, y, z - 6, x - 10, y, z - 4, "minecraft:air"),
+    box(x - 9, y, z - 4, x - 9, y + 1, z - 4, "minecraft:air"),
+    box(x - 7, y, z - 7, x - 7, y + 3, z - 4, "minecraft:cobblestone"),
+    box(x + 6, y - 3, z - 4, x + 14, y - 1, z + 4, "minecraft:stone"),
+    box(x + 7, y - 2, z - 3, x + 13, y - 1, z + 3, "minecraft:water"),
+    ...[
+      [6, -4],
+      [14, -4],
+      [6, 4],
+      [14, 4],
+    ].map(([dx, dz]) => box(x + dx, y, z + dz, x + dx, y, z + dz, "minecraft:lantern")),
+  ];
   return {
-    built: ok.every(Boolean),
+    fills,
     corner: { x: x - 12 + 0.5, y, z: z - 2 + 0.5 },
-    // за северной стеной хижины, в 4 блоках от угла (дальше радиуса слияния мест пряток): отсюда стример не виден
-    // тому, кто заходит в дверь на востоке
+    // угол чулана за северной стеной хижины, в 4 блоках от угла хижины (дальше радиуса слияния мест пряток, ближе
+    // 8 блоков: любой район Директора вокруг стримера накрывает и угол хижины)
     behind: { x: x - 12 + 0.5, y, z: z - 6 + 0.5 },
+    // зона без взгляда: чулан, его дверь и тупик, но не хижина (её клетки — от 4 блоков, угол — 4.5)
+    noLook: { x: x - 10 + 0.5, z: z - 6 + 0.5, r: 3 },
     outside: { x: x - 2 + 0.5, y, z: z + 0.5 },
     westBank: { x: x + 5 + 0.5, y, z: z + 0.5 },
     eastBank: { x: x + 15 + 0.5, y, z: z + 0.5 },
   };
+}
+
+async function buildHabitsArena(ctx, at) {
+  const { fills, ...geo } = habitsLayout(at);
+  const ok = [];
+  for (const f of fills) ok.push(await fill(ctx, `${f.from.join(" ")} ${f.to.join(" ")} ${f.block}${f.hollow ? " hollow" : ""}`));
+  return { built: ok.every(Boolean), ...geo };
 }
 
 /** Переплыть пруд с запада на восток (вперёд и прыжок: в воде — всплывать, у берега — выбраться). */
@@ -394,6 +419,9 @@ async function swimAcross(bot, to, vec3, timeoutMs = 20_000) {
   bot.setControlState("jump", false);
   return !!ok;
 }
+
+/** Чем открыта ветка: «привычка», «LLM» или «привычка и LLM». */
+const openedBy = (o) => [o.byHabit && "привычка", o.byLlm && "LLM"].filter(Boolean).join(" и ") || "—";
 
 /**
  * Что делают охотники (раз в 250 мс, по каждому мозгу Директора): действие, задача, подтверждена ли цель, текущая
@@ -505,7 +533,7 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
       mobs: 0,
       labels: true,
       llmUrl: llm.url,
-      extraEnv: { SHOW_DIRECTOR_STYLE: "alien", SHOW_DIRECTOR_PROFILE_SEC: "60", SHOW_MODERATION_CLASSIFIER: "off" },
+      extraEnv: { SHOW_DIRECTOR_STYLE: "alien", SHOW_DIRECTOR_PROFILE_SEC: "60", SHOW_MODERATION_CLASSIFIER: "off", SHOW_DIRECTOR_NO_LOOK: JSON.stringify([geo.noLook]) },
     });
     const host = svc.service.director;
     tapped = tapDirector(host.upstream);
@@ -560,32 +588,43 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     const near = spots.map((p) => Math.hypot(p.x - geo.corner.x, p.z - geo.corner.z));
     out.hide.spots = spots;
     out.hide.spotNearCorner = near.length ? r2(Math.min(...near)) : null;
-    // после ветки стример прячется за хижиной: охотник, прочёсывая район, первым делом идёт в угол хижины — место из
-    // памяти, — хотя стримера там нет (в самом углу он бы увидел стримера раньше, чем дошёл, и это был бы бой, а не
-    // осмотр места). На это окно стример ещё и невидим (зелье, видимость ×0.15 в чувствах; вплотную, ближе 1.5 блока,
-    // его всё равно почуют): иначе охотник по дороге к углу замечает его за стеной и идёт в бой, а не к месту —
-    // так было на сиде 8675309 (подтверждён в 493 замерах из 923, до угла не дошёл). Проверка — про память мест,
-    // а не про то, найдут ли стримера по пути
+    // после ветки стример прячется в чулане за хижиной: охотник, прочёсывая район, первым делом идёт в угол хижины —
+    // место из памяти, — хотя стримера там нет (в самом углу он бы увидел стримера раньше, чем дошёл, и это был бы бой,
+    // а не осмотр места). Из угла чулана стримера не видно ни с одной клетки снаружи (habitsLayout), а поиск туда
+    // не ведёт (зона без взгляда). Раньше стример стоял за хижиной в открытом поле, и его видно со всей северной
+    // стороны площадки. Охотник там замечал его даже невидимым (зелье: видимость ×0.15, но конус вблизи широкий, и
+    // для «что-то мелькнуло» хватает доли секунды), шёл к зацепке, а не к углу, и бился с ним: на сиде 8675309
+    // (подтверждён в 493 замерах из 923) и в CI на сиде 20261212 (в плане 38 раз, дошёл 0, подтверждён в 42
+    // замерах). Проверка — про память мест, а не про то, найдут ли стримера по пути; found — в скольких замерах
+    // охотник всё же видел стримера
     if (branches().has("check_hideouts")) {
       const s0 = { ...stats() };
       const sample = brainSampler(host);
-      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 150 0 true`, /Applied effect|Unable to apply/i, 5000);
       await tpBot(ctx, geo.behind);
       bot.setControlState("sneak", true);
-      const invSeen = await until(() => host.live.bot.invisible === true, 5000, 100);
       const found0 = Date.now();
       const visited = await until(() => (stats().spotsVisited ?? 0) > (s0.spotsVisited ?? 0), Math.max(5000, Math.min(120_000, deadline - Date.now())), 200);
       bot.setControlState("sneak", false);
-      await ctx.server.query(`effect clear ${BOT} minecraft:invisibility`, /Removed effect|doesn't have/i, 5000);
-      const invCleared = await until(() => host.live.bot.invisible === false, 5000, 100);
+      const brains = sample();
       out.hide.after = {
         planned: (stats().spotsPlanned ?? 0) - (s0.spotsPlanned ?? 0),
         visited: (stats().spotsVisited ?? 0) - (s0.spotsVisited ?? 0),
         visitS: visited ? r2((Date.now() - found0) / 1000) : null,
-        invisible: { applied: !!inv && /Applied effect/i.test(inv.line), seen: !!invSeen, cleared: !!invCleared },
-        brains: sample(),
+        found: brains.confirmed,
+        brains,
       };
       mark("после ветки: охотник у места из памяти", out.hide.after);
+    }
+
+    // невидимость: плагин передаёт её Директору в чувствах (видимость ×0.15) и её снятие тоже. Короткое окно отдельно
+    // от пряток: там невидимость больше не нужна, а без этого окна вживую её не проверяет ничто
+    {
+      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 30 0 true`, /Applied effect|Unable to apply/i, 5000);
+      const seen = await until(() => host.live.bot.invisible === true, 5000, 100);
+      await ctx.server.query(`effect clear ${BOT} minecraft:invisibility`, /Removed effect|doesn't have/i, 5000);
+      const cleared = await until(() => host.live.bot.invisible === false, 5000, 100);
+      out.invisible = { applied: !!inv && /Applied effect/i.test(inv.line), seen: !!seen, cleared: !!cleared };
+      mark("невидимость стримера у Директора", out.invisible);
     }
 
     // 2. вода
@@ -692,6 +731,7 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     check("прятки: эпизоды засчитаны вживую, ветка check_hideouts открылась", !!ho && (counts().hide_spot ?? 0) >= 2 && (ho.byHabit || ho.byLlm), out.hide);
     check("прятки: место из памяти — в координатах мира, у угла хижины (≤ 2 блоков)", out.hide.spotNearCorner != null && out.hide.spotNearCorner <= 2, { spots: out.hide.spots, corner: geo.corner });
     check("прятки: ветка изменила поиск — место из памяти в плане, охотник до него дошёл", (out.hide.after?.planned ?? 0) >= 1 && (out.hide.after?.visited ?? 0) >= 1, out.hide.after ?? null);
+    check("привычки: невидимость стримера доходит до Директора и снимается", out.invisible?.applied === true && out.invisible.seen && out.invisible.cleared, out.invisible ?? null);
     const wo = opened.wait_exit;
     check("вода: побеги засчитаны вживую, ветка wait_exit открылась", !!wo && (counts().water_escape ?? 0) >= 2 && (wo.byHabit || wo.byLlm), out.water);
     check("вода: ветка изменила погоню — охотник ждал у выхода (сам или в засаде Директора), а не плыл", (out.water.after?.exitWaits ?? 0) + (out.water.after?.exitAmbushes ?? 0) >= 1, out.water.after ?? null);
@@ -702,9 +742,9 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     const gone = await until(() => ctx.telemetry.at(-1)?.d.mode === "clean" && ctx.telemetry.at(-1)?.d.director === 0, 10_000, 200);
     check("привычки: CLEAN RUN — охотники убраны", back.ok === true && !!gone, back);
     console.log(
-      `  привычки: прятки ${out.hide.count} (попыток ${hide.tries}), ветка ${ho ? `на ${ho.t} с (${ho.byHabit ? "привычка" : ""}${ho.byLlm ? " LLM" : ""})` : "нет"}, ` +
-        `место из памяти в плане ${out.hide.after?.planned ?? 0}, дошёл ${out.hide.after?.visited ?? 0} (${out.hide.after?.visitS ?? "—"} с${out.hide.after?.invisible?.seen ? ", стример невидим" : ""}); ` +
-        `вода ${out.water.count} (переправ ${water.crossings}, не увидели ${water.unseen}), ветка ${wo ? `на ${wo.t} с (${wo.byHabit ? "привычка" : ""}${wo.byLlm ? " LLM" : ""})` : "нет"}, ` +
+      `  привычки: прятки ${out.hide.count} (попыток ${hide.tries}), ветка ${ho ? `на ${ho.t} с (${openedBy(ho)})` : "нет"}, ` +
+        `место из памяти в плане ${out.hide.after?.planned ?? 0}, дошёл ${out.hide.after?.visited ?? 0} (${out.hide.after?.visitS ?? "—"} с, стримера видели в ${out.hide.after?.found ?? 0} замерах); ` +
+        `вода ${out.water.count} (переправ ${water.crossings}, не увидели ${water.unseen}), ветка ${wo ? `на ${wo.t} с (${openedBy(wo)})` : "нет"}, ` +
         `ожиданий у выхода ${out.water.after?.exitWaits ?? 0} (${out.water.after?.exitWaitS ?? 0} с), засад у выхода ${out.water.after?.exitAmbushes ?? 0}; LLM: профилей ${llm.log.profile.length}, принято ${tuner.stats?.accepted ?? 0}, отброшено веток ${tuner.stats?.dropped ?? 0}`,
     );
   } finally {

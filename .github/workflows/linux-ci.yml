@@ -852,6 +852,7 @@ jobs:
           test ! -e /etc/systemd/system/maincraft-show.service
           test ! -e /etc/systemd/system/mc-prod.service.d/maincraft-bridge.conf
           if id maincraft-show > /dev/null 2>&1; then echo "пользователь службы maincraft-show остался"; exit 1; fi
+          grep -q 'пользователь службы maincraft-show удалён' "$RUNNER_TEMP/prod-logs/purge.log"
           if sudo find "$PD/plugins" -maxdepth 1 -name '*.jar' | grep -q .; then echo "jar плагина остался в plugins/"; exit 1; fi
           test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
           systemctl is-active mc-prod
