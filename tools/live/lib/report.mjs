@@ -47,6 +47,9 @@ export function renderSummary({ opt, results, LADDER, stageSpec }) {
     const why = r.pass ? "" : (r.why || []).slice(0, 2).map((w) => `${w.n}× ${w.line}`).join(" / ").replace(/\|/g, "¦");
     out.push(`| ${r.seed} | ${r.pass ? "прошёл" : r.stop} | ${best?.title || "—"} | ${Math.round((r.seconds || 0) / 60)} | ${dead.slice(0, 240)} | ${why.slice(0, 300)} |`);
   }
+  const cheats = rs.filter((r) => r.cheats?.length);
+  out.push("", cheats.length ? `**Нарушения честности: ${cheats.map((r) => `${r.seed}: ${r.cheats[0]}`).join("; ")}. Такие прогоны не засчитаны.**` : "Честность: прав оператора у бота не было, режим игры всё время survival, команд сервер от него не выполнял.");
+  if (opt.control) out.push("", "Сиды контрольные, отладка на них не велась.");
   out.push("");
   return out.join("\n");
 }

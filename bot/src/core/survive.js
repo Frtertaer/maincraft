@@ -1,0 +1,218 @@
+/**
+ * Survival layer. Runs on top of any stage: check() is called on every awaited tick, and when something needs the
+ * controls right now the current step is interrupted (Alarm), handle() deals with it, then the stage step starts again.
+ * Stages therefore never fight, eat or flee on their own; they only have to be restartable.
+ */
+import vec3 from "vec3";
+import { F } from "./cells.js";
+import { goal } from "./nav.js";
+const { Vec3 } = vec3;
+
+/** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
+export const MOBS = {
+  zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
+  skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
+  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+};
+
+export class Survive {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.enabled = true;
+    this.hurtAt = -1e9;
+    this.lastHp = 20;
+    this.cool = new Map(); // kind -> tick until which the alarm is muted (it was handled and nothing better can be done)
+  }
+
+  hostiles(range = 16) {
+    const { bot } = this.ctx;
+    const me = bot.entity.position;
+    const out = [];
+    for (const e of Object.values(bot.entities)) {
+      const k = MOBS[e.name];
+      if (!k || e === bot.entity || !e.isValid) continue;
+      const d = e.position.distanceTo(me);
+      if (d <= Math.min(range, k.near)) out.push({ e, d, k });
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+  canSee(e) {
+    const { act } = this.ctx;
+    const h = e.height ?? 1.8;
+    return act.clearLine(act.eye(), e.position.offset(0, h * 0.85, 0)) || act.clearLine(act.eye(), e.position.offset(0, h * 0.4, 0));
+  }
+
+  /** Places the navigator should stay away from: mobs around now and spots where one was walled off. */
+  zones() {
+    const now = this.ctx.ticks;
+    this.spots = (this.spots ?? []).filter((s) => s.until > now);
+    return [...this.spots, ...this.hostiles(16).map(({ e, k }) => ({ x: e.position.x, y: e.position.y, z: e.position.z, r: k.shoots ? 10 : 6, cost: 60 }))];
+  }
+
+  /** Returns a threat or null. Must stay cheap: runs every tick. */
+  check() {
+    const c = this.ctx;
+    const b = c.bot;
+    if (!this.enabled || !b.entity) return null;
+    if (b.health < this.lastHp - 0.01) {
+      this.hurtAt = c.ticks;
+      c.journal.log("hurt", { from: +this.lastHp.toFixed(1), to: +b.health.toFixed(1), air: b.oxygenLevel ?? 20, food: b.food, pos: c.where(), near: this.hostiles().slice(0, 3).map((x) => `${x.e.name}@${x.d.toFixed(1)}`) });
+    }
+    this.lastHp = b.health;
+    const muted = (kind) => (this.cool.get(kind) ?? -1) > c.ticks;
+    const f = c.nav.feet();
+    const C = c.cells;
+    C.refresh();
+    if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
+    if ((c.ticks & 1) === 0 && !muted("mob")) {
+      const t = this.hostiles().find((x) => this.canSee(x.e));
+      if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
+    }
+    // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
+    const bite = b.food <= 14 && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
+    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 12)) return { kind: "eat" };
+    if (b.health <= 8 && b.food >= 17 && !muted("rest")) return { kind: "rest" };
+    return null;
+  }
+
+  mute(kind, ticks) { this.cool.set(kind, this.ctx.ticks + ticks); }
+
+  handle(threat) { return this.ctx.spend(`survive.${threat.kind}`, () => this._handle(threat)); }
+  async _handle(threat) {
+    const c = this.ctx;
+    const was = this.enabled;
+    this.enabled = false; // no alarms inside the handler
+    try {
+      if (threat.kind === "eat") { if (!(await c.act.eat({ safe: c.bot.food > 2 }))) this.mute("eat", 400); return; }
+      if (threat.kind === "lava") return await this.outOfLava();
+      if (threat.kind === "drown") return await this.surface();
+      if (threat.kind === "rest") return await this.rest();
+      if (threat.kind === "mob") return await this.mob(threat);
+    } finally { this.enabled = was; c.nav.halt(); }
+  }
+
+  async mob({ id }) {
+    const c = this.ctx;
+    const e = c.bot.entities[id];
+    if (!e) return;
+    const k = MOBS[e.name] ?? {};
+    const weapon = c.inv.weapon();
+    const strong = c.bot.health >= 10 && weapon && !/pickaxe/.test(weapon.name);
+    // a wall between us is always the cheapest answer: put it up when there is room and something to build with
+    // a shooter that is not in reach only gets free shots at a shield: break the line of sight
+    if ((k.flee || k.blast || !strong || (k.shoots && this.gap(e) > 4)) && c.inv.countBlocks() >= 8 && c.bot.entity.onGround) {
+      const at = e.position.clone();
+      const ok = await c.nav.bunker(at);
+      this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: 12, cost: 80, until: c.ticks + 6000 }];
+      c.journal.log("survive", { what: "bunker", mob: e.name, ok });
+      if (ok) { await this.rest({ min: 60, max: 600 }); this.mute("mob", 40); return; }
+    }
+    await this.fight(e, k, weapon);
+  }
+
+  /** Melee with the full attack cooldown, shield up between the blows. */
+  async fight(e, k, weapon) {
+    const { bot, act, inv, nav } = this.ctx;
+    const c = this.ctx;
+    if (weapon) await act.hold(weapon);
+    const shield = bot.inventory.slots[45]?.name === "shield";
+    const speed = /sword/.test(weapon?.name ?? "") ? 13 : /axe/.test(weapon?.name ?? "") && !/pick/.test(weapon.name) ? 22 : 10;
+    const t0 = c.ticks;
+    let last = -100, hits = 0;
+    let up = false;
+    const guard = (on) => { if (!shield || on === up) return; if (on) bot.activateItem(true); else bot.deactivateItem(); up = on; };
+    try {
+      while (c.ticks - t0 < 400) {
+        const t = bot.entities[e.id];
+        if (!t || !t.isValid) break;
+        const d = this.gap(t);
+        if (d > (k.near ?? 8) + 6 || (!this.canSee(t) && c.ticks - t0 > 30)) break;
+        await bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true);
+        const ready = c.ticks - last >= speed;
+        if (d <= 2.9 && ready) {
+          guard(false);
+          await c.tick();
+          bot.attack(t);
+          last = c.ticks;
+          hits++;
+        } else guard(d < 12);
+        // creeper: hit, step back, let the fuse die; others: hold the ground, walk up only to shooters
+        const back = k.blast && (d < 3.2 && !ready);
+        const fwd = d > 2.6 && (k.shoots || c.ticks - t0 > 80) && !k.blast && this.safeStep(t);
+        bot.setControlState("back", !!back && this.safeBack(t));
+        bot.setControlState("forward", !!fwd);
+        await c.tick();
+        if (bot.health <= 6 && inv.countBlocks() >= 8) { guard(false); nav.halt(); if (await nav.bunker()) { await this.rest({ min: 60, max: 900 }); break; } }
+      }
+    } finally { guard(false); nav.halt(); }
+    c.journal.log("survive", { what: "fight", mob: e.name, hits, hp: bot.health, killed: !bot.entities[e.id] });
+  }
+  /** Eye to the nearest point of the mob's box: the distance the server checks for reach. */
+  gap(e) {
+    const eye = this.ctx.act.eye();
+    const w = (e.width ?? 0.6) / 2, h = e.height ?? 1.8;
+    const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+    const x = cl(eye.x, e.position.x - w, e.position.x + w), y = cl(eye.y, e.position.y, e.position.y + h), z = cl(eye.z, e.position.z - w, e.position.z + w);
+    return Math.hypot(eye.x - x, eye.y - y, eye.z - z);
+  }
+  stepOk(dx, dz) {
+    const { cells: C, nav } = this.ctx;
+    const p = this.ctx.bot.entity.position;
+    const x = Math.floor(p.x + dx), z = Math.floor(p.z + dz), y = nav.feet().y;
+    C.refresh();
+    return !!((C.at(x, y - 1, z) & F.STAND || C.at(x, y - 2, z) & F.STAND) && !(C.at(x, y, z) & F.LAVA) && !(C.at(x, y - 1, z) & F.LAVA));
+  }
+  safeStep(t) { const p = this.ctx.bot.entity.position; const d = Math.hypot(t.position.x - p.x, t.position.z - p.z) || 1; return this.stepOk((t.position.x - p.x) / d, (t.position.z - p.z) / d); }
+  safeBack(t) { const p = this.ctx.bot.entity.position; const d = Math.hypot(t.position.x - p.x, t.position.z - p.z) || 1; return this.stepOk((p.x - t.position.x) / d, (p.z - t.position.z) / d); }
+
+  /** Sit closed in until the health is back. */
+  async rest({ min = 0, max = 2400, to = 18 } = {}) {
+    const c = this.ctx;
+    if (!c.nav.sealed() && c.inv.countBlocks() >= 4) await c.nav.bunker();
+    const t0 = c.ticks;
+    while (c.ticks - t0 < max) {
+      if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
+      if (c.ticks - t0 >= min && c.bot.health >= to) break;
+      if (c.bot.food < 17 && !c.inv.food()) break;
+      const near = this.hostiles(3).find((x) => this.canSee(x.e));
+      if (near) break;
+      await c.tick(10);
+    }
+    if (c.bot.health < to) this.mute("rest", 1200);
+  }
+
+  /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
+  async surface() {
+    const c = this.ctx, { bot } = c;
+    const ok = () => (bot.oxygenLevel ?? 20) >= 16;
+    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    c.nav.halt();
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000 } });
+    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
+    c.nav.halt();
+    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
+  }
+  async outOfLava() {
+    const c = this.ctx;
+    const C = c.cells;
+    const f = c.nav.feet();
+    let best = null;
+    C.refresh();
+    for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) for (let dy = -1; dy <= 2; dy++) {
+      const x = f.x + dx, y = f.y + dy, z = f.z + dz;
+      if (!(C.at(x, y - 1, z) & F.STAND) || C.at(x, y, z) & F.LAVA || !(C.at(x, y, z) & F.PASS) || C.at(x, y + 1, z) & F.LAVA || !(C.at(x, y + 1, z) & F.PASS)) continue;
+      const d = Math.abs(dx) + Math.abs(dz) + Math.abs(dy) * 1.5;
+      if (!best || d < best.d) best = { x, y, z, d };
+    }
+    for (let t = 0; t < 60; t++) {
+      if (best) { const p = c.bot.entity.position; await c.bot.look(Math.atan2(-(best.x + 0.5 - p.x), -(best.z + 0.5 - p.z)), 0, true); }
+      c.bot.setControlState("forward", true);
+      c.bot.setControlState("jump", true);
+      await c.tick();
+      const g = c.nav.feet();
+      C.refresh();
+      if (!(C.at(g.x, g.y, g.z) & F.LAVA) && c.bot.entity.onGround) break;
+    }
+  }
+}

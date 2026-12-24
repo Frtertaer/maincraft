@@ -2,9 +2,10 @@
 //   runEnd(bot, {log, deadlineMs, exit}) -> {ok, reason, stats}
 // Нужно на старте: бот в Краю, меч, кирка, лук и стрелы, от 32 блоков, еда, броня.
 // Гарантия при ok: дракон убит на глазах бота, бот жив (и вошёл в портал домой, если exit).
-import { Vec3 } from "vec3";
+import vec3 from "vec3";
 import { Body, Interrupt } from "./body.js";
 import { PHASE, anglesTo, closest, contactZones, dirOf, distToBox, dragonParts, flightPath, grow, inCloud, overlap, playerBox, rayBox } from "./math.js";
+const { Vec3 } = vec3;
 
 const REACH = 2.95; // честная досягаемость меча: 3 блока от глаз до коробки
 const RING = 9.5; // где стоим перед головой севшего дракона
@@ -95,6 +96,10 @@ export class EndFight {
       this.lastDragonHp = d.hp;
       this.sawDragon = true;
       if (d.phase === PHASE.DYING || d.hp <= 0) this.killed = true;
+    } else if (this.b.ticks % 40 === 0) {
+      // дракона нет, а портал домой открыт: он уже мёртв (например, бот перезапущен после победы)
+      const c = this.podium();
+      if (c.top != null && [1, 2].some((i) => this.w.name(i, c.ground, 0) === "end_portal" || this.w.name(i, c.ground - 1, 0) === "end_portal")) this.killed = true;
     }
     return !!this.killed;
   }

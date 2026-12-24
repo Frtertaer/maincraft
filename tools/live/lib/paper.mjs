@@ -188,6 +188,7 @@ export class Paper extends EventEmitter {
       hp: parseFloat(await this.data("Health")),
       food: parseInt(await this.data("foodLevel"), 10),
     };
+    if (inventory) out.gamemode = parseInt(await this.data("playerGameType"), 10);
     if (inventory) out.items = parseSnbtItems((await this.data("Inventory")) || "");
     return out;
   }

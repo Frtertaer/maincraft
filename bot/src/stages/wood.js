@@ -1,0 +1,87 @@
+/**
+ * EXAMPLE STAGE and the first step of the route: wood for every tool of the run, taken on the first day.
+ * Result: enough logs + planks, checked in the inventory.
+ */
+import vec3 from "vec3";
+import { Fail } from "../core/errors.js";
+import { goal } from "../core/nav.js";
+const { Vec3 } = vec3;
+
+const LOG = /_log$|^(crimson|warped)_stem$/;
+const NEED = 14; // table 1, tools 3, shield 2, spare tables and sticks, a few for fuel
+
+const logs = (c) => c.inv.count(LOG) + c.inv.count(/_planks$/) / 4;
+const logBlocks = (c) => c.bot.registry.blocksArray.filter((b) => LOG.test(b.name) && !b.name.startsWith("stripped")).map((b) => b.name);
+
+export default {
+  name: "wood",
+  budget: 9000,
+  // after the first full bag the tools eat into it: come back only when it runs low before stone tools exist
+  done: (c) => {
+    if (logs(c) >= NEED) c.memory.wood = true;
+    return logs(c) >= (c.memory.wood ? 5 : NEED) || c.inv.has(/^(stone|iron|diamond|netherite)_pickaxe$/);
+  },
+
+  async run(c) {
+    const names = logBlocks(c);
+    const me = c.nav.feet();
+    const tree = seenTree(c, names);
+    if (!tree) {
+      // nothing in sight: walk on along one direction and look again
+      const a = (c.memory.heading ??= Math.floor(Math.random() * 4)) * (Math.PI / 2);
+      await c.nav.go(goal.xz({ x: Math.round(me.x + Math.cos(a) * 60), z: Math.round(me.z + Math.sin(a) * 60) }, 6), { timeout: 1200, soft: true, until: () => c.ticks % 40 === 0 && !!seenTree(c, names) });
+      return true;
+    }
+    const base = lowest(c, tree, names);
+    c.journal.note(`tree at ${base} from ${me}`);
+    try {
+      await c.nav.go(goal.any([goal.reach(base), goal.sight(c, base)]), { timeout: 1200, stall: 500, plan: { maxNodes: 25000 } });
+    } catch (e) {
+      if (e instanceof Fail) skip(c, base);
+      throw e;
+    }
+    await fell(c, base, names);
+    await c.act.collect(new Vec3(base.x, base.y, base.z), { radius: 6, names: LOG, timeout: 160 });
+    return true;
+  },
+};
+
+/** The nearest trunk that belongs to a crown or a log in plain sight. */
+function seenTree(c, names) {
+  const leaves = c.bot.registry.blocksArray.filter((b) => b.name.endsWith("_leaves")).map((b) => b.name);
+  for (const s of c.sight.look([...names, ...leaves], { radius: 72, limit: 12, tries: 900 })) {
+    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p));
+    if (log) return log;
+  }
+  return null;
+}
+
+const key = (p) => `${p.x},${p.z}`;
+const tried = (c, p) => c.badTrees?.has(key(p));
+const skip = (c, p) => (c.badTrees ??= new Set()).add(key(p));
+
+function lowest(c, p, names) {
+  const set = new Set(names);
+  let y = p.y;
+  while (set.has(c.cells.name(p.x, y - 1, p.z))) y--;
+  return new Vec3(p.x, y, p.z);
+}
+
+/** Take the whole tree: from the side what the arm reaches, then stand in the trunk's place and take the rest from below. */
+async function fell(c, base, names) {
+  const set = new Set(names);
+  const C = c.cells;
+  const mine = () => C.refresh().find(names, { from: base, radius: 7, limit: 40 }).map((p) => new Vec3(p.x, p.y, p.z));
+  const near = (p) => c.act.eye().distanceTo(p.offset(0.5, 0.5, 0.5)) < 4.9 && c.act.visibleFace(p);
+  const sweep = async () => {
+    let n = 0;
+    for (let p = mine().find(near); p && n < 24; p = mine().find(near), n++) if (!(await c.act.dig(p))) break;
+    return n;
+  };
+  let n = await sweep();
+  if (set.has(C.refresh().name(base.x, base.y + 2, base.z)) || mine().some((p) => p.x === base.x && p.z === base.z)) {
+    if (await c.nav.go(goal.at(base), { timeout: 200, stall: 120, soft: true, plan: { maxNodes: 3000 } })) n += await sweep();
+  }
+  skip(c, base);
+  if (!n) throw new Fail("log_out_of_reach");
+}

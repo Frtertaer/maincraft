@@ -1,5 +1,6 @@
 // Быстрый доступ к блокам по состоянию: проходимо, твёрдо, опасно, копаемо, ставится.
-import { Vec3 } from "vec3";
+import vec3 from "vec3";
+const { Vec3 } = vec3;
 
 const OPEN = 0;
 const SOLID = 1;

@@ -1,8 +1,9 @@
-// node --test agent/test/end-fight.test.mjs
+// node --test bot/test/dragon.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Vec3 } from "vec3";
-import { contactZones, distToBox, dragonForward, dragonParts, heightAt, inCloud, overlap, playerBox, rayBox, solvePitch, staresAt, dirOf, anglesTo } from "../src/end-fight/math.js";
+import vec3 from "vec3";
+const { Vec3 } = vec3;
+import { contactZones, distToBox, dragonForward, dragonParts, heightAt, inCloud, overlap, playerBox, rayBox, solvePitch, staresAt, dirOf, anglesTo } from "../src/dragon/math.js";
 
 test("углы: взгляд на точку попадает в точку", () => {
   const eye = new Vec3(3, 70, -8);

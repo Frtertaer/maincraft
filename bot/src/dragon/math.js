@@ -1,5 +1,6 @@
 // Чистая геометрия и баллистика боя в Краю. Никаких обращений к миру: всё проверяется тестами.
-import { Vec3 } from "vec3";
+import vec3 from "vec3";
+const { Vec3 } = vec3;
 
 export const EYE = 1.62;
 export const ENDERMAN_EYE = 2.55;

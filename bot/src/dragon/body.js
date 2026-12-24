@@ -1,8 +1,9 @@
 // Тело бота: такт, взгляд с оглядкой на эндерменов, еда, блоки, ходьба, меч и лук.
-import { Vec3 } from "vec3";
+import vec3 from "vec3";
 import { World } from "./world.js";
 import { cellOf, findPath, straightOk } from "./nav.js";
 import { ENDERMAN_EYE, EYE, PHASE, anglesTo, contactZones, dirOf, dragonParts, flightPath, grow, inCloud, isSitting, overlap, playerBox, solvePitch, staresAt } from "./math.js";
+const { Vec3 } = vec3;
 
 export class Interrupt extends Error {
   constructor(kind, data = null) {
