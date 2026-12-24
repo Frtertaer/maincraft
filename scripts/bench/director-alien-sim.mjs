@@ -46,7 +46,6 @@ import { BRAIN_ACTIONS } from "../../modules/ai-director/src/brain.js";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SELF = fileURLToPath(import.meta.url);
 
-const CHEESE = STRATEGIES.filter((s) => s !== "fight");
 const THRESHOLDS = Object.freeze({
   // обучение: награда поздних сессий у обучения выше, чем у контроля (знаковый тест по сидам, все стратегии с приёмом)
   rewardP: 0.001,
@@ -110,7 +109,7 @@ async function workerMain() {
   const { visibleMobs } = await import("../../modules/ai-director/sim/bot.js");
   const { DEFAULT_PROFILE } = await import("../../modules/ai-director/src/profile.js");
   const { WATER } = await import("../../modules/ai-director/src/grid.js");
-  const { makeArena, arenaFor } = await import("../../modules/ai-director/sim/arenas.js");
+  const { makeArena } = await import("../../modules/ai-director/sim/arenas.js");
 
   /** Охотник, первым подтвердивший игрока в этом тике (или null). */
   const confirmer = (s) => {
@@ -416,8 +415,6 @@ function resultant(angles) {
   const s = sum(angles.map(Math.sin)) / angles.length;
   return Math.hypot(c, s);
 }
-
-const sessionReward = (s) => (s.trials.length ? mean(s.trials.map((t) => t[2])) : null);
 
 function learning(results, sessions) {
   const by = {};

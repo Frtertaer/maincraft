@@ -312,7 +312,7 @@ test("Копание: кирка в руке, ломание до воздуха
   }
   assert.ok(cell, "нет глубинного сланца рядом");
   let local = null;
-  const { bot, ep, ad } = scripted((obs) => (ad.world.get(local.x, local.y, local.z) === AIR ? {} : { dig: local }), { seed: "dev10" });
+  const { bot, ep, ad } = scripted(() => (ad.world.get(local.x, local.y, local.z) === AIR ? {} : { dig: local }), { seed: "dev10" });
   local = toLocal(ad, bot, cell);
   const cobbled = ep.inv.cobbled_deepslate;
   await run(bot, 200, () => ep.world.get(...cell) === AIR);

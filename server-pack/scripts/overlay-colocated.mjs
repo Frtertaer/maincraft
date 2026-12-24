@@ -173,7 +173,7 @@ async function overlayPhase(ctx, sampler, page, overlayUrl, seconds, x264 = null
 
 function hostInfo() {
   const c = cpus();
-  let ffmpeg = null;
+  let ffmpeg;
   try {
     ffmpeg = execFileSync("ffmpeg", ["-hide_banner", "-version"], { encoding: "utf8" }).split("\n")[0];
   } catch {

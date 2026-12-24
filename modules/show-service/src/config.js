@@ -154,12 +154,12 @@ function filePath(env, name) {
 }
 
 function platformsFromEnv(env) {
-  const list = (env.SHOW_MODERATION_PLATFORMS ?? "")
+  const names = (env.SHOW_MODERATION_PLATFORMS ?? "")
     .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  for (const p of list) if (!PLATFORMS.includes(p)) throw new ConfigError(`SHOW_MODERATION_PLATFORMS: неизвестная площадка «${p.slice(0, 20)}», можно ${PLATFORMS.join(", ")}`);
-  return [...new Set(list)];
+  for (const p of names) if (!PLATFORMS.includes(p)) throw new ConfigError(`SHOW_MODERATION_PLATFORMS: неизвестная площадка «${p.slice(0, 20)}», можно ${PLATFORMS.join(", ")}`);
+  return [...new Set(names)];
 }
 
 /**

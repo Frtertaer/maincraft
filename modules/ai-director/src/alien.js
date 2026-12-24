@@ -468,7 +468,6 @@ export class AlienLayer {
   /** Охотник в тени дошёл (или далеко) и игрок его не видит vanishSec — исчезает до конца отката. */
   vanishHunters(now, truth) {
     const d = this.dir;
-    const g = d.grid;
     for (const b of [...d.brainList]) {
       const t = b.task;
       if (!b.hunter || t?.type !== "backstage") continue;

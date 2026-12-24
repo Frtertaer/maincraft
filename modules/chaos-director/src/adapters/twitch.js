@@ -44,7 +44,7 @@ export function parseTwitch(raw, { rates } = {}) {
   const type = md.subscription_type ?? msg.payload?.subscription?.type;
   const ts = Date.parse(md.message_timestamp) || Date.now();
   const base = { id: String(md.message_id), source: "twitch", ts };
-  let out = null;
+  let out;
   switch (type) {
     case "channel.cheer":
       out = { ...base, type: "cheer", user: ev.is_anonymous ? "Аноним" : ev.user_name, amount: Number(ev.bits), currency: "BITS", message: ev.message };

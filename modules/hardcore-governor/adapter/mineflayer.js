@@ -407,7 +407,7 @@ export class GovernorAdapter {
     r = { item: null, ms: block.digTime(null, false, false, false, [], fx) };
     for (const it of bot.inventory.items()) {
       if (!TOOL.test(it.name)) continue;
-      let ench = [];
+      let ench;
       try {
         ench = it.enchants ?? [];
       } catch {

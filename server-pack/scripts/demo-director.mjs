@@ -100,7 +100,9 @@ async function main() {
     tool?.stop();
     try {
       ctx.bot?.quit();
-    } catch {}
+    } catch {
+      // бот уже отключён — выходим дальше
+    }
     if (ctx.server) await ctx.server.stop();
     if (ctx.dir && !keep) rmSync(ctx.dir, { recursive: true, force: true });
     else if (ctx.dir) console.log(`каталог сервера сохранён: ${ctx.dir}`);

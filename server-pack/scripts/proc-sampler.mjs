@@ -23,17 +23,17 @@ export const linuxProc = Object.freeze({
   read: (path) => readFileSync(path, "utf8"),
 });
 
-let clk = null;
+let clkTck = null;
 /** Тиков часов CPU в секунде (getconf CLK_TCK; на Linux почти всегда 100). */
 export function clockTicks() {
-  if (clk == null) {
+  if (clkTck == null) {
     try {
-      clk = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim()) || 100;
+      clkTck = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim()) || 100;
     } catch {
-      clk = 100;
+      clkTck = 100;
     }
   }
-  return clk;
+  return clkTck;
 }
 
 /**

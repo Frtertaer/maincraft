@@ -159,7 +159,7 @@ check("I5", "Нет фиктивных тестов (assert(true), expect(true))
 
 check("I6", "Нет секретов в изменениях ветки", () => {
   const problems = [];
-  let diff = "";
+  let diff;
   try {
     const mergeBase = git("merge-base", "HEAD", BASE).trim();
     diff = git("diff", `${mergeBase}`, "--", ".", ":(exclude)*.lock", ":(exclude)*package-lock.json");

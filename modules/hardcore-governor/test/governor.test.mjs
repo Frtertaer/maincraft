@@ -132,20 +132,20 @@ test("вето удара: горящий крипер не добить, Вар
 });
 
 test("вето копки: лава под ногами и рядом, пустота, высокий провал", () => {
-  const budget = fallBudget(20);
+  const fall = fallBudget(20);
   // блок под ногами (8,4,8): под ним пустота и лава на дне — бот провалится в неё
   const lavaBelow = snap({ t: terrain(5, { "8,3,8": "air", "8,2,8": "lava" }) });
-  assert.equal(digVeto(lavaBelow, { x: 8, y: 4, z: 8 }, budget), "dig_into_lava");
+  assert.equal(digVeto(lavaBelow, { x: 8, y: 4, z: 8 }, fall), "dig_into_lava");
   // лава вплотную к ломаемому блоку (снизу или сбоку) затечёт
-  assert.equal(digVeto(snap({ t: terrain(5, { "8,3,8": "lava" }) }), { x: 8, y: 4, z: 8 }, budget), "dig_lava_adjacent");
+  assert.equal(digVeto(snap({ t: terrain(5, { "8,3,8": "lava" }) }), { x: 8, y: 4, z: 8 }, fall), "dig_lava_adjacent");
   const lavaSide = snap({ t: terrain(5, { "9,4,8": "lava" }) });
-  assert.equal(digVeto(lavaSide, { x: 8, y: 4, z: 8 }, budget), "dig_lava_adjacent");
-  const voidT = { blockAt: (x, y, z) => (y === 4 ? "solid" : y < 4 ? "void" : "air"), minY: 0, version: 1 };
-  assert.equal(digVeto(snap({ t: voidT }), { x: 8, y: 4, z: 8 }, budget), "dig_into_void");
+  assert.equal(digVeto(lavaSide, { x: 8, y: 4, z: 8 }, fall), "dig_lava_adjacent");
+  const voidT = { blockAt: (x, y) => (y === 4 ? "solid" : y < 4 ? "void" : "air"), minY: 0, version: 1 };
+  assert.equal(digVeto(snap({ t: voidT }), { x: 8, y: 4, z: 8 }, fall), "dig_into_void");
   const cells = {};
   for (let y = -6; y <= 3; y++) cells[`8,${y},8`] = "air";
-  assert.equal(digVeto(snap({ t: terrain(5, cells) }), { x: 8, y: 4, z: 8 }, budget), "dig_into_drop");
-  assert.equal(digVeto(snap(), { x: 9, y: 5, z: 8 }, budget), null, "стенка сбоку — можно");
+  assert.equal(digVeto(snap({ t: terrain(5, cells) }), { x: 8, y: 4, z: 8 }, fall), "dig_into_drop");
+  assert.equal(digVeto(snap(), { x: 9, y: 5, z: 8 }, fall), null, "стенка сбоку — можно");
 });
 
 test("бот рвётся в лаву бегом 200 тиков — Governor не пускает: ни тика в лаве, без урона", () => {
@@ -311,7 +311,7 @@ test("бот в бункере: движение, копка и установк
 
 test("над самой лавой (всплыл, выпрыгивает) курс к берегу держится", () => {
   const gov = new HardcoreGovernor();
-  const lavaT = { blockAt: (x, y, z) => (y === 3 && x >= 7 ? "lava" : y < 4 ? "solid" : "air"), minY: -Infinity, version: 1 };
+  const lavaT = { blockAt: (x, y) => (y === 3 && x >= 7 ? "lava" : y < 4 ? "solid" : "air"), minY: -Infinity, version: 1 };
   const s = snap({ player: { x: 8.5, y: 4.03, onGround: false, vy: -0.05, fireTicks: 200 }, t: lavaT });
   const r = gov.review({ move: { x: 1, z: 0 } }, s);
   assert.equal(r.rescue, "escape_lava");

@@ -542,7 +542,7 @@ async function main() {
   const fights = [];
   let bot = null;
   let tool = null;
-  let exit = null;
+  let exit;
   const feed = [];
   try {
     console.log(`Paper ${VERSION}-${BUILD}, плагин ${basename(plugin)}, сиды ${seeds.join(", ")}`);

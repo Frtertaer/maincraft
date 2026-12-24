@@ -246,7 +246,7 @@ test("цикл без systemd: установка рядом с работающ
   assert.equal(sha(join(pl, "MaincraftBridge-9.9.1.jar")), sha(f.jarA));
   assert.equal(readlinkSync(join(f.prefix, "current")), first);
   assert.match(r.out, /сервер подхватит при перезапуске/);
-  r = must(["--rollback", "--prefix", f.prefix]);
+  must(["--rollback", "--prefix", f.prefix]);
   assert.equal(sha(join(pl, "MaincraftBridge-9.9.1.jar")), sha(f.jarB));
   r = must(["--releases", "--prefix", f.prefix]);
   assert.equal((r.out.match(/плагин MaincraftBridge-9\.9\.1\.jar/g) ?? []).length, 2);

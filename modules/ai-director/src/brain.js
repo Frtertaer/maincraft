@@ -17,7 +17,7 @@
 import { Rng } from "../../core/src/rng.js";
 import { clamp01 } from "../../core/src/math.js";
 import { MOBS, meleeReach } from "./mobs.js";
-import { SensoryMemory, SENSE } from "./memory.js";
+import { SensoryMemory } from "./memory.js";
 import { UtilityReasoner, utilityAction, consideration, CURVES } from "./utility.js";
 import { SUCCESS, RUNNING, seq, sel, cond, act, sw } from "./bt.js";
 import { searchStep } from "./search.js";
@@ -64,13 +64,14 @@ export function profileOf(kind) {
 
 // ---------------------------------------------------------------------------- Utility AI
 
-const f = (name) => (c) => c.f[name];
+/** Соображение из готового признака c.f[name]. */
+const feat = (name) => (c) => c.f[name];
 const ACTIONS = [
-  utilityAction("investigate", [consideration("неизвестна", (c) => 1 - c.f.k), consideration("есть след", f("lead"))], 0.6),
+  utilityAction("investigate", [consideration("неизвестна", (c) => 1 - c.f.k), consideration("есть след", feat("lead"))], 0.6),
   utilityAction(
     "chase",
     [
-      consideration("известна", f("k"), CURVES.power(0.5)),
+      consideration("известна", feat("k"), CURVES.power(0.5)),
       consideration("путь", (c) => (c.f.meleeOk ? 1 : c.f.ranged ? 0.35 : 0.08)),
       consideration("далеко", (c) => c.f.dist / 16, CURVES.logistic(6, 0.2)),
       consideration("не передышка", (c) => (c.f.relief ? 0.08 : 1)),
@@ -80,7 +81,7 @@ const ACTIONS = [
   utilityAction(
     "attack",
     [
-      consideration("известна", f("k"), CURVES.power(0.5)),
+      consideration("известна", feat("k"), CURVES.power(0.5)),
       consideration("в досягаемости", (c) => (c.f.inReach || c.f.rangedOk || c.f.blastOk ? 1 : 0)),
       consideration("не передышка", (c) => (c.f.relief ? 0.15 : 1)),
     ],
@@ -89,9 +90,9 @@ const ACTIONS = [
   utilityAction(
     "flank",
     [
-      consideration("известна", f("k")),
+      consideration("известна", feat("k")),
       consideration("союзники", (c) => Math.min(1, c.f.allies / 2)),
-      consideration("цель стоит", f("stationary")),
+      consideration("цель стоит", feat("stationary")),
       consideration("средняя дистанция", (c) => c.f.dist / 20, CURVES.bell(0.35, 0.2)),
       consideration("ближний бой", (c) => (c.f.meleeOk ? 1 : 0)),
       consideration("не передышка", (c) => (c.f.relief ? 0.1 : 1)),
@@ -101,7 +102,7 @@ const ACTIONS = [
   utilityAction(
     "ambush",
     [
-      consideration("известна", f("k")),
+      consideration("известна", feat("k")),
       consideration("цель идёт", (c) => 1 - c.f.stationary),
       consideration("далеко", (c) => c.f.dist / 20, CURVES.logistic(8, 0.35)),
       consideration("ближний бой", (c) => (c.f.meleeOk ? 1 : 0)),
@@ -109,9 +110,9 @@ const ACTIONS = [
     ],
     0.6,
   ),
-  utilityAction("retreat", [consideration("ранен", f("wounded"), CURVES.power(0.5)), consideration("под ударом", (c) => (c.f.hurtRecent ? 1 : 0.45))], 1.0),
-  utilityAction("call", [consideration("видит сейчас", (c) => (c.f.freshSight ? 1 : 0)), consideration("союзники не знают", f("unaware")), consideration("зов готов", (c) => (c.f.callReady ? 1 : 0))], 0.9),
-  utilityAction("hold", [consideration("причина ждать", f("holdReason"))], 1.0),
+  utilityAction("retreat", [consideration("ранен", feat("wounded"), CURVES.power(0.5)), consideration("под ударом", (c) => (c.f.hurtRecent ? 1 : 0.45))], 1.0),
+  utilityAction("call", [consideration("видит сейчас", (c) => (c.f.freshSight ? 1 : 0)), consideration("союзники не знают", feat("unaware")), consideration("зов готов", (c) => (c.f.callReady ? 1 : 0))], 0.9),
+  utilityAction("hold", [consideration("причина ждать", feat("holdReason"))], 1.0),
   utilityAction(
     "counter",
     [consideration("роль контрмеры", (c) => (c.b.counter ? 1 : 0)), consideration("цель известна", (c) => (c.f.k > 0.05 || c.f.squadKnows ? 1 : 0.3)), consideration("не передышка", (c) => (c.f.relief ? 0.1 : 1))],
@@ -120,8 +121,8 @@ const ACTIONS = [
   utilityAction(
     "harass",
     [
-      consideration("известна", f("k")),
-      consideration("дистанция дразнить", f("harassFit")),
+      consideration("известна", feat("k")),
+      consideration("дистанция дразнить", feat("harassFit")),
       consideration("не передышка", (c) => (c.f.relief ? 0.1 : 1)),
     ],
     0.75,
@@ -296,7 +297,7 @@ function ambushPoint(c) {
 const ambushTree = sel(
   "засада",
   seq("цель рядом", cond("ближе 4?", (c) => c.f.dist < 4), engage),
-  seq("на месте", cond("в точке засады?", (c) => Math.hypot(ambushPoint(c).x - c.m.x, ambushPoint(c).z - c.m.z) < 1.5), act("ждать", (c) => RUNNING)),
+  seq("на месте", cond("в точке засады?", (c) => Math.hypot(ambushPoint(c).x - c.m.x, ambushPoint(c).z - c.m.z) < 1.5), act("ждать", () => RUNNING)),
   act("в точку засады", (c) => {
     const p = ambushPoint(c);
     c.d.steerTo(c.m, c.b.profile, p.x, p.z, c.o, 1);

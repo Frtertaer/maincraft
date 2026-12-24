@@ -23,7 +23,7 @@
 import { World, AIR, DEEPSLATE, COBBLED, BEDROCK, BLOCKS } from "../../warden-killer/src/voxel.js";
 import { Body } from "../../warden-killer/src/body.js";
 import { PlayerState } from "../../warden-killer/src/player.js";
-import { PLAYER, FOOD, EAT_TICKS, DRINK_TICKS, breakTicks, PICKAXE_SPEED, MOB_MELEE, HUNGER } from "../../warden-killer/src/mechanics.js";
+import { PLAYER, EAT_TICKS, DRINK_TICKS, breakTicks, PICKAXE_SPEED, MOB_MELEE, HUNGER } from "../../warden-killer/src/mechanics.js";
 import { Rng } from "../../core/src/rng.js";
 import { bucketAim } from "../src/terrain.js";
 

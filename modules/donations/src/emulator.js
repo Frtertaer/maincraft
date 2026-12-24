@@ -193,12 +193,7 @@ export async function sendWebhook(url, secret, payload, { fetch = globalThis.fet
     headers: { "content-type": "application/json", [SIGNATURE_HEADER]: signature ?? signWebhook(secret, body, ts) },
     body,
   });
-  let parsed = null;
-  try {
-    parsed = await r.json();
-  } catch {
-    parsed = null;
-  }
+  const parsed = await r.json().catch(() => null);
   return { status: r.status, body: parsed };
 }
 

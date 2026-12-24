@@ -1146,7 +1146,7 @@ export class AIDirector {
   }
 
   /** Готов ли отряд контрмеры: виды есть среди свободных мобов или хватает бюджета на недостающих. */
-  counterPlan(counter, now) {
+  counterPlan(counter) {
     const mult = this.counterMult(counter);
     const need = [];
     for (let k = 0; k < mult; k++) need.push(...COUNTERS[counter].kinds);
@@ -1184,7 +1184,7 @@ export class AIDirector {
     }
     const p = this.menace.phase;
     if (p !== "pressure" && p !== "peak") return;
-    const plan = this.counterPlan(this.plan.counter, now);
+    const plan = this.counterPlan(this.plan.counter);
     if (!plan.ok) return;
     const counter = this.plan.counter;
     this.plan = null;

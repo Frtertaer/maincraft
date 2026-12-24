@@ -79,7 +79,7 @@ test("Места пряток: запоминаются, когда эпизод
   assert.deepEqual(h.spots.at(-1), { x: 40, z: 10 });
   // эпизод без засчёта (меньше 10 с) места не оставляет
   for (let k = 0; k < 4; k++) h.observe(++t, { player: { x: 50, z: 10 }, sinceConfirmed: 7, searching: true });
-  h.observe(++t, { player: { x: 50, z: 10 }, sinceConfirmed: 0 });
+  h.observe(t + 1, { player: { x: 50, z: 10 }, sinceConfirmed: 0 });
   assert.equal(h.spots.length, 2);
   // то же место освежается, старые забываются
   h.rememberSpot(11, 11);

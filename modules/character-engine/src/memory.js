@@ -29,7 +29,7 @@ export class GrudgeMemory {
   record(type, e, t) {
     const by = e?.by;
     if (by == null) return;
-    let w = 0;
+    let w;
     let o = this.offenders.get(String(by));
     const ensure = () => {
       if (o) return o;

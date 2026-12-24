@@ -18,7 +18,7 @@
  */
 
 /** Удаляются целиком (не разделяют слово): форматирующие и комбинирующие символы, «пустые» буквы-заполнители. */
-const INVISIBLE = /[\p{Cf}\p{M}\u115F\u1160\u3164\uFFA0\u180E\u2800\u034F]/u;
+const INVISIBLE = /[\p{Cf}\p{M}\u115F\u1160\u3164\uFFA0\u180E\u2800]/u; // U+034F (соединитель графем) — уже в \p{M}
 const CYR = /\p{Script=Cyrillic}/u;
 const LAT = /\p{Script=Latin}/u;
 const LETTER = /\p{L}/u;

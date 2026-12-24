@@ -24,7 +24,7 @@ const max = Math.max(1, Math.min(10, Number.parseInt(String(args.max), 10) || 6)
 /** @type {{ path: string, title: string, mtime: number }[]} */
 const logs = [];
 function walk(dir, base, depth) {
-  let entries = [];
+  let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
@@ -45,7 +45,7 @@ function add(path, title) {
   }
 }
 for (const p of args._ ?? []) {
-  let st = null;
+  let st;
   try {
     st = statSync(p);
   } catch {
@@ -56,7 +56,7 @@ for (const p of args._ ?? []) {
 }
 logs.sort((a, b) => b.mtime - a.mtime);
 for (const l of logs.slice(0, max)) {
-  let text = "";
+  let text;
   try {
     text = readFileSync(l.path, "utf8");
   } catch (e) {

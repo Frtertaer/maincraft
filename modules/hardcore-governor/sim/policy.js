@@ -53,7 +53,7 @@ class Base {
    * Курс с обходом: упёрся и прыжок не помог (12 тиков на месте) — 15 тиков вбок (сторона чередуется), как
    * простейший обход препятствия у бота без поиска пути.
    */
-  steer(dx, dz, p) {
+  steer(dx, dz) {
     if (this.detour > 0) {
       this.detour--;
       const l = Math.hypot(dx, dz) || 1;
@@ -160,7 +160,7 @@ export class Fighter extends Base {
       return { attack: n.t.id, move: n.d > 2 ? { x: dx, z: dz } : { x: 0, z: 0 } };
     }
     this.lastAttack = null;
-    return { move: this.steer(dx, dz, p), sprint: this.sprint, jump };
+    return { move: this.steer(dx, dz), sprint: this.sprint, jump };
   }
 }
 

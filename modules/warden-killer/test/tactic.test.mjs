@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WardenTactic, TACTIC_OUTCOME, checkLoadout, findWarden, prepareTactic, isPrepared } from "../tactic/index.js";
 import { SimBot, runAdapterEpisode, Vec3, WARDEN_ENTITY_ID } from "../tactic/testing.js";

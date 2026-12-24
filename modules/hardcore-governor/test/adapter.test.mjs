@@ -100,8 +100,8 @@ test("govItem, armorOf, effectKey: предметы, броня и эффект�
   assert.deepEqual(armorOf(set("diamond")), { armor: 20, toughness: 8 });
   assert.deepEqual(armorOf(set("netherite")), { armor: 20, toughness: 12 });
   assert.deepEqual(armorOf(set("leather")), { armor: 7, toughness: 0 });
-  assert.deepEqual(armorOf([, , , , , { name: "turtle_helmet" }, { name: "iron_chestplate" }]), { armor: 8, toughness: 0 });
-  assert.deepEqual(armorOf([, , , , , { name: "iron_boots" }, { name: "elytra" }]), { armor: 0, toughness: 0 }, "не в своём слоте — не броня");
+  assert.deepEqual(armorOf([...Array(5), { name: "turtle_helmet" }, { name: "iron_chestplate" }]), { armor: 8, toughness: 0 });
+  assert.deepEqual(armorOf([...Array(5), { name: "iron_boots" }, { name: "elytra" }]), { armor: 0, toughness: 0 }, "не в своём слоте — не броня");
 
   assert.equal(effectKey("FireResistance"), "fire_resistance");
   assert.equal(effectKey("SlowFalling"), "slow_falling");

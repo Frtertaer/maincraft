@@ -156,17 +156,17 @@ export function tapDirector(upstream, now = () => performance.now()) {
       };
     },
     /**
-     * Заходы, начатые до until (конец окна): сколько дошли до рывка, рывков с ударом; заходы без рывка и рывки без
-     * удара — бил ли стример моба. Рывок, приказанный после until, не считается: стример уже наблюдатель.
+     * Заходы, начатые до upTo (конец окна): сколько дошли до рывка, рывков с ударом; заходы без рывка и рывки без
+     * удара — бил ли стример моба. Рывок, приказанный после upTo, не считается: стример уже наблюдатель.
      */
-    episodes(until = Infinity) {
-      const all = tap.episodes.filter((ep) => ep.windupAt <= until);
-      const lunged = all.filter((ep) => ep.lungeAt != null && ep.lungeAt <= until);
+    episodes(upTo = Infinity) {
+      const all = tap.episodes.filter((ep) => ep.windupAt <= upTo);
+      const lunged = all.filter((ep) => ep.lungeAt != null && ep.lungeAt <= upTo);
       const missed = lunged.filter((ep) => ep.hits === 0);
       const noLunge = all.filter((ep) => !lunged.includes(ep));
       const touched = (ep) => ep.hurtWindup + ep.hurtLunge > 0;
       // рывок в последнюю секунду окна мог не успеть: стример стал наблюдателем раньше удара
-      const late = (ep) => ep.lungeAt > until - 1000;
+      const late = (ep) => ep.lungeAt > upTo - 1000;
       return {
         windups: all.length,
         lunged: lunged.length,

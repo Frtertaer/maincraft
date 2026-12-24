@@ -141,6 +141,7 @@ class Paper {
     ];
     this.proc = spawn("java", args, { cwd: this.dir, env, stdio: ["pipe", "pipe", "pipe"] });
     const onLine = (raw) => {
+      // eslint-disable-next-line no-control-regex -- вырезаем цветовые коды ANSI (ESC [ … m) из консоли сервера
       const line = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
       this.lines.push({ at: Date.now(), line });
       this.log.write(`${line}\n`);
@@ -739,7 +740,7 @@ async function main() {
     // как сервис: пустые кадры каждые 400 мс, пока ждём, — иначе через orphan-seconds (здесь 3 с) мобы уберутся
     const withFrames = async (pred, ms) => {
       const t = Date.now();
-      let r = null;
+      let r;
       while (!(r = pred()) && Date.now() - t < ms) {
         await dctl({ op: "frame", labels: true, spawn: [], orders: [], despawn: [] });
         r = await until(pred, 400, 50);
@@ -866,7 +867,7 @@ async function main() {
     const around = (r) => [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, -r], [r, -r], [-r, r]];
     const awayFromBot = (x, z) => Math.abs(x - botCell.x) > 1 || Math.abs(z - botCell.z) > 1;
     const placeAt = around(2).map(([dx, dz2]) => [zCell.x + dx, zCell.z + dz2]).find(([x, z]) => floorFree(x, z) && awayFromBot(x, z)) ?? null;
-    const ability = (type, x, y, z, label) => dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "hold", ability: { type, x, y, z }, label }], despawn: [] });
+    const ability = (type, x, y, z, tag) => dctl({ op: "frame", labels: true, spawn: [], orders: [{ id: dz?.id, mode: "hold", ability: { type, x, y, z }, label: tag }], despawn: [] });
     let tempSeen = false;
     if (placeAt) {
       await ability("place", placeAt[0], -60, placeAt[1], "husk · мост");

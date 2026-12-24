@@ -1216,7 +1216,7 @@ export class WardenController {
     } else if (this.mode !== "retreat" && exposed && (charging || hostile || dW < 7)) this.startRetreat();
     if (this.mode === "retreat") {
       a.sneak = false;
-      let done = false;
+      let done;
       if (this.follower) {
         const r = this.follower.step(me, { stealth: false, sprint: true });
         a.move = r.move;

@@ -202,6 +202,10 @@ node scripts/check-invariants.mjs
 ```
 
 ```bash
+cd tools/lint && npm ci && npm run lint
+```
+
+```bash
 cd app && npm run typecheck && npm test && npm run build
 ```
 

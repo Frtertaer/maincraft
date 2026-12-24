@@ -27,7 +27,7 @@ export function parseYouTubeItem(item, { memberPrice = 4.99, rates } = {}) {
   const user = item.authorDetails?.displayName;
   const ts = Date.parse(sn.publishedAt) || Date.now();
   const base = { id: String(item.id), source: "youtube", user, ts };
-  let out = null;
+  let out;
   switch (sn.type) {
     case "textMessageEvent":
       out = { ...base, type: "chat", message: sn.textMessageDetails?.messageText ?? sn.displayMessage ?? "" };

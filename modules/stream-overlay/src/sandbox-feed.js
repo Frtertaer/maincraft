@@ -182,7 +182,7 @@ export class SandboxFeed {
   }
 
   directorEvent(e, ev) {
-    let text = null;
+    let text;
     switch (e.type) {
       case "cheese":
         text = `Директор распознал приём: ${TACTIC_TITLES[e.tactic] ?? e.tactic}`;
