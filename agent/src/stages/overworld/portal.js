@@ -2359,21 +2359,30 @@ function ascentWaterRoofAhead(read, fx, fy, fz) { const wet = (x, y, z) => { con
 async function ascentDryBypass(bot, ctx, feet, guard, within, opts = {}) {
   const state = ctx.state && typeof ctx.state === "object" ? ctx.state : null; if (!state) return { moved: false, message: "dry bypass unavailable" }; const read = ascentRead(bot), budget = opts.budget || null, key = ascentVisitedKey(feet.x, feet.y, feet.z), now = Date.now();
   if (ascentBotInWater(bot, read, feet)) return { moved: false, blockedBy: "water", message: "dry bypass refused from water" };
-  const bp = state._portalAscentDryBypass = state._portalAscentDryBypass && typeof state._portalAscentDryBypass === "object" ? state._portalAscentDryBypass : {}; bp.bans = bp.bans && typeof bp.bans === "object" ? bp.bans : {}; if (bp.key !== key) { bp.key = key; bp.bans = {}; } const hasPick = ascentHasStonePick(bot);
+  if (state._portalAscentDryBypassExhaustedKey === key) return { moved: false, message: "ascent dry bypass exhausted on this cell — resuming stair plan" };
+  const bp = state._portalAscentDryBypass = state._portalAscentDryBypass && typeof state._portalAscentDryBypass === "object" ? state._portalAscentDryBypass : {}; bp.bans = bp.bans && typeof bp.bans === "object" ? bp.bans : {}; if (bp.key !== key) { bp.key = key; bp.bans = {}; bp.fails = 0; bp.failKey = key; if (state._portalAscentDryBypassExhaustedKey && state._portalAscentDryBypassExhaustedKey !== key) delete state._portalAscentDryBypassExhaustedKey; } const hasPick = ascentHasStonePick(bot);
   const hasItem = !!portalScaffoldName(inventoryItems(bot), bot?.registry?.blocksByName || ctx.mcData?.blocksByName || {}) || countAny(bot, COBBLE_RE) > 0; const dir = Number.isInteger(bp.dir) ? bp.dir : Math.max(0, Number(state._portalAscentDir) || 0); if (ascentAquiferBlocked(state, Math.floor(feet.x), Math.floor(feet.y), Math.floor(feet.z))) { bp.active = true; bp.dir = (dir + 1) % 4; state._portalAscentDir = bp.dir; return { moved: false, blockedBy: "banned", message: `dry bypass blocked: aquifer zone dir=${ASCENT_DIR_NAMES[dir]}` }; } const esc = await escapeHorizontally(bot, ctx, feet, guard, within, dir, { hasPick, minLen: ASCENT_ESCAPE_RETRY_MIN, maxLen: ASCENT_ESCAPE_MAX, budget });
   if (esc.moved > 0) {
     const after = posOf(bot?.entity?.position) || feet, fx0 = Math.floor(after.x), fy0 = Math.floor(after.y), fz0 = Math.floor(after.z), ready = ascentDryColumn(read, fx0, fy0, fz0) && [0, 1, 2, 3].some((d) => { const [dx, dz] = ASCENT_DIRS[d], c = read(fx0 + dx, fy0, fz0 + dz); return !!(c.name && c.solid && ascentClass(c.name) === "plain" && !ascentWaterlogged(c.block)); }); bp.active = true; bp.dir = Number.isInteger(esc.dir) ? esc.dir : dir; state._portalAscentDir = bp.dir % 4; if (ready) delete state._portalAscentDryBypass;
     return { moved: true, escaped: esc.moved, cleared: esc.cleared || 0, dir: esc.dir, message: `ascent dry bypass dir=${ASCENT_DIR_NAMES[bp.dir]}${ready ? " — dry ceiling, resuming stair" : ""}` };
   }
   if (Number.isInteger(esc.dir)) bp.bans[esc.dir] = now + 15000; const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z), ty = fy - 1, downs = Number(bp.down) || 0;
-  const refuse = (why, blocked) => { bp.active = true; bp.dir = (dir + 1) % 4; state._portalAscentDir = bp.dir; return { moved: false, blockedBy: blocked, message: `dry bypass blocked: ${why} dir=${ASCENT_DIR_NAMES[dir]}` }; };
+  const refuse = (why, blocked) => {
+    bp.fails = (bp.failKey === key ? (bp.fails || 0) : 0) + 1;
+    bp.failKey = key;
+    bp.dir = (dir + 1) % 4;
+    state._portalAscentDir = bp.dir;
+    if (bp.fails >= 4) { state._portalAscentDryBypassExhaustedKey = key; delete state._portalAscentDryBypass; }
+    else { bp.active = true; }
+    return { moved: false, blockedBy: blocked, message: `dry bypass blocked: ${why} dir=${ASCENT_DIR_NAMES[dir]}` };
+  };
   if (downs >= 3 || ascentAquiferBlocked(state, fx, ty, fz) || ascentAquiferBlocked(state, fx, fy, fz)) return refuse("no dry lateral retreat; step-down refused", "banned"); const dh = ascentDryDownHazard(read, fx, ty, fz); if (dh || !hasPick) return refuse(`step-down refused (${dh || "pick"})`, dh || "pick");
   if (budget && Number(budget.count ?? budget.used ?? 0) >= Number(budget.max)) return { moved: false, budgetSpent: true, message: "dry bypass step-down goto budget spent" }; const dug = await digAscentCell(bot, ctx, { x: fx, y: ty, z: fz }, guard, within, { stoneOnly: true }); if (!dug.ok) return refuse("step-down dig blocked", "dig");
   let after = posOf(bot?.entity?.position), atDown = after && after.y <= ty + 0.5 && Math.abs(after.y - ty) <= 1.05 && Math.hypot(after.x - (fx + 0.5), after.z - (fz + 0.5)) <= 1.2;
   if (!atDown) {
     if (!spendGotoBudget(budget)) return { moved: false, cleared: dug.dug || 0, budgetSpent: true, message: "dry bypass step-down goto budget spent" }; guard(); const walked = await withoutPathDigging(bot, () => runAction(bot, ctx, { type: "goto", x: fx + 0.5, y: ty, z: fz + 0.5, range: 0.75, timeoutMs: ASCENT_MOVE_MS })); after = posOf(bot?.entity?.position); if (walked?.ok === false || !after || after.y > ty + 0.5 || Math.abs(after.y - ty) > 1.05 || Math.hypot(after.x - (fx + 0.5), after.z - (fz + 0.5)) > 1.2) return refuse("step-down move blocked", "move");
   }
-  bp.active = true; bp.down = downs + 1; bp.key = ascentVisitedKey(fx, ty, fz); bp.bans = {}; noteAscentVisited(state, fx, ty, fz); if (after) { noteConfirmedY(state, after); noteAscentEdge(state, feet, after, ascentInventorySignature(bot)); }
+  bp.active = true; bp.down = downs + 1; bp.key = ascentVisitedKey(fx, ty, fz); bp.bans = {}; bp.fails = 0; bp.failKey = bp.key; noteAscentVisited(state, fx, ty, fz); if (after) { noteConfirmedY(state, after); noteAscentEdge(state, feet, after, ascentInventorySignature(bot)); }
   return { moved: true, escaped: 1, cleared: dug.dug || 0, message: `ascent dry step-down to y=${ty}` };
 }
 async function digAscentCell(bot, ctx, cell, guard, within, digOpts = null) {
@@ -3303,9 +3312,11 @@ export async function ascendToSurface(bot, ctx, maxSteps = ASCENT_BATCH, opts = 
     }
     if (ctx.state && !ctx.state._portalAscentDryBypass?.active && !ascentBotInWater(bot, read, feet)) {
       const fx = Math.floor(feet.x), fy = Math.floor(feet.y), fz = Math.floor(feet.z);
+      const exhaustKey = ascentVisitedKey(fx, fy, fz);
+      if (ctx.state._portalAscentDryBypassExhaustedKey !== exhaustKey) delete ctx.state._portalAscentDryBypassExhaustedKey;
       const footNow = read(fx, fy, fz), headNow = read(fx, fy + 1, fz), floorNow = read(fx, fy - 1, fz);
       const dryStart = fy >= WATER_CEILING_BAND[0] - 5 && [footNow, headNow, floorNow].every((c) => !!c.name && !isAscentFluid(c.name) && !ascentWaterlogged(c.block)) && !footNow.solid && !headNow.solid && floorNow.solid;
-      if (dryStart && ascentWaterRoofAhead(read, fx, fy, fz)) {
+      if (dryStart && ascentWaterRoofAhead(read, fx, fy, fz) && ctx.state._portalAscentDryBypassExhaustedKey !== exhaustKey) {
         ctx.state._portalAscentDryBypass = { active: true, dir: ((dir % 4) + 4) % 4, bans: {}, key: ascentVisitedKey(fx, fy, fz) };
         ctx.log?.(`[ascent] dry bypass armed before water ceiling at y=${fy}`);
       }
@@ -3749,7 +3760,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
   // An ACTIVE mold is already poured at its chosen shore — even under a
   // canopy (skyLight < 15) it keeps the shape instead of re-running the
   // surface-for-lava-cast ascent forever.
-  if (!active && needsSurfaceAscent(bot, me)) {
+  if (!active && !activeSpeedrunCast(ctx.state) && needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
     if (!ascentOwnsWorkingPick(ctx.state, bot)) {
       const stone = absorbCraftPickaxeFailure(await ensureStonePickaxeSupply(bot, ctx, STONE_PICK_ASCENT_USES), bot);
@@ -7225,7 +7236,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
   const gotoBudget = opts.gotoBudget || { used: 0, max: 2 };
   // moldBlockedUnderground trusts y>=50, but the cave at @135,49..54 has no
   // sky. Gate the scout on a real sky exit or the bot pathfinds inside rock.
-  if (needsSurfaceAscent(bot, me)) {
+  if (!activeSpeedrunCast(state) && needsSurfaceAscent(bot, me)) {
     holdNightWork(ctx);
     const tod = bot.time?.timeOfDay;
     const night = typeof tod === "number" && (tod % 24000) >= 12542 && (tod % 24000) <= 23460;
