@@ -1,0 +1,264 @@
+name: Live nightly (repeats and soak)
+
+# Живые задания по расписанию (R1.h, замечание критика раунда 1: «каждый коммит прогоняется один раз, частота мигания
+# живых заданий не измерялась»). Раз в сутки каждый живой набор на изолированном Paper 1.21.1-133 идёт 3 раза
+# независимо; сводка считает долю провалов по наборам (scripts/ci-flake-rate.mjs) и краснеет, если упал хоть один
+# повтор: мигание — повод разобраться. Рядом — долгий прогон Директора `director-stress --soak 15`: пороги TPS,
+# MSPT, живых и шага Системы B в каждом минутном окне, память Paper и сервиса — в отчёт.
+#
+# Расписание GitHub запускает только с ветки по умолчанию: до слияния в main прогон идёт вручную (workflow_dispatch)
+# или на PR с меткой live-nightly (метку можно снять и поставить снова — новый прогон). Метка live-nightly-alien —
+# только director-alien, 6 повторов подряд, без soak: проверить мигание охотников, не гоняя остальное; метка
+# live-nightly-paper-it — так же только paper-it (время исполнения воздействий, первое — после прогрева).
+# Изоляция как в Linux CI: временные каталоги, 127.0.0.1, случайные порты; 25565 не трогается. --accept-eula —
+# согласие владельца с Minecraft EULA (https://aka.ms/MinecraftEULA). Секретов репозитория workflow не использует.
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLAYWRIGHT_VERSION: '1.63.0'
+
+jobs:
+  plan:
+    name: Suites and attempts
+    if: github.event_name != 'pull_request' || github.event.label.name == 'live-nightly' || github.event.label.name == 'live-nightly-alien' || github.event.label.name == 'live-nightly-paper-it'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.p.outputs.suites }}
+      attempts: ${{ steps.p.outputs.attempts }}
+      expect: ${{ steps.p.outputs.expect }}
+      soak: ${{ steps.p.outputs.soak }}
+    steps:
+      - id: p
+        env:
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          if [ "$LABEL" = live-nightly-alien ] || [ "$LABEL" = live-nightly-paper-it ]; then
+            if [ "$LABEL" = live-nightly-alien ]; then echo 'suites=["director-alien"]' >> "$GITHUB_OUTPUT"; else echo 'suites=["paper-it"]' >> "$GITHUB_OUTPUT"; fi
+            echo 'attempts=[1,2,3,4,5,6]' >> "$GITHUB_OUTPUT"
+            echo 'expect=6' >> "$GITHUB_OUTPUT"
+            echo 'soak=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'suites=["paper-it","director-stress","director-alien","donations-e2e"]' >> "$GITHUB_OUTPUT"
+            echo 'attempts=[1,2,3]' >> "$GITHUB_OUTPUT"
+            echo 'expect=3' >> "$GITHUB_OUTPUT"
+            echo 'soak=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  plugin:
+    name: Paper plugin jar
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Build (scripts/build-plugin.sh, JUnit included)
+        run: scripts/build-plugin.sh
+
+      - name: Upload plugin jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-bridge-jar
+          path: server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar
+          if-no-files-found: error
+          retention-days: 7
+
+  live:
+    name: ${{ matrix.suite }} — attempt ${{ matrix.attempt }}
+    needs: [plan, plugin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.suites) }}
+        attempt: ${{ fromJSON(needs.plan.outputs.attempts) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Playwright with Chromium (overlay page, donations only)
+        if: matrix.suite == 'donations-e2e'
+        run: |
+          npm install -g "playwright@$PLAYWRIGHT_VERSION"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          playwright install --with-deps chromium
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: nightly-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Run ${{ matrix.suite }}
+        id: run
+        continue-on-error: true
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+          case "$SUITE" in
+            paper-it) cmd=(node server-pack/scripts/paper-it.mjs --accept-eula) ;;
+            director-stress) cmd=(node server-pack/scripts/director-stress.mjs --accept-eula --quick) ;;
+            director-alien) cmd=(node server-pack/scripts/director-alien.mjs --accept-eula --seeds 20261212) ;;
+            donations-e2e) cmd=(node server-pack/scripts/donations-e2e.mjs --accept-eula) ;;
+            *) echo "неизвестный набор $SUITE"; exit 2 ;;
+          esac
+          "${cmd[@]}" --json "$RUNNER_TEMP/$SUITE.json"
+
+      - name: Result
+        if: always()
+        env:
+          SUITE: ${{ matrix.suite }}
+          ATTEMPT: ${{ matrix.attempt }}
+          OUTCOME: ${{ steps.run.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          seconds=$(( $(date +%s) - ${T0:-$(date +%s)} ))
+          ok=false
+          [ "$OUTCOME" = success ] && ok=true
+          printf '{"suite":"%s","attempt":%s,"ok":%s,"seconds":%s,"sha":"%s"}\n' "$SUITE" "$ATTEMPT" "$ok" "$seconds" "$GITHUB_SHA" | tee "$RUNNER_TEMP/result/live-result-$SUITE-$ATTEMPT.json"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-result-${{ matrix.suite }}-${{ matrix.attempt }}
+          path: |
+            ${{ runner.temp }}/result/
+            ${{ runner.temp }}/${{ matrix.suite }}.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  soak:
+    name: Director soak — 15 minutes, every 60 s window checked
+    needs: [plan, plugin]
+    if: needs.plan.outputs.soak == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Plugin jar
+        uses: actions/download-artifact@v4
+        with:
+          name: nightly-bridge-jar
+          path: server-pack/paper-plugin/build/libs
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: director-stress --soak 15
+        run: node server-pack/scripts/director-stress.mjs --accept-eula --soak 15 --json "$RUNNER_TEMP/director-soak.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-soak-report
+          path: ${{ runner.temp }}/director-soak.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  flake-rate:
+    name: Flake rate per suite (all attempts)
+    needs: [plan, live]
+    if: always() && needs.live.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: live-result-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+
+      - name: Flake rate (fails if any attempt failed or is missing)
+        env:
+          EXPECT: ${{ needs.plan.outputs.expect }}
+        run: node scripts/ci-flake-rate.mjs "$RUNNER_TEMP/results/result" --expect "$EXPECT" --json "$RUNNER_TEMP/flake-rate.json"
+
+      - name: Upload flake rate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flake-rate
+          path: ${{ runner.temp }}/flake-rate.json
+          if-no-files-found: ignore
+          retention-days: 30

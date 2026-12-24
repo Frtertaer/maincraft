@@ -31,6 +31,8 @@ export const SYSTEM_B_DIRS = [
   "modules/ai-director/live",
   "modules/hardcore-governor/src",
   "modules/chaos-director/src",
+  // фильтр текстов зрителей (M15): словари и правила; классификатор получает LLM-клиент снаружи, от show-сервиса
+  "modules/moderation/src",
 ];
 const CRITICAL_DIRS = ["modules", "server-pack", "scripts"];
 const ALLOWED_KEY_PLACEHOLDERS = ["sk-proxy-injected-placeholder", "sk-offline-placeholder-not-a-key"];

@@ -4,7 +4,7 @@
  * control.director, Директор живёт в show-сервисе (modules/show-service, SHOW_DIRECTOR=1), стример — бот Mineflayer.
  *
  *   node server-pack/scripts/director-stress.mjs --accept-eula [--seeds 20261212,8675309] [--scenes forest,cave,water]
- *        [--mobs 24] [--warmup 10] [--measure 60] [--no-hung-llm] [--quick] [--json <файл>] [--keep]
+ *        [--mobs 24] [--warmup 10] [--measure 60] [--no-hung-llm] [--quick] [--soak <минут>] [--json <файл>] [--keep]
  *
  * --accept-eula обязателен: запуская сервер Minecraft, вы соглашаетесь с Minecraft EULA (https://aka.ms/MinecraftEULA).
  * Изоляция как в paper-it.mjs: временный каталог, только 127.0.0.1, случайные порты (25565 запрещён), offline-mode,
@@ -26,13 +26,17 @@
  *   и сколько из шага поток ждал процессор, пока ОС отдавала ядро Paper и боту (Linux, счётчик ядра; cpu-wait.js);
  *   весь тик (разбор мира, шаг, кадр наверх) и опоздание тика 20 Гц; RTT кадров, отказы появления, время плагина на
  *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM, прогрев 10 с (JIT), окно 20 с.
+ * --soak <минут> (R1.h): долгий прогон — 1 сид, лес, без сцены с висящим LLM, окно замера — заданные минуты, нарезанное
+ *   на окна по 60 с; пороги TPS, P99 MSPT, живых и шага Системы B проверяются в каждом окне, а не в среднем за прогон.
+ *   В отчёт по окнам — ещё память: RSS процесса Paper и куча этого процесса (show-сервис, бот), без порогов: рост
+ *   памяти JVM до -Xmx нормален, а куча Node включает чанки бота.
  * Сцена «LLM висит» (на первом сиде, лес; и в --quick): Система A ходит в «провайдера», который принимает запрос и
  * молчит (дедлайн реплики 1.5 с, тайм-аут клиента 4 с) — TPS, MSPT и тик Директора те же, реплики — фолбэком.
  * Пороги: TPS ≥ 19.5, P99 MSPT < 35 мс, медиана живых 20–30 (не больше 30), шаг Системы B p99 < 2 мс, опоздание
  * тика Директора p99 < 25 мс.
  * Код выхода 0 — все проверки прошли.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, cpus, totalmem } from "node:os";
 import { join, resolve, basename, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -501,6 +505,56 @@ export function diffMap(a = {}, b = {}) {
   return out;
 }
 
+/** Длина окна --soak: кольца хоста Директора держат 60 с, окно не длиннее. */
+export const SOAK_WINDOW_S = 60;
+
+/** RSS процесса (КиБ из /proc/<pid>/status → МиБ) или null (не Linux, процесс завершён). */
+function rssMiB(pid) {
+  try {
+    const m = /^VmRSS:\s+(\d+)\s+kB/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
+    return m ? r1(Number(m[1]) / 1024) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Одно окно --soak: TPS, MSPT, живые, шаг Системы B и память за [from, to]. */
+export function soakWindow(ctx, host, from, to, seenBot) {
+  const tel = ctx.telemetry.filter((x) => x.at > from && x.at <= to);
+  const ms = tel.flatMap((x) => x.d.msptLast ?? []);
+  const n = Math.round(((to - from) / 1000) * DIRECTOR_HOST.hz);
+  const step = host.stepMs.slice(-Math.min(host.stepMs.length, n));
+  return {
+    t: r1((to - ctx.soakT0) / 1000),
+    s: r1((to - from) / 1000),
+    tps: r2(tickRate(tel)),
+    mspt: stat(ms),
+    alive: spread(tel.map((x) => x.d.director ?? 0)),
+    botSees: spread(seenBot),
+    stepMs: stat(step, 3),
+    paperRssMiB: ctx.server?.proc?.pid ? rssMiB(ctx.server.proc.pid) : null,
+    heapMiB: r1(process.memoryUsage().heapUsed / 1048576),
+  };
+}
+
+/** Пороги --soak в каждом окне; память — только в отчёт (см. шапку). */
+export function soakChecks(label, windows, check) {
+  const bad = (f) => windows.filter((w) => !f(w)).map((w) => w.t);
+  check(`${label}: --soak — окон по ${SOAK_WINDOW_S} с: ${windows.length}`, windows.length >= 2, { windows: windows.length });
+  let b = bad((w) => w.tps != null && w.tps >= THRESH.tps);
+  check(`${label}: --soak — TPS ≥ ${THRESH.tps} в каждом окне`, !b.length, { failedAt: b, tps: windows.map((w) => w.tps) });
+  b = bad((w) => w.mspt && w.mspt.p99 < THRESH.msptP99);
+  check(`${label}: --soak — P99 MSPT < ${THRESH.msptP99} мс в каждом окне`, !b.length, { failedAt: b, p99: windows.map((w) => w.mspt?.p99 ?? null) });
+  b = bad((w) => w.alive && w.alive.median >= THRESH.aliveMin && w.alive.max <= THRESH.aliveMax);
+  check(`${label}: --soak — живых ${THRESH.aliveMin}–${THRESH.aliveMax} в каждом окне`, !b.length, { failedAt: b, median: windows.map((w) => w.alive?.median ?? null) });
+  b = bad((w) => w.stepMs && w.stepMs.p99 < THRESH.stepP99);
+  check(`${label}: --soak — шаг Системы B p99 < ${THRESH.stepP99} мс в каждом окне`, !b.length, { failedAt: b, p99: windows.map((w) => w.stepMs?.p99 ?? null) });
+  const mem = (k) => windows.map((w) => w[k]).filter((v) => v != null);
+  const rss = mem("paperRssMiB");
+  const heap = mem("heapMiB");
+  console.log(`  --soak память: Paper RSS ${rss[0] ?? "?"} → ${rss.at(-1) ?? "?"} МиБ, куча Node ${heap[0] ?? "?"} → ${heap.at(-1) ?? "?"} МиБ (без порога)`);
+}
+
 /** Одна сцена: место, стабильный тик, SHOW MODE, набор, прогрев, окно замера, CLEAN RUN. */
 export async function runScene(ctx, scene, opts, check, log = console.log) {
   const label = `сид ${ctx.seed} · ${scene.name}`;
@@ -526,14 +580,26 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     out.fillS = r1((Date.now() - t0) / 1000);
     check(`${label}: Директор набрал ${THRESH.aliveMin}+ мобов`, !!filled, { fillS: out.fillS, alive: lastTel(ctx)?.d.director, stats: svc.service.director.live.stats });
     await sleep(opts.warmup * 1000);
+    ctx.soakT0 = Date.now();
 
     const w0 = Date.now();
     const seenBot = [];
     const hostAlive = [];
+    const soakSec = opts.soak > 0 ? SOAK_WINDOW_S : 0;
+    out.windows = soakSec ? [] : undefined;
+    let wStart = w0;
+    let wBot = [];
     while (Date.now() - w0 < opts.measure * 1000) {
       await sleep(1000);
-      seenBot.push(botSees(ctx.bot));
+      const sees = botSees(ctx.bot);
+      seenBot.push(sees);
+      wBot.push(sees);
       hostAlive.push(svc.service.director.live.alive());
+      if (soakSec && Date.now() - wStart >= soakSec * 1000) {
+        out.windows.push(soakWindow(ctx, svc.service.director, wStart, Date.now(), wBot));
+        wStart = Date.now();
+        wBot = [];
+      }
     }
     const w1 = Date.now();
     const tel = ctx.telemetry.filter((x) => x.at > w0 && x.at <= w1);
@@ -597,12 +663,13 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     const gone = await until(() => lastTel(ctx)?.d.mode === "clean" && lastTel(ctx)?.d.director === 0 && botSees(ctx.bot) === 0, 10_000, 200);
     check(`${label}: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)`, back.ok === true && !!gone, { back, director: lastTel(ctx)?.d.director, botSees: botSees(ctx.bot) });
 
+    if (out.windows) soakChecks(label, out.windows, check);
     check(`${label}: TPS окна ≥ ${THRESH.tps}`, out.tps >= THRESH.tps, { tps: out.tps, paper: out.tpsPaper });
     check(`${label}: P99 MSPT < ${THRESH.msptP99} мс`, out.mspt && out.mspt.p99 < THRESH.msptP99, out.mspt);
     check(`${label}: живых мобов Директора ${THRESH.aliveMin}–${THRESH.aliveMax} (медиана окна, не больше ${THRESH.aliveMax})`, out.alive && out.alive.median >= THRESH.aliveMin && out.alive.max <= THRESH.aliveMax, out.alive);
     check(`${label}: бот видит столько же мобов Директора (медиана, ±3)`, out.botSees && Math.abs(out.botSees.median - out.alive.median) <= 3, { bot: out.botSees, plugin: out.alive });
     const step = out.director.stepMs;
-    check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= opts.measure * 10 && step.p99 < THRESH.stepP99, { step, run: out.director.stepRunMs, cpuWait: out.director.cpuWait, observe: out.director.observeMs, loop: out.director.loopMs });
+    check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= Math.min(opts.measure, SOAK_WINDOW_S) * 10 && step.p99 < THRESH.stepP99, { step, run: out.director.stepRunMs, cpuWait: out.director.cpuWait, observe: out.director.observeMs, loop: out.director.loopMs });
     check(`${label}: тик Директора 20 Гц без опозданий (p99 < ${THRESH.lateP99} мс)`, st.lateMs && st.lateMs.p99 < THRESH.lateP99, st.lateMs);
     const failedFrames = Object.values(st.counts.failed).reduce((a, b) => a + b, 0);
     check(`${label}: кадры Директора подтверждены, ошибок нет`, st.counts.errors === 0 && st.counts.acked >= st.counts.frames - failedFrames - 3 && (out.plugin.errors ?? 0) === 0, { counts: st.counts, lastError: st.lastError, pluginErrors: out.plugin.errors });
@@ -648,13 +715,20 @@ async function main() {
     process.exit(2);
   }
   const quick = args.includes("--quick");
+  const soak = Number(opt("soak", "0"));
+  if (args.includes("--soak") && !(Number.isFinite(soak) && soak >= 2 && soak <= 240)) {
+    console.error("--soak <минут>: от 2 до 240");
+    process.exit(2);
+  }
+  const one = quick || soak > 0;
   const opts = {
-    seeds: (opt("seeds") ?? (quick ? String(DEFAULT_SEEDS[0]) : DEFAULT_SEEDS.join(","))).split(",").map((s) => Number(s.trim())),
-    scenes: (opt("scenes") ?? (quick ? "forest" : "forest,cave,water")).split(",").map((s) => s.trim()),
+    seeds: (opt("seeds") ?? (one ? String(DEFAULT_SEEDS[0]) : DEFAULT_SEEDS.join(","))).split(",").map((s) => Number(s.trim())),
+    scenes: (opt("scenes") ?? (one ? "forest" : "forest,cave,water")).split(",").map((s) => s.trim()),
     mobs: Number(opt("mobs", "24")),
     warmup: Number(opt("warmup", "10")), // прогрев и в --quick: первая сцена иначе мерится на непрогретом JIT
-    measure: Number(opt("measure", quick ? "20" : "60")),
-    hungLlm: !args.includes("--no-hung-llm"),
+    measure: soak > 0 ? soak * 60 : Number(opt("measure", quick ? "20" : "60")),
+    hungLlm: soak > 0 ? false : !args.includes("--no-hung-llm"),
+    soak,
     keep: args.includes("--keep"),
   };
   for (const s of opts.scenes) if (!SCENE_BIOMES[s]) throw new Error(`неизвестная сцена ${s} (forest, cave, water)`);
@@ -719,7 +793,9 @@ async function main() {
       tool?.stop();
       try {
         ctx.bot?.quit();
-      } catch {}
+      } catch {
+        // бот уже отключён
+      }
       if (ctx.server) {
         const ex = await ctx.server.stop();
         check(`сид ${seed}: сервер остановлен чисто`, ex && !ex.killed, ex);

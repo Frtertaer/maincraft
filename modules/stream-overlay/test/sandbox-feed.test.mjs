@@ -83,7 +83,7 @@ test("Лента песочницы: каждый платный донат — 
 });
 
 test("Лента песочницы: насмешки, карточки немезид, адаптации Директора, HUD и угроза только при изменении", () => {
-  const { feed, ticks } = A;
+  const { ticks } = A;
   const all = ticks.flat();
   const doneTaunts = all.filter((e) => e.t === "chaos" && e.order.status === "done" && e.order.effect === "taunt");
   const taunts = all.filter((e) => e.t === "taunt");

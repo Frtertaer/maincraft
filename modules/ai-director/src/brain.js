@@ -16,7 +16,7 @@
  */
 import { Rng } from "../../core/src/rng.js";
 import { MOBS, meleeReach } from "./mobs.js";
-import { SensoryMemory, SENSE } from "./memory.js";
+import { SensoryMemory } from "./memory.js";
 import { UtilityReasoner, utilityAction, consideration, CURVES } from "./utility.js";
 import { SUCCESS, RUNNING, seq, sel, cond, act, sw } from "./bt.js";
 import { searchStep } from "./search.js";

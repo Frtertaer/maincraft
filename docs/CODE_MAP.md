@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 339 · функций: 3484 · рёбер вызова: 3911
+Файлов: 344 · функций: 3529 · рёбер вызова: 3965
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1221,7 +1221,7 @@ _нет функций_
 | `World.view` | 1227–1229 |  |  |
 | `segmentCylinder` | 1236–1274 | 1 |  |
 
-## modules/ai-director/src/alien.js · 578 строк
+## modules/ai-director/src/alien.js · 577 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1246,12 +1246,12 @@ _нет функций_
 | `AlienLayer.assignTasks` | 338–401 | 1 | `AlienLayer.ambushTask`, `AlienLayer.backstageTask`, `AlienLayer.branches` |
 | `AlienLayer.backstageTask` | 404–434 | 1 | `AlienLayer.playerSees` |
 | `AlienLayer.ambushTask` | 437–466 | 1 | `AlienLayer.branches`, `AlienLayer.inNoLook` |
-| `AlienLayer.vanishHunters` | 469–487 | 1 | `AlienLayer.playerSees` |
-| `AlienLayer.playerSees` | 493–504 | 3 |  |
-| `AlienLayer.returnHunters` | 507–526 | 1 | `AlienLayer.huntersWanted`, `AlienLayer.returnPoint` |
-| `AlienLayer.returnPoint` | 528–543 | 1 | `AlienLayer.inNoLook`, `AlienLayer.playerSees` |
-| `AlienLayer.shift` | 546–563 |  |  |
-| `AlienLayer.state` | 565–576 |  | `AlienLayer.branches` |
+| `AlienLayer.vanishHunters` | 469–486 | 1 | `AlienLayer.playerSees` |
+| `AlienLayer.playerSees` | 492–503 | 3 |  |
+| `AlienLayer.returnHunters` | 506–525 | 1 | `AlienLayer.huntersWanted`, `AlienLayer.returnPoint` |
+| `AlienLayer.returnPoint` | 527–542 | 1 | `AlienLayer.inNoLook`, `AlienLayer.playerSees` |
+| `AlienLayer.shift` | 545–562 |  |  |
+| `AlienLayer.state` | 564–575 |  | `AlienLayer.branches` |
 
 ## modules/ai-director/src/brain.js · 810 строк
 
@@ -1559,19 +1559,19 @@ _нет функций_
 | `ruleProfile` | 138–156 | 1 | `clampProfile`, `step` |
 | `step` | 139–139 | 1 |  |
 
-## modules/ai-director/src/search.js · 282 строк
+## modules/ai-director/src/search.js · 290 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `arriveRadius` | 30–32 | 1 |  |
-| `radiusFor` | 57–59 | 1 |  |
-| `hideScore` | 62–73 | 1 |  |
-| `enclosure` | 81–96 | 1 |  |
-| `newPlan` | 99–105 | 5 | `planRound` |
-| `planRound` | 108–193 | 2 | `enclosure`, `hideScore`, `nextPoi` |
-| `nextPoi` | 196–200 | 2 |  |
-| `searchStep` | 203–225 | 5 | `followPlan`, `newPlan`, `radiusFor` |
-| `followPlan` | 227–281 | 1 | `arriveRadius`, `nextPoi`, `planRound` |
+| `radiusFor` | 58–60 | 1 |  |
+| `hideScore` | 63–74 | 1 |  |
+| `enclosure` | 82–97 | 1 |  |
+| `newPlan` | 100–106 | 5 | `planRound` |
+| `planRound` | 109–194 | 2 | `enclosure`, `hideScore`, `nextPoi` |
+| `nextPoi` | 197–201 | 2 |  |
+| `searchStep` | 204–233 | 5 | `followPlan`, `newPlan`, `radiusFor` |
+| `followPlan` | 235–289 | 1 | `arriveRadius`, `nextPoi`, `planRound` |
 
 ## modules/ai-director/src/squad.js · 173 строк
 
@@ -1614,7 +1614,7 @@ _нет функций_
 | `lateTaken` | 211–211 |  |  |
 | `share` | 331–345 |  | `search.js:newPlan`, `searchRig` |
 
-## modules/ai-director/test/branches.test.mjs · 363 строк
+## modules/ai-director/test/branches.test.mjs · 395 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -1622,15 +1622,15 @@ _нет функций_
 | `searchRig` | 30–63 | 3 | `noteSpots`, `search.js:searchStep` |
 | `noteSpots` | 38–40 | 1 |  |
 | `at` | 100–100 |  |  |
-| `run` | 140–158 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
-| `run` | 175–192 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
-| `inside` | 222–222 | 1 |  |
-| `share` | 223–235 |  | `inside`, `search.js:newPlan`, `searchRig` |
-| `pondCrossing` | 264–324 |  |  |
-| `policy` | 270–297 |  | `act` |
-| `act` | 271–296 | 1 | `bot.js:visibleMobs` |
-| `med` | 341–341 |  |  |
-| `waits` | 349–355 |  |  |
+| `run` | 172–190 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
+| `run` | 207–224 |  | `search.js:newPlan`, `search.js:searchStep`, `searchRig` |
+| `inside` | 254–254 | 1 |  |
+| `share` | 255–267 |  | `inside`, `search.js:newPlan`, `searchRig` |
+| `pondCrossing` | 296–356 |  |  |
+| `policy` | 302–329 |  | `act` |
+| `act` | 303–328 | 1 | `bot.js:visibleMobs` |
+| `med` | 373–373 |  |  |
+| `waits` | 381–387 |  |  |
 
 ## modules/ai-director/test/chaos-hooks.test.mjs · 150 строк
 
@@ -2090,15 +2090,15 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ChaosDirector.constructor` | 67–92 |  | `lines.js:sanitizeName` |
+| `ChaosDirector.constructor` | 67–92 |  | `text.js:sanitizeName` |
 | `ChaosDirector.ingest` | 97–101 |  | `ChaosDirector.ingestChat`, `ChaosDirector.ingestPaid`, `events.js:isPaid` |
 | `ChaosDirector.ingestChat` | 103–112 | 1 | `commands.js:parseCommand` |
-| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `ChaosDirector.ingestPaid` | 114–159 | 1 | `ChaosDirector.chooseFreeform`, `ChaosDirector.contribute`, `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder`, `commands.js:parseCommand`, `text.js:isSafeText`, `text.js:sanitizeText` |
 | `ChaosDirector.chooseFreeform` | 162–174 | 1 |  |
 | `ChaosDirector.contribute` | 177–185 | 1 | `ChaosDirector.emit`, `ChaosDirector.firePool` |
 | `ChaosDirector.firePool` | 188–206 | 3 | `ChaosDirector.emit`, `ChaosDirector.finalize`, `ChaosDirector.newOrder` |
 | `ChaosDirector.newOrder` | 211–243 | 2 | `ChaosDirector.emitOrder` |
-| `ChaosDirector.resolveArgs` | 246–280 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeName`, `lines.js:sanitizeText` |
+| `ChaosDirector.resolveArgs` | 246–280 | 1 | `text.js:isSafeText`, `text.js:sanitizeName`, `text.js:sanitizeText` |
 | `ChaosDirector.priority` | 283–286 | 1 |  |
 | `ChaosDirector.update` | 298–364 |  | `ChaosDirector.bestAffordable`, `ChaosDirector.defer`, `ChaosDirector.downgrade`, `ChaosDirector.emit`, `ChaosDirector.emitOrder`, `ChaosDirector.finishVote`, `ChaosDirector.firePool`, `ChaosDirector.priority`, `ChaosDirector.snapshot`, `ChaosDirector.start` |
 | `ChaosDirector.resolveText` | 375–397 |  | `merge` |
@@ -2121,15 +2121,15 @@ _нет функций_
 | `ChaosDirector.emitOrder` | 615–636 | 9 | `ChaosDirector.emit`, `catalog.js:fillBeat` |
 | `ChaosDirector.snapshot` | 638–649 | 3 |  |
 
-## modules/chaos-director/src/events.js · 90 строк
+## modules/chaos-director/src/events.js · 91 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `cleanName` | 38–45 | 1 |  |
-| `cleanMessage` | 48–55 | 1 |  |
-| `valueOf` | 58–63 | 1 |  |
-| `normalize` | 71–87 | 10 | `cleanMessage`, `cleanName`, `valueOf` |
-| `isPaid` | 89–89 | 3 |  |
+| `cleanName` | 39–46 | 1 |  |
+| `cleanMessage` | 49–56 | 1 |  |
+| `valueOf` | 59–64 | 1 |  |
+| `normalize` | 72–88 | 10 | `cleanMessage`, `cleanName`, `valueOf` |
+| `isPaid` | 90–90 | 3 |  |
 
 ## modules/chaos-director/src/index.js · 18 строк
 
@@ -2248,14 +2248,14 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `CharacterEngine.constructor` | 86–114 |  | `lines.js:sanitizeName` |
-| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `lines.js:sanitizeName`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
+| `CharacterEngine.constructor` | 86–114 |  |  |
+| `CharacterEngine.register` | 127–172 | 1 | `CharacterEngine.observe`, `lines.js:fallbackLine`, `persona.js:cleanTraits`, `persona.js:makePersona`, `persona.js:withTraits` |
 | `CharacterEngine.unregister` | 174–180 | 1 |  |
 | `CharacterEngine.has` | 182–184 |  |  |
 | `CharacterEngine.observe` | 187–192 | 1 |  |
 | `CharacterEngine.context` | 195–200 |  |  |
-| `CharacterEngine.rename` | 203–211 |  | `lines.js:sanitizeName` |
-| `CharacterEngine.setPlayer` | 213–217 |  | `lines.js:sanitizeName` |
+| `CharacterEngine.rename` | 203–211 |  |  |
+| `CharacterEngine.setPlayer` | 213–217 |  |  |
 | `CharacterEngine.mutate` | 220–230 | 1 | `CharacterEngine.better`, `persona.js:mutateTraits` |
 | `CharacterEngine.update` | 235–247 |  | `CharacterEngine.step` |
 | `CharacterEngine.step` | 249–304 | 1 | `CharacterEngine.applyContext`, `CharacterEngine.better`, `CharacterEngine.emit`, `CharacterEngine.situationOf`, `CharacterEngine.speak`, `CharacterEngine.talk`, `CharacterEngine.wantsToSpeak`, `intent.js:chooseIntent`, `modulate.js:personaState` |
@@ -2287,21 +2287,16 @@ _нет функций_
 |---|---|---|---|
 | `chooseIntent` | 36–60 | 1 |  |
 
-## modules/character-engine/src/lines.js · 321 строк
+## modules/character-engine/src/lines.js · 280 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fill` | 206–208 | 1 |  |
-| `capFirst` | 210–210 | 1 |  |
-| `baseOfLine` | 215–219 | 2 |  |
-| `pickNoRepeat` | 221–230 | 1 | `baseOfLine`, `render` |
-| `fallbackLine` | 247–272 | 3 | `clip`, `pickNoRepeat`, `rng.js:hashSeed` |
-| `render` | 263–263 | 1 | `capFirst`, `fill` |
-| `clip` | 274–279 | 2 |  |
-| `cc` | 283–283 |  |  |
-| `sanitizeText` | 297–303 | 5 | `clip` |
-| `isSafeText` | 306–309 | 6 |  |
-| `sanitizeName` | 315–320 | 8 | `isSafeText` |
+| `fill` | 207–209 | 1 |  |
+| `capFirst` | 211–211 | 1 |  |
+| `baseOfLine` | 216–220 | 2 |  |
+| `pickNoRepeat` | 222–231 | 1 | `baseOfLine`, `render` |
+| `fallbackLine` | 248–273 | 3 | `pickNoRepeat`, `rng.js:hashSeed`, `text.js:clip` |
+| `render` | 264–264 | 1 | `capFirst`, `fill` |
 
 ## modules/character-engine/src/llm.js · 374 строк
 
@@ -2385,7 +2380,7 @@ _нет функций_
 |---|---|---|---|
 | `level` | 49–49 | 1 |  |
 | `buildUserPrompt` | 65–93 | 1 | `level` |
-| `parseReply` | 99–117 | 1 | `lines.js:isSafeText`, `lines.js:sanitizeText` |
+| `parseReply` | 99–117 | 1 |  |
 
 ## modules/character-engine/test/engine.test.mjs · 291 строк
 
@@ -2462,7 +2457,7 @@ _нет функций_
 | `FixedStepClock.constructor` | 6–12 |  |  |
 | `FixedStepClock.advance` | 18–33 |  |  |
 
-## modules/core/src/index.js · 19 строк
+## modules/core/src/index.js · 20 строк
 
 _нет функций_
 
@@ -2531,6 +2526,16 @@ _нет функций_
 | `Histogram.constructor` | 195–200 |  |  |
 | `Histogram.push` | 202–209 |  |  |
 
+## modules/core/src/text.js · 58 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `clip` | 13–18 | 2 |  |
+| `cc` | 20–20 |  |  |
+| `sanitizeText` | 34–40 | 4 | `clip` |
+| `isSafeText` | 43–46 | 3 |  |
+| `sanitizeName` | 52–57 | 4 | `isSafeText` |
+
 ## modules/core/src/vec3.js · 88 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -2553,7 +2558,7 @@ _нет функций_
 | `yawTo` | 85–85 |  |  |
 | `clamp` | 87–87 |  |  |
 
-## modules/core/test/core.test.mjs · 156 строк
+## modules/core/test/core.test.mjs · 180 строк
 
 _нет функций_
 
@@ -2918,7 +2923,7 @@ _нет функций_
 | `digVeto` | 166–209 | 1 | `terrain.js:fallDamage`, `underFeet` |
 | `attackVeto` | 220–236 | 2 |  |
 
-## modules/hardcore-governor/test/adapter.test.mjs · 655 строк
+## modules/hardcore-governor/test/adapter.test.mjs · 658 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2930,11 +2935,11 @@ _нет функций_
 | `cls` | 48–48 | 1 | `mineflayer.js:blockClass` |
 | `potion` | 85–85 |  |  |
 | `set` | 92–98 |  |  |
-| `inLava` | 135–144 |  | `flat` |
-| `note` | 161–163 |  |  |
-| `ent` | 266–269 |  |  |
-| `moat` | 521–530 |  | `flat` |
-| `planner` | 533–542 |  |  |
+| `inLava` | 138–147 |  | `flat` |
+| `note` | 164–166 |  |  |
+| `ent` | 269–272 |  |  |
+| `moat` | 524–533 |  | `flat` |
+| `planner` | 536–545 |  |  |
 
 ## modules/hardcore-governor/test/governor.test.mjs · 361 строк
 
@@ -3004,10 +3009,10 @@ _нет функций_
 | `touch` | 60–64 | 4 |  |
 | `Moderator.constructor` | 80–106 |  | `Moderator.scan`, `check.js:compileBanwords`, `check.js:foldNames`, `check.js:warmUp`, `policy.js:effectivePolicy`, `unique` |
 | `Moderator.scan` | 108–110 | 5 |  |
-| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide`, `lines.js:sanitizeName` |
+| `Moderator.name` | 118–134 |  | `bad`, `check.js:nameKey`, `hide`, `text.js:sanitizeName` |
 | `hide` | 121–124 | 1 |  |
 | `bad` | 131–131 | 1 | `Moderator.scan` |
-| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan`, `lines.js:sanitizeName` |
+| `Moderator.safeName` | 137–141 | 3 | `Moderator.scan`, `text.js:sanitizeName` |
 | `Moderator.submit` | 152–180 |  | `Moderator.allowRate`, `Moderator.classify`, `Moderator.close`, `Moderator.count`, `Moderator.hold`, `Moderator.impersonationHits`, `Moderator.raidHits`, `Moderator.scan`, `Moderator.schedule`, `Moderator.strike` +3 |
 | `Moderator.inline` | 187–197 |  | `Moderator.impersonationHits`, `Moderator.scan`, `policy.js:decide`, `render.js:render` |
 | `Moderator.note` | 200–203 |  | `Moderator.journal` |
@@ -3039,30 +3044,30 @@ _нет функций_
 | `Moderator.blocklist` | 545–547 | 2 |  |
 | `Moderator.status` | 550–567 |  |  |
 
-## modules/moderation/src/normalize.js · 349 строк
+## modules/moderation/src/normalize.js · 351 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fold1` | 65–72 | 1 |  |
-| `skeleton` | 80–95 | 3 | `fold1` |
-| `altsCyr` | 115–120 |  |  |
-| `altsLat` | 122–127 |  |  |
-| `expand` | 130–143 | 2 |  |
-| `collapse` | 145–145 | 1 |  |
-| `unwild` | 148–163 | 1 |  |
-| `foldWord` | 169–189 | 3 | `expand`, `variants` |
-| `variants` | 180–184 | 1 | `collapse`, `expand`, `unwild` |
-| `isUnit` | 193–193 | 1 |  |
-| `tokens` | 200–226 | 3 | `isUnit` |
-| `candidates` | 233–279 | 1 | `add`, `from`, `to` |
-| `add` | 235–239 | 1 | `foldWord` |
-| `from` | 241–241 | 1 |  |
-| `to` | 242–242 | 1 |  |
-| `phrase` | 286–315 | 3 | `foldWord` |
-| `phraseVariants` | 318–320 | 1 |  |
-| `phraseSpan` | 323–332 | 1 |  |
-| `latinTwin` | 338–345 | 1 |  |
-| `foldPattern` | 348–348 | 1 |  |
+| `fold1` | 67–74 | 1 |  |
+| `skeleton` | 82–97 | 3 | `fold1` |
+| `altsCyr` | 117–122 |  |  |
+| `altsLat` | 124–129 |  |  |
+| `expand` | 132–145 | 2 |  |
+| `collapse` | 147–147 | 1 |  |
+| `unwild` | 150–165 | 1 |  |
+| `foldWord` | 171–191 | 3 | `expand`, `variants` |
+| `variants` | 182–186 | 1 | `collapse`, `expand`, `unwild` |
+| `isUnit` | 195–195 | 1 |  |
+| `tokens` | 202–228 | 3 | `isUnit` |
+| `candidates` | 235–281 | 1 | `add`, `from`, `to` |
+| `add` | 237–241 | 1 | `foldWord` |
+| `from` | 243–243 | 1 |  |
+| `to` | 244–244 | 1 |  |
+| `phrase` | 288–317 | 3 | `foldWord` |
+| `phraseVariants` | 320–322 | 1 |  |
+| `phraseSpan` | 325–334 | 1 |  |
+| `latinTwin` | 340–347 | 1 |  |
+| `foldPattern` | 350–350 | 1 |  |
 
 ## modules/moderation/src/numerals.js · 134 строк
 
@@ -3093,11 +3098,11 @@ _нет функций_
 |---|---|---|---|
 | `mergeSpans` | 15–27 | 2 |  |
 | `calm` | 30–39 | 1 |  |
-| `render` | 47–66 | 3 | `calm`, `lines.js:sanitizeText`, `mergeSpans` |
-| `redact` | 72–88 | 1 | `lines.js:sanitizeText`, `mark`, `mergeSpans` |
+| `render` | 47–66 | 3 | `calm`, `mergeSpans`, `text.js:sanitizeText` |
+| `redact` | 72–88 | 1 | `mark`, `mergeSpans`, `text.js:sanitizeText` |
 | `mark` | 78–78 | 1 |  |
 
-## modules/moderation/src/rules.js · 501 строк
+## modules/moderation/src/rules.js · 527 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3107,9 +3112,9 @@ _нет функций_
 | `raw` | 73–73 |  |  |
 | `near` | 74–75 |  | `src` |
 | `luhn` | 250–261 |  |  |
-| `compileRules` | 479–500 | 1 | `byLang` |
-| `any` | 492–492 | 1 |  |
-| `byLang` | 493–498 | 1 | `any` |
+| `compileRules` | 505–526 | 1 | `byLang` |
+| `any` | 518–518 | 1 |  |
+| `byLang` | 519–524 | 1 | `any` |
 
 ## modules/moderation/test/moderator.test.mjs · 304 строк
 
@@ -3128,48 +3133,57 @@ _нет функций_
 | `budget` | 13–13 |  |  |
 | `p99` | 26–37 |  |  |
 
-## modules/moderation/test/policy.test.mjs · 170 строк
+## modules/moderation/test/policy.test.mjs · 171 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `atLeast` | 8–8 |  |  |
 | `t` | 59–59 |  |  |
-| `fake` | 151–158 |  | `complete` |
-| `complete` | 153–156 | 1 |  |
+| `fake` | 152–159 |  | `complete` |
+| `complete` | 154–157 | 1 |  |
 
-## modules/moderation/test/rules.test.mjs · 358 строк
+## modules/moderation/test/rules.test.mjs · 396 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `check` | 11–14 |  |  |
 | `act` | 15–15 |  |  |
-| `one` | 229–229 |  |  |
+| `one` | 267–267 |  |  |
 
 ## modules/perf.mjs · 31 строк
 
 _нет функций_
 
-## modules/show-service/src/api.js · 371 строк
+## modules/show-service/src/api.js · 391 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `statusForAck` | 46–66 | 1 |  |
-| `send` | 68–78 | 5 |  |
+| `statusForAck` | 46–66 | 2 |  |
+| `send` | 68–78 | 9 |  |
 | `readRaw` | 81–94 | 2 | `proc-sampler.mjs:ProcSampler.resolve` |
-| `readBody` | 97–108 | 3 | `readRaw` |
-| `apiHandler` | 123–370 | 1 | `control`, `emulate`, `moderation`, `webhook` |
-| `corsFor` | 128–140 | 1 |  |
-| `auth` | 143–151 | 4 |  |
-| `allow` | 153–162 | 3 |  |
-| `health` | 165–174 | 1 |  |
-| `state` | 176–191 | 1 |  |
-| `control` | 193–221 | 2 | `allow`, `auth`, `chaos-source.js:chaosForUpstream`, `readBody`, `send`, `statusForAck` |
-| `hookAllow` | 223–230 | 1 |  |
-| `webhook` | 233–263 | 2 | `hookAllow`, `readRaw`, `send`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
-| `emulate` | 266–286 | 2 | `allow`, `auth`, `readBody`, `send`, `webhook.js:parseWebhook`, `withIds` |
-| `withIds` | 280–280 | 1 | `emulator.js:emulatedId` |
-| `moderation` | 289–311 | 2 | `allow`, `auth`, `readBody`, `send` |
-| `handler` | 313–366 | 3 | `auth`, `control`, `corsFor`, `emulate`, `health`, `moderation`, `send`, `state`, `webhook` |
+| `readBody` | 97–108 | 4 | `readRaw` |
+| `reject` | 111–111 | 10 | `send` |
+| `bodyError` | 113–113 | 5 | `reject` |
+| `corsHeaders` | 116–128 | 1 |  |
+| `authorize` | 131–139 | 1 |  |
+| `tokenBucket` | 142–154 | 2 | `take` |
+| `take` | 145–152 | 3 |  |
+| `authed` | 160–166 | 7 | `authorize`, `reject` |
+| `limited` | 169–176 | 4 | `reject`, `take`, `tokenBucket` |
+| `healthOf` | 179–190 | 1 |  |
+| `stateOf` | 192–207 | 1 |  |
+| `getState` | 209–212 |  | `authed`, `send`, `stateOf` |
+| `getEvents` | 214–222 |  | `authed`, `send` |
+| `postMode` | 225–235 |  | `authed`, `bodyError`, `limited`, `readBody`, `send`, `statusForAck` |
+| `postChaos` | 238–251 |  | `authed`, `bodyError`, `chaos-source.js:chaosForUpstream`, `limited`, `readBody`, `reject`, `send`, `statusForAck` |
+| `postWebhook` | 254–286 |  | `bodyError`, `readRaw`, `reject`, `send`, `take`, `webhook.js:parseWebhook`, `webhook.js:verifyWebhook` |
+| `postEmulate` | 289–305 |  | `authed`, `bodyError`, `limited`, `readBody`, `reject`, `send`, `webhook.js:parseWebhook`, `withIds` |
+| `withIds` | 299–299 | 1 | `emulator.js:emulatedId` |
+| `getModeration` | 308–313 |  | `authed`, `reject`, `send` |
+| `postModeration` | 316–328 |  | `authed`, `bodyError`, `limited`, `readBody`, `reject`, `send` |
+| `apiHandler` | 357–390 | 2 | `healthOf`, `tokenBucket` |
+| `handler` | 361–386 | 3 | `corsHeaders`, `fail`, `reject` |
+| `fail` | 377–379 | 1 | `reject` |
 
 ## modules/show-service/src/chaos-source.js · 33 строк
 
@@ -3262,14 +3276,14 @@ _нет функций_
 | `DonationHost.live` | 530–532 | 2 |  |
 | `DonationHost.cancelAll` | 534–538 | 2 | `DonationHost.flushEvents`, `DonationHost.time` |
 | `DonationHost.chaosAlive` | 540–546 | 1 |  |
-| `DonationHost.worldParams` | 549–566 | 1 | `lines.js:isSafeText` |
+| `DonationHost.worldParams` | 549–566 | 1 |  |
 | `DonationHost.send` | 568–578 | 1 | `DonationHost.onAck`, `DonationHost.worldParams` |
 | `DonationHost.onAck` | 580–593 | 1 | `DonationHost.flushEvents`, `bump` |
 | `DonationHost.owns` | 596–600 |  |  |
 | `DonationHost.flushEvents` | 604–610 | 7 | `DonationHost.donationEvent`, `DonationHost.publishChaos`, `DonationHost.publishDonation`, `DonationHost.settle` |
 | `DonationHost.donationEvent` | 612–631 | 1 | `donationTitle` |
 | `DonationHost.publishDonation` | 633–638 | 3 |  |
-| `DonationHost.publishChaos` | 640–676 | 1 | `lines.js:isSafeText` |
+| `DonationHost.publishChaos` | 640–676 | 1 |  |
 | `DonationHost.moderationView` | 681–683 |  | `DonationHost.status` |
 | `DonationHost.moderate` | 689–711 |  | `DonationHost.flushEvents`, `str` |
 | `str` | 691–691 | 1 |  |
@@ -3331,20 +3345,30 @@ _нет функций_
 | `RevocationList.refresh` | 55–81 |  | `RevocationList.has`, `parseRevoked` |
 | `RevocationList.status` | 83–85 |  |  |
 
-## modules/show-service/src/service.js · 268 строк
+## modules/show-service/src/service.js · 305 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `startShowService` | 47–265 |  | `api.js:apiHandler`, `chaos-source.js:chaosForUpstream`, `close`, `donations-e2e.mjs:api`, `flush`, `flushSoon`, `mirrorMode`, `notFound`, `setExtraState`, `static.js:staticHandler` |
-| `verify` | 59–63 |  | `token.js:verifyToken` |
-| `flushSoon` | 92–96 | 2 |  |
-| `flush` | 97–105 | 1 |  |
-| `mirrorMode` | 107–115 | 1 |  |
-| `publish` | 153–157 |  | `flushSoon` |
-| `notFound` | 160–165 | 1 |  |
-| `extraState` | 166–166 |  |  |
-| `setExtraState` | 253–255 | 1 |  |
-| `close` | 256–263 | 1 |  |
+| `serviceTokens` | 42–52 | 1 |  |
+| `verify` | 46–50 |  | `token.js:verifyToken` |
+| `serviceHub` | 58–81 | 1 | `chaos-source.js:chaosForUpstream` |
+| `worldFlusher` | 84–107 | 1 | `flush`, `markDirty`, `soon` |
+| `flush` | 87–95 | 1 |  |
+| `soon` | 98–102 | 4 |  |
+| `markDirty` | 103–105 | 2 |  |
+| `upstreamHandlers` | 110–150 | 1 |  |
+| `mirrorMode` | 111–119 | 1 |  |
+| `onMessage` | 120–144 |  | `markDirty`, `mirrorMode`, `soon` |
+| `onState` | 145–148 |  |  |
+| `notFound` | 153–158 | 1 |  |
+| `donationQueue` | 161–168 | 1 |  |
+| `logDonationSetup` | 171–175 | 1 |  |
+| `revocationPoll` | 178–190 | 1 |  |
+| `startShowService` | 200–302 |  | `api.js:apiHandler`, `close`, `donationQueue`, `donations-e2e.mjs:api`, `logDonationSetup`, `notFound`, `revocationPoll`, `serviceHub`, `serviceTokens`, `setExtraState` +4 |
+| `publish` | 217–221 |  | `soon` |
+| `extraState` | 223–223 |  |  |
+| `setExtraState` | 290–292 | 1 |  |
+| `close` | 293–300 | 1 |  |
 
 ## modules/show-service/src/static.js · 90 строк
 
@@ -3369,6 +3393,18 @@ _нет функций_
 | `Upstream.open` | 107–109 |  |  |
 | `Upstream.control` | 116–121 |  |  |
 | `Upstream.status` | 124–136 |  |  |
+
+## modules/show-service/test/api-routes.test.mjs · 126 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `fakeReq` | 9–19 | 1 |  |
+| `fakeRes` | 21–40 | 1 | `end`, `writeHead` |
+| `writeHead` | 29–33 | 1 |  |
+| `end` | 34–37 | 1 |  |
+| `make` | 42–48 |  | `api.js:apiHandler` |
+| `call` | 50–58 |  | `fakeReq`, `fakeRes` |
+| `rejected` | 65–65 |  |  |
 
 ## modules/show-service/test/chaos-source.test.mjs · 26 строк
 
@@ -4396,60 +4432,59 @@ _нет функций_
 | `totalsOf` | 243–295 |  | `add`, `mean`, `q`, `round`, `sorted`, `sum` |
 | `st` | 356–359 |  | `q`, `round`, `sorted` |
 
-## scripts/bench/character-engine.mjs · 228 строк
+## scripts/bench/character-engine.mjs · 227 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `arg` | 29–32 | 2 |  |
-| `has` | 33–33 |  |  |
-| `scenario` | 40–61 | 1 |  |
-| `offline` | 63–160 |  | `arg`, `scenario` |
-| `live` | 162–210 |  | `arg` |
+| `arg` | 28–31 | 2 |  |
+| `has` | 32–32 |  |  |
+| `scenario` | 39–60 | 1 |  |
+| `offline` | 62–159 |  | `arg`, `scenario` |
+| `live` | 161–209 |  | `arg` |
 
-## scripts/bench/director-alien-sim.mjs · 761 строк
+## scripts/bench/director-alien-sim.mjs · 758 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `signTest` | 79–91 | 3 |  |
-| `sha` | 93–93 | 2 |  |
-| `round` | 94–94 | 9 |  |
-| `sig` | 96–96 | 3 |  |
-| `sum` | 97–97 | 3 |  |
-| `mean` | 98–98 | 8 | `sum` |
-| `median` | 99–104 | 3 |  |
-| `workerMain` | 108–333 |  | `decoys`, `fixProfile`, `hide`, `scenario`, `tension`, `water` |
-| `confirmer` | 116–124 | 2 |  |
-| `scenario` | 127–178 | 1 | `confirmer`, `round`, `sha` |
-| `tension` | 181–187 | 1 |  |
-| `fixProfile` | 190–192 | 3 |  |
-| `decoys` | 195–211 | 2 |  |
-| `hide` | 214–236 | 1 | `arenas.js:makeArena`, `confirmer`, `decoys`, `fixProfile` |
-| `water` | 239–321 | 1 | `fixProfile`, `nearest`, `round` |
-| `policy` | 246–274 |  | `act` |
-| `act` | 247–273 | 1 | `bot.js:visibleMobs` |
-| `nearest` | 293–293 | 1 |  |
-| `Pool.constructor` | 338–365 |  | `Pool.pump` |
-| `Pool.run` | 367–375 | 1 | `Pool.pump` |
-| `Pool.pump` | 377–385 | 2 |  |
-| `Pool.close` | 387–389 | 1 |  |
-| `entropy` | 395–402 | 1 | `sum` |
-| `jaccard` | 404–410 | 1 |  |
-| `resultant` | 413–418 | 1 | `sum` |
-| `sessionReward` | 420–420 |  | `mean` |
-| `learning` | 422–468 | 1 | `arm`, `mean`, `sig`, `signTest` |
-| `arm` | 430–449 | 3 | `mean`, `round` |
-| `predictability` | 470–496 | 1 | `entropy`, `jaccard`, `mean`, `quant`, `resultant`, `round` |
-| `quant` | 498–502 | 2 |  |
-| `tensionSummary` | 504–544 | 1 | `round`, `summarize` |
-| `summarize` | 534–542 | 1 | `mean`, `median`, `quant`, `round` |
-| `hideSummary` | 546–574 | 1 | `arm`, `sig`, `signTest` |
-| `arm` | 570–570 | 3 | `mean`, `median`, `round` |
-| `waterSummary` | 576–614 | 1 | `arm`, `sig`, `signTest` |
-| `arm` | 606–612 | 3 | `mean`, `median`, `round` |
-| `args` | 618–634 | 1 |  |
-| `get` | 620–623 |  |  |
-| `main` | 636–757 |  | `Pool.close`, `Pool.run`, `args`, `hideSummary`, `learning`, `mean`, `predictability`, `progress`, `round`, `sha` +2 |
-| `progress` | 641–644 | 1 |  |
+| `signTest` | 78–90 | 3 |  |
+| `sha` | 92–92 | 2 |  |
+| `round` | 93–93 | 9 |  |
+| `sig` | 95–95 | 3 |  |
+| `sum` | 96–96 | 3 |  |
+| `mean` | 97–97 | 7 | `sum` |
+| `median` | 98–103 | 3 |  |
+| `workerMain` | 107–332 |  | `decoys`, `fixProfile`, `hide`, `scenario`, `tension`, `water` |
+| `confirmer` | 115–123 | 2 |  |
+| `scenario` | 126–177 | 1 | `confirmer`, `round`, `sha` |
+| `tension` | 180–186 | 1 |  |
+| `fixProfile` | 189–191 | 3 |  |
+| `decoys` | 194–210 | 2 |  |
+| `hide` | 213–235 | 1 | `arenas.js:makeArena`, `confirmer`, `decoys`, `fixProfile` |
+| `water` | 238–320 | 1 | `fixProfile`, `nearest`, `round` |
+| `policy` | 245–273 |  | `act` |
+| `act` | 246–272 | 1 | `bot.js:visibleMobs` |
+| `nearest` | 292–292 | 1 |  |
+| `Pool.constructor` | 337–364 |  | `Pool.pump` |
+| `Pool.run` | 366–374 | 1 | `Pool.pump` |
+| `Pool.pump` | 376–384 | 2 |  |
+| `Pool.close` | 386–388 | 1 |  |
+| `entropy` | 394–401 | 1 | `sum` |
+| `jaccard` | 403–409 | 1 |  |
+| `resultant` | 412–417 | 1 | `sum` |
+| `learning` | 419–465 | 1 | `arm`, `mean`, `sig`, `signTest` |
+| `arm` | 427–446 | 3 | `mean`, `round` |
+| `predictability` | 467–493 | 1 | `entropy`, `jaccard`, `mean`, `quant`, `resultant`, `round` |
+| `quant` | 495–499 | 2 |  |
+| `tensionSummary` | 501–541 | 1 | `round`, `summarize` |
+| `summarize` | 531–539 | 1 | `mean`, `median`, `quant`, `round` |
+| `hideSummary` | 543–571 | 1 | `arm`, `sig`, `signTest` |
+| `arm` | 567–567 | 3 | `mean`, `median`, `round` |
+| `waterSummary` | 573–611 | 1 | `arm`, `sig`, `signTest` |
+| `arm` | 603–609 | 3 | `mean`, `median`, `round` |
+| `args` | 615–631 | 1 |  |
+| `get` | 617–620 |  |  |
+| `main` | 633–754 |  | `Pool.close`, `Pool.run`, `args`, `hideSummary`, `learning`, `mean`, `predictability`, `progress`, `round`, `sha` +2 |
+| `progress` | 638–641 | 1 |  |
 
 ## scripts/bench/director-hunter.mjs · 785 строк
 
@@ -4605,17 +4640,26 @@ _нет функций_
 |---|---|---|---|
 | `fail` | 80–83 |  |  |
 
-## scripts/check-invariants.mjs · 210 строк
+## scripts/check-invariants.mjs · 212 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rel` | 38–38 |  |  |
-| `git` | 39–39 |  |  |
-| `walk` | 41–50 |  |  |
-| `isCode` | 52–52 |  |  |
-| `stripCommentsAndStrings` | 55–60 |  |  |
-| `check` | 63–63 |  |  |
-| `runChecks` | 185–199 |  |  |
+| `rel` | 40–40 |  |  |
+| `git` | 41–41 |  |  |
+| `walk` | 43–52 |  |  |
+| `isCode` | 54–54 |  |  |
+| `stripCommentsAndStrings` | 57–62 |  |  |
+| `check` | 65–65 |  |  |
+| `runChecks` | 187–201 |  |  |
+
+## scripts/ci-flake-rate.mjs · 91 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `readResults` | 17–30 | 1 |  |
+| `flakeRate` | 33–51 | 1 |  |
+| `markdown` | 53–61 | 1 |  |
+| `main` | 73–88 |  | `cli.mjs:cliArgs`, `flakeRate`, `markdown`, `readResults` |
 
 ## scripts/ci-log-tail.mjs · 67 строк
 
@@ -4716,7 +4760,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `argsError` | 11–24 | 2 |  |
-| `cliArgs` | 34–50 |  | `argsError` |
+| `cliArgs` | 34–50 | 1 | `argsError` |
 
 ## scripts/pack-warden-tactic.mjs · 187 строк
 
@@ -4771,17 +4815,26 @@ _нет функций_
 | `cli` | 16–21 | 1 |  |
 | `show` | 22–22 |  | `cli` |
 
-## scripts/test/build-plugin.test.mjs · 128 строк
+## scripts/test/build-plugin.test.mjs · 215 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fakeTree` | 18–34 |  | `put` |
+| `fakeTree` | 18–34 | 1 | `put` |
 | `put` | 23–26 | 1 |  |
 | `run` | 36–39 |  |  |
 | `sha256` | 41–41 | 1 |  |
 | `walk` | 43–45 |  |  |
 | `sourcesSha` | 48–52 |  | `sha256` |
 | `age` | 55–58 |  |  |
+| `fakeJdk` | 130–136 |  |  |
+| `buildableTree` | 139–147 |  | `fakeTree` |
+| `runEnv` | 149–152 |  |  |
+
+## scripts/test/ci-flake-rate.test.mjs · 55 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `dir` | 13–17 |  |  |
 
 ## scripts/test/cli.test.mjs · 117 строк
 
@@ -4845,7 +4898,7 @@ _нет функций_
 | `item` | 26–27 |  | `ench` |
 | `block` | 28–32 |  |  |
 
-## scripts/test/director-alien-tap.test.mjs · 94 строк
+## scripts/test/director-alien-tap.test.mjs · 120 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -4854,6 +4907,14 @@ _нет функций_
 | `frame` | 19–19 |  |  |
 | `ack` | 20–20 |  |  |
 | `hit` | 21–21 |  |  |
+
+## scripts/test/director-stress-soak.test.mjs · 49 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `telemetry` | 7–13 |  |  |
+| `run` | 33–37 |  | `director-stress.mjs:soakChecks` |
+| `byName` | 41–41 |  |  |
 
 ## scripts/test/donation-emulator.test.mjs · 78 строк
 
@@ -4909,111 +4970,120 @@ _нет функций_
 | `logTailAnnotation` | 31–41 |  | `escData`, `escProp` |
 | `printCheck` | 47–50 | 5 | `errorAnnotation`, `formatCheck` |
 
-## server-pack/scripts/demo-director.mjs · 217 строк
+## server-pack/scripts/demo-director.mjs · 219 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `llmEnv` | 36–45 | 1 |  |
 | `st0` | 47–47 | 1 |  |
 | `sayer` | 48–48 | 1 |  |
-| `main` | 50–212 |  | `director-stress.mjs:bootServer`, `director-stress.mjs:botSees`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:streamerBot`, `director-stress.mjs:streamerFights`, `llmEnv`, `opt`, `paper-it.mjs:paperBuild` +8 |
+| `main` | 50–214 |  | `director-stress.mjs:bootServer`, `director-stress.mjs:botSees`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:streamerBot`, `director-stress.mjs:streamerFights`, `llmEnv`, `opt`, `paper-it.mjs:paperBuild` +8 |
 | `opt` | 52–55 | 1 |  |
 | `stopFight` | 81–81 | 1 |  |
-| `stop` | 85–107 | 1 | `paper-it.mjs:until`, `stopFight` |
+| `stop` | 85–109 | 1 | `paper-it.mjs:until`, `stopFight` |
 
-## server-pack/scripts/director-alien.mjs · 1026 строк
-
-| Функция | Строки | ← | Вызывает |
-|---|---|---|---|
-| `r2` | 76–76 | 6 |  |
-| `span` | 77–77 | 1 | `stats.js:percentile` |
-| `tapDirector` | 83–184 | 2 | `episodes`, `latest`, `restore`, `summary` |
-| `latest` | 88–88 | 1 |  |
-| `restore` | 136–138 | 3 |  |
-| `summary` | 140–156 | 3 | `r2`, `span` |
-| `episodes` | 161–182 | 2 | `late`, `touched` |
-| `touched` | 166–166 | 1 |  |
-| `late` | 168–168 | 1 |  |
-| `nearestHunter` | 187–199 | 1 |  |
-| `streamer` | 202–218 | 1 | `arm`, `paper-it.mjs:connectBot` |
-| `arm` | 204–207 | 1 |  |
-| `placeBeside` | 221–247 | 1 | `vec3` |
-| `lightUp` | 254–275 | 1 | `vec3` |
-| `ring` | 258–262 |  |  |
-| `fakeLlm` | 282–330 | 1 | `close`, `text` |
-| `text` | 298–298 | 1 |  |
-| `close` | 325–328 | 3 |  |
-| `tpBot` | 333–336 | 2 | `paper-it.mjs:until` |
-| `fill` | 339–342 | 1 |  |
-| `buildHabitsArena` | 352–379 | 1 | `fill` |
-| `swimAcross` | 382–396 | 1 | `paper-it.mjs:until`, `vec3` |
-| `brainSampler` | 403–470 | 2 | `inc`, `r2` |
-| `inc` | 424–424 | 1 |  |
-| `habitsPhase` | 483–716 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate`, `fakeLlm` +12 |
-| `sec` | 488–488 | 2 | `r2` |
-| `mark` | 490–493 | 1 | `sec` |
-| `A` | 515–515 | 4 |  |
-| `counts` | 516–516 | 1 | `A` |
-| `branches` | 517–517 | 1 | `A` |
-| `stats` | 518–518 | 2 | `A` |
-| `sinceConfirmed` | 519–522 | 1 |  |
-| `readyHunter` | 595–603 | 1 |  |
-| `swimOnce` | 604–627 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
-| `waited` | 639–639 | 1 | `stats` |
-| `runSeed` | 719–979 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +14 |
-| `kill` | 722–724 |  |  |
-| `main` | 981–1020 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
-| `opt` | 983–986 | 1 |  |
-| `vec3` | 1003–1003 | 4 |  |
-| `check` | 1007–1010 | 2 | `checks.mjs:printCheck` |
-
-## server-pack/scripts/director-stress.mjs · 750 строк
+## server-pack/scripts/director-alien.mjs · 1143 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `vec3` | 54–54 | 1 |  |
-| `IMMORTAL` | 77–82 | 1 |  |
-| `r1` | 84–84 | 4 |  |
-| `r2` | 85–85 | 2 |  |
-| `stat` | 86–90 | 2 | `f`, `stats.js:percentile` |
-| `f` | 88–88 | 1 |  |
-| `spread` | 91–91 | 1 | `stats.js:percentile` |
-| `bootServer` | 96–116 | 4 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
-| `pluginStats` | 119–127 | 3 |  |
-| `locateBiome` | 130–135 | 1 |  |
-| `probe` | 144–161 | 1 | `at`, `floor`, `open`, `vec3` |
-| `at` | 146–146 | 1 |  |
-| `open` | 147–147 | 1 |  |
-| `floor` | 148–148 | 2 |  |
-| `flood` | 164–187 | 2 | `key` |
-| `key` | 165–165 | 1 |  |
-| `openest` | 190–203 | 1 |  |
-| `teleport` | 205–210 | 2 | `paper-it.mjs:sleep`, `paper-it.mjs:until` |
-| `pickSurface` | 213–243 | 1 | `flood` |
-| `placeStreamer` | 252–314 | 4 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
-| `botSees` | 319–327 | 2 |  |
-| `streamerFights` | 330–352 | 3 |  |
-| `streamerBot` | 355–373 | 3 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
-| `arm` | 357–359 | 1 | `IMMORTAL` |
-| `hangingLlm` | 378–396 | 1 | `close`, `requests` |
-| `requests` | 387–389 | 1 |  |
-| `close` | 390–394 | 3 |  |
-| `startDirectorService` | 399–465 | 5 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
-| `close` | 459–463 | 3 |  |
-| `lastTel` | 469–469 | 1 |  |
-| `tickRate` | 472–477 | 4 |  |
-| `settle` | 480–493 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
-| `diffMap` | 495–502 | 2 |  |
-| `runScene` | 505–623 | 1 | `botSees`, `check`, `close`, `diffMap`, `hangingLlm`, `lastTel`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `placeStreamer`, `pluginStats` +11 |
-| `stopFight` | 519–519 | 1 |  |
-| `span` | 553–553 | 2 |  |
-| `win` | 554–554 | 1 | `span`, `stat` |
-| `javaVersion` | 628–632 | 1 |  |
-| `hostInfo` | 634–638 | 1 | `javaVersion` |
-| `main` | 640–744 |  | `bootServer`, `check`, `hostInfo`, `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `paper-it.mjs:until`, `r1`, `scene`, `streamerBot` +2 |
-| `opt` | 642–645 | 1 |  |
-| `check` | 663–666 | 3 | `checks.mjs:printCheck` |
-| `scene` | 696–706 | 1 | `check`, `runScene` |
+| `guarding` | 94–96 | 1 |  |
+| `fightShort` | 102–108 | 1 |  |
+| `r2` | 118–118 | 6 |  |
+| `span` | 119–119 | 1 | `stats.js:percentile` |
+| `tapDirector` | 125–226 | 2 | `episodes`, `latest`, `restore`, `summary` |
+| `latest` | 130–130 | 1 |  |
+| `restore` | 178–180 | 3 |  |
+| `summary` | 182–198 | 3 | `r2`, `span` |
+| `episodes` | 203–224 | 2 | `late`, `touched` |
+| `touched` | 208–208 | 1 |  |
+| `late` | 210–210 | 1 |  |
+| `nearestHunter` | 229–241 | 1 |  |
+| `streamer` | 244–260 | 1 | `arm`, `paper-it.mjs:connectBot` |
+| `arm` | 246–249 | 1 |  |
+| `placeBeside` | 263–289 | 1 | `vec3` |
+| `lightUp` | 296–317 | 1 | `vec3` |
+| `ring` | 300–304 |  |  |
+| `fakeLlm` | 324–372 | 1 | `close`, `text` |
+| `text` | 340–340 | 1 |  |
+| `close` | 367–370 | 3 |  |
+| `tpBot` | 375–378 | 2 | `paper-it.mjs:until` |
+| `fill` | 381–384 | 1 |  |
+| `buildHabitsArena` | 394–421 | 1 | `fill` |
+| `swimAcross` | 424–438 | 1 | `paper-it.mjs:until`, `vec3` |
+| `brainSampler` | 445–512 | 2 | `inc`, `r2` |
+| `inc` | 466–466 | 1 |  |
+| `habitsPhase` | 525–820 | 1 | `A`, `brainSampler`, `branches`, `buildHabitsArena`, `check`, `close`, `contacted`, `counts`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +15 |
+| `sec` | 530–530 | 2 | `r2` |
+| `mark` | 532–535 | 1 | `sec` |
+| `A` | 557–557 | 4 |  |
+| `counts` | 558–558 | 1 | `A` |
+| `branches` | 559–559 | 1 | `A` |
+| `stats` | 560–560 | 2 | `A` |
+| `sinceConfirmed` | 561–564 | 2 |  |
+| `contacted` | 626–629 | 1 |  |
+| `nearBehind` | 637–643 | 1 |  |
+| `readyHunter` | 699–707 | 1 |  |
+| `swimOnce` | 708–731 | 1 | `paper-it.mjs:sleep`, `paper-it.mjs:until`, `readyHunter`, `sinceConfirmed`, `swimAcross`, `tpBot`, `vec3` |
+| `waited` | 743–743 | 1 | `stats` |
+| `runSeed` | 823–1096 | 1 | `brainSampler`, `check`, `close`, `director-stress.mjs:bootServer`, `director-stress.mjs:diffMap`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:pluginStats`, `director-stress.mjs:settle`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:tickRate` +16 |
+| `kill` | 826–828 |  |  |
+| `main` | 1098–1137 |  | `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `r2`, `runSeed` |
+| `opt` | 1100–1103 | 1 |  |
+| `vec3` | 1120–1120 | 4 |  |
+| `check` | 1124–1127 | 2 | `checks.mjs:printCheck` |
+
+## server-pack/scripts/director-stress.mjs · 826 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `vec3` | 58–58 | 1 |  |
+| `IMMORTAL` | 81–86 | 1 |  |
+| `r1` | 88–88 | 6 |  |
+| `r2` | 89–89 | 3 |  |
+| `stat` | 90–94 | 3 | `f`, `stats.js:percentile` |
+| `f` | 92–92 | 2 |  |
+| `spread` | 95–95 | 2 | `stats.js:percentile` |
+| `bootServer` | 100–120 | 4 | `paper-it.mjs:freePort`, `paper-it.mjs:prepareServer`, `r1` |
+| `pluginStats` | 123–131 | 3 |  |
+| `locateBiome` | 134–139 | 1 |  |
+| `probe` | 148–165 | 1 | `at`, `floor`, `open`, `vec3` |
+| `at` | 150–150 | 1 |  |
+| `open` | 151–151 | 1 |  |
+| `floor` | 152–152 | 2 |  |
+| `flood` | 168–191 | 2 | `key` |
+| `key` | 169–169 | 1 |  |
+| `openest` | 194–207 | 1 |  |
+| `teleport` | 209–214 | 2 | `paper-it.mjs:sleep`, `paper-it.mjs:until` |
+| `pickSurface` | 217–247 | 1 | `flood` |
+| `placeStreamer` | 256–318 | 4 | `flood`, `locateBiome`, `openest`, `paper-it.mjs:sleep`, `pickSurface`, `probe`, `teleport` |
+| `botSees` | 323–331 | 2 |  |
+| `streamerFights` | 334–356 | 3 |  |
+| `streamerBot` | 359–377 | 3 | `arm`, `paper-it.mjs:connectBot`, `paper-it.mjs:until` |
+| `arm` | 361–363 | 1 | `IMMORTAL` |
+| `hangingLlm` | 382–400 | 1 | `close`, `requests` |
+| `requests` | 391–393 | 1 |  |
+| `close` | 394–398 | 3 |  |
+| `startDirectorService` | 403–469 | 5 | `close`, `paper-it.mjs:until`, `token.js:issueToken` |
+| `close` | 463–467 | 3 |  |
+| `lastTel` | 473–473 | 1 |  |
+| `tickRate` | 476–481 | 5 |  |
+| `settle` | 484–497 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
+| `diffMap` | 499–506 | 2 |  |
+| `rssMiB` | 512–519 | 1 | `r1` |
+| `soakWindow` | 522–538 | 1 | `r1`, `r2`, `rssMiB`, `spread`, `stat`, `tickRate` |
+| `soakChecks` | 541–556 | 2 | `bad`, `check`, `mem` |
+| `bad` | 542–542 | 1 | `f` |
+| `mem` | 552–552 | 1 |  |
+| `runScene` | 559–690 | 1 | `botSees`, `check`, `close`, `diffMap`, `hangingLlm`, `lastTel`, `paper-it.mjs:sleep`, `paper-it.mjs:until`, `placeStreamer`, `pluginStats` +13 |
+| `stopFight` | 573–573 | 1 |  |
+| `span` | 619–619 | 2 |  |
+| `win` | 620–620 | 1 | `span`, `stat` |
+| `javaVersion` | 695–699 | 1 |  |
+| `hostInfo` | 701–705 | 1 | `javaVersion` |
+| `main` | 707–820 |  | `bootServer`, `check`, `hostInfo`, `opt`, `paper-it.mjs:paperBuild`, `paper-it.mjs:pluginJar`, `paper-it.mjs:until`, `r1`, `scene`, `streamerBot` +2 |
+| `opt` | 709–712 | 1 |  |
+| `check` | 737–740 | 4 | `checks.mjs:printCheck` |
+| `scene` | 770–780 | 1 | `check`, `runScene` |
 
 ## server-pack/scripts/donations-e2e.mjs · 635 строк
 
@@ -5064,7 +5134,7 @@ _нет функций_
 | `groups` | 288–288 |  |  |
 | `fmt` | 325–325 |  |  |
 
-## server-pack/scripts/paper-it.mjs · 1100 строк
+## server-pack/scripts/paper-it.mjs · 1106 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -5075,43 +5145,43 @@ _нет функций_
 | `viewAngle` | 108–116 | 1 |  |
 | `percentile` | 118–124 | 1 |  |
 | `Paper.constructor` | 129–134 |  |  |
-| `Paper.start` | 136–163 | 1 | `persona.js:r` |
-| `onLine` | 150–154 |  |  |
-| `Paper.command` | 165–167 | 4 |  |
-| `Paper.waitLine` | 169–178 | 2 | `until` |
-| `Paper.query` | 181–185 | 3 | `Paper.command`, `Paper.waitLine` |
-| `Paper.stop` | 187–194 | 1 | `Paper.command`, `sleep` |
-| `paperBuild` | 197–203 | 7 | `fetch-paper.mjs:fetchPaper` |
-| `pluginJar` | 205–210 | 7 |  |
-| `prepareServer` | 216–261 | 4 | `sub` |
-| `sub` | 252–255 | 1 |  |
-| `connectBot` | 265–293 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
-| `fail` | 273–278 | 1 |  |
-| `item` | 295–298 | 2 |  |
-| `hotbar` | 299–299 | 1 | `item` |
-| `sameItems` | 300–300 | 1 |  |
-| `countOf` | 301–301 | 1 |  |
-| `main` | 305–1091 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
-| `opt` | 307–310 | 1 |  |
-| `check` | 319–322 | 1 | `checks.mjs:printCheck` |
-| `waitFeed` | 414–414 | 1 | `until` |
-| `cmd` | 434–441 | 1 | `sleep` |
-| `invSnap` | 452–452 | 1 |  |
-| `invIs` | 627–627 | 1 |  |
-| `dctl` | 745–745 | 4 |  |
-| `withFrames` | 747–756 | 1 | `dctl`, `until` |
-| `directorNow` | 776–779 | 1 | `Paper.query` |
-| `hurtBy` | 801–801 | 2 |  |
-| `damageByHusk` | 812–812 | 1 | `Paper.command` |
-| `noHurt` | 813–820 | 1 | `dctl`, `hurtBy`, `sleep` |
-| `strikesNow` | 821–824 | 1 | `Paper.query` |
-| `blockName` | 868–868 | 2 |  |
-| `floorFree` | 869–869 | 1 | `blockName` |
-| `around` | 873–873 | 1 |  |
-| `awayFromBot` | 874–874 | 1 |  |
-| `ability` | 876–876 | 1 | `dctl` |
-| `enderAt` | 916–919 | 1 | `hdist` |
-| `worst` | 1030–1030 | 1 |  |
+| `Paper.start` | 136–164 | 1 | `persona.js:r` |
+| `onLine` | 150–155 |  |  |
+| `Paper.command` | 166–168 | 4 |  |
+| `Paper.waitLine` | 170–179 | 2 | `until` |
+| `Paper.query` | 182–186 | 3 | `Paper.command`, `Paper.waitLine` |
+| `Paper.stop` | 188–195 | 1 | `Paper.command`, `sleep` |
+| `paperBuild` | 198–204 | 7 | `fetch-paper.mjs:fetchPaper` |
+| `pluginJar` | 206–211 | 7 |  |
+| `prepareServer` | 217–262 | 4 | `sub` |
+| `sub` | 253–256 | 1 |  |
+| `connectBot` | 266–294 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
+| `fail` | 274–279 | 1 |  |
+| `item` | 296–299 | 2 |  |
+| `hotbar` | 300–300 | 1 | `item` |
+| `sameItems` | 301–301 | 1 |  |
+| `countOf` | 302–302 | 1 |  |
+| `main` | 306–1097 |  | `Paper.command`, `Paper.query`, `Paper.start`, `Paper.stop`, `Paper.waitLine`, `ability`, `adapters.test.mjs:fetch`, `around`, `awayFromBot`, `blockName` +33 |
+| `opt` | 308–311 | 1 |  |
+| `check` | 320–323 | 1 | `checks.mjs:printCheck` |
+| `waitFeed` | 415–415 | 1 | `until` |
+| `cmd` | 435–442 | 1 | `sleep` |
+| `invSnap` | 453–453 | 1 |  |
+| `invIs` | 628–628 | 1 |  |
+| `dctl` | 746–746 | 4 |  |
+| `withFrames` | 748–757 | 1 | `dctl`, `until` |
+| `directorNow` | 777–780 | 1 | `Paper.query` |
+| `hurtBy` | 802–802 | 2 |  |
+| `damageByHusk` | 813–813 | 1 | `Paper.command` |
+| `noHurt` | 814–821 | 1 | `dctl`, `hurtBy`, `sleep` |
+| `strikesNow` | 822–825 | 1 | `Paper.query` |
+| `blockName` | 869–869 | 2 |  |
+| `floorFree` | 870–870 | 1 | `blockName` |
+| `around` | 874–874 | 1 |  |
+| `awayFromBot` | 875–875 | 1 |  |
+| `ability` | 877–877 | 1 | `dctl` |
+| `enderAt` | 917–920 | 1 | `hdist` |
+| `worst` | 1036–1036 | 1 |  |
 
 ## server-pack/scripts/proc-sampler.mjs · 202 строк
 

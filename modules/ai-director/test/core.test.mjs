@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { CURVES, consideration, utilityAction, scoreAction, UtilityReasoner } from "../src/utility.js";
 import { SUCCESS, FAILURE, RUNNING, seq, sel, cond, act, not, sw } from "../src/bt.js";
 import { SensoryMemory, sense, visibility, audibility, coneHalf, MemoryMap, SENSE } from "../src/memory.js";
-import { Squad, SquadManager, SQUAD } from "../src/squad.js";
+import { SquadManager, SQUAD } from "../src/squad.js";
 import { MenaceGauge, MENACE, PHASE_BUDGET } from "../src/menace.js";
 import { NemesisMemory, NEMESIS } from "../src/nemesis.js";
 import { Grid } from "../src/grid.js";

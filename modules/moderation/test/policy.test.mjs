@@ -124,6 +124,7 @@ test("вид для эфира: маска «***» на экране, пусто
   assert.equal(render("a".repeat(300), [], 200).text.length <= 200, true);
   assert.deepEqual(mergeSpans([[5, 8], [0, 2], [1, 3], [7, 9]]), [[0, 3], [5, 9]]);
   const marked = render("<b>привет</b> \u001b[31m", [], 200).text;
+  // eslint-disable-next-line no-control-regex -- управляющие символы ищутся намеренно
   assert.ok(marked.includes("привет") && !/[<>[\]\u001b]/.test(marked), marked);
 });
 

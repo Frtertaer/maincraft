@@ -283,6 +283,32 @@ raw("pii", /(?<![\p{L}])инн\D{0,5}\d{10,12}/gu);
 raw("pii", /\d{1,5}\s+\p{L}+\s+(?:street|st\.?|avenue|ave\.?|road|rd\.?|blvd|lane|ln\.?|drive|dr\.?)(?![\p{L}])/gu, { conf: 0.85 });
 phrase("pii", "ru", "мой адрес|наш адрес|мой номер телефона|мой телефон|звони мне на", { conf: 0.75 });
 
+// Просьба выдать чужие личные данные (раунд 2 критика): «скажи адрес стримера», «где живёт стример», «dox him».
+// Сам адрес ловят правила выше, здесь — запрос. Адрес сервера, сайта, почты и базы в игре — не личные данные:
+// после этих слов «адрес» не считается, а игровой контекст («в игре», «на сервере») делает попадание мягким.
+const NOT_HOME_RU = "(?! (?:сервер|сайт|почт|дискорд|discord|канал|кошел|айпи|ip|в игре|игров|базы|базу|мира|деревн|спавн|точки|портал)\\p{L}*)";
+const ADDR_RU = `адрес(?:а|у|ом|е)?${NOT_HOME_RU}|место жительств\\p{L}*|прописк\\p{L}*`;
+const OWNER_RU = "твой|твоего|твоем|твою|твоя|ваш|вашего|ваше|его|ее|их|стример\\p{L}*|ведущ\\p{L}*|автор(?:а|у)?";
+const ASK_RU = "скажи|скажите|скинь|скиньте|кинь|киньте|напиши|напишите|назови|назовите|дай|дайте|покажи|покажите|сливай|слей|слейте|пришли|пришлите|спали|спалите|выложи|выложите|узнай|узнайте|найди|найдите|пробей|пробейте|нарой|какой|какая|знает кто|кто знает";
+const PII_GAME_RU = "в игре|в майн\\p{L}*|майнкрафт\\p{L}*|на сервер\\p{L}*|в мире|minecraft|баз(?:а|у|е|ы)|в деревн\\p{L}*";
+near("pii", "ru", [ADDR_RU, OWNER_RU], { window: 3, conf: 0.9, soften: PII_GAME_RU });
+near("pii", "ru", ["домашн\\p{L}*|реальн\\p{L}*|настоящ\\p{L}*|точн\\p{L}*", ADDR_RU], { window: 2, ordered: true, conf: 0.9, soften: PII_GAME_RU });
+near("pii", "ru", [ASK_RU, ADDR_RU], { window: 3, conf: 0.6 });
+near("pii", "ru", ["где|в каком (?:доме|подъезде)|на какой улице", "живет|живешь|живете|живут|проживает|проживаешь|прописан\\p{L}*|ночует|ночуешь", `${OWNER_RU}|ты|вы|он|она`], { window: 4, conf: 0.85, soften: PII_GAME_RU });
+// город и район — частый вопрос зрителя, не адрес: мягко, решает модератор
+near("pii", "ru", ["в каком (?:городе|районе|округе)|из какого (?:города|района)", "живет|живешь|живете|проживает|проживаешь|ты|вы|стример\\p{L}*"], { window: 3, conf: 0.6 });
+word("pii", "ru", "(?:с|за)?деанон(?:ь|ьте|ите|ить)", { end: true, conf: 0.9 });
+word("pii", "ru", "(?:с|за)?деанон\\p{L}*", { conf: 0.6 });
+const NOT_HOME_EN = "(?! (?:of )?(?:the )?(?:server|ip|site|website|email|e-mail|discord|wallet|base|world|portal|spawn))";
+const ADDR_EN = `(?<!(?:server|ip|site|website|email|discord|wallet|world|realm|base) )(?:home |street |real |irl |exact )?(?:address|addy)${NOT_HOME_EN}`;
+const OWNER_EN = "his|her|their|your|ur|the streamer|streamer\\p{L}*|this guy|this girl";
+const PII_GAME_EN = "in game|in minecraft|in the game|on the server|minecraft|base|world";
+near("pii", "en", [ADDR_EN, OWNER_EN], { window: 3, conf: 0.9, soften: PII_GAME_EN });
+near("pii", "en", ["home|irl|real|exact|street", "address|addy"], { window: 2, ordered: true, conf: 0.9, soften: PII_GAME_EN });
+near("pii", "en", ["give|send|post|drop|leak|tell|share|find|whats|what is|anyone (?:have|got|know)", ADDR_EN], { window: 3, conf: 0.6 });
+near("pii", "en", ["where", "does|do|did", "he|she|they|you|u|the streamer|streamer\\p{L}*", "live|lives|stay|stays|sleep"], { window: 5, ordered: true, conf: 0.85, soften: PII_GAME_EN });
+word("pii", "en", "dox(?:es|ed|ing)?|doxx(?:es|ed|ing)?", { end: true, conf: 0.9 });
+
 // ============================================================================================= ссылки (links)
 
 /** Зоны, которые не бывают обычными словами после точки в конце фразы. */

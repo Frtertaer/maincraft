@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { AIDirector, DIRECTOR } from "../src/director.js";
 import { STRIKE } from "../src/brain.js";
 import { UtilityReasoner, utilityAction, consideration } from "../src/utility.js";
-import { SEARCH, newPlan, planRound, radiusFor, hideScore, searchStep } from "../src/search.js";
+import { SEARCH, newPlan, radiusFor, hideScore, searchStep } from "../src/search.js";
 import { HabitTracker, HABIT, HABITS } from "../src/habits.js";
 import { parseProfileResponse, clampProfile, ruleProfile, profilePrompt, DEFAULT_PROFILE, BRANCHES, COUNTER_BRANCH } from "../src/profile.js";
 import { ALIEN } from "../src/alien.js";

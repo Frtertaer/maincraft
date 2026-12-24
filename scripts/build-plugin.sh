@@ -83,10 +83,33 @@ if [ "$CHECK" = 1 ]; then
   if check_jar; then exit 0; else exit 1; fi
 fi
 
-command -v javac > /dev/null 2>&1 || die "нужен JDK 21 (javac), например apt install openjdk-21-jdk-headless"
-# «Picked up JAVA_TOOL_OPTIONS…» JVM печатает тем же потоком раньше версии: берём строку «javac <версия>»
-JAVAC_VER=$(javac -version 2>&1 | awk '$1 == "javac" {print $2; exit}')
-[[ "${JAVAC_VER%%.*}" =~ ^[0-9]+$ ]] && [ "${JAVAC_VER%%.*}" -ge 21 ] || die "нужен JDK 21+, сейчас javac ${JAVAC_VER:-?}"
+# версия javac: «Picked up JAVA_TOOL_OPTIONS…» JVM печатает тем же потоком раньше версии — берём строку «javac <версия>»
+javac_version() { "$1" -version 2>&1 | awk '$1 == "javac" {print $2; exit}'; }
+jdk_ok() { [[ "${1%%.*}" =~ ^[0-9]+$ ]] && [ "${1%%.*}" -ge 21 ]; }
+
+# JDK для Gradle. gradlew берёт JAVA_HOME раньше PATH, а под sudo JAVA_HOME приходит из /etc/environment (pam_env)
+# и может указывать на JDK старше, чем javac в PATH: на раннерах GitHub это JDK 17, и сборка падала с
+# «release version 21 not supported», хотя проверка выше видела javac 21. Поэтому JAVA_HOME выбирается здесь: сначала
+# заданный (если в нём JDK 21+), иначе JDK того javac, что в PATH. Gradle получает ровно проверенный JDK.
+JAVA_PICKED=""
+JAVAC_VER=""
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+  v=$(javac_version "$JAVA_HOME/bin/javac")
+  if jdk_ok "$v"; then
+    JAVA_PICKED=$JAVA_HOME
+    JAVAC_VER=$v
+  else
+    printf 'build-plugin: JAVA_HOME=%s — JDK %s, нужен 21+; беру javac из PATH\n' "$JAVA_HOME" "${v:-?}" >&2
+  fi
+fi
+if [ -z "$JAVA_PICKED" ]; then
+  command -v javac > /dev/null 2>&1 || die "нужен JDK 21 (javac), например apt install openjdk-21-jdk-headless"
+  JAVAC_VER=$(javac_version javac)
+  jdk_ok "$JAVAC_VER" || die "нужен JDK 21+, сейчас javac ${JAVAC_VER:-?}"
+  JAVA_PICKED=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+  [ -x "$JAVA_PICKED/bin/java" ] || die "у javac из PATH нет рядом java: $JAVA_PICKED/bin"
+fi
+export JAVA_HOME=$JAVA_PICKED
 command -v node > /dev/null 2>&1 || die "нужен Node.js 22+ (fetch-paper.mjs)"
 [ "$(node -e 'console.log(process.versions.node.split(".")[0])')" -ge 22 ] || die "нужен Node.js 22+, сейчас $(node -v)"
 
@@ -97,8 +120,30 @@ LIBS=$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", 
 [ -d "$LIBS" ] || die "fetch-paper.mjs не разложил библиотеки Paper: $LIBS"
 echo "   $LIBS"
 
-echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER)"
-(cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}")
+echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JAVAC_VER, $JAVA_HOME)"
+# без -q: в -q Gradle молчит и о том, какой тест JUnit упал (testLogging events failed).
+# Сетевой сбой при скачивании зависимостей (Maven Central отвечает раннерам CI 429 Too Many Requests, обрыв, тайм-аут)
+# — до трёх повторов с паузой 60, 120 и 240 с (кеш Gradle в CI для веток не сохраняется, и 429 держится минутами);
+# провал сборки или тестов не повторяется. С второй попытки Gradle берёт зависимости сначала из зеркала Maven Central
+# (BUILD_PLUGIN_MAVEN_MIRROR, по умолчанию зеркало Google; пустое значение — без зеркала): 429 от Central держался
+# все четыре попытки (21.12, три прогона CI подряд), а нужен один jar аннотаций. Не нашлось в зеркале — Central.
+MIRROR=${BUILD_PLUGIN_MAVEN_MIRROR-https://maven-central.storage-download.googleapis.com/maven2/}
+GRADLE_LOG=$(mktemp)
+trap 'rm -f -- "$GRADLE_LOG"' EXIT
+for attempt in 1 2 3 4; do
+  MIRROR_ARG=()
+  [ "$attempt" -gt 1 ] && [ -n "$MIRROR" ] && MIRROR_ARG=("-PmavenMirror=$MIRROR")
+  if (cd "$PLUGIN" && ./gradlew "$TASK" -PpaperLibs="$LIBS" "${MIRROR_ARG[@]}" --no-daemon --console=plain "${OFFLINE[@]}") 2>&1 | tee "$GRADLE_LOG"; then
+    break
+  fi
+  if [ "$attempt" -lt 4 ] && grep -Eq 'status code (429|5[0-9][0-9])|Could not (GET|HEAD) |Connection reset|Read timed out|Connect timed out|Remote host terminated' "$GRADLE_LOG"; then
+    pause=$(((1 << (attempt - 1)) * ${BUILD_PLUGIN_RETRY_PAUSE:-60}))
+    printf 'build-plugin: сетевой сбой при скачивании зависимостей — повтор через %s с (%s из 4)%s\n' "$pause" "$((attempt + 1))" "${MIRROR:+, сначала зеркало $MIRROR}" >&2
+    sleep "$pause"
+    continue
+  fi
+  die "сборка Gradle не удалась"
+done
 [ -f "$JAR" ] || die "после сборки нет $JAR"
 # прежние версии jar в build/libs не оставляем: установка берёт ровно один jar
 find "$PLUGIN/build/libs" -maxdepth 1 -name 'MaincraftBridge-*.jar' ! -name "$(basename "$JAR")" -delete

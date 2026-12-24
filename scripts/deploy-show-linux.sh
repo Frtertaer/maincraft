@@ -531,8 +531,10 @@ if [ "$ACTION" = uninstall ]; then
   fi
   if [ "$PURGE" = 1 ]; then
     if [ -z "$PROD_UNIT" ]; then warn "если скрипт запуска сервера читает $PREFIX/bridge.env, уберите эту строку до перезапуска: файла больше не будет"; fi
+    # метку читать до удаления каталога: она в нём (раньше читалась после rm — пустая, и пользователь оставался)
+    PURGE_USER=$(marker_get user_created)
     run rm -rf --one-file-system -- "${PREFIX:?}"
-    if [ "$SYSTEMD" = 1 ] && [ "$(marker_get user_created)" = 1 ] && id "$SVC_USER" >/dev/null 2>&1; then
+    if [ "$SYSTEMD" = 1 ] && [ "$PURGE_USER" = 1 ] && id "$SVC_USER" >/dev/null 2>&1; then
       run userdel "$SVC_USER" || warn "userdel $SVC_USER не удался: уберите пользователя службы вручную"
     fi
   else

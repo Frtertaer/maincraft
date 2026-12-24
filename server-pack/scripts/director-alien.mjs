@@ -18,7 +18,10 @@
  *   2. крадётся на месте (плагин сообщает Директору «крадётся»);
  *   3. у места боя загорается фонарь (командой сервера: ночью в лесу темно, и без света охотник видит стримера в 5 раз
  *      хуже — ударов за окно то 0, то 3); стример ставит три блока и дерётся кулаками с теми, кто подошёл,
- *      подпрыгивая (приземление — шум).
+ *      подпрыгивая (приземление — шум); отбивается он через раз по 10 с (FIGHT_GUARD), иначе отбрасывает почти каждого
+ *      охотника до удара.
+ * Если за окно боя у Директора меньше 3 предупреждений, нет рывка или нет ни одного удара, окно продлевается на 60 с,
+ * не больше двух раз (FIGHT_EXTRA): число заходов за 120 с случайно, а судить надо поведение, а не везение.
  * В конце окна стример уходит в режим наблюдателя (удары больше невозможны), и через 1.5 с, когда дошли все ack,
  * снимается статистика плагина: число ударов в событиях сверяется с его счётчиком точно.
  * Проверки:
@@ -41,8 +44,9 @@
  *     в запросах к LLM — только профиль, счётчики привычек и сводка сессии без смертей игрока;
  *   - ветки check_hideouts и wait_exit открылись от поведения стримера;
  *   - место укрытия запомнено в координатах мира (у угла хижины), и после ветки охотник кладёт его в план поиска
- *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример прячется за хижиной невидимым — чтобы
- *     охотник не нашёл его по дороге и проверялась память мест, а не погоня;
+ *     и доходит до него (счётчики spotsPlanned, spotsVisited), пока стример прячется за хижиной невидимым; окно, в
+ *     котором охотник нашёл стримера раньше места, не считается (до 5 окон, в окно — когда у укрытия нет мобов) —
+ *     проверяется память мест, а не погоня;
  *   - после ветки wait_exit охотник ближнего боя ждал у выхода из воды (exitWaits), а не плыл следом;
  *   - те же правила честности (удар только после предупреждения), TPS/MSPT, ошибок нет, CLEAN RUN.
  * Код выхода 0 — все проверки прошли.
@@ -64,6 +68,44 @@ import { printCheck } from "./checks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ALIEN_THRESH = Object.freeze({ tps: 19.5, msptP99: 35, huntersMax: 3, minWindupTicks: 10, minWindupMs: 400 });
+
+/**
+ * Окно боя длится opts.fight с, но заходов охотников за 120 с бывает от 1 до 12: стример бьёт кулаком каждого, кто
+ * подошёл ближе 3.1 блока, и отбрасывает его раньше, чем тот дотянется (досягаемость охотника ~1.4 блока). Изредка
+ * за окно выходит один заход или все рывки сбиты — проверки «предупреждения и рывки были» и «удары были» падали
+ * примерно в 1 прогоне из 10 при честном поведении. Тогда окно продлевается на FIGHT_EXTRA.seconds, не больше
+ * FIGHT_EXTRA.max раз; число продлений и их причина — в отчёте. Проверки те же и по всему окну.
+ */
+export const FIGHT_EXTRA = Object.freeze({ seconds: 60, max: 2 });
+
+/** Прятки после ветки check_hideouts: окон не больше HIDE_WINDOWS; входить, когда у behind нет мобов ближе HIDE_CLEAR. */
+const HIDE_WINDOWS = 5;
+const HIDE_CLEAR = 8;
+
+/**
+ * Стример в бою отбивается кулаком не всё время, а через раз по FIGHT_GUARD.seconds: в «защите» бьёт каждого ближе
+ * 3.1 блока раз в 650 мс, в остальное время строит, прыгает и не бьёт. Отбиваясь без перерыва, он отбрасывал почти
+ * каждого охотника до удара: в прогоне fb7d243 за 240 с 9 рывков и 0 ударов, 6 рывков сбиты его кулаком. Так в окне
+ * есть и заходы под кулак (рывок сбит — в отчёте), и чистые заходы, по которым судят честность удара.
+ */
+export const FIGHT_GUARD = Object.freeze({ seconds: 10 });
+
+/** Отбивается ли стример через s секунд от начала боя (чередование по FIGHT_GUARD, начиная с защиты). */
+export function guarding(s) {
+  return Math.floor(Math.max(0, s) / FIGHT_GUARD.seconds) % 2 === 0;
+}
+
+/**
+ * Чего не хватает окну боя для проверок «Директор слал предупреждения и рывки» и «удары были»; null — хватает.
+ * stats — счётчики Директора (windups, lunges), hits — ударов охотников по стримеру в событиях.
+ */
+export function fightShort(stats, hits) {
+  const why = [];
+  if ((stats?.windups ?? 0) < 3) why.push("windups");
+  if ((stats?.lunges ?? 0) < 1) why.push("lunges");
+  if ((hits ?? 0) < 1) why.push("hits");
+  return why.length ? why.join("+") : null;
+}
 
 /**
  * Профиль, который возвращает подставной LLM в фазе привычек: числа внутри границ (Директор применяет их как есть),
@@ -565,23 +607,85 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
     // осмотр места). На это окно стример ещё и невидим (зелье, видимость ×0.15 в чувствах; вплотную, ближе 1.5 блока,
     // его всё равно почуют): иначе охотник по дороге к углу замечает его за стеной и идёт в бой, а не к месту —
     // так было на сиде 8675309 (подтверждён в 493 замерах из 923, до угла не дошёл). Проверка — про память мест,
-    // а не про то, найдут ли стримера по пути
+    // а не про то, найдут ли стримера по пути.
+    // Невидимости мало: ночной прогон с повторами (live-nightly, 2026-12-20) — 1 провал из 3 на сиде 20261212. Во всех
+    // повторах, где стримера не нашли, охотник дошёл до угла за 22–39 с; где нашёл (подтверждён в 36–38 замерах, бой
+    // у behind), план поиска перезапускался от каждой свежей зацепки — сначала зацепка, потом место из памяти (в плане
+    // 36 раз), и до угла за 120 с не дошёл никто. behind лежит на обходе хижины к двери, охотник с севера или запада
+    // проходит вплотную. Глухой чулан вокруг стримера не годится: замкнутая клетка для поиска — лучшее укрытие, охотники
+    // липли к чулану, а в план место не попадало вовсе (6 из 6 провалов). Поэтому окно с контактом не считается:
+    // кто-то из охотников подтвердил стримера раньше, чем дошёл до места, — стример уходит к востоку от хижины, ждёт,
+    // пока его потеряют (15 с без подтверждения), и прячется за хижиной снова. Окно без контакта, в котором до места
+    // не дошли, — провал. Трёх окон было мало: на 02c1994 (1 из 7) все три кончились контактом, второй — через 0.2 с,
+    // охотник стоял у behind. Теперь стример входит в окно, когда в HIDE_CLEAR блоках от behind нет мобов (ждёт до
+    // 20 с), и окон до HIDE_WINDOWS, всё так же в пределах 0.6 фазы привычек
     if (branches().has("check_hideouts")) {
       const s0 = { ...stats() };
       const sample = brainSampler(host);
-      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 150 0 true`, /Applied effect|Unable to apply/i, 5000);
-      await tpBot(ctx, geo.behind);
-      bot.setControlState("sneak", true);
-      const invSeen = await until(() => host.live.bot.invisible === true, 5000, 100);
-      const found0 = Date.now();
-      const visited = await until(() => (stats().spotsVisited ?? 0) > (s0.spotsVisited ?? 0), Math.max(5000, Math.min(120_000, deadline - Date.now())), 200);
-      bot.setControlState("sneak", false);
+      const inv = await ctx.server.query(`effect give ${BOT} minecraft:invisibility 600 0 true`, /Applied effect|Unable to apply/i, 5000);
+      const contacted = () => {
+        const d = host.live.dir;
+        return d ? d.alien.lastConfirmedTick : -Infinity;
+      };
+      // окна — до 0.6 фазы привычек (288 с из 480): остальное — фазе воды (ей хватало ~100 с)
+      const afterDeadline = t0 + opts.habits * 600;
+      const windows = [];
+      let visited = false;
+      let invSeen = false;
+      let found0 = Date.now();
+      // охотник ближе HIDE_CLEAR блоков к behind найдёт стримера сразу (на 02c1994: контакт через 0.2 с после входа)
+      const nearBehind = () => {
+        const d = host.live.dir;
+        if (!d) return 0;
+        let n = 0;
+        for (const m of d.mobs.values()) if (Math.hypot(m.x - geo.behind.x, m.z - geo.behind.z) < HIDE_CLEAR) n++;
+        return n;
+      };
+      for (let w = 0; w < HIDE_WINDOWS && !visited && Date.now() < afterDeadline - 10_000; w++) {
+        // прятаться, когда у behind никого: как игрок, который ныряет в укрытие, пока его не видят (до 20 с)
+        const clear = await until(() => nearBehind() === 0, Math.max(0, Math.min(20_000, afterDeadline - Date.now() - 30_000)), 200);
+        await tpBot(ctx, geo.behind);
+        bot.setControlState("sneak", true);
+        invSeen = invSeen || !!(await until(() => host.live.bot.invisible === true, 5000, 100));
+        const c0 = contacted();
+        const v0 = stats().spotsVisited ?? 0;
+        found0 = Date.now();
+        let contactAt = null;
+        visited = !!(await until(
+          () => {
+            if ((stats().spotsVisited ?? 0) > v0) return true;
+            if (contacted() > c0) {
+              contactAt = contactAt ?? Date.now();
+              // засчитать и визит в ту же секунду: в углу охотник мог подтвердить стримера уже после места
+              return Date.now() - contactAt > 1000;
+            }
+            return false;
+          },
+          Math.max(5000, Math.min(120_000, afterDeadline - Date.now())),
+          200,
+        )) && (stats().spotsVisited ?? 0) > v0;
+        bot.setControlState("sneak", false);
+        windows.push({ s: r2((Date.now() - found0) / 1000), visited, contactS: contactAt ? r2((contactAt - found0) / 1000) : null, clear: !!clear });
+        if (visited || contactAt == null) break;
+        // окно с контактом: уйти к востоку от хижины и дождаться, пока охотники потеряют стримера. Если за это время
+        // охотник дошёл до места из памяти (стример в 10 блоках, на виду не у места), это тоже память мест: засчитано
+        await tpBot(ctx, geo.outside);
+        const b0 = stats().spotsVisited ?? 0;
+        const t1 = Date.now();
+        await until(() => sinceConfirmed() >= 15, Math.max(0, Math.min(60_000, afterDeadline - Date.now() - 10_000)), 200);
+        if ((stats().spotsVisited ?? 0) > b0) {
+          visited = true;
+          windows.push({ s: r2((Date.now() - t1) / 1000), visited: true, between: true });
+        }
+      }
       await ctx.server.query(`effect clear ${BOT} minecraft:invisibility`, /Removed effect|doesn't have/i, 5000);
       const invCleared = await until(() => host.live.bot.invisible === false, 5000, 100);
       out.hide.after = {
         planned: (stats().spotsPlanned ?? 0) - (s0.spotsPlanned ?? 0),
         visited: (stats().spotsVisited ?? 0) - (s0.spotsVisited ?? 0),
-        visitS: visited ? r2((Date.now() - found0) / 1000) : null,
+        visitS: visited ? windows.at(-1).s : null,
+        visitedIn: visited ? (windows.at(-1).between ? "between" : "window") : null,
+        windows,
         invisible: { applied: !!inv && /Applied effect/i.test(inv.line), seen: !!invSeen, cleared: !!invCleared },
         brains: sample(),
       };
@@ -772,8 +876,18 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     let turnAt = 0;
     let yaw = bot.entity.yaw;
     let placedTried = false;
-    const total = opts.walk + opts.sneak + opts.fight;
-    while (Date.now() - w0 < total * 1000) {
+    let total = opts.walk + opts.sneak + opts.fight;
+    const extra = { windows: 0, why: [] };
+    for (;;) {
+      if (Date.now() - w0 >= total * 1000) {
+        // заходов мало или все рывки сбиты кулаком стримера — продлить окно, а не судить по одному заходу
+        const why = fightShort(host.live.state().stats, tapped.tap.hits.length);
+        if (!why || extra.windows >= FIGHT_EXTRA.max) break;
+        extra.windows++;
+        extra.why.push(why);
+        total += FIGHT_EXTRA.seconds;
+        console.log(`  окно боя продлено на ${FIGHT_EXTRA.seconds} с (${extra.windows} из ${FIGHT_EXTRA.max}): мало ${why}`);
+      }
       const s = (Date.now() - w0) / 1000;
       const now = Date.now();
       if (!bot.entity || !(bot.health > 0)) {
@@ -814,7 +928,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
           fight.placed++;
           fight.placedNoHunters++;
         }
-        const h = nearestHunter(bot);
+        const h = guarding(s - opts.walk - opts.sneak) ? nearestHunter(bot) : null;
         if (h && now - lastSwing > 650) {
           lastSwing = now;
           try {
@@ -865,6 +979,8 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     const tap = tapped.tap;
     Object.assign(report, {
       windowS: r2((w1 - w0) / 1000),
+      // продления окна боя: сколько и чего не хватало (windups, lunges, hits)
+      fightExtra: extra,
       tps: r2(tickRate(tel)),
       mspt: ms.length ? { p50: r2(percentile(ms, 50)), p99: r2(percentile(ms, 99)), max: r2(Math.max(...ms)) } : null,
       alive: { pluginMax: Math.max(0, ...smp.alivePlugin), hostMax: Math.max(0, ...smp.aliveHost), firstHunterS: smp.firstHunterS },
@@ -938,6 +1054,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     check("CLEAN RUN: охотники убраны, временных блоков мобов нет", back.ok === true && !!gone && report.afterClean.tempBlocks === 0, { back, ...report.afterClean });
     console.log(
       `  TPS ${report.tps}, MSPT p99 ${report.mspt?.p99} мс; охотников ≤ ${report.alive.pluginMax}, первый через ${report.alive.firstHunterS} с; ` +
+        (extra.windows ? `окно боя продлено ${extra.windows} раз (${extra.why.join(", ")}); ` : "") +
         `рывков ${live.stats.lunges}, ударов ${hits.melee} (${report.lungeHitRate}; мимо ${report.episodes.missed.total}: в конце окна ${report.episodes.missed.late}, моба бил стример ${report.episodes.missed.botHitMob}, без причины ${report.episodes.missed.untouched}), ` +
         `блоков ${fight.placed} (без охотников ${fight.placedNoHunters}), предупреждение ${hits.windupTicks?.min}–${hits.windupTicks?.max} тиков (медиана ${hits.windupTicks?.median}), ` +
         `от приказа ${hits.sinceWindupMs?.min}–${hits.sinceWindupMs?.max} мс; отказано ${strikes.refused ?? 0}, сквозь стену ${strikes.throughWall ?? 0}; ` +

@@ -153,3 +153,27 @@ test("vec3: горизонтальная дистанция и операции 
   vec3.normalize(out, { x: 0, y: 0, z: 0 });
   assert.deepEqual(out, { x: 0, y: 0, z: 0 });
 });
+
+test("text: санитайзеры стрима в core — те же функции, что у Character Engine; Система B не зависит от Системы A", async () => {
+  const core = await import("../src/text.js");
+  const lines = await import("../../character-engine/src/lines.js");
+  // прежние импорты из lines.js получают те же функции, а не копии
+  assert.equal(lines.sanitizeText, core.sanitizeText);
+  assert.equal(lines.sanitizeName, core.sanitizeName);
+  assert.equal(lines.isSafeText, core.isSafeText);
+  assert.equal(core.sanitizeText("  «Привет\u200b,\u0007 *мир*»  "), "Привет, мир");
+  assert.equal(core.sanitizeText(42), "");
+  assert.equal(core.sanitizeText("а ".repeat(80), 20).length <= 20, true);
+  assert.equal(core.sanitizeName("Вася_Пупкин!!"), "Вася_Пупкин");
+  assert.equal(core.sanitizeName("vk.com/x"), null, "ссылка — не имя");
+  assert.equal(core.sanitizeName("@stream"), null, "упоминание — не имя");
+  assert.equal(core.isSafeText("смотри www.example.com"), false);
+  assert.equal(core.isSafeText("Охотник рядом"), true);
+  assert.equal(core.clip("один два три четыре", 12), "один два…");
+  // модули Системы B берут санитайзеры из core, а не из character-engine
+  const { readFileSync } = await import("node:fs");
+  for (const f of ["../../moderation/src/render.js", "../../moderation/src/moderator.js", "../../chaos-director/src/director.js"]) {
+    const src = readFileSync(new URL(f, import.meta.url), "utf8");
+    assert.ok(!/from\s+["'][^"']*character-engine\//.test(src), `${f} импортирует character-engine`);
+  }
+});
