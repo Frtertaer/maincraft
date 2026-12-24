@@ -566,11 +566,17 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
   }
   const fail = (message) => { if (!sc.site) st._speedrunCast = null; return { ok: false, acted: false, unavailable: true, message }; };
   if (!picks.length) return fail("speedrun-cast: no reachable border face to cool");
-  for (let i = 0; i < picks.length && !pick; i += 1) { const cand = picks[i], tgt = { x: cand.border.x, y: cand.border.y + 1, z: cand.border.z }, tKey = `${tgt.x},${tgt.y},${tgt.z}`; beforeObs = obsidianKeysAt(bot, tgt.x, tgt.y - 1, tgt.z, 6);
-    const used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction); if (!used.ok) return fail(`speedrun-cast: ${used.message}`);
+  for (let i = 0; i < 2 && !pick; i += 1) { const cand = picks[Math.min(i, picks.length - 1)], tgt = { x: cand.border.x, y: cand.border.y + 1, z: cand.border.z }, tKey = `${tgt.x},${tgt.y},${tgt.z}`; beforeObs = obsidianKeysAt(bot, tgt.x, tgt.y - 1, tgt.z, 6);
+    const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction); if (!used.ok) return fail(`speedrun-cast: ${used.message}`);
     if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { spread = await waitCoolSpread(bot, tgt, beforeObs, ctx); pick = cand; target = tgt; break; }
-    const act = blockAt(bot, tgt.x, tgt.y, tgt.z), actDesc = act ? `${bname(act)}[${fluidLevel(act)}]` : "null", invWater = itemCount(bot, "water_bucket"); say?.(`[speedrun] cool miss border=${cand.border.key} target=${tKey} actual=${actDesc} invWater=${invWater} stand=${cand.stand.key}`);
-    if (invWater >= 1 && i + 1 < picks.length) continue; if (!isWaterSource(blockAt(bot, tgt.x, tgt.y, tgt.z))) return fail("speedrun-cast: cool water did not land"); pick = cand; target = tgt; break;
+    let invWater = itemCount(bot, "water_bucket"), pending = false;
+    if (invWater >= preWater && invWater >= 1) { if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { pick = cand; target = tgt; break; } invWater = itemCount(bot, "water_bucket"); pending = invWater < preWater; }
+    if (pending) { if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { pick = cand; target = tgt; break; } invWater = itemCount(bot, "water_bucket"); }
+    if (!pick) { const act = blockAt(bot, tgt.x, tgt.y, tgt.z), actDesc = act ? `${bname(act)}[${fluidLevel(act)}]` : "null"; say?.(`[speedrun] cool miss border=${cand.border.key} target=${tKey} actual=${actDesc} invWater=${invWater} stand=${cand.stand.key}`);
+      if (invWater >= preWater && invWater >= 1) { await pause(ctx, 240); if (isWaterSource(blockAt(bot, tgt.x, tgt.y, tgt.z))) { pick = cand; target = tgt; break; } invWater = itemCount(bot, "water_bucket"); if (invWater < preWater) { if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { pick = cand; target = tgt; break; } return fail("speedrun-cast: cool water did not land"); } }
+      if (invWater >= 1 && i + 1 < picks.length) continue;
+      if (picks.length === 1 && invWater >= 1 && i + 1 < 2) continue;
+      if (!isWaterSource(blockAt(bot, tgt.x, tgt.y, tgt.z))) return fail("speedrun-cast: cool water did not land"); pick = cand; target = tgt; break; }
   }
   if (!pick) return fail("speedrun-cast: cool water did not land");
   if (!spread) spread = await waitCoolSpread(bot, target, beforeObs, ctx);
