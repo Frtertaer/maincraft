@@ -45,7 +45,7 @@ try {
     c.dead = false;
     await c.chunksLoaded();
   }
-  const r = { ...res, ticks: c.ticks, deaths: c.stats.deaths, hp: c.bot.health, food: c.bot.food, pos: c.where(), dimension: c.dimension, stages: runner.table, inventory: c.inv.summary() };
+  const r = { ...res, ticks: c.ticks, deaths: c.stats.deaths, hp: c.bot.health, food: c.bot.food, pos: c.where(), dimension: c.dimension, stages: runner.table, spent: c.spent, inventory: c.inv.summary() };
   journal.log("run.end", r);
   finish(res.ok ? 0 : 1, r);
 } catch (e) {

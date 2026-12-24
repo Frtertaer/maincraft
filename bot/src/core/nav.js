@@ -68,11 +68,12 @@ export class Nav {
   /** The cell the feet are in. */
   feet() { const s = startCell(this.bot); return new Vec3(s.x, s.y, s.z); }
 
-  async go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false } = {}) {
+  go(target, opt) { return this.ctx.spend(`go.${opt?.mode ?? "walk"}`, () => this._go(target, opt)); }
+  async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false } = {}) {
     const c = this.ctx;
     const r = await this.trip.go(target, {
       timeoutMs: timeout * 50, stall: stall * 50, until, sprint: sprint && mode === "walk",
-      plan: { ...MODES[mode], own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
+      plan: { maxMs: 3000 * c.speed(), ...MODES[mode], own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
     });
     this.halt();
     if (r.ok) return true;

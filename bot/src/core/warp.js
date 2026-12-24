@@ -23,8 +23,8 @@ performance.now = virtual;
 Date.now = () => Math.floor(virtual() + dateOffset);
 globalThis.setTimeout = (fn, ms = 0, ...a) => real.setTimeout(fn, ms / speed, ...a);
 // mineflayer runs physics from a 50 ms interval and catches up several ticks at once when the timer is late. A controller
-// needs to act between two ticks, so that interval is polled three times as often: its own accumulator keeps the rate.
-globalThis.setInterval = (fn, ms = 0, ...a) => real.setInterval(fn, ms / speed / (ms === 50 ? 3 : 1), ...a);
+// needs to act between two ticks, so that interval is polled every few real milliseconds: its own accumulator keeps the rate.
+globalThis.setInterval = (fn, ms = 0, ...a) => real.setInterval(fn, ms === 50 ? 4 : ms / speed, ...a);
 Object.assign(globalThis.setTimeout, real.setTimeout);
 
 export function setSpeed(s) {

@@ -66,7 +66,8 @@ export class Survive {
 
   mute(kind, ticks) { this.cool.set(kind, this.ctx.ticks + ticks); }
 
-  async handle(threat) {
+  handle(threat) { return this.ctx.spend(`survive.${threat.kind}`, () => this._handle(threat)); }
+  async _handle(threat) {
     const c = this.ctx;
     const was = this.enabled;
     this.enabled = false; // no alarms inside the handler

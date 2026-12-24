@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Start a throwaway Paper world outside the repository.
 # usage: server.sh <dir> <port> <seed> [tick-rate]
+# Above 20 ticks per second the server runs with the class patched by fast-paper.py (see there why).
 # Console: write to <dir>/console (fifo). Base server files: $PAPER_BASE.
 set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
 DIR=$1; PORT=$2; SEED=$3; RATE=${4:-20}
 BASE=${PAPER_BASE:-/home/claude/srv/base}
 mkdir -p "$DIR"; cd "$DIR" || exit 1
 for f in paper.jar cache libraries versions; do [ -e "$f" ] || ln -s "$BASE/$f" "$f"; done
-cp -n "$BASE/eula.txt" .
+for f in eula.txt config spigot.yml bukkit.yml; do [ -e "$f" ] || cp -r "$BASE/$f" . 2>/dev/null; done
 [ -f server.properties ] || cat > server.properties <<P
 server-ip=127.0.0.1
 server-port=$PORT
@@ -20,8 +22,8 @@ gamemode=survival
 force-gamemode=true
 hardcore=false
 spawn-protection=0
-view-distance=${VIEW:-10}
-simulation-distance=${SIM:-8}
+view-distance=${VIEW:-5}
+simulation-distance=${SIM:-4}
 max-tick-time=-1
 sync-chunk-writes=false
 network-compression-threshold=-1
@@ -33,6 +35,8 @@ P
 [ "$RATE" = 20 ] || (sleep 1; echo "tick rate $RATE" > console) &
 # hold the fifo open so the server never sees EOF
 exec 3<>console
-exec java -Xms${HEAP:-1800M} -Xmx${HEAP:-1800M} -XX:+UseG1GC -XX:MaxGCPauseMillis=100 \
-  -Dpaper.playerconnection.keepalive=300 -Dbstats.relocatecheck=false \
-  -jar paper.jar --nogui <&3 > server.log 2>&1
+JAVA=(java "-Xms${HEAP:-1800M}" "-Xmx${HEAP:-1800M}" -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -Dpaper.playerconnection.keepalive=300)
+if [ "$RATE" = 20 ]; then exec "${JAVA[@]}" -jar paper.jar --nogui <&3 > server.log 2>&1; fi
+[ -d "$BASE/fast-$RATE" ] || python3 -I "$HERE/fast-paper.py" "$BASE" "$RATE" > /dev/null
+CP="$BASE/fast-$RATE:$(ls "$BASE"/versions/*/*.jar | head -1):$(find "$BASE/libraries" -name '*.jar' | tr '\n' ':')"
+exec "${JAVA[@]}" -cp "$CP" org.bukkit.craftbukkit.Main --nogui <&3 > server.log 2>&1

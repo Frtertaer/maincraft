@@ -2,7 +2,7 @@
 # One quick debug run on a fresh accelerated world: try.sh <seed> <port> <until-stage> [minutes of game time] [tick rate]
 # For the run table use tools/live/run.mjs, this is only for looking at one stage.
 set -u
-SEED=$1; PORT=$2; UNTIL=$3; MIN=${4:-20}; RATE=${5:-60}
+SEED=$1; PORT=$2; UNTIL=$3; MIN=${4:-20}; RATE=${5:-100}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 DIR=${RUNS:-/home/claude/srv/runs}/$UNTIL-$SEED
 rm -rf "$DIR"; mkdir -p "$DIR/server"
