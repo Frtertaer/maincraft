@@ -26,6 +26,23 @@
     "minutes": 45,
     "cmd": "node bot/src/main.js"
    }
+  },
+  {
+   "name": "old-portal",
+   "seeds": [
+    2011,
+    2012,
+    2013,
+    2014
+   ],
+   "perMachine": 2,
+   "ref": "",
+   "args": {
+    "stage": "portal",
+    "goal": "nether60",
+    "minutes": 45,
+    "bot": "utility"
+   }
   }
  ]
 }

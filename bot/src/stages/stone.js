@@ -1,6 +1,7 @@
 /** Under the ground with a wooden pickaxe: stone tools, a furnace, building blocks, cooked food. */
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { fuelFor } from "./fuel.js";
 
 const COBBLE = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const PICK = /^(stone|iron|diamond|netherite)_pickaxe$/;
@@ -39,16 +40,11 @@ async function dig(c, n) {
 
 /** Cook everything raw behind closed walls, up to three kinds at once. Fuel: coal, else planks. */
 export async function cook(c) {
-  if (!c.nav.sealed()) await c.nav.bunker();
   for (let guard = 0; raw(c) && guard < 6; guard++) {
     const jobs = Object.keys(RAW).filter((n) => c.inv.has(n)).map((n) => [n, c.inv.count(n)]);
     const total = jobs.reduce((x, [, n]) => x + n, 0);
-    let fuel = ["coal", "charcoal"];
-    if (!c.inv.has(fuel)) {
-      const p = await c.act.planks(Math.min(12, Math.ceil(total / 1.5) + jobs.length));
-      if (!p) throw new Fail("no_fuel");
-      fuel = [p];
-    }
+    const fuel = await fuelFor(c, total);
+    if (!c.nav.sealed()) await c.nav.bunker();
     await furnaces(c, Math.ceil(total / 3));
     if (!(await c.act.smeltAll(jobs, { fuel }))) throw new Fail("cook");
   }

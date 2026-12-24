@@ -80,7 +80,7 @@ export class Nav {
     this.ctx = ctx;
     this.tunnel = new Set();
     this.threat = null;
-    this.trip = new Traveller(ctx.bot, { guard: () => this.guard(), log: (t) => ctx.journal.log("nav", { text: t }) });
+    this.trip = new Traveller(ctx.bot, { guard: () => this.guard(), avoid: () => ctx.survive.zones(), log: (t) => ctx.journal.log("nav", { text: t }) });
     // the walker digs and places through the same hands as the stages: one implementation, one set of checks
     const h = this.trip.walker.hands;
     h.equip = (item) => ctx.act.hold(item);
@@ -142,13 +142,16 @@ export class Nav {
     return ok;
   }
   /** Wall in the current cell: sides, floor, roof. */
-  async bunker() {
+  async bunker(from = null) {
     const { cells: C, act } = this.ctx;
     await this.settle();
-    await this.center();
     const f = this.feet();
+    const p = this.bot.entity.position;
+    if (Math.max(Math.abs(p.x - f.x - 0.5), Math.abs(p.z - f.z - 0.5)) > 0.19) await this.center();
     let ok = true;
-    for (const [dx, dz] of DIRS) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
+    // the side the danger comes from goes up first
+    const side = from ? [...DIRS].sort((a, b) => b[0] * (from.x - p.x) + b[1] * (from.z - p.z) - a[0] * (from.x - p.x) - a[1] * (from.z - p.z)) : DIRS;
+    for (const [dx, dz] of side) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
     const open = (y) => C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW);
     if (open(f.y - 1)) ok = (await act.place(new Vec3(f.x, f.y - 1, f.z))) && ok;
     if (open(f.y + 2) && !(await act.place(new Vec3(f.x, f.y + 2, f.z), { tries: 1 }))) {

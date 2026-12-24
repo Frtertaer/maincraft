@@ -43,6 +43,13 @@ export class Survive {
     return act.clearLine(act.eye(), e.position.offset(0, h * 0.85, 0)) || act.clearLine(act.eye(), e.position.offset(0, h * 0.4, 0));
   }
 
+  /** Places the navigator should stay away from: mobs around now and spots where one was walled off. */
+  zones() {
+    const now = this.ctx.ticks;
+    this.spots = (this.spots ?? []).filter((s) => s.until > now);
+    return [...this.spots, ...this.hostiles(16).map(({ e, k }) => ({ x: e.position.x, y: e.position.y, z: e.position.z, r: k.shoots ? 10 : 6, cost: 60 }))];
+  }
+
   /** Returns a threat or null. Must stay cheap: runs every tick. */
   check() {
     const c = this.ctx;
@@ -99,8 +106,12 @@ export class Survive {
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
     // a creeper waits outside for as long as it takes: with a sword and a shield it is hit first, the shield eats the blast
     const shield = c.bot.inventory.slots[45]?.name === "shield";
-    if ((k.flee || (k.blast && !shield) || !strong) && c.inv.countBlocks() >= 8 && c.bot.entity.onGround && !this.headWet()) {
-      const ok = await c.nav.bunker();
+    // a shooter that is not in reach only gets free shots at a shield: break the line of sight. In iron it is walked down.
+    const hide = k.flee || !strong || (k.blast && !shield) || (k.shoots && this.gap(e) > 4 && !(shield && c.inv.armorPoints() >= 10));
+    if (hide && c.inv.countBlocks() >= 8 && c.bot.entity.onGround && !this.headWet()) {
+      const at = e.position.clone();
+      const ok = await c.nav.bunker(at);
+      this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: 12, cost: 80, until: c.ticks + 6000 }];
       c.journal.log("survive", { what: "bunker", mob: e.name, ok });
       if (ok) { await this.rest({ min: 60, max: 600 }); this.mute("mob", 40); return; }
     }
