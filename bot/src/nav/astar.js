@@ -86,6 +86,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.weight вес эвристики (1.0 — точно, 1.5 — быстро)
  * @param opts.cave цена вскрыть стенку пещеры, opts.openAir цена клетки чужого воздуха, opts.wet цена копать у воды
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
+ * @param opts.waterCell надбавка за каждую клетку воды на пути
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
  * @returns {{ok, partial, path:[{x,y,z,t}], cost, nodes, ms, reason}}
  */
@@ -108,6 +109,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const openAir = opts.openAir ?? 0;
   const wetDig = opts.wet ?? 40;
   const own = opts.own || (() => false);
+  const wade = opts.waterCell ?? 0; // надбавка за клетку воды: в туннеле вода значит затопленную пещеру
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
   // узлы
@@ -248,7 +250,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       const c = clear(nx, y, nz) + clear(nx, y + 1, nz);
       if (c < Infinity) {
         if (feet & F.WATER) {
-          add(nx, y, nz, SWIM + c + (g.f(nx, y + 1, nz) & F.WATER ? DIVE : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
+          add(nx, y, nz, SWIM + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? DIVE : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
         } else if ((belowF & F.STAND && !(belowF & F.HURT)) || feet & F.LOW) {
           add(nx, y, nz, (wet ? SWIM : RUN * slow) + c + hazard(nx, y, nz), M.WALK, i, 0);
         } else if (!(belowF & (F.LAVA | F.HURT | F.VOID))) {
@@ -335,7 +337,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       const up = g.f(x, y + 1, z);
       if (up & F.WATER) add(x, y + 1, z, 7, M.SWIM_UP, i, 0);
       else if (up & (F.PASS | F.DIG)) { /* поверхность */ }
-      if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11 + DIVE, M.SWIM_DOWN, i, 0);
+      if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11 + DIVE + wade, M.SWIM_DOWN, i, 0);
     } else {
       const floorF = g.f(x, y - 1, z);
       if (stock > 0 && floorF & F.STAND && !(hereF & F.LOW)) {

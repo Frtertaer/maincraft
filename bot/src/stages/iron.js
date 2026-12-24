@@ -29,7 +29,7 @@ export default {
     const [name, , price] = next;
     // craft what the ingots allow
     if (ingots(c) >= price) {
-      if (!(await c.act.make(name, (name === "bucket" ? c.inv.count("bucket") : 0) + 1))) throw new Fail("craft", name);
+      if (!(await c.act.make(name, (name === "bucket" ? c.inv.count("bucket") : 0) + 1))) throw new Fail(c.act.why ?? "craft", name);
       await c.inv.wear();
       return true;
     }
@@ -63,6 +63,6 @@ const pickUses = (c) => c.inv.items.filter((i) => /_pickaxe$/.test(i.name) && !/
 async function spares(c) {
   if (pickUses(c) >= 60) return;
   if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2))) {
-    if (pickUses(c) < 5) throw new Fail("no_wood", "pickaxe");
+    if (pickUses(c) < 5) throw new Fail(c.act.why ?? "craft", "pickaxe");
   }
 }

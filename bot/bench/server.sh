@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start a throwaway Paper world outside the repository.
 # usage: server.sh <dir> <port> <seed> [tick-rate]
+# HARDCORE=1 makes it a real hardcore world: hard, one life.
 # Above 20 ticks per second the server runs with the class patched by fast-paper.py (see there why).
 # Console: write to <dir>/console (fifo). Base server files: $PAPER_BASE.
 set -u
@@ -18,10 +19,10 @@ level-seed=$SEED
 level-name=world
 online-mode=false
 enforce-secure-profile=false
-difficulty=normal
+difficulty=$([ -n "${HARDCORE:-}" ] && echo hard || echo normal)
 gamemode=survival
 force-gamemode=true
-hardcore=false
+hardcore=$([ -n "${HARDCORE:-}" ] && echo true || echo false)
 spawn-protection=0
 view-distance=${VIEW:-5}
 simulation-distance=${SIM:-4}

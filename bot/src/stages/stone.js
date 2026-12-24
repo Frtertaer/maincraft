@@ -13,13 +13,13 @@ export default {
   done: (c) => c.inv.has(PICK) && c.inv.has(/^(stone|iron|diamond|netherite)_sword$/) && c.inv.has("furnace") && c.inv.countBlocks() >= 40 && !raw(c),
 
   async run(c) {
-    if (!c.inv.has(/_pickaxe$/) && !(await c.act.make("wooden_pickaxe"))) throw new Fail("no_wood");
+    if (!c.inv.has(/_pickaxe$/) && !(await c.act.make("wooden_pickaxe"))) throw new Fail(c.act.why ?? "craft");
     const need = async (n) => { for (let k = 0; c.inv.count(COBBLE) < n; k++) { if (k > 6) throw new Fail("no_stone"); await dig(c, n); } };
     if (!c.inv.has(PICK)) {
       await need(3);
-      if (!(await c.act.make("stone_pickaxe"))) throw new Fail("no_wood", "stone pickaxe");
+      if (!(await c.act.make("stone_pickaxe"))) throw new Fail(c.act.why ?? "craft", "stone pickaxe");
     }
-    if (!c.inv.has(/^(stone|iron|diamond|netherite)_sword$/)) { await need(2); if (!(await c.act.make("stone_sword"))) throw new Fail("no_wood", "stone sword"); }
+    if (!c.inv.has(/^(stone|iron|diamond|netherite)_sword$/)) { await need(2); if (!(await c.act.make("stone_sword"))) throw new Fail(c.act.why ?? "craft", "stone sword"); }
     if (!c.inv.has("furnace")) { await need(8); if (!(await c.act.make("furnace"))) throw new Fail("no_furnace"); }
     await need(48);
     if (raw(c)) await cook(c);

@@ -5,6 +5,7 @@
  */
 import vec3 from "vec3";
 import { F } from "./cells.js";
+import { goal } from "./nav.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -171,9 +172,16 @@ export class Survive {
     if (c.bot.health < to) this.mute("rest", 1200);
   }
 
+  /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
-    const { bot } = this.ctx;
-    for (let t = 0; t < 200 && (bot.oxygenLevel ?? 20) < 18; t++) { bot.setControlState("jump", true); await this.ctx.tick(); }
+    const c = this.ctx, { bot } = c;
+    const ok = () => (bot.oxygenLevel ?? 20) >= 16;
+    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    c.nav.halt();
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000 } });
+    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
+    c.nav.halt();
+    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
   }
   async outOfLava() {
     const c = this.ctx;

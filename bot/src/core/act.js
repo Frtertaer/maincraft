@@ -213,6 +213,16 @@ export class Act {
 
   /** A crafting table / furnace within reach, or one placed next to the bot from the inventory. */
   async station(name, busy = []) {
+    let spot = await this._station(name, busy);
+    if (!spot && this.ctx.inv.has(name)) {
+      // standing in a river or on a ledge: find a proper place first
+      await this.ctx.nav.go(goal.workplace(this.ctx), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
+      spot = await this._station(name, busy);
+    }
+    if (!spot) this.why = `no_place:${name}`;
+    return spot;
+  }
+  async _station(name, busy) {
     const { ctx, bot } = this;
     const C = ctx.cells;
     const near = C.find(name, { radius: 5, limit: 5, minY: Math.floor(bot.entity.position.y) - 3, maxY: Math.floor(bot.entity.position.y) + 4 }).find((p) => this.visibleFace(p) && !busy.some((b) => b.x === p.x && b.y === p.y && b.z === p.z));
@@ -273,7 +283,8 @@ export class Act {
     if (table && !(await this.make("crafting_table"))) return false;
     if (part.stick && inv.count("stick") < part.stick * lack && !(await this.make("stick", part.stick * lack))) return false;
     const planks = (part.planks ?? 0) * (name === "stick" ? Math.ceil(lack / 4) : lack) + wooden * lack;
-    if (planks && !(await this.planks(planks))) return false;
+    if (planks && !(await this.planks(planks))) { this.why = "no_wood"; return false; }
+    this.why = "no_materials";
     return this.craft(name, want, opt);
   }
 
