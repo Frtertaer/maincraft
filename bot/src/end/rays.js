@@ -49,7 +49,8 @@ export async function pickEye(c, ray) {
   const drop = Object.values(c.bot.entities).find((e) => e.name === "item" && Math.hypot(e.position.x - at.x, e.position.z - at.z) < 8 && c.act.dropName(e) === "ender_eye");
   if (!drop) return false;
   const p = drop.position.floored();
-  await c.nav.go(goal.near(p, 1), { timeout: 400, soft: true, until: () => !c.bot.entities[drop.id] });
+  await c.nav.go(goal.xz(p, 1.5), { timeout: 300, stall: 160, soft: true, plan: { maxNodes: 6000 }, until: () => !c.bot.entities[drop.id] });
+  await c.tick(4);
   return true;
 }
 

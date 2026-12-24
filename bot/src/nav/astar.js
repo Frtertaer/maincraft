@@ -6,7 +6,7 @@ export const M = { START: 0, WALK: 1, UP: 2, DROP: 3, DIAG: 4, PILLAR: 5, DOWN: 
 export const MNAME = Object.fromEntries(Object.entries(M).map(([k, v]) => [v, k.toLowerCase()]));
 
 const RUN = 3.6; // тиков на блок спринтом
-const SWIM = 9.5;
+const SWIM_COST = 9.5;
 const PLACE = 11;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const AROUND = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];
@@ -84,6 +84,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.avoid [{x,y,z,r,cost}] — мобы и места, где уже застревали
  * @param opts.weight вес эвристики (1.0 — точно, 1.5 — быстро)
  * @param opts.cave цена вскрыть стенку пещеры, opts.openAir цена клетки чужого воздуха, opts.wet цена копать у воды
+ * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
  * @returns {{ok, partial, path:[{x,y,z,t}], cost, nodes, ms, reason}}
  */
@@ -104,6 +105,8 @@ export async function findPath(bot, start, goal, opts = {}) {
   const digK = opts.digCost ?? 1; // дороже копать — больше ходить
   const cave = opts.cave ?? 0;
   const openAir = opts.openAir ?? 0;
+  const SWIM = opts.swim ?? SWIM_COST;
+  const under = opts.dive ?? 16; // голова под водой: воздуха на 15 секунд
   const wetDig = opts.wet ?? 40;
   const own = opts.own || (() => false);
   const nether = /nether/.test(String(bot.game?.dimension || ""));
@@ -249,7 +252,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       const c = clear(nx, y, nz) + clear(nx, y + 1, nz);
       if (c < Infinity) {
         if (feet & F.WATER) {
-          add(nx, y, nz, SWIM + c + (g.f(nx, y + 1, nz) & F.WATER ? 6 : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
+          add(nx, y, nz, SWIM + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
         } else if ((belowF & F.STAND && !(belowF & F.HURT)) || feet & F.LOW) {
           if (!(high || raised(nx, y, nz)) || (roof && g.f(nx, y + 2, nz) & F.PASS)) add(nx, y, nz, (wet ? SWIM : RUN * slow) + c + hazard(nx, y, nz), M.WALK, i, 0);
         } else if (!(belowF & (F.LAVA | F.HURT | F.VOID)) && !(high && !(g.f(nx, y + 2, nz) & F.PASS))) {
@@ -337,7 +340,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       const up = g.f(x, y + 1, z);
       if (up & F.WATER) add(x, y + 1, z, 7, M.SWIM_UP, i, 0);
       else if (up & (F.PASS | F.DIG)) { /* поверхность */ }
-      if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11, M.SWIM_DOWN, i, 0);
+      if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11 + under, M.SWIM_DOWN, i, 0);
     } else {
       const floorF = g.f(x, y - 1, z);
       if (stock > 0 && floorF & F.STAND && !(hereF & F.LOW)) {

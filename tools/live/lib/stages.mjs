@@ -109,9 +109,13 @@ export async function setupStage({ paper, stage, agentDir, log }) {
   }
   if (spec.place === "stronghold") {
     const hit = await paper.ask(`execute as ${p} at ${p} run locate structure minecraft:stronghold`, /The nearest .*stronghold.* is at \[(-?\d+), ~, (-?\d+)\]/, 60000);
-    c(`spreadplayers ${Number(hit[1]) + 30} ${Number(hit[2]) + 30} 0 12 false ${p}`);
-    const near = () => Math.hypot(bot.entity.position.x - Number(hit[1]), bot.entity.position.z - Number(hit[2])) < 90;
-    for (let i = 0; i < 180 && !near(); i += 1) await sleep(500); // чанки там ещё только создаются
+    const near = () => Math.hypot(bot.entity.position.x - Number(hit[1]), bot.entity.position.z - Number(hit[2])) < 220;
+    // над водой игра отказывается ставить игрока: искать сушу всё шире
+    for (const range of [16, 50, 100, 150]) {
+      if (near()) break;
+      const res = await paper.ask(`spreadplayers ${hit[1]} ${hit[2]} 0 ${range} false ${p}`, /Could not spread|Spread 1 /, 90000).catch(() => null);
+      if (/^Spread/.test(res?.[0] || "")) for (let i = 0; i < 40 && !near(); i += 1) await sleep(500);
+    }
     if (!near()) throw new Error("setup: the player did not get to the stronghold");
     await sleep(2500);
     where = `above the stronghold ${bot.entity.position.floored()}`;

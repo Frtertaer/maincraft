@@ -8,7 +8,7 @@ import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
 import { anchor, decide, pickEye, throwEye } from "../end/rays.js";
-import { boatTrip, ensureBoat, launchSpot } from "../end/boat.js";
+import { BOAT, boatTrip, ensureBoat, launchSpot } from "../end/boat.js";
 import { Explorer } from "../end/explore.js";
 import { missing, ring } from "../end/frames.js";
 import { nightCamp, isNight } from "../end/camp.js";
@@ -27,13 +27,15 @@ export default {
 
   async run(c) {
     if (saw(c)) return;
+    // the way may cross a sea: the boat is made while there is firm ground for the table
+    if (!c.inv.has(BOAT) && c.nav.feet().y > 50 && c.bot.entity.onGround && !c.bot.entity.isInWater && (c.boatTry ?? -1e9) < c.ticks - 6000) { c.boatTry = c.ticks; await ensureBoat(c); }
     if (!c.memory.stronghold) await locate(c);
     const est = c.memory.stronghold;
-    if (!est) return; // one more ray
+    if (!est) return true; // one more ray
     const up = c.nav.feet().y > 50;
     if (flat(c.nav.feet(), est) > (up ? 9 : 130)) await travel(c, { x: est.x + 4, z: est.z + 4 });
     if (saw(c)) return;
-    await search(c, est);
+    return search(c, est);
   },
 };
 
@@ -78,15 +80,14 @@ async function locate(c) {
 
 async function travel(c, to) {
   const target = goal.xz(to, 5);
-  const wide = () => c.ticks % 40 === 0 && launchSpot(c) && !c.noBoat;
   while (flat(c.nav.feet(), to) > 6) {
     if (isNight(c) && c.nav.feet().y > 50 && !c.bot.entity.isInWater) await nightCamp(c);
-    if (launchSpot(c) && (c.noBoatUntil ?? 0) < c.ticks) {
-      const n = (await ensureBoat(c)) ? await boatTrip(c, target, { until: null }) : 0;
+    if (c.inv.has(BOAT) && (c.noBoatUntil ?? 0) < c.ticks && launchSpot(c)) {
+      const n = await boatTrip(c, target);
       if (n < 20) c.noBoatUntil = c.ticks + 600;
       else continue;
     }
-    const r = await c.nav.go(target, { timeout: 24000, stall: 2400, soft: true, until: () => (isNight(c) && !c.bot.entity.isInWater) || ((c.noBoatUntil ?? 0) < c.ticks && wide() && bay(c, target)) });
+    const r = await c.nav.go(target, { timeout: 24000, stall: 2400, soft: true, until: () => (isNight(c) && !c.bot.entity.isInWater) || (c.ticks % 20 === 0 && c.inv.has(BOAT) && (c.noBoatUntil ?? 0) < c.ticks && bay(c, target)) });
     if (!r) throw new Fail("nav_far", `left ${Math.round(flat(c.nav.feet(), to))}`);
     if (saw(c)) return;
   }
@@ -126,7 +127,7 @@ async function search(c, est) {
     if (t.door) await openDoor(c, t.door);
     x.spent(t, t.door ? 0 : 1);
   }
-  if (await probe(c, x)) return; // a hole opened something: the next attempt goes on from there
+  if (await probe(c, x)) return true; // a hole opened something: the next attempt goes on from there
   // nothing behind the walls either: forget the place and ask the eyes again
   c.remember({ tries: (c.memory.tries ?? 0) + 1 });
   if (c.memory.tries >= 2) { c.remember({ stronghold: null, rays: [], tries: 0 }); explorers.delete(c); }
@@ -172,8 +173,9 @@ async function digIn(c, x, est) {
   const at = { x: est.x + 4, z: est.z + 4 };
   const low = (c.bot.game.minY ?? 0) + 12;
   const inside = () => { if (c.ticks - x.lastLook >= 6) x.look(); return x.rooms() >= 6; };
-  const down = { done: (a, y) => y <= low, h: (a, y, b) => Math.max(0, Math.hypot(a - at.x, b - at.z) - 1.5) * 6 + (y - low) * 12 };
-  const r = await c.nav.go(down, { timeout: 7200, stall: 1200, soft: true, until: inside, plan: { weight: 1.5, maxNodes: 60000 } });
+  const off = (a, b) => Math.max(0, Math.hypot(a - at.x, b - at.z) - 1.5);
+  const down = { done: (a, y, b) => y <= low && off(a, b) < 2, h: (a, y, b) => off(a, b) * 14 + (y - low) * 12 };
+  const r = await c.nav.go(down, { timeout: 7200, stall: 1200, soft: true, until: inside, plan: { weight: 1.5, maxNodes: 60000, wet: 300, swim: 60, dive: 60 } });
   if (x.rooms() >= 6) return c.journal.log("end", { what: "inside", pos: c.where() });
   if (r) throw new Fail("no_masonry", `at ${at.x},${at.z}`);
   throw new Fail("nav_shaft");
