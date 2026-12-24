@@ -21,12 +21,20 @@ export function install(c) {
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   const s = c.survive;
   const mob = s.mob.bind(s);
+  const stubborn = new Set(); // mobs that a fight did not settle: next time straight into the rock
   s.mob = async (threat) => {
     if (threat.name === "ghast") return ghast(c, threat.id);
+    const e = c.bot.entities[threat.id];
+    if (!e) return;
     const crowd = s.hostiles(16).filter((x) => x.e.name !== "ghast" && s.canSee(x.e)).length;
-    if (/^(magma_cube|skeleton|piglin|wither_skeleton|zombified_piglin)$/.test(threat.name) && crowd <= 2 && c.bot.health >= 11) return mob(threat);
-    const ok = (await burrow(c)) || (await c.nav.bunker());
-    c.journal.log("survive", { what: "burrow", mob: threat.name, crowd, ok, hp: +c.bot.health.toFixed(1) });
+    const close = s.gap(e) <= (threat.name === "magma_cube" ? 5 : 3.6);
+    if (close && crowd === 1 && c.bot.health >= 12 && !stubborn.has(e.id) && /^(magma_cube|skeleton|piglin|wither_skeleton)$/.test(threat.name)) {
+      await mob(threat);
+      if (c.bot.entities[e.id]) stubborn.add(e.id);
+      return;
+    }
+    const ok = await cover(c);
+    c.journal.log("survive", { what: "cover", mob: threat.name, d: threat.d, crowd, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
     if (!ok) return mob(threat);
     await s.rest({ min: 10, max: 900, to: 16 });
     s.mute("mob", 30);
@@ -37,6 +45,18 @@ export function install(c) {
 }
 const gilded = (c) => c.bot.inventory.slots.slice(5, 9).some((i) => i?.name.startsWith("golden_"));
 export const hot = (c) => c.ticks - c.heat < HOT;
+
+/** Out of reach the cheapest way: in a tunnel plug its ends, in the open go down into the ground. */
+export async function cover(c) {
+  const { cells: C, nav } = c;
+  if (nav.sealed()) return true;
+  const f = nav.feet();
+  C.refresh();
+  const open = (x, y, z) => +!!(C.at(x, y, z) & (F.PASS | F.LOW));
+  const holes = SIDES.reduce((n, [dx, dz]) => n + open(f.x + dx, f.y, f.z + dz) + open(f.x + dx, f.y + 1, f.z + dz), 0) + open(f.x, f.y + 2, f.z);
+  if (holes <= 4 && c.inv.countBlocks() > holes && (await nav.bunker())) return true;
+  return (await burrow(c)) || nav.bunker();
+}
 
 /** Three blocks down and a lid overhead: nothing in the Nether digs. False when the ground does not allow it. */
 export async function burrow(c) {
