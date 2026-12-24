@@ -72,6 +72,13 @@ jobs:
           node tools/live/run.mjs $ARGS $extra --out out
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
 
+      # The same summary as an annotation: it can be read through the API without downloading the archive
+      - name: Summary as annotation
+        if: always()
+        env:
+          NAME: ${{ matrix.name }}
+        run: node tools/live/annotate.mjs out "$NAME"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
