@@ -632,29 +632,63 @@ export class EndFight {
     b.face(this.bot.entity.yaw);
     await b.tick(2);
   }
+  // Стрельба влёт: тетива натянута, упреждение считаем только на время полёта и ждём верного мига.
   async shootDragon() {
     const { b } = this;
-    const aim = (left) => {
+    const flying = () => {
       const d = b.dragon();
-      if (!d || d.sitting || d.phase === PHASE.APPROACH || d.phase === PHASE.LANDING || d.phase === PHASE.DYING) return null;
-      let t = left + 12;
+      return d && !d.sitting && d.phase !== PHASE.APPROACH && d.phase !== PHASE.LANDING && d.phase !== PHASE.DYING ? d : null;
+    };
+    const solve = () => {
+      if (!flying()) return null;
+      let t = 14;
       let s = null;
       for (let i = 0; i < 3; i += 1) {
-        const p = b.dragonAhead(t + 1).offset(0, 1.2, 0);
-        s = b.solveShot(b.eye, p, { maxT: 34, lob: false })[0];
+        const p = b.dragonAhead(t + 1).offset(0, 1.5, 0);
+        if (Math.hypot(p.x - b.pos.x, p.z - b.pos.z) > 78) return null;
+        s = b.solveShot(b.eye, p, { maxT: 46, lob: false })[0];
         if (!s) return null;
-        t = left + s.t;
+        t = s.t;
       }
       return s;
     };
-    const first = aim(22);
-    if (!first || first.D > 60) return false;
-    const r = await b.shoot(aim, { draw: 21 });
-    if (r) {
-      this.stats.dragonShots += 1;
-      await b.tick(2);
+    const d0 = flying();
+    if (!d0 || d0.pos.distanceTo(b.pos) > 85) return false;
+    if (!(await b.hold(/^bow$/))) return false;
+    b.stop();
+    const hp0 = d0.hp;
+    this.bot.activateItem();
+    let released = false;
+    try {
+      for (let i = 0; i < 80; i += 1) {
+        await b.tick();
+        if (!flying()) return false;
+        const s = solve();
+        if (!s) continue;
+        const bad = b.gazeBad(s.yaw, s.pitch, 0.05);
+        if (bad) {
+          b.face(s.yaw, s.pitch - 0.3);
+          continue;
+        }
+        this.bot.look(s.yaw, s.pitch, true);
+        if (i >= 21 && (s.t < 24 || i > 45)) {
+          await b.tick();
+          this.bot.deactivateItem();
+          released = true;
+          this.stats.dragonShots += 1;
+          this.dbg(`стрела в дракона: D=${s.D.toFixed(0)} t=${s.t.toFixed(0)} hp=${Math.round(hp0)}`);
+          await b.tick();
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      if (!released) {
+        const other = b.weapon();
+        if (other) await this.bot.equip(other, "hand").catch(() => {});
+        this.bot.usingHeldItem = false;
+      }
     }
-    return !!r;
   }
 
   // ---------- угрозы ----------
