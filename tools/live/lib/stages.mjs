@@ -19,6 +19,7 @@ export const STAGES = {
   fortress: { assisted: true, from: "rod", goal: "rods7", kit: IRON, armor: ARMOR, place: "fortress", note: "внутри крепости Нижнего мира" },
   pearls: { assisted: true, from: "pearls12", goal: "pearls12", kit: [...IRON, ["blaze_rod", 7]], armor: ARMOR, place: "nether", note: "Нижний мир, семь стержней уже есть" },
   stronghold: { assisted: true, from: "stronghold", goal: "end", kit: [...IRON, ["ender_eye", 15]], armor: ARMOR, note: "поверхность, 15 глаз Края" },
+  portalroom: { assisted: true, from: "stronghold", goal: "end", kit: [...IRON, ["ender_eye", 15]], armor: ARMOR, place: "stronghold", note: "поверхность прямо над крепостью Края, 15 глаз" },
   end: { assisted: true, from: "dragon", goal: "dragon", kit: [...IRON, ["cobblestone", 64], ["cobblestone", 64], ["bow", 1], ["arrow", 64]], armor: ARMOR, place: "end", note: "Край, железный набор, лук и 64 стрелы" },
 };
 
@@ -107,6 +108,19 @@ export async function setupStage({ paper, stage, agentDir, log }) {
     c(`execute in minecraft:the_nether run tp ${p} ${spot.x + 0.5} ${spot.y + 1} ${spot.z + 0.5}`);
     await sleep(800);
     where = `fortress ${spot.offset(0, 1, 0)}`;
+  }
+  if (spec.place === "stronghold") {
+    const hit = await paper.ask(`execute as ${p} at ${p} run locate structure minecraft:stronghold`, /The nearest .*stronghold.* is at \[(-?\d+), ~, (-?\d+)\]/, 60000);
+    const near = () => Math.hypot(bot.entity.position.x - Number(hit[1]), bot.entity.position.z - Number(hit[2])) < 220;
+    // над водой игра отказывается ставить игрока: искать сушу всё шире
+    for (const range of [16, 50, 100, 150]) {
+      if (near()) break;
+      const res = await paper.ask(`spreadplayers ${hit[1]} ${hit[2]} 0 ${range} false ${p}`, /Could not spread|Spread 1 /, 90000).catch(() => null);
+      if (/^Spread/.test(res?.[0] || "")) for (let i = 0; i < 40 && !near(); i += 1) await sleep(500);
+    }
+    if (!near()) throw new Error("setup: the player did not get to the stronghold");
+    await sleep(2500);
+    where = `above the stronghold ${bot.entity.position.floored()}`;
   }
   if (spec.place === "end") {
     const f = bot.entity.position.floored();

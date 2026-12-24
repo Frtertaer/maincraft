@@ -1,5 +1,5 @@
 /**
- * node src/main.js --port 25565 [--host ...] [--version 1.21.1] [--until <stage>] [--minutes 60] [--out dir] [--hardcore]
+ * node src/main.js --port 25565 [--host ...] [--version 1.21.1] [--from <stage>] [--until <stage>] [--minutes 60] [--out dir] [--hardcore]
  * Exit code 0: the requested stage is done; 1: failed or died; 2: internal error. Last line of stdout: RESULT {json}.
  */
 import { connect } from "./core/agent.js";
@@ -7,7 +7,7 @@ import { Journal } from "./core/journal.js";
 import { Outlet } from "./core/outlet.js";
 import { Runner } from "./core/stage.js";
 import { wall } from "./core/warp.js";
-import { ROUTE } from "./stages/index.js";
+import { START, routeFrom } from "./stages/index.js";
 
 const args = {};
 for (let i = 2; i < process.argv.length; i++) {
@@ -42,7 +42,7 @@ try {
   const outlet = new Outlet(c);
   if (env.TRACE) globalThis.ctx = c; // debugging: node --inspect, then look at `ctx`
   journal.log("run.start", { version: c.bot.version, pos: c.where() });
-  const runner = new Runner(c, ROUTE, { until: args.until ?? null });
+  const runner = new Runner(c, routeFrom(args.from ?? START[env.LIVE_STAGE]), { until: args.until ?? null });
   const limit = Number(args.minutes ?? 0) * 1200;
   const stop = limit ? new Promise((r) => c.bot.on("physicsTick", () => { if (c.ticks > limit) r({ ok: false, stage: c.stage, reason: "time_limit" }); })) : new Promise(() => {});
   let res;
