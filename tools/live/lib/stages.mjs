@@ -88,7 +88,8 @@ export async function setupStage({ paper, stage, agentDir, log }) {
   if (spec.place === "fortress") {
     const hit = await paper.ask(`execute as ${p} at ${p} run locate structure minecraft:fortress`, /The nearest .*fortress.* is at \[(-?\d+), ~, (-?\d+)\]/, 60000);
     c(`gamemode spectator ${p}`);
-    c(`tp ${p} ${hit[1]} 80 ${hit[2]}`);
+    // «execute in» обязателен: простой tp иногда застаёт игрока на обратном пути через портал
+    c(`execute in minecraft:the_nether run tp ${p} ${hit[1]} 80 ${hit[2]}`);
     let spot = null;
     const brick = bot.registry.blocksByName.nether_bricks.id;
     const free = (v) => /^(cave_)?air$/.test(bot.blockAt(v)?.name || "");
@@ -101,7 +102,7 @@ export async function setupStage({ paper, stage, agentDir, log }) {
     }
     log(`fortress near ${hit[1]},${hit[2]}: bricks=${seen} at ${bot.entity.position.floored()}`);
     if (!spot) throw new Error("setup: no stand on nether bricks near the located fortress");
-    c(`tp ${p} ${spot.x + 0.5} ${spot.y + 1} ${spot.z + 0.5}`);
+    c(`execute in minecraft:the_nether run tp ${p} ${spot.x + 0.5} ${spot.y + 1} ${spot.z + 0.5}`);
     await sleep(800);
     where = `fortress ${spot.offset(0, 1, 0)}`;
   }

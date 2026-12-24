@@ -4,6 +4,9 @@ import fs from "node:fs";
 
 const plan = JSON.parse(fs.readFileSync(new URL("./plan.json", import.meta.url), "utf8"));
 const include = [];
+// План принадлежит одной ветке: ветка, снятая с этой, не запустит чужую серию, пока не впишет себя в "branch".
+const here = process.env.GITHUB_REF_NAME;
+if (here && plan.branch !== here) plan.jobs = [];
 for (const job of plan.jobs) {
   const per = job.perMachine || 2;
   const seeds = [...job.seeds];
@@ -14,3 +17,4 @@ for (const job of plan.jobs) {
   }
 }
 process.stdout.write(JSON.stringify({ include }));
+

@@ -31,6 +31,7 @@ jobs:
 
   run:
     needs: plan
+    if: needs.plan.outputs.matrix != '{"include":[]}'
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350

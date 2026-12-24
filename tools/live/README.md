@@ -41,5 +41,5 @@ node tools/live/run.mjs --seeds 1001,1002 --stage fresh --bot utility --minutes 
 ## GitHub Actions
 
 `tools/live/plan.json` — план большой серии. Правка этого файла и пуш в ветку `claude/dragon-*` или `claude/bot-*` запускают
-`.github/workflows/live-bot.yml`: каждая машина ведёт `perMachine` сидов, итог — в сводке задания и в артефактах.
+`.github/workflows/live-bot.yml`, если поле `branch` в плане совпадает с именем ветки (снял ветку с этой — впиши свою): каждая машина ведёт `perMachine` сидов, итог — в сводке задания и в артефактах.
 Поле `ref` у строки плана берёт `agent/` из другого коммита, так сравниваются версии на одних и тех же сидах.
