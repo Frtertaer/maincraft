@@ -18,7 +18,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
-import { cast, isSource, pour, scoop, scoopGoal, sources } from "../core/bucket.js";
+import { isSource, pour, scoop, scoopGoal, sources } from "../core/bucket.js";
 import { Explorer } from "../core/explore.js";
 import { Brace } from "../core/brace.js";
 import { lavaLevel } from "../core/versions.js";
@@ -32,16 +32,16 @@ const lit = (c) => !!c.memory.portal && (c.dimension !== "overworld" || c.cells.
 const past = (c) => c.dimension !== "overworld" || !!c.memory.netherDone;
 
 // ---- frame geometry ------------------------------------------------------------------------------------------------
-const INSIDE = [[1, 0], [2, 0], [1, 1], [2, 1], [1, 2], [2, 2]];
-const WATER_AT = { low: [1, 0], high: [1, 2], top: [2, 4] };
+export const INSIDE = [[1, 0], [2, 0], [1, 1], [2, 1], [1, 2], [2, 2]];
+export const WATER_AT = { low: [1, 0], high: [1, 2], top: [2, 4] };
 /** Order matters: every niche is filled while water runs beside or above it. `from`: where the bot stands. */
-const NICHES = [
+export const NICHES = [
   { at: [2, -1], water: "low", from: 1 }, { at: [1, -1], water: "low", from: 2 }, { at: [0, 0], water: "low", from: 2 }, { at: [3, 0], water: "low", from: 1 },
   { at: [0, 1], water: "high", from: 2 }, { at: [0, 2], water: "high", from: 2 }, { at: [3, 1], water: "high", from: 1 }, { at: [3, 2], water: "high", from: 1 },
   { at: [1, 3], water: "top", from: 1 }, { at: [2, 3], water: "top", from: 2 },
 ];
 
-class Frame {
+export class Frame {
   constructor(s) { this.s = s; }
   /** local -> world */
   at(u, v, w = 0) {
@@ -100,15 +100,6 @@ const STONES = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const WOOD = /_log$|_planks$|^(crimson|warped)_stem$/;
 const canMakePick = (c) => STONES.some((n) => c.inv.has(n, 3)) && (c.inv.has("stick", 2) || c.inv.has(WOOD)) && (c.inv.has("crafting_table") || c.inv.has(WOOD));
 
-async function sticks(c, n) {
-  if (c.inv.has("stick", n)) return true;
-  if (!c.inv.has(/_planks$/, 2)) {
-    const log = c.inv.find(/_log$|_stem$/);
-    if (!log || !(await c.act.craft(log.name.replace(/^stripped_/, "").replace(/_(log|stem)$/, "_planks"), 4))) return false;
-  }
-  return c.act.craft("stick", n);
-}
-
 // ---- stages --------------------------------------------------------------------------------------------------------
 /** The way down, the tunnel and the frame wear out an iron pickaxe: spare stone ones come from the rubble on the way. */
 export const picks = {
@@ -116,53 +107,83 @@ export const picks = {
   budget: 3000,
   done: (c) => past(c) || lit(c) || digsLeft(c) >= 70 || !canMakePick(c),
   async run(c) {
-    if (!(await sticks(c, 2))) throw new Fail("no_sticks");
-    if (!(await c.act.craft("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) throw new Fail("craft_pickaxe");
+    if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) throw new Fail(c.act.why ?? "craft", "pickaxe");
   },
 };
 
 export const lighter = {
   name: "lighter",
-  budget: 12000,
+  budget: 16000,
+  attempts: 12,
   done: (c) => past(c) || lit(c) || c.inv.has(LIGHTER),
-  ready: (c) => c.inv.has("iron_ingot") || "no_iron",
   async run(c) {
-    if (c.inv.has("flint")) { if (!(await c.act.craft("flint_and_steel"))) throw new Fail("craft_lighter"); return; }
-    if (!c.inv.has("gravel")) {
-      const g = c.sight.known(["gravel"], { limit: 1, filter: (p) => !(c.badGravel?.has(`${p.x},${p.y},${p.z}`)) })[0];
-      if (!g) return look(c, "gravel");
-      try {
-        await c.nav.go(goal.reach(g), { timeout: 1200 });
-        if (!(await c.act.dig(new Vec3(g.x, g.y, g.z), { mustHarvest: true }))) throw new Fail("gravel_out_of_reach");
-      } catch (e) { if (e instanceof Fail) (c.badGravel ??= new Set()).add(`${g.x},${g.y},${g.z}`); throw e; }
-      await c.act.collect(new Vec3(g.x, g.y, g.z), { radius: 4, names: ["gravel", "flint"], timeout: 100 });
-      return;
-    }
-    // one flint in ten: the same block goes down and up until it gives one
-    await c.nav.settle();
-    const f = c.nav.feet();
-    const C = c.cells.refresh();
-    let spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(f.x + dx, f.y, f.z + dz)).find((p) => C.at(p.x, p.y - 1, p.z) & F.STAND && (C.at(p.x, p.y, p.z) & F.REPL || C.at(p.x, p.y, p.z) & F.DIG));
-    if (!spot) { await c.nav.go(goal.near(f.offset(3, 0, 0), 1), { timeout: 200, soft: true }); return; }
-    if (!(c.cells.refresh().at(spot.x, spot.y, spot.z) & F.PASS)) await c.act.dig(spot);
-    for (let k = 0; k < 90 && c.inv.has("gravel") && !c.inv.has("flint"); k++) {
-      if (!(await c.act.place(spot, { item: "gravel" }))) break;
-      await c.act.dig(spot, { mustHarvest: true });
-      await c.tick(3);
-      await c.act.collect(spot, { radius: 3, names: ["gravel", "flint"], timeout: 40 });
-    }
+    if (!c.inv.has("iron_ingot")) return ingot(c);
+    if (c.inv.has("flint")) { if (!(await c.act.make("flint_and_steel"))) throw new Fail(c.act.why ?? "craft", "flint_and_steel"); return; }
+    if (c.inv.has("gravel")) return knock(c);
+    const known = () => c.sight.known(["gravel"], { limit: 1, radius: 60, filter: (p) => !(c.badGravel?.has(`${p.x},${p.y},${p.z}`)) })[0];
+    const g = known();
+    if (!g) return delve(c, () => !!known(), "gravel");
+    const p = new Vec3(g.x, g.y, g.z);
+    try {
+      await c.nav.go(goal.reach(p), { timeout: 1500 });
+      // a few at once: each has its own chance of one in ten
+      for (let k = 0; k < 3; k++) {
+        const next = k ? known() : p;
+        if (!next || c.act.eye().distanceTo(new Vec3(next.x + 0.5, next.y + 0.5, next.z + 0.5)) > 4.4) break;
+        if (!(await c.act.dig(new Vec3(next.x, next.y, next.z), { mustHarvest: true }))) { if (!k) throw new Fail("gravel_out_of_reach"); break; }
+        if (c.inv.has("flint")) return;
+      }
+    } catch (e) { if (e instanceof Fail) (c.badGravel ??= new Set()).add(`${g.x},${g.y},${g.z}`); throw e; }
+    await c.act.collect(p, { radius: 4, names: ["gravel", "flint"], timeout: 100 });
   },
 };
 
+/** Put the gravel down and take it up again until it gives a flint. */
+async function knock(c) {
+  await c.nav.settle();
+  const f = c.nav.feet();
+  const C = c.cells.refresh();
+  const spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(f.x + dx, f.y, f.z + dz)).find((p) => C.at(p.x, p.y - 1, p.z) & F.STAND && !(C.at(p.x, p.y, p.z) & (F.WATER | F.LAVA)) && C.at(p.x, p.y, p.z) & (F.REPL | F.DIG));
+  if (!spot) { await c.nav.go(goal.near(f.offset(3, 0, 0), 1), { timeout: 200, soft: true }); return; }
+  if (!(C.at(spot.x, spot.y, spot.z) & F.PASS)) await c.act.dig(spot);
+  for (let k = 0; k < 90 && c.inv.has("gravel") && !c.inv.has("flint"); k++) {
+    if (!(await c.act.place(spot, { item: "gravel" }))) break;
+    await c.act.dig(spot, { mustHarvest: true });
+    const had = c.inv.count("gravel");
+    for (let t = 0; t < 14 && c.inv.count("gravel") <= had && !c.inv.has("flint"); t++) await c.tick();
+    if (c.inv.count("gravel") <= had && !c.inv.has("flint")) await c.act.collect(spot, { radius: 3, names: ["gravel", "flint"], timeout: 40 });
+  }
+}
+
+/** One ingot for the lighter, when none was left over from the armour. */
+async function ingot(c) {
+  const raw = c.inv.find(["raw_iron", "iron_ore", "deepslate_iron_ore"]);
+  if (raw) {
+    let fuel = ["coal", "charcoal"];
+    if (!c.inv.has(fuel)) { const p = await c.act.planks(1); if (!p) throw new Fail("no_fuel"); fuel = [p]; }
+    if (!c.nav.sealed()) await c.nav.bunker();
+    if (!(await c.act.smelt(raw.name, "iron_ingot", 1, { fuel }))) throw new Fail("smelt");
+    return;
+  }
+  const o = c.mine.next(["iron"], 60);
+  if (o) { await c.mine.take(o); return; }
+  await delve(c, () => !!c.mine.next(["iron"], 60), "iron");
+}
+
 export const water = {
   name: "water",
-  budget: 12000,
+  budget: 16000,
+  attempts: 12,
   done: (c) => past(c) || lit(c) || c.inv.has("water_bucket") || (c.memory.site && waterInside(c, new Frame(c.memory.site))),
   ready: (c) => c.inv.has("bucket") || "no_bucket",
   async run(c) {
-    c.sight.scan(["water"], { range: 48, budget: 600 });
-    const src = sources(c, "water", { limit: 80, filter: (p) => !c.badWater?.has(`${p.x >> 2},${p.z >> 2}`) });
-    if (!src.length) return look(c, "water");
+    let at = -99;
+    const known = () => {
+      if (c.ticks - at >= 20) { at = c.ticks; c.sight.scan(["water"], { range: 48, budget: 600 }); }
+      return sources(c, "water", { limit: 80, radius: 90, filter: (p) => !c.badWater?.has(`${p.x >> 2},${p.z >> 2}`) });
+    };
+    const src = known();
+    if (!src.length) return delve(c, () => known().length > 0, "water");
     const goalCells = src.slice(0, 40);
     try { await c.nav.go(scoopGoal(c, goalCells), { timeout: 1600 }); } catch (e) { if (e instanceof Fail) for (const p of goalCells) (c.badWater ??= new Set()).add(`${p.x >> 2},${p.z >> 2}`); throw e; }
     for (const p of near(c, src, 5)) if (await scoop(c, p)) return;
@@ -177,7 +198,6 @@ export const lava = {
   attempts: 12,
   done: (c) => past(c) || lit(c) || (c.memory.site && !missing(c, new Frame(c.memory.site)).length) || !!lakeNow(c),
   async run(c) {
-    const level = lavaLevel(c.bot.registry) + 2;
     const seen = () => !!lakeNow(c);
     const l = c.memory.lake; // a lake known from before: go and look at it again
     if (l && (c._lakeTries ??= 0) < 4) {
@@ -185,41 +205,49 @@ export const lava = {
       await c.nav.go(goal.near(new Vec3(...l).offset(0, 2, 0), 4), { mode: "mole", timeout: 4000, until: seen, soft: true, plan: c.memory.site ? { keep: new Frame(c.memory.site).keep } : {} });
       if (seen()) return;
     }
-    // Below y=-54 every cave is filled with lava, and most caves lead down there. So: dig down until a cave opens, then
-    // walk it, lower and lower; dig on only when it has nothing deeper to offer.
-    const eyes = (c.eyes ??= new Explorer(c));
-    const low = (c.memory.lavaLow = Math.min(c.memory.lavaLow ?? 999, c.nav.feet().y));
-    const price = (q) => (q.y > Math.max(low - 3, level + 12) ? Infinity : 2.5 * Math.max(0, q.y - level));
-    const cave = () => { if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
-    if (c.nav.feet().y < 45 && cave()) {
-      c.journal.note(`walking the cave from ${c.where()}, ${eyes.open.size} places`);
-      const r = await eyes.walk({ until: seen, budget: 5000, price: (q) => (q.y > Math.max(c.nav.feet().y + 8, level + 16) ? Infinity : 2.5 * Math.max(0, q.y - level)) });
-      c.journal.note(`cave: ${r} at ${c.where()}`);
-      c.memory.lavaLow = Math.min(c.memory.lavaLow, c.nav.feet().y);
-      if (seen()) return;
-      if (r === "budget") eyes.open.clear();
-    }
-    const stop = () => seen() || (c.nav.feet().y < 45 && cave());
-    if (c.nav.feet().y > level + 1) {
-      // inside the rock the navigator keeps away from water by itself; from a shore or a sea floor it would dig a well
-      const p = c.nav.feet(), C = c.cells.refresh();
-      if (C.at(p.x, p.y, p.z) & F.WATER || (p.y > 50 && !dryAt(C, p.x, p.y, p.z))) return ashore(c);
-      c.journal.note(`digging down from ${c.nav.feet().y}`);
-      await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 0, openAir: 0 } });
-      return;
-    }
-    const h = (c.memory.lavaDir ??= Math.floor(Math.random() * 4));
-    const f = c.nav.feet();
-    const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][h];
-    c.journal.note(`tunnel ${dx},${dz} at ${f.y}`);
-    // short legs and a strong pull forward: in solid rock every step is a dig, a plain search would drown in choices
-    let ok = true;
-    for (let k = 1; k <= 4 && ok && !stop(); k++) {
-      ok = await c.nav.go(goal.xz({ x: f.x + dx * 14 * k, z: f.z + dz * 14 * k }, 2), { timeout: 2400, until: stop, soft: true, sprint: false, plan: { minY: level - 1, maxY: level + 4, weight: 10 } });
-    }
-    if (!ok && digsLeft(c) > 5) c.memory.lavaDir = (h + 1) % 4;
+    await delve(c, seen, "lava");
   },
 };
+
+/**
+ * One leg of a search underground, always on the way to the lava level. Below y=-54 every cave is filled with lava, and most
+ * caves lead down there. So: dig down until a cave opens, then walk it, lower and lower; dig on only when it has nothing
+ * deeper to offer. The rest (gravel, water, iron) shows up on the walls meanwhile.
+ */
+async function delve(c, seen, what) {
+  const level = lavaLevel(c.bot.registry) + 2;
+  const eyes = (c.eyes ??= new Explorer(c));
+  const low = (c.memory.lavaLow = Math.min(c.memory.lavaLow ?? 999, c.nav.feet().y));
+  const price = (q) => (q.y > Math.max(low - 3, level + 12) ? Infinity : 2.5 * Math.max(0, q.y - level));
+  const cave = () => { if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
+  if (c.nav.feet().y < 45 && cave()) {
+    c.journal.note(`${what}: walking the cave from ${c.where()}, ${eyes.open.size} places`);
+    const r = await eyes.walk({ until: seen, budget: 5000, price: (q) => (q.y > Math.max(c.nav.feet().y + 8, level + 16) ? Infinity : 2.5 * Math.max(0, q.y - level)) });
+    c.journal.note(`${what}: ${r} at ${c.where()}`);
+    c.memory.lavaLow = Math.min(c.memory.lavaLow, c.nav.feet().y);
+    if (seen()) return;
+    if (r === "budget") eyes.open.clear();
+  }
+  const stop = () => seen() || (c.nav.feet().y < 45 && cave());
+  const f = c.nav.feet();
+  if (f.y > level + 1) {
+    // inside the rock the navigator keeps away from water by itself; from a shore or a sea floor it would dig a well
+    const C = c.cells.refresh();
+    if (C.at(f.x, f.y, f.z) & F.WATER || (f.y > 50 && !dryAt(C, f.x, f.y, f.z))) return ashore(c);
+    c.journal.note(`${what}: digging down from ${f.y}`);
+    await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 0, openAir: 0 } });
+    return;
+  }
+  const h = (c.memory.lavaDir ??= Math.floor(Math.random() * 4));
+  const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][h];
+  c.journal.note(`${what}: tunnel ${dx},${dz} at ${f.y}`);
+  // short legs and a strong pull forward: in solid rock every step is a dig, a plain search would drown in choices
+  let ok = true;
+  for (let k = 1; k <= 4 && ok && !stop(); k++) {
+    ok = await c.nav.go(goal.xz({ x: f.x + dx * 14 * k, z: f.z + dz * 14 * k }, 2), { timeout: 2400, until: stop, soft: true, sprint: false, plan: { minY: level - 1, maxY: level + 4, weight: 10 } });
+  }
+  if (!ok && digsLeft(c) > 5) c.memory.lavaDir = (h + 1) % 4;
+}
 
 export const portal = {
   name: "portal",
@@ -493,13 +521,3 @@ async function ashore(c) {
   const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 48), z: Math.round(f.z + Math.sin(a) * 48) }, 6), { timeout: 1600, soft: true, until: here });
   if (!ok) c.memory.heading = (c.memory.heading + 3) % 8;
 }
-
-/** Nothing in sight: walk on along one heading and look again. */
-async function look(c, what) {
-  const f = c.nav.feet();
-  const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-  c.journal.note(`no ${what} in sight, walking on`);
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 56), z: Math.round(f.z + Math.sin(a) * 56) }, 6), { timeout: 1600, soft: true, until: () => c.sight.known([what], { limit: 1 }).length > 0 });
-  if (!ok) c.memory.heading = (c.memory.heading + 3) % 8;
-}
-void cast;

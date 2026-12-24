@@ -37,6 +37,8 @@ export class Survive {
     }
     return out.sort((a, b) => a.d - b.d);
   }
+  /** A melee mob on another floor of the cave is no business of ours until it finds the way. */
+  matters({ e, k }) { return k.shoots || k.blast || k.flee || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3; }
   canSee(e) {
     const { act } = this.ctx;
     const h = e.height ?? 1.8;
@@ -67,7 +69,7 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
-      const t = this.hostiles().find((x) => ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
+      const t = this.hostiles().find((x) => this.matters(x) && ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
@@ -115,7 +117,9 @@ export class Survive {
       c.journal.log("survive", { what: "bunker", mob: e.name, ok });
       if (ok) { await this.rest({ min: 60, max: 600 }); this.mute("mob", 40); return; }
     }
-    if ((await this.fight(e, k, weapon)) === "unreached") await this.screen(e);
+    if ((await this.fight(e, k, weapon)) !== "unreached") return;
+    if (k.shoots) await this.screen(e);
+    else this.ignore.set(e.id, c.ticks + 100); // on another floor of the cave: when it finds the way, it comes within 4 blocks
   }
 
   /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
@@ -149,7 +153,7 @@ export class Survive {
         const d = this.gap(t);
         if (d > (k.near ?? 8) + 6 || (!this.canSee(t) && c.ticks - t0 > 30)) break;
         if (d < best - 0.4 || d <= 3.2) { best = Math.min(best, d); bestAt = c.ticks; }
-        if (k.shoots && c.ticks - bestAt > 60) { result = "unreached"; break; }
+        if (c.ticks - bestAt > (k.shoots ? 60 : 110)) { result = "unreached"; break; }
         await bot.lookAt(t.position.offset(0, (t.height ?? 1.8) * 0.6, 0), true);
         const ready = c.ticks - last >= speed;
         if (d <= 2.9 && ready) {
