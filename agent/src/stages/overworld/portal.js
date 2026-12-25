@@ -3888,6 +3888,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
   const srBannedUntil = Number(srState?._speedrunFallbackForPool?.[srPoolKey]) || 0;
   if (srPool && srState && !(Number(srState._lavaMold?.i) > 0) && srBannedUntil <= Date.now()) {
     const srCtx = { ...ctx, state: srState, gotoBudget: gotoBudget || ctx.gotoBudget || null };
+    let lastSr = null, fellBack = false;
     for (let n = 0; n < 64; n += 1) {
       const sr = await executeSpeedrunCastStep(bot, srState, srPool, srCtx, runAction, ctx.log);
       if (sr?.lit || sr?.done) {
@@ -3898,10 +3899,13 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         ctx.log?.(`[speedrun] fallback key=${srPoolKey} reason=${sr.reason || "unknown"}: ${sr.message || ""}`);
         srState._speedrunFallbackForPool = srState._speedrunFallbackForPool && typeof srState._speedrunFallbackForPool === "object" ? srState._speedrunFallbackForPool : {};
         srState._speedrunFallbackForPool[srPoolKey] = Date.now() + 90000;
+        fellBack = true;
         break;
       }
-      if (!sr || !sr?.acted) return sr;
+      lastSr = sr;
+      if (!sr || !sr?.acted || sr?.nostall) return sr;
     }
+    if (!fellBack && lastSr) return lastSr;
   }
   const pad = typeof ctx.castPortalLavaMold === "function" ? await ensureMoldPad(bot, ctx, activeMold(ctx.state), pool) : null;
   if (pad) return pad;
