@@ -314,11 +314,11 @@ export class ChaosDirector {
       const o = this.orders.get(id);
       if (o.textWait && (o.status === "queued" || o.status === "deferred")) this.defer(o, "text_review");
     }
-    // старт: по приоритету, пока лимитер пускает
+    // старт: по приоритету, пока лимитер пускает; при равном — кто раньше создан (queue — в этом порядке, sort устойчив)
     const ready = this.queue
       .map((id) => this.orders.get(id))
       .filter((o) => (o.status === "queued" || o.status === "deferred") && t >= o.notBefore && !o.textWait)
-      .sort((a, b) => this.priority(a, t) - this.priority(b, t) || (a.id < b.id ? -1 : 1));
+      .sort((a, b) => this.priority(a, t) - this.priority(b, t));
     for (const o of ready) {
       if (o.effect === "vote_torture" && this.vote) {
         this.defer(o, "vote_running");

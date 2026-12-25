@@ -15,17 +15,10 @@
  * 4. {params: {channel, token}, method: 1, id: 2} — подписка; дальше приходят донаты.
  * Транспорт (WebSocket, fetch) передаётся снаружи: в тестах — мок, в приложении — настоящий.
  */
-import { normalize } from "../events.js";
+import { normalize, parseTime } from "../events.js";
 
 export const DA_API = "https://www.donationalerts.com/api/v1";
 export const DA_SOCKET = "wss://centrifugo.donationalerts.com/connection/websocket";
-
-/** "2019-09-29 09:00:00" (UTC) → мс. */
-export function parseDaTime(s) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(s ?? ""));
-  if (!m) return NaN;
-  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
-}
 
 /**
  * Разобрать сообщение DonationAlerts в события шины.
@@ -40,7 +33,7 @@ export function parseDonationAlerts(raw, { now = Date.now(), rates } = {}) {
   const d = msg?.result?.data?.data ?? msg?.data?.data ?? msg;
   if (!d || typeof d !== "object" || d.amount == null || d.id == null) return [];
   if (d.name && d.name !== "donation" && d.name !== "Donations") return [];
-  const ts = parseDaTime(d.created_at);
+  const ts = parseTime(d.created_at);
   return [
     normalize(
       {

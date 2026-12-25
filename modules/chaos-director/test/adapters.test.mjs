@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseDonationAlerts, parseDaTime } from "../src/adapters/donationalerts.js";
+import { parseDonationAlerts } from "../src/adapters/donationalerts.js";
 import { parseTwitch, TWITCH_SUBSCRIPTIONS } from "../src/adapters/twitch.js";
 import { parseYouTube } from "../src/adapters/youtube.js";
 import { DonationAlertsClient } from "../net/donationalerts.js";
@@ -80,7 +80,8 @@ test("DonationAlerts: обёртка Centrifugo и голый донат, вре
   assert.deepEqual(parseDonationAlerts({ ...DA_DONATION, name: "subscription" }), []);
   const [noTime] = parseDonationAlerts({ ...DA_DONATION, created_at: null }, { now: 12345 });
   assert.equal(noTime.ts, 12345);
-  assert.ok(Number.isNaN(parseDaTime("вчера")));
+  const [never] = parseDonationAlerts({ ...DA_DONATION, created_at: "2026-02-30 10:00:00" }, { now: 12345 });
+  assert.equal(never.ts, 12345, "несуществующая дата — время приёма, а не март");
 });
 
 test("DonationAlertsClient: OAuth → сокет → подписка на канал → донаты", async () => {

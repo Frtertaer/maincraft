@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalize, valueOf, cleanName, cleanMessage, isPaid, RATES } from "../src/events.js";
+import { normalize, valueOf, cleanName, cleanMessage, isPaid, parseTime, RATES } from "../src/events.js";
 import { ViewerBus } from "../src/bus.js";
 import { parseCommand } from "../src/commands.js";
 import { StreamSimulator } from "../src/sim.js";
@@ -23,6 +23,23 @@ test("normalize: ценность в рублях, очистка имени и 
   assert.equal(valueOf(-5, "RUB"), 0);
   assert.ok(isPaid(normalize(ev())));
   assert.ok(!isPaid(normalize(ev({ type: "chat" }))));
+});
+
+test("имя, текст и аргументы команд не обрываются на половине эмодзи", () => {
+  assert.equal(cleanName("a".repeat(31) + "😀"), "a".repeat(31));
+  assert.equal(cleanMessage("a".repeat(299) + "😀!"), "a".repeat(299));
+  assert.equal(parseCommand("!немезида " + "a".repeat(39) + "😀").args.name, "a".repeat(39));
+  assert.equal(parseCommand("!насмешка " + "a".repeat(199) + "😀").args.text, "a".repeat(199));
+});
+
+test("время доната: ISO 8601 и «ГГГГ-ММ-ДД ЧЧ:ММ:СС»; без пояса — UTC; несуществующая дата — не время", () => {
+  const noon = Date.UTC(2026, 11, 25, 12, 0, 0);
+  for (const s of ["2026-12-25 12:00:00", "2026-12-25T12:00:00", "2026-12-25T12:00:00Z", "2026-12-25T15:00:00+03:00", "2026-12-25T06:30:00-0530"]) assert.equal(parseTime(s), noon, s);
+  assert.equal(parseTime("2026-12-25T12:00:00.25Z"), noon + 250);
+  assert.equal(parseTime("2024-02-29 00:00:01"), Date.UTC(2024, 1, 29, 0, 0, 1));
+  for (const s of ["", null, "вчера", "2026-12-25", "2026-13-01 00:00:00", "2026-02-30 10:00:00", "2026-02-29 10:00:00", "2026-12-25 25:00:00", "2026-12-25 12:00:00 MSK", "1969-12-31 23:59:59", "0099-01-01 00:00:00", "1970-01-01 00:00:00"]) {
+    assert.ok(Number.isNaN(parseTime(s)), String(s));
+  }
 });
 
 test("normalize отвергает события без источника, типа, id, времени или с плохой суммой", () => {

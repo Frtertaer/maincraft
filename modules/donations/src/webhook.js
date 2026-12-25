@@ -14,7 +14,7 @@
  *   currency   ISO-код (RUB по умолчанию) — ценность в рублях считает сервис по своим курсам: поле value из тела
  *              не принимается, иначе отправитель сам назначит цену;
  *   message    текст доната;
- *   ts         мс Unix, или created_at — ISO 8601 / "YYYY-MM-DD HH:MM:SS" (UTC); нет — время приёма.
+ *   ts         мс Unix, или created_at — ISO 8601 / "YYYY-MM-DD HH:MM:SS" (без пояса — UTC); нет — время приёма.
  *
  * Пресеты — откуда донат: generic → source "webhook", boosty → source "boosty", emulator → source "sim".
  * У Boosty нет официального публичного API и вебхуков донатов (проверено 2026-12-12), поэтому пресет boosty —
@@ -22,8 +22,8 @@
  * сервис уведомлений). Пресет только помечает источник и понимает подписку (subscription → sub).
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { normalize } from "../../chaos-director/src/events.js";
-import { parseDaTime } from "../../chaos-director/src/adapters/donationalerts.js";
+import { head } from "../../core/src/text.js";
+import { normalize, parseTime } from "../../chaos-director/src/events.js";
 
 export const SIGNATURE_HEADER = "x-maincraft-signature";
 export const WEBHOOK_TOLERANCE_SEC = 300;
@@ -79,13 +79,8 @@ function userOf(e) {
 function tsOf(e, now) {
   const n = Number(e.ts);
   if (e.ts != null && Number.isFinite(n) && n > 0) return n;
-  if (typeof e.created_at === "string") {
-    const iso = Date.parse(e.created_at);
-    if (Number.isFinite(iso) && /[TZ+]/.test(e.created_at.slice(10))) return iso;
-    const da = parseDaTime(e.created_at);
-    if (Number.isFinite(da)) return da;
-  }
-  return now;
+  const at = typeof e.created_at === "string" ? parseTime(e.created_at) : NaN;
+  return Number.isFinite(at) ? at : now;
 }
 
 /**
@@ -105,7 +100,7 @@ export function parseWebhookEvent(e, { preset = "generic", now = Date.now(), rat
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) return { error: "bad_amount" };
   const currency = e.currency == null || e.currency === "" ? "RUB" : String(e.currency).toUpperCase();
   if (!CURRENCY_RE.test(currency)) return { error: "bad_currency" };
-  const message = typeof e.message === "string" ? e.message.slice(0, 1000) : "";
+  const message = typeof e.message === "string" ? head(e.message, 1000) : "";
   try {
     // value не передаётся: ценность — по курсам сервиса
     return { event: normalize({ id, source, type, user: userOf(e), amount, currency, message, ts: tsOf(e, now) }, rates) };

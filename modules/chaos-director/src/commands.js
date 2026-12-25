@@ -13,6 +13,8 @@
  * Регистр и «ё» не важны, у каждой команды есть английские синонимы. Аргументы — до следующей команды.
  */
 
+import { head } from "../../core/src/text.js";
+
 const norm = (s) => String(s).toLowerCase().replace(/ё/g, "е");
 const bare = (w) => norm(w).replace(/[^\p{L}\p{N}_-]/gu, "");
 
@@ -96,7 +98,7 @@ export function parseCommand(message) {
         rest.splice(i, 1);
       }
       const name = rest.join(" ").trim();
-      if (name) args.name = name.slice(0, 40);
+      if (name) args.name = head(name, 40);
       break;
     }
     case "boss_mutation": {
@@ -111,7 +113,7 @@ export function parseCommand(message) {
     }
     case "taunt": {
       const t = rest.join(" ").trim();
-      if (t) args.text = t.slice(0, 200);
+      if (t) args.text = head(t, 200);
       break;
     }
     default:

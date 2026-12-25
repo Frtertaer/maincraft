@@ -13,6 +13,7 @@
  * - message: текст, очищенный, до 300 символов;
  * - ts: время события, мс Unix.
  */
+import { head } from "../../core/src/text.js";
 
 export const SOURCES = Object.freeze(["donationalerts", "twitch", "youtube", "boosty", "webhook", "sim"]);
 export const TYPES = Object.freeze(["donation", "cheer", "superchat", "sub", "chat"]);
@@ -42,17 +43,35 @@ export function cleanName(s) {
     .replace(/[<>`]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return t ? t.slice(0, MAX_NAME) : "Аноним";
+  return t ? head(t, MAX_NAME) : "Аноним";
 }
 
 /** Текст сообщения: без управляющих символов и угловых скобок, до 300 символов. */
 export function cleanMessage(s) {
-  return String(s ?? "")
+  const t = String(s ?? "")
     .replace(CONTROL, " ")
     .replace(/[<>]/g, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, MAX_MESSAGE);
+    .trim();
+  return head(t, MAX_MESSAGE);
+}
+
+const TIME = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.(\d+))?(?:Z|([+-])(\d\d):?(\d\d))?$/;
+
+/**
+ * Время доната: ISO 8601 или «ГГГГ-ММ-ДД ЧЧ:ММ:СС» → мс Unix; без пояса — UTC. NaN — не время: Date.parse принял бы и
+ * «30 февраля», и время без пояса по часам сервера.
+ */
+export function parseTime(s) {
+  const m = TIME.exec(String(s ?? ""));
+  if (!m) return NaN;
+  const [y, month, day, h, min, sec] = m.slice(1, 7).map(Number);
+  const at = Date.UTC(y, month - 1, day, h, min, sec);
+  const date = new Date(at);
+  if (y < 1970 || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || h > 23 || min > 59 || sec > 59) return NaN;
+  const zone = m[8] ? (m[8] === "-" ? -1 : 1) * (Number(m[9]) * 60 + Number(m[10])) : 0;
+  const ms = at + Number((m[7] ?? "0").slice(0, 3).padEnd(3, "0")) - zone * 60_000;
+  return ms > 0 ? ms : NaN;
 }
 
 /** Ценность суммы в рублях; неизвестная валюта — 0 (событие дойдёт, но ничего не купит). */

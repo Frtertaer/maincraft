@@ -347,6 +347,13 @@ test("Справедливость: кит с десятью заказами н
   assert.ok(order.indexOf("малыш") <= 2, `малыш на месте ${order.indexOf("малыш")}`);
 });
 
+test("Равные заказы одного тика идут в порядке оплаты: десятый не раньше второго", () => {
+  const cd = new ChaosDirector({ seed: "order" });
+  const donors = Array.from({ length: 12 }, (_, i) => `зритель ${i + 1}`);
+  for (const d of donors) cd.ingest(paid("!насмешка привет", 200, d), 1);
+  assert.deepEqual(run(cd, { from: 1, to: 600 }).map((a) => a.donor), donors);
+});
+
 test("Детерминизм: тот же сид и поток — те же действия и события; другой сид — другие решения", () => {
   const go = (seed) => {
     const cd = new ChaosDirector({ seed, botName: "Бот" });

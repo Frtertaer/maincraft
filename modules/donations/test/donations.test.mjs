@@ -79,6 +79,19 @@ test("вебхук: пресет boosty — источник boosty, подпи�
   assert.equal(parseWebhook({ id: "e1", amount: 10 }, { preset: "emulator" }).events[0].source, "sim");
 });
 
+test("вебхук: created_at — пояс учитывается, не время — время приёма, донат всё равно принят", () => {
+  const now = Date.UTC(2026, 11, 25, 12, 0, 0);
+  const ts = (created_at) => {
+    const { events, errors } = parseWebhook({ id: "t", amount: 10, created_at }, { now });
+    assert.deepEqual(errors, []);
+    return events[0].ts;
+  };
+  assert.equal(ts("2026-12-25T14:30:00+03:00"), Date.UTC(2026, 11, 25, 11, 30, 0));
+  assert.equal(ts("2026-12-25 11:30:00"), Date.UTC(2026, 11, 25, 11, 30, 0), "без пояса — UTC, а не часы сервера");
+  assert.equal(ts("2026-12-25T11:30:00.25Z"), Date.UTC(2026, 11, 25, 11, 30, 0, 250));
+  for (const bad of ["2026-02-30 10:00:00", "2026-13-01T10:00:00Z", "2026-12-25T24:00:00Z", "вчера", "", "25.12.2026", null, 5]) assert.equal(ts(bad), now, String(bad));
+});
+
 test("вебхук: отказы по полям и размеру пачки", () => {
   const bad = (e) => parseWebhookEvent(e).error;
   assert.equal(bad(null), "not_object");
