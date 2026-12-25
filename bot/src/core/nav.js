@@ -124,7 +124,7 @@ export class Nav {
     });
     const bare = mode === "mole" && c.survive.bare();
     let r = await run(bare ? BARE : {});
-    if (bare && !r.ok && /^no-(path|progress)$/.test(r.reason)) r = await run({});
+    if (bare && !soft && !r.ok && /^no-(path|progress)$/.test(r.reason)) r = await run({});
     this.halt();
     if (r.ok) return true;
     if (r.reason === "alarm" && this.threat) throw new Alarm(this.threat);

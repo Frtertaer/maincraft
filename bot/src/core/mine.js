@@ -7,6 +7,7 @@ import { goal } from "./nav.js";
 import { F } from "./cells.js";
 import { oreLevels, oreBlocks, oreDrop } from "./versions.js";
 const { Vec3 } = vec3;
+const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const HEAD = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
 export class Mine {
@@ -42,7 +43,13 @@ export class Mine {
   next(kinds, radius = 40) {
     const c = this.ctx;
     const names = kinds.flatMap(oreBlocks);
-    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks && !c.survive.unsafe(p) })[0] ?? null;
+    const bare = c.survive.bare();
+    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks && !c.survive.unsafe(p) && !(bare && this.inCave(p)) })[0] ?? null;
+  }
+  /** Ore in the wall of a cave: seen by everything that lives there. Without iron on it is left alone. */
+  inCave(p) {
+    const { cells: C, nav } = this.ctx;
+    return SIX.some(([x, y, z]) => C.at(p.x + x, p.y + y, p.z + z) & F.PASS && !nav.isTunnel(p.x + x, p.y + y, p.z + z));
   }
 
   async take(o) {

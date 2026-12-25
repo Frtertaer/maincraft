@@ -13,7 +13,7 @@ const { Vec3 } = vec3;
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
 
 export class Survive {
@@ -136,7 +136,7 @@ export class Survive {
     const hide = this.ledge() || k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
-      if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); await this.retreat(e); this.mute("mob", 40); return; }
+      if (await this.siege(e)) return;
     }
     if ((await this.fight(e, k)) !== "unreached") return;
     if (k.shoots) await this.screen(e);
@@ -186,13 +186,30 @@ export class Survive {
     c.journal.log("survive", { what: "screen", mob: e.name, walls: n, hidden: !this.canSee(e) });
   }
 
+  /** Wall in, get well, leave through the rock. Whoever stands right behind the wall when it opens is met with the sword or a new wall. */
+  async siege(e) {
+    const c = this.ctx;
+    for (let k = 1; k <= 4; k++) {
+      if (!(await this.fort(e))) return k > 1;
+      await this.rest({ min: 60 * k, max: 900 });
+      await this.retreat(e);
+      const x = this.hostiles(16).find((q) => this.matters(q) && this.canSee(q.e));
+      if (!x) { this.mute("mob", 40); return true; }
+      e = x.e;
+      if (this.gap(e) < 3.5 && !x.k.blast && this.courage() && !this.ledge()) { await this.fight(e, x.k); return true; }
+    }
+    return true;
+  }
+
   /** From behind the wall through solid rock, away from what waits outside: opening the same wall again is what kills. */
   async retreat(e) {
     const c = this.ctx;
     if (openSky(c)) return;
+    const hp = c.bot.health;
+    const met = () => c.bot.health <= hp - 3 || (c.ticks % 4 === 0 && this.hostiles(14).some((x) => (x.d < 5 || x.k.shoots) && this.canSee(x.e)));
     const from = [e.position.clone(), ...this.hostiles(16).map((x) => x.e.position.clone())];
     const t0 = c.ticks;
-    const ok = await c.nav.go(goal.away(from, 16), { mode: "mole", timeout: 700, stall: 300, soft: true, until: () => c.ticks % 4 === 0 && this.hostiles(5).some((x) => this.canSee(x.e)), plan: { cave: 40, openAir: 80, weight: 1.5, maxNodes: 30000 } });
+    const ok = await c.nav.go(goal.away(from, 16), { mode: "mole", timeout: 700, stall: 300, soft: true, until: met, plan: { cave: 40, openAir: 80, weight: 1.5, maxNodes: 30000, own: () => false } });
     c.journal.log("survive", { what: "retreat", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1), at: c.where() });
   }
 
