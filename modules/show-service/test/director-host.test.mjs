@@ -320,14 +320,14 @@ test("LLM висит: цикл Директора не ждёт, реплики 
   try {
     assert.equal((await app.control("control.mode", { mode: "show" })).ok, true);
     assert.ok(await until(() => service.director.active));
-    const loops0 = service.director.loopMs.length;
+    const loops0 = service.director.live.stats.ticks;
     const t0 = Date.now();
     // первая же реплика (появление моба) идёт в LLM; ответа нет — к дедлайну звучит фолбэк
     assert.ok(await until(() => service.director.engine.counters.llmLate >= 1, 10_000), "запрос к LLM ушёл и не дождался дедлайна");
     assert.ok(await until(() => (service.director.cfg.llm.stats().timeouts ?? 0) >= 1, 6000), "клиент LLM оборвал запрос по тайм-ауту");
     await sleep(1000);
     const elapsed = Date.now() - t0;
-    const loops = service.director.loopMs.length - loops0;
+    const loops = service.director.live.stats.ticks - loops0;
     const s = (await p.state()).directorHost;
     const e = s.engine;
     assert.ok(hung.length >= 1, "запросы дошли до провайдера");
@@ -455,6 +455,63 @@ test("Профиль охотников от LLM (M16): запрос не чащ
   assert.equal(calls.length, 4);
   assert.equal(host.status().tuner.stats.asked, 4);
   assert.equal(host.status().style, "alien");
+});
+
+/** Хост без моста: «плагин» на связи, SHOW MODE, мир есть; кадры и срезы подтверждать некому. */
+function bareHost(cfg, extra = {}) {
+  const logs = [];
+  const entities = new Map([[7, { id: 7, type: "player", x: 0.5, y: 64, z: 0.5, yaw: 0, hp: 20, maxHp: 20, flags: 0 }]]);
+  const host = new DirectorHost({
+    upstream: { open: true, world: { ready: true, entities, tick: 1 }, control: async () => ({ ok: false, reason: "closed" }) },
+    mode: () => "show",
+    publish: () => {},
+    cfg,
+    log: (l) => logs.push(l),
+    ...extra,
+  });
+  return { host, logs };
+}
+
+test("Прогрев до первого показа: на сцену Директор выходит прогретым, порциями; ошибка прогрева показу не мешает", async () => {
+  const a = bareHost({ warmupSteps: 300, seed: "svc-warm" });
+  a.host.start();
+  try {
+    assert.equal(a.host.ready(), false, "пока идёт прогрев — не на сцене");
+    assert.deepEqual(a.host.status().warmup, { steps: 0, of: 300 });
+    let free = 0;
+    const busy = setInterval(() => free++, 1);
+    assert.ok(await until(() => a.host.active), "после прогрева — на сцене");
+    clearInterval(busy);
+    assert.ok(free >= 3, `цикл событий между порциями свободен (${free})`);
+    assert.equal(a.host.status().warmup.steps, 300);
+    assert.ok(a.logs.findIndex((l) => l.includes("прогрет (300 шагов")) < a.logs.findIndex((l) => l.includes("включён (SHOW MODE)")), a.logs.join(" | "));
+    assert.equal(a.host.live.stats.ticks, 0, "счётчики показа — без прогрева");
+    assert.equal(a.host.counts.errors, 0);
+  } finally {
+    a.host.stop();
+  }
+
+  const b = bareHost({ warmupSteps: 300 });
+  b.host.start();
+  try {
+    b.host.warmup.slice = () => {
+      throw new Error("сломан");
+    };
+    assert.ok(await until(() => b.host.active), "показ начался и без прогрева");
+    assert.equal(b.host.lastError, "сломан");
+    assert.ok(b.logs.some((l) => l.includes("прогрев не удался (сломан)")));
+  } finally {
+    b.host.stop();
+  }
+
+  const c = bareHost({ warmupSteps: 1e6 });
+  c.host.start();
+  await sleep(20);
+  c.host.stop();
+  const steps = c.host.status();
+  assert.equal(steps.warmup, null, "остановка обрывает прогрев");
+  await sleep(20);
+  assert.equal(c.host.active, false);
 });
 
 test("Без LLM профиль ведут правила Директора; привычки и профиль переходят в следующий show", () => {

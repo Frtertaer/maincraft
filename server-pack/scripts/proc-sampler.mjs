@@ -56,6 +56,21 @@ export function procStat(pid, proc = linuxProc) {
   }
 }
 
+/**
+ * Процессоры машины из /proc/stat с её запуска, мс по всем ядрам вместе: busyMs — заняты, stolenMs — ядро было нужно,
+ * но гипервизор отдал его соседним машинам. Разность двух отсчётов — за окно замера. null — не Linux.
+ */
+export function hostCpu(proc = linuxProc, clk = clockTicks()) {
+  try {
+    const f = /^cpu\s+(.+)$/m.exec(proc.read("/proc/stat"))[1].trim().split(/\s+/).map(Number);
+    const [user, nice, system, , , irq, softirq, steal = 0] = f;
+    const ms = (ticks) => (ticks * 1000) / clk;
+    return { busyMs: ms(user + nice + system + irq + softirq), stolenMs: ms(steal) };
+  } catch {
+    return null;
+  }
+}
+
 /** Все процессы: pid → ppid. */
 export function processTable(proc = linuxProc) {
   const table = new Map();

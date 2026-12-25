@@ -473,11 +473,12 @@ export class LiveDirector {
 
   /**
    * Тик Директора. Без среза или стримера — только запрос среза.
-   * @returns {{frame: object|null, terrain: object|null, ms: number}}
+   * work — из чего сложился тик: мобов на сцене, полей путей начато, клеток полей посчитано, был ли макро-тик.
+   * @returns {{frame: object|null, terrain: object|null, ms: number, work: {tick: number, mobs: number, fields: number, cells: number, macro: boolean}|null}}
    */
   step() {
     const terrain = this.terrainRequest();
-    if (!this.dir || !this.botWorld) return { frame: null, terrain, ms: 0 };
+    if (!this.dir || !this.botWorld) return { frame: null, terrain, ms: 0, work: null };
     const now = this.now();
     const t = this.terrain;
     const dir = this.dir;
@@ -515,9 +516,11 @@ export class LiveDirector {
     };
     this.events = [];
     this.noises = [];
+    const cells = t.grid.fieldWork;
     const t0 = performance.now();
     const out = dir.tick(view);
     const ms = performance.now() - t0;
+    const work = { tick, mobs: view.mobs.length, fields: dir.fieldBuilds, cells: t.grid.fieldWork - cells, macro: tick % DIRECTOR.macroEvery === 0 };
     this.tickMs.push(ms);
     if (this.tickMs.length > 1200) this.tickMs.splice(0, this.tickMs.length - 1200);
     this.stats.ticks++;
@@ -527,7 +530,7 @@ export class LiveDirector {
       if (p && p.entityId != null) this.orders.set(did, this.command(p, o));
     }
     const frame = tick % LIVE.frameEvery === 0 || this.spawnQueue.length || this.despawnQueue.length ? this.buildFrame(now) : null;
-    return { frame, terrain, ms };
+    return { frame, terrain, ms, work };
   }
 
   /** Стресс: сцена пополняется до stressMobs вне бюджета, отрядами (не больше maxSpawnPerFrame за тик). */

@@ -24,8 +24,10 @@
  *   живые мобы Директора — по телеметрии плагина и независимо по тому, что видит бот (мобы с подписью);
  *   цикл Директора в сервисе: шаг Системы B (LiveDirector.step) отдельно, по performance.now с долями миллисекунды,
  *   и сколько из шага поток ждал процессор, пока ОС отдавала ядро Paper и боту (Linux, счётчик ядра; cpu-wait.js);
+ *   самые долгие шаги окна — из чего сложились (ожидание, сборщик мусора, поля путей, макро-тик; tick-log.js) и сколько
+ *   времени всех ядер за окно забрал гипервизор: превышение порога сразу видно, чьё оно;
  *   весь тик (разбор мира, шаг, кадр наверх) и опоздание тика 20 Гц; RTT кадров, отказы появления, время плагина на
- *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM, прогрев 10 с (JIT), окно 20 с.
+ *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM, прогрев 10 с, окно 20 с.
  * Сцена «LLM висит» (на первом сиде, лес; и в --quick): Система A ходит в «провайдера», который принимает запрос и
  * молчит (дедлайн реплики 1.5 с, тайм-аут клиента 4 с) — TPS, MSPT и тик Директора те же, реплики — фолбэком.
  * Пороги: TPS ≥ 19.5, P99 MSPT < 35 мс, медиана живых 20–30 (не больше 30), шаг Системы B p99 < 2 мс, опоздание
@@ -40,13 +42,14 @@ import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
-import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
+import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, within, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
 import { DIRECTOR_HOST } from "../../modules/show-service/src/director-host.js";
 import { percentile } from "../../modules/core/src/stats.js";
 import { printCheck } from "./checks.mjs";
+import { hostCpu } from "./proc-sampler.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 // vec3 — из agent/node_modules (только чтение), и только когда нужен бот: демо с --no-bot обходится без него
@@ -206,7 +209,7 @@ async function teleport(ctx, x, y, z) {
   ctx.server.command(`tp ${BOT} ${x} ${y} ${z}`);
   const bot = ctx.bot;
   await until(() => bot.entity && Math.hypot(bot.entity.position.x - x, bot.entity.position.z - z) < 2, 20_000, 100);
-  await Promise.race([bot.waitForChunksToLoad(), sleep(60_000)]);
+  await within(bot.waitForChunksToLoad(), 60_000);
 }
 
 /** Земля у точки (cx, cz): ближайшие к ней клетки с наибольшей площадью; water — вода в двух блоках (берег). */
@@ -528,6 +531,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     await sleep(opts.warmup * 1000);
 
     const w0 = Date.now();
+    const cpu0 = hostCpu();
     const seenBot = [];
     const hostAlive = [];
     while (Date.now() - w0 < opts.measure * 1000) {
@@ -536,6 +540,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
       hostAlive.push(svc.service.director.live.alive());
     }
     const w1 = Date.now();
+    const cpu1 = hostCpu();
     const tel = ctx.telemetry.filter((x) => x.at > w0 && x.at <= w1);
     const ms = tel.flatMap((x) => x.d.msptLast ?? []);
     out.windowS = r1((w1 - w0) / 1000);
@@ -547,20 +552,22 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     out.alive = spread(tel.map((x) => x.d.director ?? 0));
     out.botSees = spread(seenBot);
     out.hostAlive = spread(hostAlive);
+    // процессоры машины за окно: занято всего и отдано гипервизором соседям (мс по всем ядрам вместе)
+    out.hostCpu = cpu0 && cpu1 ? { busyMs: Math.round(cpu1.busyMs - cpu0.busyMs), stolenMs: Math.round(cpu1.stolenMs - cpu0.stolenMs) } : null;
     const st = svc.service.director.status();
-    // шаг, разбор мира и весь тик — ровно за окно замера: последние windowS × 20 тиков (кольцо хоста — 60 с)
-    const host = svc.service.director;
-    const span = (xs) => xs.slice(-Math.min(xs.length, Math.round(out.windowS * DIRECTOR_HOST.hz)));
-    const win = (xs) => stat(span(xs), 3);
-    // ожидание процессора (Linux, счётчик ядра): в скольких шагах окна поток ждал, пока ядро у Paper или бота, и
-    // самое долгое ожидание; stepRunMs — шаг без него
-    const waits = span(host.stepWaitMs);
+    // части тика — ровно за окно замера: последние windowS × 20 записей журнала (он помнит 60 с)
+    const journal = svc.service.director.ticks;
+    const n = Math.round(out.windowS * DIRECTOR_HOST.hz);
+    const ticks = journal.last(n);
+    const win = (f) => stat(ticks.map(f), 3);
     out.director = {
-      stepMs: win(host.stepMs),
-      stepRunMs: win(host.stepRunMs),
-      cpuWait: waits.length ? { steps: waits.filter((w) => w > 0).length, maxMs: +Math.max(...waits).toFixed(3), n: waits.length } : null,
-      observeMs: win(host.observeMs),
-      loopMs: win(host.loopMs),
+      warmup: st.warmup,
+      stepMs: win((t) => t.stepMs),
+      stepRunMs: ticks.some((t) => t.waitMs != null) ? win((t) => t.stepMs - t.waitMs) : null,
+      cpuWait: journal.waits(n),
+      slowSteps: journal.slowest(5, n),
+      observeMs: win((t) => t.observeMs),
+      loopMs: win((t) => t.loopMs),
       lateMs: st.lateMs,
       rttMs: st.rttMs,
       personaMs: st.personaMs,
@@ -602,7 +609,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     check(`${label}: живых мобов Директора ${THRESH.aliveMin}–${THRESH.aliveMax} (медиана окна, не больше ${THRESH.aliveMax})`, out.alive && out.alive.median >= THRESH.aliveMin && out.alive.max <= THRESH.aliveMax, out.alive);
     check(`${label}: бот видит столько же мобов Директора (медиана, ±3)`, out.botSees && Math.abs(out.botSees.median - out.alive.median) <= 3, { bot: out.botSees, plugin: out.alive });
     const step = out.director.stepMs;
-    check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= opts.measure * 10 && step.p99 < THRESH.stepP99, { step, run: out.director.stepRunMs, cpuWait: out.director.cpuWait, observe: out.director.observeMs, loop: out.director.loopMs });
+    check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= opts.measure * 10 && step.p99 < THRESH.stepP99, { step, run: out.director.stepRunMs, cpuWait: out.director.cpuWait, slowSteps: out.director.slowSteps, hostCpu: out.hostCpu, observe: out.director.observeMs, loop: out.director.loopMs });
     check(`${label}: тик Директора 20 Гц без опозданий (p99 < ${THRESH.lateP99} мс)`, st.lateMs && st.lateMs.p99 < THRESH.lateP99, st.lateMs);
     const failedFrames = Object.values(st.counts.failed).reduce((a, b) => a + b, 0);
     check(`${label}: кадры Директора подтверждены, ошибок нет`, st.counts.errors === 0 && st.counts.acked >= st.counts.frames - failedFrames - 3 && (out.plugin.errors ?? 0) === 0, { counts: st.counts, lastError: st.lastError, pluginErrors: out.plugin.errors });
@@ -612,7 +619,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     }
     log(
       `  TPS ${out.tps} (Paper ${out.tpsPaper}), MSPT p50 ${out.mspt?.p50} p99 ${out.mspt?.p99} max ${out.mspt?.max} мс, живых ${out.alive?.min}–${out.alive?.max} (медиана ${out.alive?.median}), бот видит ${out.botSees?.median}, ` +
-        `шаг Системы B p99 ${step?.p99} мс (max ${step?.max}; без ожидания процессора p99 ${out.director.stepRunMs?.p99} мс, ждал процессор в ${out.director.cpuWait?.steps ?? "?"} шагах, до ${out.director.cpuWait?.maxMs ?? "?"} мс), весь тик p99 ${out.director.loopMs?.p99} мс, опоздание p99 ${st.lateMs?.p99} мс, RTT кадра p50 ${st.rttMs?.p50} мс, убито ботом ${out.bot.kills}, реплик ${out.overlay.lines}`,
+        `шаг Системы B p99 ${step?.p99} мс (max ${step?.max}; без ожидания процессора p99 ${out.director.stepRunMs?.p99} мс, ждал процессор в ${out.director.cpuWait?.steps ?? "?"} шагах, до ${out.director.cpuWait?.maxMs ?? "?"} мс; гипервизор забрал у машины ${out.hostCpu?.stolenMs ?? "?"} мс), весь тик p99 ${out.director.loopMs?.p99} мс, опоздание p99 ${st.lateMs?.p99} мс, RTT кадра p50 ${st.rttMs?.p50} мс, убито ботом ${out.bot.kills}, реплик ${out.overlay.lines}`,
     );
   } finally {
     stopFight();

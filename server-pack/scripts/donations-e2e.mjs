@@ -34,7 +34,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
+import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, within, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
@@ -603,7 +603,7 @@ async function main() {
     if (bot) {
       const ended = new Promise((r) => bot.once("end", r));
       bot.quit();
-      await Promise.race([ended, sleep(3000)]);
+      await within(ended, 3000);
     }
     overlay?.stop();
     direct?.stop();

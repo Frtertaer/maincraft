@@ -43,6 +43,8 @@ export class Grid {
     /** Освещённость клетки на уровне глаз, 0–15 (как уровень света Minecraft); по умолчанию день. */
     this.light = new Uint8Array(this.n).fill(15);
     this.version = 0;
+    /** Сколько клеток полей путей (LazyField) посчитано на этой карте за всё время: работа тика видна разностью. */
+    this.fieldWork = 0;
   }
 
   idx(cx, cz) {
@@ -504,6 +506,7 @@ export class LazyField {
     this.free = free;
     this.pending = pending;
     this.cur = cur;
+    g.fieldWork += settled - this.settled;
     this.settled = settled;
   }
 }

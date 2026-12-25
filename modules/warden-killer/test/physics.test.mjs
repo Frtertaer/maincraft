@@ -149,10 +149,14 @@ test("Прогулка Вардена (LandRandomPos): подъём из твё�
     parentPort.postMessage(found);
   `;
   const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(code)}`));
+  let timer = null;
   const res = await Promise.race([
     new Promise((r) => worker.once("message", (m) => r({ ok: true, found: m }))),
-    new Promise((r) => setTimeout(() => r({ ok: false }), 8000)),
+    new Promise((r) => {
+      timer = setTimeout(() => r({ ok: false }), 8000);
+    }),
   ]);
+  clearTimeout(timer); // иначе файл тестов живёт ещё 8 с после последнего теста
   await worker.terminate();
   assert.equal(res.ok, true, "randomLandPos не вернулся за 8 с");
   assert.ok(res.found > 0, "в кармане есть куда пойти");

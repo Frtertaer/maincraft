@@ -89,6 +89,22 @@ async function until(fn, ms = 5000, step = 50) {
   }
 }
 
+/**
+ * Дождаться promise, но не дольше ms; null — не дождались. Таймер снимается сразу: забытый таймер на минуту держал бы
+ * процесс живым после итога прогона.
+ */
+async function within(promise, ms) {
+  let timer = null;
+  const late = new Promise((r) => {
+    timer = setTimeout(() => r(null), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function freePort() {
   return new Promise((res, rej) => {
     const s = createServer();
@@ -181,7 +197,7 @@ class Paper {
   async stop(timeoutMs = 60000) {
     if (this.exit) return this.exit;
     this.command("stop");
-    const r = await Promise.race([this.exited, sleep(timeoutMs).then(() => null)]);
+    const r = await within(this.exited, timeoutMs);
     if (r) return r;
     this.proc.kill("SIGKILL");
     return { ...(await this.exited), killed: true };
@@ -654,7 +670,7 @@ async function main() {
     check("rotten_food 60 с: наложено", rot2.ok && rotten2, rot2);
     const ended = new Promise((r) => bot.once("end", r));
     bot.quit();
-    await Promise.race([ended, sleep(5000)]);
+    await within(ended, 5000);
     await sleep(500);
     bot = await connectBot(mcPort, obs);
     const restored = await until(() => item(bot, SLOT.HOTBAR0)?.name === "bread" && item(bot, SLOT.HOTBAR0)?.count === 4 && countOf(bot, "rotten_flesh") === 0, 5000);
@@ -1061,7 +1077,7 @@ async function main() {
     if (bot) {
       const ended = new Promise((r) => bot.once("end", r));
       bot.quit();
-      await Promise.race([ended, sleep(3000)]);
+      await within(ended, 3000);
     }
     const exit = await server.stop();
     check("сервер остановился штатно (код 0)", exit.code === 0 && !exit.killed, exit);
@@ -1085,7 +1101,7 @@ async function main() {
 }
 
 // Сервер, сборка и бот — общие с другими сквозными тестами (scripts/e2e/app-paper.mjs: приложение против плагина)
-export { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT };
+export { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, within, sleep, VERSION, BUILD, BOT };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const report = await main();

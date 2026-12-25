@@ -1,4 +1,4 @@
-// server-pack/scripts/checks.mjs: строка проверки живых прогонов и аннотация провала для GitHub Actions.
+// Общее живых прогонов: checks.mjs (строка проверки и аннотация провала для GitHub Actions), within из paper-it.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -7,8 +7,18 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatCheck, errorAnnotation, printCheck, logTailAnnotation } from "../../server-pack/scripts/checks.mjs";
+import { within } from "../../server-pack/scripts/paper-it.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+test("within: значение вовремя, null — не дождались, ошибка — ошибкой; таймер не держит процесс после прогона", async () => {
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+  const before = timers();
+  assert.equal(await within(Promise.resolve("готово"), 60_000), "готово");
+  await assert.rejects(within(Promise.reject(new Error("упал")), 60_000), /упал/);
+  assert.equal(await within(new Promise(() => {}), 20), null);
+  assert.equal(timers(), before, "минутные таймеры сняты");
+});
 
 test("строка проверки: ok без подробностей, FAIL с подробностями строкой или JSON", () => {
   assert.equal(formatCheck("цепочка", true, { a: 1 }), "ok   цепочка");

@@ -27,7 +27,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
+import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, within, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { WardenTactic, WardenAdapter, readLoadout, countInventory, simItem, blockType, poseOf, potionWireCheck, META, ENTITY_EVENT, WARDEN } from "../../modules/warden-killer/tactic/index.js";
@@ -572,7 +572,7 @@ async function main() {
     if (bot) {
       const ended = new Promise((r) => bot.once("end", r));
       bot.quit();
-      await Promise.race([ended, sleep(3000)]);
+      await within(ended, 3000);
     }
     tool?.stop();
     exit = await server.stop();

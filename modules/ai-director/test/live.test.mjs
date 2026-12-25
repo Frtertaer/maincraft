@@ -1,11 +1,11 @@
 // Живой Директор (live/): срез рельефа → карта, кадры плагину, подтверждения, события, переезд карты, Система A.
-// «Плагин» здесь — кинематический мир с той же семантикой кадра, что DirectorHost.java: engage — идти к стримеру
-// и бить (дальний бой), move — идти к точке, hold — стоять, windup — стоять и предупреждать, lunge — рывок с одним
-// ударом (только после 10 тиков предупреждения, как StrikeGuard); события mob_hurt/mob_died/bot_hurt уходят в ack.
+// «Плагин» здесь — подставной Paper (live/stand-in.js): кинематический мир с той же семантикой кадра, что у
+// DirectorHost.java.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LiveDirector, LIVE, KIND_TITLES } from "../live/live-director.js";
 import { LiveTerrain, decodeSlice, CELL } from "../live/terrain.js";
+import { StandInPaper, encodeSlice as slice } from "../live/stand-in.js";
 import { SOLID, WATER } from "../src/grid.js";
 import { AIDirector } from "../src/director.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
@@ -15,160 +15,11 @@ import { CharacterEngine } from "../../character-engine/src/engine.js";
 const PERF = process.env.MAINCRAFT_PERF === "1";
 const budget = (ms) => (PERF ? ms : ms * 10);
 
-const b64 = (bytes) => Buffer.from(bytes).toString("base64");
-
-/** Срез как у TerrainSlice.toJson(): cls(x, z) → класс, floor(x, z) → абсолютный пол. */
-function slice({ x0, z0, w = 112, d = 112, refY = 64, cls = () => CELL.floor, floor = () => refY }) {
-  const c = new Uint8Array(w * d);
-  const dy = new Int8Array(w * d);
-  let reached = 0;
-  for (let gz = 0; gz < d; gz++) {
-    for (let gx = 0; gx < w; gx++) {
-      const i = gz * w + gx;
-      c[i] = cls(x0 + gx, z0 + gz);
-      if (c[i] <= CELL.lava) {
-        dy[i] = floor(x0 + gx, z0 + gz) - refY;
-        reached++;
-      }
-    }
-  }
-  return { x0, z0, w, d, y: refY, reached, cls: b64(c), dy: b64(new Uint8Array(dy.buffer)) };
-}
-
-/** Мир «плагина»: стример, мобы Директора, кадры и события. */
-class FakePaper {
-  constructor({ wall = null, immortal = true, senses = null } = {}) {
-    this.tick = 0;
-    this.senses = senses; // состояние стримера в ack (плагин M16) или null (старый плагин)
-    this.noiseQueue = [];
-    this.refused = 0;
-    this.allowed = 0;
-    this.nextId = 1000;
-    this.streamer = { id: 1, type: "player", x: 0.5, y: 64, z: 0.5, yaw: 0, hp: 20, maxHp: 20, flags: 0 };
-    this.mobs = new Map();
-    this.events = [];
-    this.wall = wall;
-    this.immortal = immortal;
-    this.frames = [];
-    this.spawnedKinds = {};
-    this.labels = new Map();
-    this.modes = {};
-    this.hidden = new Set(); // в мире есть, но в снимок не попадают (дальше радиуса моста)
-  }
-
-  entities() {
-    const m = new Map([[1, { ...this.streamer }]]);
-    for (const e of this.mobs.values()) if (!this.hidden.has(e.id)) m.set(e.id, { id: e.id, type: e.kind, x: e.x, y: e.y, z: e.z, yaw: 0, hp: e.hp, maxHp: e.maxHp, flags: 16 });
-    return m;
-  }
-
-  frame(f) {
-    this.frames.push(f);
-    const spawned = [];
-    const failed = [];
-    for (const id of f.despawn) this.mobs.delete(id);
-    for (const s of f.spawn) {
-      if (this.wall && this.wall(Math.floor(s.x), Math.floor(s.z))) {
-        failed.push({ did: s.did, reason: "no_spot" });
-        continue;
-      }
-      const id = this.nextId++;
-      this.mobs.set(id, { id, did: s.did, kind: s.kind, x: s.x, y: s.y, z: s.z, hp: 20, maxHp: 20, mode: "engage", goal: null, speed: 1, cd: 0 });
-      this.spawnedKinds[s.kind] = (this.spawnedKinds[s.kind] ?? 0) + 1;
-      spawned.push({ did: s.did, id });
-    }
-    const missing = [];
-    for (const o of f.orders) {
-      const m = this.mobs.get(o.id);
-      if (!m) {
-        missing.push(o.id);
-        continue;
-      }
-      if (o.mode === "windup" && m.mode !== "windup") m.windupAt = this.tick;
-      if (o.mode === "lunge" && m.mode !== "lunge") {
-        m.armedAt = m.windupAt != null ? Math.max(this.tick, m.windupAt + 10) : Infinity;
-        m.struck = false;
-      }
-      if (o.mode !== "windup" && o.mode !== "lunge") m.windupAt = null;
-      m.mode = o.mode;
-      if (o.look) m.look = o.look;
-      if (o.ability) (this.abilities ??= []).push({ id: o.id, ...o.ability });
-      if (o.mode === "move") m.goal = { x: o.x, y: o.y, z: o.z };
-      if (o.label) this.labels.set(o.id, o.label);
-      this.modes[o.mode] = (this.modes[o.mode] ?? 0) + 1;
-    }
-    const events = this.events;
-    this.events = [];
-    const ack = { spawned, failed, missing, alive: this.mobs.size, events, dirty: false };
-    if (this.senses) ack.streamer = { ...this.senses };
-    return ack;
-  }
-
-  step() {
-    this.tick++;
-    const s = this.streamer;
-    for (const m of this.mobs.values()) {
-      let tx = null;
-      let tz = null;
-      const lunging = m.mode === "lunge" && this.tick >= m.armedAt && !m.struck;
-      if (m.mode === "engage" || lunging) {
-        tx = s.x;
-        tz = s.z;
-      } else if (m.mode === "move" && m.goal) {
-        tx = m.goal.x;
-        tz = m.goal.z;
-      }
-      if (tx !== null) {
-        const dx = tx - m.x;
-        const dz = tz - m.z;
-        const d = Math.hypot(dx, dz);
-        const v = Math.min(d, 0.12 * m.speed);
-        if (d > 1e-6) {
-          const nx = m.x + (dx / d) * v;
-          const nz = m.z + (dz / d) * v;
-          if (!this.wall || !this.wall(Math.floor(nx), Math.floor(nz))) {
-            m.x = nx;
-            m.z = nz;
-          }
-        }
-      }
-      if (m.cd > 0) m.cd--;
-      if ((m.mode === "engage" || m.mode === "lunge") && Math.hypot(s.x - m.x, s.z - m.z) < 1.6 && m.cd === 0) {
-        // StrikeGuard: ближний удар — только в окне рывка после 10 тиков предупреждения, один за рывок
-        const melee = !["skeleton", "pillager", "witch", "creeper"].includes(m.kind);
-        if (melee && !(m.mode === "lunge" && this.tick >= m.armedAt && this.tick <= m.armedAt + 20 && !m.struck)) {
-          this.refused++;
-          continue;
-        }
-        if (m.mode === "lunge") m.struck = true;
-        this.allowed++;
-        m.cd = 20;
-        this.events.push({ type: "bot_hurt", by: m.id, amount: 1.5, via: "melee" });
-        if (!this.immortal) s.hp = Math.max(0, s.hp - 1.5);
-      }
-    }
-  }
-
-  /** Стример бьёт ближайшего моба (для mob_hurt и mob_died). */
-  strike(amount) {
-    let best = null;
-    for (const m of this.mobs.values()) if (!best || Math.hypot(m.x - this.streamer.x, m.z - this.streamer.z) < Math.hypot(best.x - this.streamer.x, best.z - this.streamer.z)) best = m;
-    if (!best) return null;
-    best.hp -= amount;
-    this.events.push({ type: "mob_hurt", id: best.id, amount, byBot: true, via: "melee" });
-    if (best.hp <= 0) {
-      this.mobs.delete(best.id);
-      this.events.push({ type: "mob_died", id: best.id, byBot: true, x: best.x, y: best.y, z: best.z });
-    }
-    return best;
-  }
-}
-
 /** Связка: адаптер + мир, синхронно, со своими часами (50 мс на тик). */
 function rig({ stressMobs = 24, seed = "live-test", wall = null, engine = null, labels = true, style = "alien", senses = null, profile = null } = {}) {
   let ms = 0;
   const live = new LiveDirector({ seed, stressMobs, engine, labels, now: () => ms, style, profile });
-  const paper = new FakePaper({ wall, senses });
+  const paper = new StandInPaper({ wall, senses, keepFrames: true });
   const terrainFor = (req) =>
     slice({ x0: req.x0, z0: req.z0, w: req.w, d: req.d, cls: (x, z) => (wall && wall(x, z) ? CELL.wall : CELL.floor) });
   const out = { live, paper, terrains: 0, frames: 0, ms: () => ms };
@@ -269,14 +120,15 @@ test("Освежение среза без изменений: поля путе
 
 test("decodeSlice: битые срезы отклоняются", () => {
   const ok = slice({ x0: 0, z0: 0, w: 16, d: 16 });
+  const b64 = (bytes) => Buffer.from(bytes).toString("base64");
   assert.doesNotThrow(() => decodeSlice(ok));
-  assert.throws(() => decodeSlice(null));
-  assert.throws(() => decodeSlice({ ...ok, w: 4 }));
-  assert.throws(() => decodeSlice({ ...ok, w: 129 }));
-  assert.throws(() => decodeSlice({ ...ok, x0: 1.5 }));
-  assert.throws(() => decodeSlice({ ...ok, cls: b64(new Uint8Array(10)) }));
-  assert.throws(() => decodeSlice({ ...ok, cls: b64(new Uint8Array(256).fill(9)) }));
-  assert.throws(() => decodeSlice({ ...ok, dy: 5 }));
+  assert.throws(() => decodeSlice(null), /нет данных/);
+  assert.throws(() => decodeSlice({ ...ok, w: 4 }), /размер 4×16/);
+  assert.throws(() => decodeSlice({ ...ok, w: 129 }), /размер 129×16/);
+  assert.throws(() => decodeSlice({ ...ok, x0: 1.5 }), /целые/);
+  assert.throws(() => decodeSlice({ ...ok, cls: b64(new Uint8Array(10)) }), /10\/256 клеток вместо 256/);
+  assert.throws(() => decodeSlice({ ...ok, cls: b64(new Uint8Array(256).fill(9)) }), /класс 9/);
+  assert.throws(() => decodeSlice({ ...ok, dy: 5 }), /base64/);
 });
 
 test("стресс на поддельном Paper: сцена держит 20–24 моба, кадры 10 Гц, приказы и подписи", () => {
@@ -452,7 +304,7 @@ test("Система A: реплика появления раньше подт�
   let ms = 0;
   const engine = new CharacterEngine({ seed: "live-hold", now: () => ms });
   const live = new LiveDirector({ seed: "live-hold", stressMobs: 4, engine, now: () => ms });
-  const paper = new FakePaper();
+  const paper = new StandInPaper({ keepFrames: true });
   let inFlight = null; // кадр с появлениями ушёл, подтверждения ещё нет
   for (let k = 0; k < 40 && !inFlight; k++) {
     ms += 50;

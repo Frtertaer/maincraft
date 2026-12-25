@@ -13,10 +13,13 @@
  * Наружу: director.state (4 Гц) и persona.update (все реплики; карточки без слов — не чаще personaPerSec) — вниз
  * оверлеям и сайту.
  *
- * Замеры (performance.now, доли миллисекунды): stepMs — только шаг Системы B (LiveDirector.step), observeMs — разбор
- * мира моста, loopMs — весь тик (разбор, шаг, кадр и его отправка наверх); lateMs — опоздание тика к сроку (по часам
- * хоста). На Linux ещё stepWaitMs — сколько из шага поток ждал процессор, пока ОС отдавала ядро другим (Paper, бот,
- * кодировщик), по точному счётчику ядра (cpu-wait.js); stepRunMs — шаг без этого ожидания. Порог «шаг Системы B
+ * До первого показа — прогрев (ai-director/live/warmup.js): V8 собирает быстрый код Системы B на подставной сцене,
+ * порциями между делами цикла событий. Пока он идёт (доли секунды после запуска), на сцену Директор не выходит.
+ *
+ * Замеры (performance.now, доли миллисекунды) — журнал тиков (tick-log.js): stepMs — только шаг Системы B
+ * (LiveDirector.step), observeMs — разбор мира моста, loopMs — весь тик (разбор, шаг, кадр и его отправка наверх),
+ * waitMs — сколько из шага поток ждал процессор, пока ОС отдавала ядро другим (Paper, бот, кодировщик; только Linux,
+ * по точному счётчику ядра, cpu-wait.js); lateMs — опоздание тика к сроку (по часам хоста). Порог «шаг Системы B
  * p99 < 2 мс» (по stepMs, с ожиданием) проверяет живой стресс (server-pack/scripts/director-stress.mjs).
  *
  * M16: режим охоты alien (1–3 охотника, уход в тень, поиск) по умолчанию; привычки стримера и профиль охотников
@@ -25,10 +28,11 @@
  * ветки — только доказанные привычкой) уходит в Директор через setProfile. Без LLM профиль ведут правила Директора.
  */
 import { LiveDirector } from "../../ai-director/live/live-director.js";
+import { WarmUp, WARMUP } from "../../ai-director/live/warmup.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
 import { ProfileTuner } from "../../character-engine/src/profile-tuner.js";
-import { percentile } from "../../core/src/stats.js";
 import { cpuWaitReader } from "./cpu-wait.js";
+import { TickLog, push, summary } from "./tick-log.js";
 
 export const DIRECTOR_HOST = Object.freeze({
   hz: 20,
@@ -38,30 +42,7 @@ export const DIRECTOR_HOST = Object.freeze({
   frameTimeoutMs: 4000,
   terrainTimeoutMs: 8000,
   personaPerSec: 4,
-  keep: 1200,
 });
-
-function summary(xs, digits = 3) {
-  if (!xs.length) return null;
-  return { p50: +percentile(xs, 50).toFixed(digits), p99: +percentile(xs, 99).toFixed(digits), max: +Math.max(...xs).toFixed(digits), n: xs.length };
-}
-
-/** Ожидание процессора за шаги: сколько шагов ждали (> 0), самое долгое ожидание, всего замеров. */
-function waitSummary(xs, digits = 3) {
-  if (!xs.length) return null;
-  let steps = 0;
-  let max = 0;
-  for (const x of xs) {
-    if (x > 0) steps++;
-    if (x > max) max = x;
-  }
-  return { steps, maxMs: +max.toFixed(digits), n: xs.length };
-}
-
-const push = (arr, v, keep = DIRECTOR_HOST.keep) => {
-  arr.push(v);
-  if (arr.length > keep) arr.splice(0, arr.length - keep);
-};
 
 export class DirectorHost {
   /**
@@ -69,7 +50,8 @@ export class DirectorHost {
    * @param {{open: boolean, world: object, control: Function}} o.upstream связь с плагином (Upstream)
    * @param {() => string} o.mode режим сервера сейчас (зеркало хаба)
    * @param {(t: string, d: object, o?: object) => void} o.publish вниз оверлеям (service.publish)
-   * @param {object} [o.cfg] {seed, stressMobs, labels, maxAlive, style, noLook, profileSec, llm: LlmClient|null, llmDeadlineMs}
+   * @param {object} [o.cfg] {seed, stressMobs, labels, maxAlive, style, noLook, profileSec, llm: LlmClient|null,
+   *   llmDeadlineMs, warmupSteps: шагов прогрева (0 — без него)}
    * @param {(line: string) => void} [o.log]
    * @param {() => number} [o.now]
    * @param {object} [o.timers]
@@ -81,7 +63,7 @@ export class DirectorHost {
     this.log = log;
     this.now = now;
     this.timers = timers;
-    this.cfg = { seed: "show", stressMobs: 0, labels: false, maxAlive: 30, style: "alien", noLook: [], profileSec: 120, llm: null, llmDeadlineMs: 1500, ...cfg };
+    this.cfg = { seed: "show", stressMobs: 0, labels: false, maxAlive: 30, style: "alien", noLook: [], profileSec: 120, llm: null, llmDeadlineMs: 1500, warmupSteps: WARMUP.steps, ...cfg };
     this.engine = new CharacterEngine({ seed: `${this.cfg.seed}:personas`, llm: this.cfg.llm, now, llmDeadlineMs: this.cfg.llmDeadlineMs });
     this.tuner = new ProfileTuner({ llm: this.cfg.llm, everySec: this.cfg.profileSec, now, timers });
     this.live = this.newLive();
@@ -93,13 +75,12 @@ export class DirectorHost {
     this.running = false;
     this.personaTimer = null;
     this.stateTimer = null;
+    this.warmTimer = null;
+    this.warmup = null; // идёт прогрев; null — не начат или закончен
+    this.warmed = null; // {steps, ms} — итог прогрева
     this.expected = 0;
-    this.loopMs = [];
-    this.stepMs = [];
-    this.stepWaitMs = [];
-    this.stepRunMs = [];
+    this.ticks = null; // журнал тиков (пока цикл запущен)
     this.cpuWait = null;
-    this.observeMs = [];
     this.lateMs = [];
     this.rttMs = [];
     this.personaMs = [];
@@ -135,7 +116,12 @@ export class DirectorHost {
   start() {
     const period = 1000 / DIRECTOR_HOST.hz;
     this.running = true;
+    this.ticks = new TickLog();
     this.cpuWait ??= cpuWaitReader(); // из потока цикла: счётчик ядра — этого потока
+    if (this.cfg.warmupSteps > 0) {
+      this.warmup = new WarmUp({ steps: this.cfg.warmupSteps, engineFor: (clock) => new CharacterEngine({ seed: "warm-up", now: clock }) });
+      this.warmTimer = this.timers.setTimeout(() => this.warm(), 0);
+    }
     this.expected = this.now() + period;
     const tick = () => {
       if (!this.running) return;
@@ -152,12 +138,38 @@ export class DirectorHost {
 
   stop() {
     this.running = false;
-    if (this.timer) this.timers.clearTimeout(this.timer);
+    for (const t of [this.timer, this.warmTimer]) if (t) this.timers.clearTimeout(t);
     for (const t of [this.personaTimer, this.stateTimer]) if (t) this.timers.clearInterval(t);
-    this.timer = this.personaTimer = this.stateTimer = null;
+    this.timer = this.warmTimer = this.personaTimer = this.stateTimer = null;
+    this.warmup = null;
     this.cpuWait?.close();
     this.cpuWait = null;
+    this.ticks?.close();
     if (this.active) this.deactivate("stop");
+  }
+
+  /** Порция прогрева; ошибка в нём показу не мешает — Директор выйдет холодным. */
+  warm() {
+    const w = this.warmup;
+    this.warmTimer = null;
+    if (!w) return;
+    try {
+      if (!w.slice()) {
+        this.warmTimer = this.timers.setTimeout(() => this.warm(), 0);
+        return;
+      }
+      this.warmed = { steps: w.done, ms: Math.round(w.ms) };
+      this.log(`Директор: прогрет (${this.warmed.steps} шагов, ${this.warmed.ms} мс)`);
+    } catch (e) {
+      this.fail(e);
+      this.log(`Директор: прогрев не удался (${this.lastError}), первые секунды показа будут медленнее`);
+    }
+    this.warmup = null;
+  }
+
+  fail(e) {
+    this.counts.errors++;
+    this.lastError = e?.message ?? String(e);
   }
 
   /** Сообщения сверху: стример (bot.status.entityId). */
@@ -166,7 +178,7 @@ export class DirectorHost {
   }
 
   ready() {
-    return this.upstream.open && this.mode() === "show" && this.upstream.world?.ready === true;
+    return !this.warmup && this.upstream.open && this.mode() === "show" && this.upstream.world?.ready === true;
   }
 
   activate() {
@@ -203,21 +215,13 @@ export class DirectorHost {
       const t1 = performance.now();
       const r = this.live.step();
       const t2 = performance.now();
-      const w2 = w1 == null ? null : this.cpuWait.waitMs();
-      push(this.observeMs, t1 - t0);
-      push(this.stepMs, t2 - t1);
-      if (w2 != null) {
-        const wait = Math.max(0, Math.min(w2 - w1, t2 - t1));
-        push(this.stepWaitMs, wait);
-        push(this.stepRunMs, t2 - t1 - wait);
-      }
+      const waitMs = w1 == null ? null : Math.max(0, Math.min(this.cpuWait.waitMs() - w1, t2 - t1));
       if (r.terrain) this.requestTerrain(r.terrain);
       if (r.frame) this.sendFrame(r.frame);
+      this.ticks.add({ at: t1, observeMs: t1 - t0, stepMs: t2 - t1, waitMs, loopMs: performance.now() - t0, tick: 0, mobs: 0, fields: 0, cells: 0, macro: false, ...r.work });
     } catch (e) {
-      this.counts.errors++;
-      this.lastError = e?.message ?? String(e);
+      this.fail(e);
     }
-    push(this.loopMs, performance.now() - t0);
   }
 
   requestTerrain(area) {
@@ -237,10 +241,7 @@ export class DirectorHost {
           this.counts.terrainFailed[reason] = (this.counts.terrainFailed[reason] ?? 0) + 1;
         }
       })
-      .catch((e) => {
-        this.counts.errors++;
-        this.lastError = e?.message ?? String(e);
-      })
+      .catch((e) => this.fail(e))
       .finally(() => {
         if (live === this.live) this.terrainInFlight = false;
       });
@@ -270,10 +271,7 @@ export class DirectorHost {
           live.frameFailed(frame, reason);
         }
       })
-      .catch((e) => {
-        this.counts.errors++;
-        this.lastError = e?.message ?? String(e);
-      })
+      .catch((e) => this.fail(e))
       .finally(() => {
         if (live === this.live) this.inFlight--;
       });
@@ -290,8 +288,7 @@ export class DirectorHost {
     try {
       updates = this.live.updatePersonas(1 / DIRECTOR_HOST.personaHz);
     } catch (e) {
-      this.counts.errors++;
-      this.lastError = e?.message ?? String(e);
+      this.fail(e);
       return;
     }
     push(this.personaMs, performance.now() - t0);
@@ -339,8 +336,7 @@ export class DirectorHost {
         const p = d.setProfile(got.profile, "llm");
         this.log(`Директор: профиль охотников от LLM — агрессия ${p.aggression}, любопытство ${p.curiosity}, осторожность ${p.caution}, ветки [${p.branches.join(", ")}]`);
       } catch (e) {
-        this.counts.errors++;
-        this.lastError = e?.message ?? String(e);
+        this.fail(e);
       }
     }
     this.tuner.maybeRun(d.alien.profileInput());
@@ -350,6 +346,7 @@ export class DirectorHost {
   status() {
     const llm = this.cfg.llm;
     const ec = this.engine.counters;
+    const ticks = this.ticks;
     return {
       enabled: true,
       active: this.active,
@@ -360,11 +357,13 @@ export class DirectorHost {
       noLook: this.cfg.noLook.length,
       director: this.active ? this.live.state() : null,
       tuner: this.tuner.state(),
-      loopMs: summary(this.loopMs),
-      stepMs: summary(this.stepMs),
-      stepRunMs: summary(this.stepRunMs),
-      cpuWait: waitSummary(this.stepWaitMs),
-      observeMs: summary(this.observeMs),
+      warmup: this.warmup ? { steps: this.warmup.done, of: this.warmup.steps } : this.warmed,
+      loopMs: ticks?.summary("loopMs") ?? null,
+      stepMs: ticks?.summary("stepMs") ?? null,
+      stepRunMs: ticks?.runSummary() ?? null,
+      cpuWait: ticks?.waits() ?? null,
+      observeMs: ticks?.summary("observeMs") ?? null,
+      slowSteps: ticks?.slowest(3) ?? [],
       lateMs: summary(this.lateMs, 1),
       rttMs: summary(this.rttMs, 1),
       personaMs: summary(this.personaMs),

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { parseStat, descendants, processTable, memKb, ProcSampler, linuxProc } from "../../server-pack/scripts/proc-sampler.mjs";
+import { parseStat, descendants, processTable, memKb, hostCpu, ProcSampler, linuxProc } from "../../server-pack/scripts/proc-sampler.mjs";
 
 /** Строка /proc/PID/stat: имя, ppid, utime, stime (остальные поля — нули). */
 function statLine(pid, name, ppid, utime, stime) {
@@ -31,6 +31,16 @@ test("parseStat: имя со скобками и пробелами, ppid и uti
   assert.deepEqual(parseStat(statLine(42, "Web Content (x) y", 7, 120, 30)), { ppid: 7, ticks: 150 });
   assert.deepEqual(parseStat(statLine(9, "java", 1, 0, 0)), { ppid: 1, ticks: 0 });
   assert.equal(parseStat("42 (broken) S"), null);
+});
+
+test("hostCpu: занято и отдано гипервизором по всем ядрам; простой и ожидание диска — не работа; нет /proc — null", () => {
+  const stat = "cpu  100 5 20 9000 300 0 5 70 0 0\ncpu0 50 5 10 4500 150 0 5 35 0 0\nintr 1\n";
+  assert.deepEqual(hostCpu({ read: () => stat }, 100), { busyMs: 1300, stolenMs: 700 });
+  assert.deepEqual(hostCpu({ read: () => "cpu 1 0 1 10 0 0 0\n" }, 100), { busyMs: 20, stolenMs: 0 }, "старое ядро без steal");
+  const none = () => {
+    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  };
+  assert.equal(hostCpu({ read: none }, 100), null);
 });
 
 test("descendants: всё поддерево без самого корня", () => {
