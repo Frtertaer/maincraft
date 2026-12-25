@@ -3,6 +3,7 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
+import { land } from "./camp.js";
 import { getSpeed } from "./warp.js";
 import { craftOnServer, openWindow, Clicks } from "./craft.js";
 
@@ -264,6 +265,8 @@ export class Act {
       // standing in a river or on a ledge: find a proper place first
       await this.ctx.nav.go(goal.workplace(this.ctx), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
       spot = await this._station(name, busy);
+      // no such place around: this is a sea or a swamp
+      if (!spot && this.ctx.survive.enabled && (await land(this.ctx))) spot = await this._station(name, busy);
     }
     if (!spot) this.why = `no_place:${name}`;
     return spot;

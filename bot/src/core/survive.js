@@ -133,7 +133,7 @@ export class Survive {
     const hide = this.ledge() || k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
-      if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
+      if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); await this.retreat(e); this.mute("mob", 40); return; }
     }
     if ((await this.fight(e, k)) !== "unreached") return;
     if (k.shoots) await this.screen(e);
@@ -165,7 +165,7 @@ export class Survive {
     return ok;
   }
   /** A place where trouble was met a while ago. */
-  unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8); }
+  unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8 && Math.abs(s.y - p.y) < 14); }
 
   /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
   async screen(e) {
@@ -180,17 +180,28 @@ export class Survive {
     c.journal.log("survive", { what: "screen", mob: e.name, walls: n, hidden: !this.canSee(e) });
   }
 
+  /** From behind the wall through solid rock, away from what waits outside: opening the same wall again is what kills. */
+  async retreat(e) {
+    const c = this.ctx;
+    if (openSky(c)) return;
+    const from = [e.position.clone(), ...this.hostiles(16).map((x) => x.e.position.clone())];
+    const t0 = c.ticks;
+    const ok = await c.nav.go(goal.away(from, 16), { mode: "mole", timeout: 700, stall: 300, soft: true, until: () => c.ticks % 4 === 0 && this.hostiles(5).some((x) => this.canSee(x.e)), plan: { cave: 40, openAir: 80, weight: 1.5, maxNodes: 30000 } });
+    c.journal.log("survive", { what: "retreat", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1), at: c.where() });
+  }
+
   /** Wall in although they are already here: what stands in the way of a block is hit back first. */
   async fort(e) {
     const c = this.ctx;
     const at = e?.position?.clone() ?? null;
+    const t0 = c.ticks, hp0 = c.bot.health;
     let ok = false;
     for (let i = 0; i < 5 && !ok && c.inv.countBlocks() >= 2; i++) {
       ok = await c.nav.bunker(at);
       if (!ok) await this.blow();
     }
     if (at) this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: 12, cost: 80, until: c.ticks + 6000 }];
-    c.journal.log("survive", { what: "bunker", mob: e?.name, ok, hp: c.bot.health });
+    c.journal.log("survive", { what: "bunker", mob: e?.name, ok, ticks: c.ticks - t0, lost: +(hp0 - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
     return ok;
   }
   /** One charged hit at the nearest mob in reach. */

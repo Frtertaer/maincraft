@@ -6,6 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { ascend } from "../core/camp.js";
+import { F } from "../core/cells.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
@@ -58,10 +59,19 @@ export default {
 function seenTree(c, names) {
   const leaves = c.bot.registry.blocksArray.filter((b) => b.name.endsWith("_leaves")).map((b) => b.name);
   for (const s of c.sight.look([...names, ...leaves], { radius: 72, limit: 12, tries: 900 })) {
-    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p) && !c.survive.unsafe(p));
+    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p) && !c.survive.unsafe(p) && !sunken(c, p));
     if (log) return log;
   }
   return null;
+}
+
+/** Logs of a shipwreck: under water, where drowned live. */
+function sunken(c, p) {
+  if (p.y >= 63) return false;
+  const C = c.cells;
+  let n = 0;
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) if (C.at(p.x + dx, p.y + dy, p.z + dz) & F.WATER) n++;
+  return n >= 2;
 }
 
 const key = (p) => `${p.x},${p.z}`;

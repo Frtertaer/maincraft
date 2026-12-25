@@ -13,6 +13,7 @@ grep '"type":"run.end"' "$DIR/journal.jsonl" | tail -1 > "$T/result.json"
 cat > "$T/save.json" <<J
 { "seed": $SEED, "stage": "$STAGE", "mode": "${MODE:-normal}", "commit": "$COMMIT", "version": "1.21.1", "player": "Mole", "tickRate": $RATE,
   "deaths": $(grep -c '"type":"death"' "$DIR/journal.jsonl" || true), "date": "$(date -u +%FT%TZ)",
+  "server": { "monsters": $(sed -n 's/^  monsters: //p' "$DIR/server/bukkit.yml"), "view": $(sed -n 's/^view-distance=//p' "$DIR/server/server.properties"), "simulation": $(sed -n 's/^simulation-distance=//p' "$DIR/server/server.properties") },
   "how": "one unbroken run from empty hands on a fresh world; nothing given, no teleports, no op" }
 J
 tar -C "$(dirname "$T")" -czf "$SAVES/$NAME.tgz.part" "$NAME" && mv "$SAVES/$NAME.tgz.part" "$SAVES/$NAME.tgz"

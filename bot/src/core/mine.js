@@ -42,7 +42,7 @@ export class Mine {
   next(kinds, radius = 40) {
     const c = this.ctx;
     const names = kinds.flatMap(oreBlocks);
-    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks })[0] ?? null;
+    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks && !c.survive.unsafe(p) })[0] ?? null;
   }
 
   async take(o) {

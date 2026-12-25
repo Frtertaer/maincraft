@@ -81,3 +81,22 @@ export async function ascend(c) {
   await c.tick(10);
   return out() || c.nav.feet().y >= 56;
 }
+
+/** Out of a sea, a river or a swamp to a dry place where a table can stand. Returns true when the bot stands on one. */
+export async function land(c) {
+  const dryAt = (C, x, y, z) => {
+    if (!(C.at(x, y - 1, z) & F.STAND) || !(C.at(x, y, z) & F.PASS)) return false;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) if (C.at(x + dx, y + dy, z + dz) & (F.WATER | F.LAVA)) return false;
+    return true;
+  };
+  const here = () => { const p = c.nav.feet(); return dryAt(c.cells.refresh(), p.x, p.y, p.z); };
+  for (let k = 0; k < 8; k++) {
+    if (here()) return true;
+    const C = c.cells.refresh();
+    if (await c.nav.go({ done: (x, y, z) => dryAt(C, x, y, z), h: () => 0 }, { timeout: 1200, stall: 500, soft: true, plan: { maxNodes: 40000 } }) && here()) return true;
+    const f = c.nav.feet();
+    const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
+    if (!(await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 60), z: Math.round(f.z + Math.sin(a) * 60) }, 6), { timeout: 1500, stall: 500, soft: true, until: here }))) c.memory.heading = (c.memory.heading + 3) % 8;
+  }
+  return here();
+}

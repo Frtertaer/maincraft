@@ -1,4 +1,4 @@
 { "branch": "claude/bot-fresh", "jobs": [
-  { "name": "iron-hc", "from": 4001, "to": 4030, "perMachine": 5, "lanes": 2, "until": "iron", "minutes": 60, "hardcore": true },
-  { "name": "full", "from": 4101, "to": 4112, "perMachine": 2, "lanes": 2, "until": "dragon", "minutes": 240, "note": "r4" }
+  { "name": "nether-hc", "from": 4201, "to": 4230, "perMachine": 3, "lanes": 2, "until": "nether", "minutes": 90, "hardcore": true },
+  { "name": "nether", "from": 4301, "to": 4312, "perMachine": 3, "lanes": 2, "until": "nether", "minutes": 120, "note": "v1: 70 monsters, distance 10" }
 ] }
