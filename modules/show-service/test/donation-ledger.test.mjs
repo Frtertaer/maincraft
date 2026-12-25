@@ -160,9 +160,30 @@ test("журнал донатов: нечитаемый файл — ConfigError
     mkdirSync(file); // путь стал каталогом: запись не удастся
     a.accepted("webhook:1", ev("1"));
     a.accepted("webhook:2", ev("2"));
-    assert.equal(a.status().errors, 2);
+    assert.equal(a.status().errors, 3, "запись; переписать файл и ещё раз запись");
     assert.equal(logs.length, 1, "одна и та же ошибка — одна строка в логе");
     assert.match(logs[0], /журнал донатов: EISDIR/);
     assert.equal(a.status().pending, 2, "в памяти донаты учтены");
+
+    // место на диске кончилось посреди строки, а потом появилось: файл снова знает всё
+    rmSync(file, { recursive: true });
+    writeFileSync(file, '{"k":"in","key":"webhook:2","a');
+    a.done("webhook:1", "executed");
+    a.accepted("webhook:3", ev("3"));
+    const back = new DonationLedger({ file }).load();
+    assert.deepEqual(back.seen, ["webhook:1", "webhook:2", "webhook:3"]);
+    assert.deepEqual(
+      back.pending.map((p) => p.key),
+      ["webhook:2", "webhook:3"],
+    );
+
+    // на весь файл места нет, на одну запись — есть: она начинается с новой строки
+    const tight = new DonationLedger({ file });
+    mkdirSync(`${file}.tmp-${process.pid}`); // временный файл не создать
+    tight.load();
+    appendFileSync(file, '{"k":"in","key":"webhook:4","a');
+    tight.accepted("webhook:5", ev("5"));
+    rmSync(`${file}.tmp-${process.pid}`, { recursive: true });
+    assert.deepEqual(new DonationLedger({ file }).load().seen, ["webhook:1", "webhook:2", "webhook:3", "webhook:5"]);
     assert.equal(LEDGER.retentionSec, 86_400);
   }));

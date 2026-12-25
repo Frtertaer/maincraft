@@ -18,12 +18,13 @@
  *
  * Строка, оборванная падением процесса посреди записи, пропускается (счётчик corrupt). Нечитаемый файл —
  * ConfigError при старте: шоу, которое молча забыло ключи дедупликации, может дважды исполнить платный донат.
- * Ошибка записи во время шоу его не останавливает (как у moderation-store.js): строка в лог и счётчик.
+ * Ошибка записи во время шоу его не останавливает (как у moderation-store.js): строка в лог и счётчик, а следующая
+ * запись сначала переписывает файл из памяти — пропущенное в нём снова есть.
  */
-import { readFileSync, writeFileSync, renameSync, appendFileSync, mkdirSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, appendFileSync } from "node:fs";
 import { SOURCES, PAID_TYPES } from "../../chaos-director/src/events.js";
 import { ConfigError } from "./config.js";
+import { replaceFile } from "./files.js";
 
 export const LEDGER = Object.freeze({ retentionSec: 86_400, maxKeys: 100_000, maxBytes: 4 * 1024 * 1024 });
 
@@ -65,7 +66,7 @@ export class DonationLedger {
     this.pending = new Map(); // ключ → {at, ev, sent}
     this.bytes = 0;
     this.compactedBytes = 0;
-    this.loaded = false;
+    this.behind = false; // запись не удалась: в памяти больше, чем в файле, а он мог кончиться обрывком строки
     this.lastError = null;
     this.stats = { loadedKeys: 0, loadedPending: 0, corrupt: 0, written: 0, compactions: 0, errors: 0 };
   }
@@ -78,7 +79,7 @@ export class DonationLedger {
   }
 
   /**
-   * Прочитать файл, забыть старое, сжать.
+   * Прочитать файл, забыть старое, сжать. Зовётся один раз, до первой записи.
    * @returns {{seen: string[], pending: {key: string, at: number, ev: object, sent: boolean}[]}}
    */
   load() {
@@ -103,8 +104,7 @@ export class DonationLedger {
       }
       switch (r.k) {
         case "in":
-          this.seen.delete(r.key);
-          this.seen.set(r.key, r.at);
+          this.remember(r.key, r.at);
           if (isEvent(r.ev)) this.pending.set(r.key, { at: r.at, ev: r.ev, sent: false });
           else this.stats.corrupt++; // ключ помним: повтор этого доната — всё равно повтор
           break;
@@ -124,11 +124,16 @@ export class DonationLedger {
       }
     }
     this.prune();
-    this.loaded = true;
     this.stats.loadedKeys = this.seen.size;
     this.stats.loadedPending = this.pending.size;
     this.compact();
     return { seen: [...this.seen.keys()], pending: [...this.pending].map(([key, p]) => ({ key, ...p })) };
+  }
+
+  /** Запомнить ключ последним: порядок ключей — порядок приёма. */
+  remember(key, at) {
+    this.seen.delete(key);
+    this.seen.set(key, at);
   }
 
   /** Забыть ключи старше retention (незакрытые донаты — помнить всегда) и сверх maxKeys (старые первыми). */
@@ -140,7 +145,7 @@ export class DonationLedger {
     }
   }
 
-  /** Переписать файл: ключи без событий и незакрытые донаты. Временный файл рядом и rename. */
+  /** Переписать файл: ключи без событий и незакрытые донаты. false — не удалось. */
   compact() {
     const lines = [];
     for (const [key, at] of this.seen) if (!this.pending.has(key)) lines.push(JSON.stringify({ k: "seen", key, at }));
@@ -150,34 +155,28 @@ export class DonationLedger {
     }
     const body = lines.length ? `${lines.join("\n")}\n` : "";
     try {
-      mkdirSync(dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp-${process.pid}`;
-      writeFileSync(tmp, body, { mode: 0o600 });
-      renameSync(tmp, this.file);
+      replaceFile(this.file, body);
       this.bytes = Buffer.byteLength(body);
       this.compactedBytes = this.bytes;
+      this.behind = false;
       this.stats.compactions++;
+      return true;
     } catch (e) {
+      this.behind = true;
       this.fail(e);
+      return false;
     }
   }
 
   append(rec) {
-    const line = `${JSON.stringify(rec)}\n`;
+    if (this.behind && this.compact()) return;
+    const line = `${this.behind ? "\n" : ""}${JSON.stringify(rec)}\n`;
     try {
-      if (!this.loaded) {
-        mkdirSync(dirname(this.file), { recursive: true });
-        try {
-          this.bytes = statSync(this.file).size;
-        } catch {
-          this.bytes = 0;
-        }
-        this.loaded = true;
-      }
       appendFileSync(this.file, line, { mode: 0o600 });
       this.bytes += Buffer.byteLength(line);
       this.stats.written++;
     } catch (e) {
+      this.behind = true;
       this.fail(e);
     }
     if (this.bytes > Math.max(this.maxBytes, 2 * this.compactedBytes)) {
@@ -193,7 +192,7 @@ export class DonationLedger {
    */
   accepted(key, ev) {
     const at = this.now();
-    this.seen.set(key, at);
+    this.remember(key, at);
     if (ev) {
       const e = pickEvent(ev);
       this.pending.set(key, { at, ev: e, sent: false });

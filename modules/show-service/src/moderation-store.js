@@ -8,9 +8,10 @@
  *   текст, ушедший в эфир, — как ушёл, убранный правилами — с категориями вместо найденных мест.
  * Ошибка диска не останавливает шоу: строка в лог (одна на вид ошибки подряд) и счётчик в /api/v1/state.
  */
-import { readFileSync, writeFileSync, renameSync, appendFileSync, statSync, mkdirSync } from "node:fs";
+import { readFileSync, renameSync, appendFileSync, statSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { ConfigError } from "./config.js";
+import { replaceFile } from "./files.js";
 
 export const STORE = Object.freeze({ journalMaxBytes: 5 * 1024 * 1024, blocklistMax: 10_000 });
 
@@ -64,14 +65,11 @@ export class ModerationStore {
     return out;
   }
 
-  /** Записать стоп-лист целиком: временный файл рядом и rename. */
+  /** Записать стоп-лист целиком. */
   saveBlocked(list) {
     if (!this.blocklistFile) return;
     try {
-      mkdirSync(dirname(this.blocklistFile), { recursive: true });
-      const tmp = `${this.blocklistFile}.tmp-${process.pid}`;
-      writeFileSync(tmp, `${JSON.stringify(list.slice(0, STORE.blocklistMax), null, 1)}\n`, { mode: 0o600 });
-      renameSync(tmp, this.blocklistFile);
+      replaceFile(this.blocklistFile, `${JSON.stringify(list.slice(0, STORE.blocklistMax), null, 1)}\n`);
       this.stats.blocklistSaved++;
     } catch (e) {
       this.fail("blocklistErrors", e);

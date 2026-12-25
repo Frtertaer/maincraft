@@ -221,7 +221,7 @@ test("DonationAlertsLive: неверный токен — повторы с ра
     live.start();
     assert.ok(await until(() => live.stats.failures >= 3, 4000));
     const s = live.status();
-    assert.match(s.lastError, /\/user\/oauth: HTTP 401/);
+    assert.equal(s.lastError, "DonationAlerts /user/oauth: HTTP 401");
     assert.ok(!JSON.stringify(s).includes(secretToken));
     assert.ok(["retrying", "connecting"].includes(s.state));
     assert.ok(fake.stats.unauthorized >= 3);
@@ -247,6 +247,85 @@ test("DonationAlertsLive: таймаут подключения, когда се
     hang.closeAllConnections?.();
     await new Promise((r) => hang.close(r));
   }
+});
+
+/** Живое соединение с двойником: короткие паузы, донаты — в got. */
+async function liveWithFake(params = {}) {
+  const fake = new FakeDonationAlerts();
+  const { api, socketUrl, token } = await fake.start();
+  const got = [];
+  const log = [];
+  const live = new DonationAlertsLive({ token, api, socketUrl, params: { minMs: 20, maxMs: 100, connectTimeoutMs: 2000, ...params }, log: (s) => log.push(s), onEvent: (e) => got.push(e.user) });
+  live.start();
+  const close = async () => {
+    live.stop();
+    await fake.close();
+  };
+  return { fake, live, got, log, close, ready: () => until(() => live.state === "subscribed" && fake.subscribers() === 1) };
+}
+
+test("DonationAlerts: несколько донатов одним кадром — доходят все", async () => {
+  const { fake, got, close, ready } = await liveWithFake();
+  try {
+    assert.ok(await ready());
+    fake.donateAll([{ username: "Вася", amount: 100 }, { username: "Петя", amount: 200 }, { username: "Оля", amount: 300 }]);
+    assert.ok(await until(() => got.length === 3), `дошли: ${got}`);
+    assert.deepEqual(got, ["Вася", "Петя", "Оля"]);
+  } finally {
+    await close();
+  }
+});
+
+test("DonationAlerts: соединение умерло без закрытия — ping без ответа, переподключение, донаты снова идут", async () => {
+  const { fake, live, got, log, close, ready } = await liveWithFake({ pingEveryMs: 60, pongWaitMs: 60 });
+  try {
+    assert.ok(await ready());
+    assert.ok(await until(() => fake.stats.pings >= 3), "в тишине клиент спрашивает сервер");
+    assert.equal(live.stats.reconnects, 0, "ответы на ping держат соединение");
+    fake.freeze();
+    assert.ok(await until(() => live.stats.reconnects === 1 && live.state === "subscribed" && fake.subscribers() === 1), JSON.stringify(live.status()));
+    assert.ok(log.some((s) => s.startsWith("DonationAlerts: сервер не отвечает; повтор через ")), log.join("\n"));
+    fake.donate({ username: "Вася", amount: 100 });
+    assert.ok(await until(() => got.length === 1));
+  } finally {
+    await close();
+  }
+});
+
+test("DonationAlerts: отказ в подписке и снятая сервером подписка — не «подписан», а повтор", async () => {
+  const { fake, live, got, log, close, ready } = await liveWithFake();
+  try {
+    assert.ok(await ready());
+    fake.refuseSubscribe(103);
+    fake.unsubscribeAll();
+    assert.ok(await until(() => live.stats.failures === 2 && live.state === "subscribed" && fake.subscribers() === 1), JSON.stringify(live.status()));
+    const why = log.filter((s) => s.includes("повтор")).map((s) => s.split(";")[0]);
+    assert.deepEqual(why, ["DonationAlerts: сервер снял подписку", "DonationAlerts: отказ Centrifugo (код 103)"]);
+    fake.donate({ username: "Вася", amount: 100 });
+    assert.ok(await until(() => got.length === 1));
+  } finally {
+    await close();
+  }
+});
+
+test("DonationAlertsClient: закрыт, пока API отвечал — сокет уже не открывается", async () => {
+  let answer = null;
+  let sockets = 0;
+  const client = new DonationAlertsClient({
+    token: "t",
+    WebSocket: class {
+      constructor() {
+        sockets++;
+      }
+    },
+    fetch: () => new Promise((resolve) => (answer = () => resolve(new Response(JSON.stringify({ data: { id: 1, socket_connection_token: "s" } }))))),
+    onEvent: () => {},
+  });
+  const connecting = client.connect();
+  client.close();
+  answer();
+  await assert.rejects(connecting, /подключение закрыто/);
+  assert.equal(sockets, 0);
 });
 
 // ------------------------------------------------------------------ отправитель вебхука

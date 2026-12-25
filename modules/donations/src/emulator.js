@@ -4,8 +4,9 @@
  * FakeDonationAlerts — локальный двойник DonationAlerts по документированному протоколу API v1: REST
  * (GET /api/v1/user/oauth, POST /api/v1/centrifuge/subscribe, Bearer-токен) и Centrifugo по WebSocket
  * (/connection/websocket: подключение по socket_connection_token, подписка на `$alerts:donation_<id>` по токену
- * канала, донаты — {result: {channel, data: {seq, data: <донат>}}}). Живой клиент (DonationAlertsLive)
- * подключается к нему так же, как к настоящему; dropAll() рвёт сокеты — проверка переподключения.
+ * канала, донаты — {result: {channel, data: {seq, data: <донат>}}}, несколько сразу — одним кадром, по JSON в строке;
+ * ping). Живой клиент (DonationAlertsLive) подключается к нему так же, как к настоящему. Поломки: dropAll() рвёт сокеты,
+ * freeze() — соединения открыты, но мертвы, unsubscribeAll() снимает подписки, refuseSubscribe() отказывает в следующей.
  * Настоящий сервер DonationAlerts этим не проверяется: из облачного контейнера он недоступен.
  *
  * sendWebhook — подписанный вебхук (как его шлёт посредник Boosty или любой сервис): тело + X-Maincraft-Signature.
@@ -62,10 +63,12 @@ export class FakeDonationAlerts {
     this.socketToken = randomBytes(18).toString("base64url");
     this.clients = new Map(); // client id → {conn, channelToken}
     this.subscribed = new Set(); // соединения с подпиской
+    this.frozen = new Set(); // соединения, которые больше не отвечают
+    this.refusal = 0; // код ошибки для следующей подписки
     this.failures = new Map(); // путь → HTTP-код (одна ошибка на следующий запрос)
     this.seq = 0;
     this.nextId = 90_000_000;
-    this.stats = { oauth: 0, subscribeCalls: 0, connections: 0, subscriptions: 0, donations: 0, unauthorized: 0, drops: 0 };
+    this.stats = { oauth: 0, subscribeCalls: 0, connections: 0, subscriptions: 0, donations: 0, unauthorized: 0, drops: 0, pings: 0 };
     this.server = new WsServer({
       host,
       port,
@@ -130,9 +133,11 @@ export class FakeDonationAlerts {
     let client = null;
     conn.onclose = () => {
       this.subscribed.delete(conn);
+      this.frozen.delete(conn);
       if (client) this.clients.delete(client);
     };
     conn.onmessage = (text) => {
+      if (this.frozen.has(conn)) return;
       let msg;
       try {
         msg = JSON.parse(text);
@@ -146,12 +151,23 @@ export class FakeDonationAlerts {
         conn.send(JSON.stringify({ id: 1, result: { client, version: "2.8.6" } }));
       } else if (msg.method === 1 && msg.params?.channel === this.channel) {
         const c = client && this.clients.get(client);
-        if (!c || !c.channelToken || msg.params.token !== c.channelToken) return conn.send(JSON.stringify({ id: msg.id, error: { code: 103, message: "permission denied" } }));
+        const code = this.refusal || (c?.channelToken && msg.params.token === c.channelToken ? 0 : 103);
+        this.refusal = 0;
+        if (code) return conn.send(JSON.stringify({ id: msg.id, error: { code, message: "permission denied" } }));
         this.subscribed.add(conn);
         this.stats.subscriptions++;
         conn.send(JSON.stringify({ id: msg.id, result: {} }));
+      } else if (msg.method === 7 && client) {
+        this.stats.pings++;
+        conn.send(JSON.stringify({ id: msg.id, result: {} }));
       }
     };
+  }
+
+  /** Сообщения канала всем подписанным, одним кадром: по JSON в строке, как Centrifugo. */
+  push(results) {
+    const frame = results.map((r) => JSON.stringify({ result: { channel: this.channel, ...r } })).join("\n");
+    for (const conn of this.subscribed) if (!this.frozen.has(conn)) conn.send(frame);
   }
 
   /**
@@ -159,12 +175,32 @@ export class FakeDonationAlerts {
    * @param {{id?: number, username?: string, amount: number, currency?: string, message?: string, at?: number}} d
    * @returns {object} отправленный донат
    */
-  donate({ id = ++this.nextId, username = "Зритель", amount, currency = "RUB", message = "", at = Date.now() }) {
-    const donation = { id, name: "donation", username, message_type: "text", message, amount, currency, is_shown: 0, created_at: daTime(at), shown_at: null };
-    const frame = JSON.stringify({ result: { channel: this.channel, data: { seq: ++this.seq, data: donation } } });
-    for (const conn of this.subscribed) conn.send(frame);
-    this.stats.donations++;
-    return donation;
+  donate(d) {
+    return this.donateAll([d])[0];
+  }
+
+  /** Несколько донатов одним кадром. */
+  donateAll(list) {
+    const donations = list.map(({ id = ++this.nextId, username = "Зритель", amount, currency = "RUB", message = "", at = Date.now() }) => ({ id, name: "donation", username, message_type: "text", message, amount, currency, is_shown: 0, created_at: daTime(at), shown_at: null }));
+    this.push(donations.map((data) => ({ data: { seq: ++this.seq, data } })));
+    this.stats.donations += donations.length;
+    return donations;
+  }
+
+  /** Снять подписки со стороны сервера; соединения остаются. */
+  unsubscribeAll() {
+    this.push([{ type: 3, data: {} }]);
+    this.subscribed.clear();
+  }
+
+  /** Следующая подписка получит отказ с этим кодом. */
+  refuseSubscribe(code) {
+    this.refusal = code;
+  }
+
+  /** Обрыв, о котором не узнаёт ни одна сторона: соединения открыты, но ничего не доходит. Новые работают. */
+  freeze() {
+    for (const conn of this.server.connections) this.frozen.add(conn);
   }
 
   /** Разорвать все сокеты без кадра закрытия (как обрыв сети). */
@@ -174,7 +210,7 @@ export class FakeDonationAlerts {
   }
 
   subscribers() {
-    return this.subscribed.size;
+    return [...this.subscribed].filter((conn) => !this.frozen.has(conn)).length;
   }
 }
 

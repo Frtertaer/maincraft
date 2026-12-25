@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 372 · функций: 3753 · рёбер вызова: 4217
+Файлов: 373 · функций: 3771 · рёбер вызова: 4238
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -484,11 +484,11 @@ _нет функций_
 | `normalizeStep` | 122–135 |  | `str` |
 | `normalizeCommand` | 137–164 | 1 | `clamp`, `deepMerge`, `str`, `strList` |
 
-## app/src/main/services/agentConfig.ts · 114 строк
+## app/src/main/services/agentConfig.ts · 117 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `buildAgentConfig` | 15–113 | 2 |  |
+| `buildAgentConfig` | 15–116 | 2 |  |
 
 ## app/src/main/services/aiTest.ts · 73 строк
 
@@ -751,7 +751,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `useFrameBatchedLog` | 13–41 | 2 | `twitch.js:TwitchEventSubClient.subscribe` |
+| `useFrameBatchedLog` | 13–41 | 2 |  |
 
 ## app/src/renderer/src/lib/store.ts · 244 строк
 
@@ -1972,21 +1972,29 @@ _нет функций_
 | `err` | 67–67 |  | `parseAll` |
 | `until` | 93–99 |  |  |
 
-## modules/chaos-director/net/donationalerts.js · 95 строк
+## modules/chaos-director/net/donationalerts.js · 168 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `DonationAlertsClient.constructor` | 21–28 |  |  |
-| `DonationAlertsClient.request` | 30–37 | 1 |  |
-| `DonationAlertsClient.connect` | 40–89 |  | `DonationAlertsClient.request`, `donationalerts.js:parseDonationAlerts`, `proc-sampler.mjs:ProcSampler.resolve` |
-| `DonationAlertsClient.close` | 91–93 |  |  |
+| `DonationAlertsClient.constructor` | 38–50 |  |  |
+| `DonationAlertsClient.request` | 52–65 | 2 | `fail` |
+| `fail` | 54–54 | 1 |  |
+| `DonationAlertsClient.connect` | 68–84 |  | `DonationAlertsClient.end`, `DonationAlertsClient.frame`, `DonationAlertsClient.request`, `DonationAlertsClient.send` |
+| `DonationAlertsClient.send` | 86–89 | 3 |  |
+| `DonationAlertsClient.frame` | 91–103 | 1 | `DonationAlertsClient.message`, `DonationAlertsClient.watch` |
+| `DonationAlertsClient.message` | 105–119 | 1 | `DonationAlertsClient.donations`, `DonationAlertsClient.end`, `DonationAlertsClient.subscribe` |
+| `DonationAlertsClient.subscribe` | 121–127 | 1 | `DonationAlertsClient.request`, `DonationAlertsClient.send` |
+| `DonationAlertsClient.donations` | 129–138 | 1 | `donationalerts.js:parseDonationAlerts` |
+| `DonationAlertsClient.watch` | 141–147 | 1 | `DonationAlertsClient.end`, `DonationAlertsClient.send` |
+| `DonationAlertsClient.end` | 150–157 | 3 | `DonationAlertsClient.close` |
+| `DonationAlertsClient.close` | 160–166 | 1 |  |
 
 ## modules/chaos-director/net/twitch.js · 103 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `TwitchEventSubClient.constructor` | 20–27 |  |  |
-| `TwitchEventSubClient.subscribe` | 29–43 | 2 |  |
+| `TwitchEventSubClient.subscribe` | 29–43 | 1 |  |
 | `TwitchEventSubClient.connect` | 46–97 |  | `TwitchEventSubClient.close`, `TwitchEventSubClient.subscribe`, `proc-sampler.mjs:ProcSampler.resolve`, `twitch.js:parseTwitch` |
 | `TwitchEventSubClient.close` | 99–101 | 1 |  |
 
@@ -2630,37 +2638,42 @@ _нет функций_
 | `AntiSpam.gameplay` | 48–66 |  | `AntiSpam.no`, `fold` |
 | `AntiSpam.message` | 72–88 |  | `fold` |
 
-## modules/donations/src/da-live.js · 140 строк
+## modules/donations/src/da-live.js · 142 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `DonationAlertsLive.constructor` | 31–49 |  |  |
-| `DonationAlertsLive.start` | 51–55 |  | `DonationAlertsLive.connect` |
-| `DonationAlertsLive.stop` | 57–65 |  | `DonationAlertsLive.setState` |
-| `DonationAlertsLive.setState` | 67–71 | 3 |  |
-| `DonationAlertsLive.connect` | 73–111 | 2 | `DonationAlertsLive.lost`, `DonationAlertsLive.setState` |
-| `DonationAlertsLive.lost` | 114–127 | 1 | `DonationAlertsLive.connect`, `DonationAlertsLive.setState` |
-| `DonationAlertsLive.status` | 129–138 |  |  |
+| `DonationAlertsLive.constructor` | 32–50 |  |  |
+| `DonationAlertsLive.start` | 52–56 |  | `DonationAlertsLive.connect` |
+| `DonationAlertsLive.stop` | 58–66 |  | `DonationAlertsLive.setState` |
+| `DonationAlertsLive.setState` | 68–72 | 3 |  |
+| `DonationAlertsLive.connect` | 74–113 | 2 | `DonationAlertsLive.lost`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.lost` | 116–129 | 1 | `DonationAlertsLive.connect`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.status` | 131–140 |  |  |
 
-## modules/donations/src/emulator.js · 204 строк
+## modules/donations/src/emulator.js · 240 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `json` | 17–21 | 1 |  |
-| `readJson` | 23–40 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
-| `pad` | 42–42 | 1 |  |
-| `daTime` | 44–47 | 1 | `pad` |
-| `FakeDonationAlerts.constructor` | 57–76 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
-| `FakeDonationAlerts.start` | 78–84 |  |  |
-| `FakeDonationAlerts.close` | 86–88 | 1 |  |
-| `FakeDonationAlerts.failNext` | 91–93 |  |  |
-| `FakeDonationAlerts.request` | 95–126 | 1 | `json`, `readJson` |
-| `FakeDonationAlerts.connection` | 128–155 | 1 | `FakeDonationAlerts.close` |
-| `FakeDonationAlerts.donate` | 162–168 |  | `daTime` |
-| `FakeDonationAlerts.dropAll` | 171–174 |  |  |
-| `FakeDonationAlerts.subscribers` | 176–178 |  |  |
-| `sendWebhook` | 189–198 |  | `adapters.test.mjs:fetch`, `webhook.js:signWebhook` |
-| `emulatedId` | 201–203 | 1 |  |
+| `json` | 18–22 | 1 |  |
+| `readJson` | 24–41 | 1 | `FakeDonationAlerts.push`, `proc-sampler.mjs:ProcSampler.resolve` |
+| `pad` | 43–43 | 1 |  |
+| `daTime` | 45–48 | 1 | `pad` |
+| `FakeDonationAlerts.constructor` | 58–79 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
+| `FakeDonationAlerts.start` | 81–87 |  |  |
+| `FakeDonationAlerts.close` | 89–91 | 1 |  |
+| `FakeDonationAlerts.failNext` | 94–96 |  |  |
+| `FakeDonationAlerts.request` | 98–129 | 1 | `json`, `readJson` |
+| `FakeDonationAlerts.connection` | 131–165 | 1 | `FakeDonationAlerts.close` |
+| `FakeDonationAlerts.push` | 168–171 | 3 |  |
+| `FakeDonationAlerts.donate` | 178–180 |  | `FakeDonationAlerts.donateAll` |
+| `FakeDonationAlerts.donateAll` | 183–188 | 1 | `FakeDonationAlerts.push`, `daTime` |
+| `FakeDonationAlerts.unsubscribeAll` | 191–194 |  | `FakeDonationAlerts.push` |
+| `FakeDonationAlerts.refuseSubscribe` | 197–199 |  |  |
+| `FakeDonationAlerts.freeze` | 202–204 |  |  |
+| `FakeDonationAlerts.dropAll` | 207–210 |  |  |
+| `FakeDonationAlerts.subscribers` | 212–214 |  |  |
+| `sendWebhook` | 225–234 |  | `adapters.test.mjs:fetch`, `webhook.js:signWebhook` |
+| `emulatedId` | 237–239 | 1 |  |
 
 ## modules/donations/src/index.js · 13 строк
 
@@ -2678,13 +2691,16 @@ _нет функций_
 | `parseWebhookEvent` | 90–110 | 2 | `events.js:normalize`, `text.js:head`, `tsOf`, `userOf` |
 | `parseWebhook` | 118–131 | 3 | `parseWebhookEvent` |
 
-## modules/donations/test/donations.test.mjs · 280 строк
+## modules/donations/test/donations.test.mjs · 359 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `until` | 13–20 |  |  |
+| `until` | 13–20 | 1 |  |
 | `ts` | 84–88 |  | `webhook.js:parseWebhook` |
 | `bad` | 96–96 |  | `webhook.js:parseWebhookEvent` |
+| `liveWithFake` | 253–265 |  | `until` |
+| `close` | 260–263 |  |  |
+| `constructor` | 317–319 |  |  |
 
 ## modules/hardcore-governor/adapter/mineflayer.js · 930 строк
 
@@ -3375,22 +3391,23 @@ _нет функций_
 | `DonationHost.audit` | 726–741 | 1 |  |
 | `DonationHost.status` | 743–767 | 1 | `DonationHost.audit`, `DonationHost.gate`, `DonationHost.pluginFlags` |
 
-## modules/show-service/src/donation-ledger.js · 225 строк
+## modules/show-service/src/donation-ledger.js · 224 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `pickEvent` | 33–37 | 1 |  |
-| `isEvent` | 40–44 | 1 |  |
-| `DonationLedger.constructor` | 56–71 |  |  |
-| `DonationLedger.fail` | 73–78 | 2 |  |
-| `DonationLedger.load` | 84–132 |  | `DonationLedger.compact`, `DonationLedger.prune`, `isEvent` |
-| `DonationLedger.prune` | 135–141 | 3 |  |
-| `DonationLedger.compact` | 144–163 | 2 | `DonationLedger.fail` |
-| `DonationLedger.append` | 165–187 | 3 | `DonationLedger.compact`, `DonationLedger.fail`, `DonationLedger.prune` |
-| `DonationLedger.accepted` | 194–205 |  | `DonationLedger.append`, `DonationLedger.prune`, `pickEvent` |
-| `DonationLedger.sent` | 208–213 |  | `DonationLedger.append` |
-| `DonationLedger.done` | 216–219 |  | `DonationLedger.append` |
-| `DonationLedger.status` | 221–223 |  |  |
+| `pickEvent` | 34–38 | 1 |  |
+| `isEvent` | 41–45 | 1 |  |
+| `DonationLedger.constructor` | 57–72 |  |  |
+| `DonationLedger.fail` | 74–79 | 2 |  |
+| `DonationLedger.load` | 85–131 |  | `DonationLedger.compact`, `DonationLedger.prune`, `DonationLedger.remember`, `isEvent` |
+| `DonationLedger.remember` | 134–137 | 2 |  |
+| `DonationLedger.prune` | 140–146 | 3 |  |
+| `DonationLedger.compact` | 149–169 | 2 | `DonationLedger.fail`, `files.js:replaceFile` |
+| `DonationLedger.append` | 171–186 | 3 | `DonationLedger.compact`, `DonationLedger.fail`, `DonationLedger.prune` |
+| `DonationLedger.accepted` | 193–204 |  | `DonationLedger.append`, `DonationLedger.prune`, `DonationLedger.remember`, `pickEvent` |
+| `DonationLedger.sent` | 207–212 |  | `DonationLedger.append` |
+| `DonationLedger.done` | 215–218 |  | `DonationLedger.append` |
+| `DonationLedger.status` | 220–222 |  |  |
 
 ## modules/show-service/src/env.js · 66 строк
 
@@ -3407,20 +3424,26 @@ _нет функций_
 | `EventLog.push` | 15–19 | 1 | `ring-buffer.js:pushCapped` |
 | `EventLog.since` | 25–34 |  | `EventLog.push` |
 
+## modules/show-service/src/files.js · 21 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `replaceFile` | 6–20 | 2 |  |
+
 ## modules/show-service/src/index.js · 13 строк
 
 _нет функций_
 
-## modules/show-service/src/moderation-store.js · 112 строк
+## modules/show-service/src/moderation-store.js · 110 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `ModerationStore.constructor` | 25–33 |  |  |
-| `ModerationStore.fail` | 35–40 | 2 |  |
-| `ModerationStore.loadBlocked` | 46–65 |  |  |
-| `ModerationStore.saveBlocked` | 68–79 |  | `ModerationStore.fail` |
-| `ModerationStore.journal` | 82–106 |  | `ModerationStore.fail` |
-| `ModerationStore.status` | 108–110 |  |  |
+| `ModerationStore.constructor` | 26–34 |  |  |
+| `ModerationStore.fail` | 36–41 | 2 |  |
+| `ModerationStore.loadBlocked` | 47–66 |  |  |
+| `ModerationStore.saveBlocked` | 69–77 |  | `ModerationStore.fail`, `files.js:replaceFile` |
+| `ModerationStore.journal` | 80–104 |  | `ModerationStore.fail` |
+| `ModerationStore.status` | 106–108 |  |  |
 
 ## modules/show-service/src/revocation.js · 87 строк
 
@@ -3573,7 +3596,7 @@ _нет функций_
 | `byGena` | 781–781 |  |  |
 | `state` | 867–867 |  | `adapters.test.mjs:fetch` |
 
-## modules/show-service/test/donation-ledger.test.mjs · 169 строк
+## modules/show-service/test/donation-ledger.test.mjs · 190 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -5529,7 +5552,7 @@ _нет функций_
 | `field` | 103–110 | 1 |  |
 | `r1` | 114–114 | 1 |  |
 | `ProcSampler.constructor` | 122–135 |  |  |
-| `ProcSampler.resolve` | 138–150 | 24 | `descendants`, `processTable` |
+| `ProcSampler.resolve` | 138–150 | 23 | `descendants`, `processTable` |
 | `ProcSampler.start` | 153–159 |  | `ProcSampler.resolve`, `procStat` |
 | `ProcSampler.sample` | 165–197 |  | `ProcSampler.resolve`, `memKb`, `procStat` |
 | `ProcSampler.summary` | 200–215 |  | `r1`, `stats.js:percentile` |
