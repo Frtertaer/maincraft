@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Go on from a world that the bot reached on its own (save.sh), with the same player, inventory and memory.
 # With SAVES=<dir> a good end is packed again (save.sh).
+# FROM=<stage> starts the route there: one stage on its own, checked from a place that was honestly reached.
 # usage: resume.sh <save.tgz> <port> <until-stage> [minutes of game time] [tick rate]
 set -u
 SAVE=$(readlink -f "$1"); PORT=$2; UNTIL=$3; MIN=${4:-60}; RATE=${5:-20}
@@ -17,7 +18,7 @@ rm -rf "$T"
 SRV=$!
 for i in $(seq 150); do sleep 0.5; grep -q 'Done (' "$DIR/server/server.log" 2>/dev/null && break; done
 sleep 1.5
-DIG_CLOCK=$([ "$RATE" = 20 ] && echo auto || echo ticks) node "$HERE/src/main.js" --port "$PORT" --until "$UNTIL" --minutes "$MIN" --out "$DIR" --seed "$SEED" ${HARDCORE:+--hardcore} > "$DIR/bot.log" 2>&1
+DIG_CLOCK=$([ "$RATE" = 20 ] && echo auto || echo ticks) node "$HERE/src/main.js" --port "$PORT" ${FROM:+--from "$FROM"} --until "$UNTIL" --minutes "$MIN" --out "$DIR" --seed "$SEED" ${HARDCORE:+--hardcore} > "$DIR/bot.log" 2>&1
 echo stop > "$DIR/server/console"
 for i in $(seq 20); do sleep 0.5; kill -0 $SRV 2>/dev/null || break; done
 kill $SRV 2>/dev/null

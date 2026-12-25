@@ -38,7 +38,7 @@ const finish = (code, r) => { console.log("RESULT " + JSON.stringify(r)); wall.s
 process.on("unhandledRejection", (e) => journal.log("lib", { what: "unhandled", error: String(e?.stack ?? e).slice(0, 400) }));
 
 try {
-  const c = await connect({ ...opt, journal, memoryFile: out ? `${out}/memory.json` : null, fair: !args.xray });
+  const c = await connect({ ...opt, journal, memoryFile: out ? `${out}/memory.json` : null });
   const outlet = new Outlet(c);
   if (env.TRACE) globalThis.ctx = c; // debugging: node --inspect, then look at `ctx`
   journal.log("run.start", { version: c.bot.version, pos: c.where() });
