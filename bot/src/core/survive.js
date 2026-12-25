@@ -114,7 +114,7 @@ export class Survive {
       if (threat.kind === "rest") return await this.rest();
       if (threat.kind === "night") { if (!(await nightCamp(c))) this.mute("night", 600); return; }
       if (threat.kind === "mob") return await this.mob(threat);
-    } finally { this.enabled = was; c.nav.halt(); }
+    } finally { this.enabled = was; this.step = null; c.nav.halt(); }
   }
 
   /** How many melee mobs at once are worth fighting with what is worn and held; more than that get a wall. */
@@ -166,6 +166,7 @@ export class Survive {
 
   /** By day in the open everything that hunts on foot is slower than a sprint: leave, and stay away from that place. */
   async flee(e, k) {
+    this.step = "flee";
     const c = this.ctx;
     const at = e.position.clone();
     const t0 = c.ticks;
@@ -182,6 +183,7 @@ export class Survive {
 
   /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
   async screen(e) {
+    this.step = "screen";
     const c = this.ctx;
     const f = c.nav.feet();
     const dx = e.position.x - f.x - 0.5, dz = e.position.z - f.z - 0.5;
@@ -210,6 +212,7 @@ export class Survive {
 
   /** From behind the wall through solid rock, away from what waits outside: opening the same wall again is what kills. */
   async retreat(e) {
+    this.step = "retreat";
     const c = this.ctx;
     if (openSky(c)) return;
     const hp = c.bot.health;
@@ -222,6 +225,7 @@ export class Survive {
 
   /** Wall in although they are already here: what stands in the way of a block is hit back first. */
   async fort(e) {
+    this.step = "fort";
     const c = this.ctx;
     const at = e?.position?.clone() ?? null;
     const t0 = c.ticks, hp0 = c.bot.health;
@@ -236,6 +240,7 @@ export class Survive {
   }
   /** One charged hit at the nearest mob in reach. */
   async blow() {
+    this.step = "blow";
     const { bot, act, inv } = this.ctx;
     const c = this.ctx;
     const weapon = inv.weapon();
@@ -253,6 +258,7 @@ export class Survive {
 
   /** Melee with the full attack cooldown, shield up between the blows, always at the one that is closest. */
   async fight(e, k) {
+    this.step = "fight";
     const { bot, act, inv, nav } = this.ctx;
     const c = this.ctx;
     const weapon = inv.weapon();
@@ -322,6 +328,7 @@ export class Survive {
 
   /** Sit closed in until the health is back. */
   async rest({ min = 0, max = 2400, to = 18 } = {}) {
+    this.step = "rest";
     const c = this.ctx;
     if (!c.nav.sealed() && c.inv.countBlocks() >= 4) await c.nav.bunker();
     const t0 = c.ticks;
@@ -339,6 +346,7 @@ export class Survive {
 
   /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
+    this.step = "surface";
     const c = this.ctx, { bot } = c;
     // a flooded cave under the ground: another way round next time
     if (!openSky(c)) { const p = bot.entity.position; this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 16, cost: 90, until: c.ticks + 6000 }]; }

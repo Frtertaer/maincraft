@@ -77,6 +77,7 @@ export class Agent {
     bot.on("physicsTick", () => {
       this.ticks++;
       this.watchFall();
+      this.watchBlows();
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
       const w = this.waiters;
@@ -87,7 +88,7 @@ export class Agent {
     bot.on("death", () => {
       this.stats.deaths++;
       this.dead = true;
-      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths, trail: (this.trail ?? []).slice(-12) });
+      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths, trail: (this.trail ?? []).slice(-12), blows: this.blows ?? [] });
       this.wake();
     });
     bot.on("respawn", () => { this.groundY = undefined; this.sight.forgetWorld(); });
@@ -97,6 +98,17 @@ export class Agent {
   }
   /** The last steps and digs, printed when something goes wrong. */
   track(text) { (this.trail ??= []).push(`${this.ticks} ${text}`); if (this.trail.length > 24) this.trail.shift(); }
+  /** Every loss of health with what was being done and who stood where: the alarms are off inside a fight, so this is the only trace. */
+  watchBlows() {
+    const hp = this.bot.health;
+    if (hp < (this.hpWas ?? 20) - 0.4 && this.bot.entity) {
+      const near = this.survive.hostiles().slice(0, 5).map((x) => `${x.e.name}@${x.d.toFixed(1)}`).join(" ");
+      const held = this.bot.heldItem?.name ?? "";
+      (this.blows ??= []).push(`${this.ticks} ${this.hpWas?.toFixed(1)}>${hp.toFixed(1)} ${this.survive.step ?? this._spending ?? ""} ${held} ${this.where().join(",")} | ${near}`);
+      if (this.blows.length > 12) this.blows.shift();
+    }
+    this.hpWas = hp;
+  }
   /** A fall deeper than any planned step is written down with what led to it. */
   watchFall() {
     const e = this.bot.entity;
