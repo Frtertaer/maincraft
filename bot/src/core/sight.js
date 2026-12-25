@@ -64,8 +64,8 @@ export class Sight {
     return list;
   }
 
-  /** Look around. Called by the agent every 20 ticks; call it yourself after opening a wall. */
-  scan({ range = this.range, rays = 60 } = {}) {
+  /** Look around. Called by the agent every 20 ticks; call it yourself after opening a wall. `only`: a Set of names to look for, so that a sea of lava does not take all the rays. */
+  scan({ range = this.range, rays = 60, only = null } = {}) {
     const C = this.ctx.cells.refresh();
     const eye = this.ctx.act.eye();
     this.lastScan = this.ctx.ticks;
@@ -79,7 +79,7 @@ export class Sight {
       if (!this.index.has(k) && ++built > 24 && !(Math.abs(cx - ex) <= 1 && Math.abs(cz - ez) <= 1 && Math.abs(sy - ey) <= 1)) continue; // the rest next time
       for (const p of this.section(cx, sy, cz, C)) {
         const d2 = (p.x + 0.5 - eye.x) ** 2 + (p.y + 0.5 - eye.y) ** 2 + (p.z + 0.5 - eye.z) ** 2;
-        if (d2 <= range * range && !this.seen.has(key(p.x, p.y, p.z))) near.push({ p, d2 });
+        if (d2 <= range * range && !this.seen.has(key(p.x, p.y, p.z)) && (!only || only.has(C.name(p.x, p.y, p.z)))) near.push({ p, d2 });
       }
     }
     near.sort((a, b) => a.d2 - b.d2);

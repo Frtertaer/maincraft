@@ -92,12 +92,19 @@ export class Inv {
     const { bot } = this.ctx;
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
       const fill = this.items.filter((i) => FILL.includes(i.name));
-      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
+      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
       if (!junk) return false;
       await this.ctx.quietly("toss", () => bot.tossStack(junk), 40);
       await this.ctx.tick(2);
     }
     return true;
+  }
+  /** Worn stone pickaxes beyond three and stations beyond what is ever used at once. */
+  spare() {
+    const stone = this.items.filter((i) => i.name === "stone_pickaxe").sort((a, b) => this.usesLeft(a) - this.usesLeft(b));
+    if (stone.length > 3) return stone[0];
+    const tables = this.items.filter((i) => i.name === "crafting_table");
+    return tables.length > 1 ? tables[0] : null;
   }
   freeSlots() { return this.ctx.bot.inventory.emptySlotCount(); }
   summary() {

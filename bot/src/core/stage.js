@@ -78,6 +78,7 @@ export class Runner {
     for (;;) {
       try {
         c.deadline = deadline;
+        if (c.inv?.freeSlots?.() < 4) await c.inv.tidy();
         return { more: (await s.run(c)) === true };
       } catch (e) {
         c.nav.halt();

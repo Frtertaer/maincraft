@@ -6,8 +6,16 @@ const { Vec3 } = vec3;
 
 const time = (c) => c.bot.time?.timeOfDay ?? 6000;
 export const isNight = (c) => c.dimension === "overworld" && time(c) > 12600 && time(c) < 23300;
-/** The sky is above the head: not in a tunnel, a cave or a hut. */
-export const openSky = (c) => { const p = c.nav.feet(); return c.dimension === "overworld" && (c.bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) >= 10; };
+/** The sky is above the head: not in a tunnel, a cave or a hut. Light is a hint only, the server does not always send it. */
+export const openSky = (c) => {
+  if (c.dimension !== "overworld") return false;
+  const p = c.nav.feet();
+  if ((c.bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) >= 10) return true;
+  const C = c.cells.refresh();
+  let y = p.y + 1;
+  while (y < p.y + 90 && C.at(p.x, y, p.z) & F.PASS && !(C.at(p.x, y, p.z) & F.WATER)) y++;
+  return y >= Math.min(p.y + 90, 200);
+};
 
 const SOIL = /^(dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|sand|red_sand|clay|mud|terracotta|.*_terracotta)$/;
 const ROCK = /^(stone|granite|diorite|andesite|deepslate|sandstone|red_sandstone|tuff|calcite)$/;
@@ -71,5 +79,5 @@ export async function ascend(c) {
   };
   await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y) => Math.max(0, 63 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
   await c.tick(10);
-  return out() || c.nav.feet().y >= 60;
+  return out() || c.nav.feet().y >= 56;
 }

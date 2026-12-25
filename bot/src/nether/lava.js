@@ -12,8 +12,7 @@ const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 export function flow(c) {
   const C = c.cells.refresh();
   const src = (c.lavaId ??= c.bot.registry.blocksByName.lava.minStateId);
-  const p = c.bot.entity.position;
-  const x = Math.floor(p.x), y = Math.floor(p.y + 0.01), z = Math.floor(p.z);
+  const { x, y, z } = c.nav.feet(); // the cell that carries the body: on the edge of a bridge its middle hangs over the drop
   const out = [];
   const add = (a, b, d) => { if (C.at(a, b, d) & F.LAVA && C.state(a, b, d) !== src) out.push(new Vec3(a, b, d)); };
   add(x, y + 2, z);
@@ -43,8 +42,8 @@ export function magma(c) {
 /** Shortest way through open cells to one that lava does not touch. */
 function way(c) {
   const C = c.cells.refresh();
-  const p = c.bot.entity.position;
-  const s = [Math.floor(p.x), Math.floor(p.y + 0.01), Math.floor(p.z)];
+  const b = c.nav.feet();
+  const s = [b.x, b.y, b.z];
   const open = (x, y, z) => !!(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA));
   const hot = (x, y, z) => !!((C.at(x, y, z) | C.at(x, y + 1, z)) & F.LAVA);
   const near = (x, y, z) => C.name(x, y - 1, z) === "magma_block" || hot(x, y, z) || SIDES.some(([dx, dz]) => hot(x + dx, y, z + dz)) || !!(C.at(x, y + 2, z) & F.LAVA);
@@ -89,10 +88,11 @@ export async function escape(c) {
   nav.halt();
   while (c.ticks - t0 < 160) {
     const p = bot.entity.position;
-    const x = Math.floor(p.x), y = Math.floor(p.y + 0.01), z = Math.floor(p.z);
     C.refresh();
+    const { x, y, z } = nav.feet();
     const inside = (C.at(x, y, z) | C.at(x, y + 1, z)) & F.LAVA;
     let to = null;
+    if (!bot.entity.onGround && !inside && !touched(c)) { nav.halt(); await c.tick(); continue; }
     if (!inside && fail < 2) {
       const cells = flow(c);
       if (!cells.length && !touched(c) && !magma(c)) break;
@@ -109,7 +109,12 @@ export async function escape(c) {
     } else {
       const path = way(c);
       if (!path?.length) {
-        if (!inside && !touched(c) && !flow(c).length) { c.survive.mute("lava", 60); break; } // a field of magma: the navigator has to cross it
+        if (!inside && !touched(c) && !flow(c).length) {
+          // a field of magma: a block of our own under the feet
+          const up = await nav.trip.walker.step([{ x, y, z, t: M.WALK }, { x, y: y + 1, z, t: M.PILLAR }], 1, { guard: null, sprint: false });
+          if (!up.ok) c.survive.mute("lava", 60);
+          break;
+        }
         n += await dam(c);
         await c.tick();
         continue;

@@ -22,7 +22,7 @@ node ../tools/live/run.mjs --seeds 1001,1002 --stage fresh --cmd "node bot/src/m
 | Ранняя игра | `wood` `hunt` `stone` `iron` | `kit`: железный набор был собран; смерть снимает |
 | Дорога в Нижний мир | `picks` `lighter` `water` `lava` `portal` `nether` `foothold` | `portal`, `netherPortal`, `foothold` |
 | Нижний мир | `fortress` `rods` `pearls` `eyes` | `netherDone`: глаза готовы, туда больше не надо; снимают смерть и нехватка глаз у рамки |
-| Обратно и припасы | `leave_nether` `archer` | лук, 32 стрелы, 12 жареного мяса |
+| Обратно и припасы | `leave_nether` `archer` | лук, 24 стрелы, 12 жареного мяса |
 | Край | `stronghold` `end_portal` `dragon` | `stronghold`, `endPortal`, `dragonDead` |
 
 ## Договор этапа

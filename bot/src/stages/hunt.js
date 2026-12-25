@@ -34,7 +34,7 @@ export function nearest(c) {
   const me = c.bot.entity.position;
   return Object.values(c.bot.entities)
     .filter((e) => PREY[e.name] && e.isValid && !(c.badPrey?.has(e.id)) && !c.survive.unsafe(e.position) && Math.abs(e.position.y - me.y) < 24)
-    .map((e) => ({ e, s: e.position.distanceTo(me) / PREY[e.name] }))
+    .map((e) => ({ e, s: e.position.distanceTo(me) / (e.name === "chicken" && c.inv.count("feather") < 6 ? 2.5 : PREY[e.name]) })) // feathers make the arrows for the dragon
     .sort((a, b) => a.s - b.s)[0]?.e ?? null;
 }
 

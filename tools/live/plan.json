@@ -1,47 +1,5 @@
 {
  "note": "Правка этого файла и пуш запускают живые прогоны в GitHub Actions, если branch совпадает с именем ветки. Пустой jobs ничего не запускает.",
  "branch": "claude/dragon-run",
- "jobs": [
-  {
-   "name": "fresh",
-   "seeds": [
-    2071,
-    2072,
-    2073,
-    2074,
-    2075,
-    2076,
-    2077,
-    2078
-   ],
-   "perMachine": 2,
-   "ref": "",
-   "args": {
-    "stage": "fresh",
-    "goal": "nether60",
-    "minutes": 90,
-    "cmd": "node bot/src/main.js"
-   }
-  },
-  {
-   "name": "hard",
-   "seeds": [
-    2051,
-    2052,
-    2053,
-    2054,
-    2055,
-    2056
-   ],
-   "perMachine": 2,
-   "ref": "",
-   "args": {
-    "stage": "handover",
-    "goal": "nether60",
-    "minutes": 45,
-    "hardcore": true,
-    "cmd": "node bot/src/main.js"
-   }
-  }
- ]
+ "jobs": []
 }

@@ -50,7 +50,7 @@ function saw(c) {
 
 // ---- where ----------------------------------------------------------------------------------------------------------
 
-async function locate(c) {
+export async function locate(c) {
   const off = anchor(c.bot.registry);
   const rays = c.memory.rays ?? [];
   const last = rays.at(-1);
