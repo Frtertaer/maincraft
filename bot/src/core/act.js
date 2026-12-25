@@ -328,6 +328,7 @@ export class Act {
   async _craft(name, want = 1, { keepTable = false } = {}) {
     const { ctx } = this;
     if (ctx.inv.count(name) >= want) return true;
+    if (ctx.inv.freeSlots() < 2) await ctx.inv.tidy({ keepFree: 2 }); // the server gives nothing out into a full bag
     let table = null;
     let r = this.recipe(name, null);
     if (!r) {

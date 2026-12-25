@@ -3,6 +3,8 @@ const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone",
 const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
 const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
 const JUNK = /^(sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|flint_dup)$/;
+// what the way to the dragon needs. In a bag full to the last slot everything else goes, however useful it looks: crafts and full buckets need a slot
+const NEEDED = /^(iron_.*|raw_iron|deepslate_iron_ore|diamond.*|golden_.*|gold_.*|raw_gold|netherite_.*|coal|charcoal|.*_(log|stem|planks)|stick|crafting_table|furnace|bucket|.*_bucket|flint|flint_and_steel|shield|bow|arrow|string|feather|obsidian|blaze_.*|ender_.*|stone_(pickaxe|sword|axe)|torch|.*_bed|gravel)$/;
 const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew", "chorus_fruit", "golden_apple", "enchanted_golden_apple"]);
 
 export class Inv {
@@ -89,15 +91,38 @@ export class Inv {
   }
   /** Throw away what the run does not need, so that ore always has a slot. */
   async tidy({ keepFree = 6 } = {}) {
-    const { bot } = this.ctx;
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
       const fill = this.items.filter((i) => FILL.includes(i.name));
       const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
-      if (!junk) return false;
-      await this.ctx.quietly("toss", () => bot.tossStack(junk), 40);
-      await this.ctx.tick(2);
+      if (!junk) break;
+      await this.toss(junk);
     }
-    return true;
+    // nothing left that is plainly junk, and still no room at all
+    for (let guard = 0; guard < 4 && this.freeSlots() < Math.min(2, keepFree); guard++) {
+      const least = this.least();
+      if (!least) return false;
+      this.ctx.journal.log("note", { text: `bag full: ${least.count} ${least.name} thrown away` });
+      await this.toss(least);
+    }
+    return this.freeSlots() >= keepFree;
+  }
+  async toss(item) {
+    await this.ctx.quietly("toss", () => this.ctx.bot.tossStack(item), 40);
+    await this.ctx.tick(2);
+  }
+  /** The stack the run can miss most easily, for a bag without a single free slot. */
+  least() {
+    const { foodsByName = {} } = this.ctx.bot.registry;
+    const small = (list) => [...list].sort((a, b) => a.count - b.count)[0] ?? null;
+    const eatable = (i) => i.name in foodsByName && !BAD_FOOD.has(i.name);
+    const items = this.items;
+    const twice = (list, n) => (list.reduce((s, i) => s + i.count, 0) - (small(list)?.count ?? 0) >= n ? small(list) : null); // the smallest stack, when n are left without it
+    return small(items.filter((i) => !NEEDED.test(i.name) && !FILL.includes(i.name) && !eatable(i)))
+      ?? twice(items.filter((i) => FILL.includes(i.name)), 64)
+      ?? twice(items.filter((i) => /_(log|stem|planks)$/.test(i.name)), 16)
+      ?? twice(items.filter((i) => /^(coal|charcoal)$/.test(i.name)), 32)
+      ?? twice(items.filter(eatable), 16)
+      ?? small(items.filter((i) => i.name === "gravel"));
   }
   /** Worn stone pickaxes beyond three and stations beyond what is ever used at once. */
   spare() {
