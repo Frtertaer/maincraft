@@ -1,38 +1,57 @@
 {
  "note": "Правка этого файла и пуш запускают живые прогоны в GitHub Actions, если branch совпадает с именем ветки. Пустой jobs ничего не запускает.",
- "branch": "claude/bot-fresh",
+ "branch": "claude/bot-rods",
  "jobs": [
   {
-   "name": "early",
+   "name": "way",
    "seeds": [
-    3001,
-    3002,
-    3003,
-    3004,
-    3005,
-    3006,
-    3007,
-    3008,
-    3009,
-    3010,
-    3011,
-    3012,
-    3013,
-    3014,
-    3015,
-    3016,
-    3017,
-    3018,
-    3019,
-    3020
+    3201,
+    3202,
+    3203,
+    3204,
+    3205,
+    3206,
+    3207,
+    3208,
+    3209,
+    3210,
+    3211,
+    3212,
+    3213,
+    3214,
+    3215,
+    3216
    ],
    "perMachine": 2,
    "ref": "",
    "args": {
-    "stage": "fresh",
-    "goal": "armor",
-    "minutes": 70,
-    "cmd": "node bot/src/main.js"
+    "stage": "nether",
+    "goal": "rods7",
+    "minutes": 60,
+    "deaths": 1,
+    "cmd": "node bot/src/main.js --until rods"
+   }
+  },
+  {
+   "name": "farm",
+   "seeds": [
+    3221,
+    3222,
+    3223,
+    3224,
+    3225,
+    3226,
+    3227,
+    3228
+   ],
+   "perMachine": 2,
+   "ref": "",
+   "args": {
+    "stage": "fortress",
+    "goal": "rods7",
+    "minutes": 40,
+    "deaths": 1,
+    "cmd": "node bot/src/main.js --until rods"
    }
   }
  ]
