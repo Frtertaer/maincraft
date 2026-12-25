@@ -87,6 +87,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.keep (x,y,z) => bool — клетки, которые нельзя копать (стенки будущего портала)
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
+ * @param opts.diag, opts.jump false — без шагов наискосок и без прыжков через щель (туннель со стенами)
  * @param opts.waterCell надбавка за каждую клетку воды на пути
  * @param opts.extra (x,y,z,grid) => цена клетки по правилам этапа (Нижний мир: лава внизу, пол крепости)
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
@@ -313,7 +314,7 @@ export async function findPath(bot, start, goal, opts = {}) {
         if (u === 0) add(nx, y + 1, nz, 9 + PLACE + hazard(nx, y + 1, nz), M.STEP_PLACE, i, 1);
       }
       // --- прыжок через щель в один или два блока, только над мелким сухим дном
-      if (!wet && c === 0 && !(feet & (F.WATER | F.LOW)) && !(belowF & (F.STAND | F.LAVA | F.HURT)) && g.f(x, y + 2, z) & F.PASS && g.f(nx, y + 2, nz) & F.PASS && slow === 1) {
+      if (opts.jump !== false && !wet && c === 0 && !(feet & (F.WATER | F.LOW)) && !(belowF & (F.STAND | F.LAVA | F.HURT)) && g.f(x, y + 2, z) & F.PASS && g.f(nx, y + 2, nz) & F.PASS && slow === 1) {
         for (let gap = 1; gap <= 2; gap += 1) {
           if (gap === 2 && !(P[i] >= 0 && (T[i] === M.WALK) && X[P[i]] === x - dx && Z[P[i]] === z - dz)) break;
           let safe = true;
@@ -342,7 +343,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     }
 
     // --- диагонали: оба угла свободны
-    if (!wet) {
+    if (!wet && opts.diag !== false) {
       for (const [dx, dz] of DIAGS) {
         const nx = x + dx;
         const nz = z + dz;

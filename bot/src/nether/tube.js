@@ -75,6 +75,10 @@ export async function shut(c, max = 170) {
 export function install(c) {
   const w = c.nav.trip.walker;
   if (w.hooks) return;
+  const trip = c.nav.trip;
+  const plan = trip.plan.bind(trip);
+  // walls stand at the corners: no steps across them, no leaps
+  trip.plan = (bot, s, goal, o = {}) => plan(bot, s, goal, c.tube && c.dimension === "nether" ? { ...o, diag: false, jump: false } : o);
   w.hooks = {
     async before(path, i) {
       if (!c.tube || c.dimension !== "nether") return null;
