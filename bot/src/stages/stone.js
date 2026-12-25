@@ -7,19 +7,28 @@ import { openSky } from "../core/camp.js";
 const COBBLE = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const PICK = /^(stone|iron|diamond|netherite)_pickaxe$/;
 const RAW = { beef: "cooked_beef", porkchop: "cooked_porkchop", mutton: "cooked_mutton", chicken: "cooked_chicken", rabbit: "cooked_rabbit", cod: "cooked_cod", salmon: "cooked_salmon", potato: "baked_potato" };
+/** A pickaxe with one blow left is no pickaxe. */
+const pick = (c, re = PICK) => c.inv.items.some((i) => re.test(i.name) && c.inv.usesLeft(i) > 1);
 const raw = (c) => Object.keys(RAW).find((n) => c.inv.has(n));
 
 export default {
   name: "stone",
   budget: 9000,
-  done: (c) => c.inv.has(PICK) && c.inv.has(/^(stone|iron|diamond|netherite)_sword$/) && c.inv.has("furnace") && c.inv.countBlocks() >= 40 && !raw(c),
+  done: (c) => pick(c) && c.inv.has(/^(stone|iron|diamond|netherite)_sword$/) && c.inv.has("furnace") && c.inv.countBlocks() >= 40 && !raw(c),
 
   async run(c) {
-    if (!c.inv.has(/_pickaxe$/) && !(await c.act.make("wooden_pickaxe"))) throw new Fail(c.act.why ?? "craft");
+    try { return await this.step(c); } catch (e) {
+      // nothing left to make a handle or a fire from: a tree is the only way on
+      if (e instanceof Fail && /^no_(wood|fuel|pickaxe)$/.test(e.reason) && !c.memory.short) { c.journal.note(`${e.reason}: up for a tree`); c.remember({ short: true }); return true; }
+      throw e;
+    }
+  },
+  async step(c) {
+    if (!pick(c, /_pickaxe$/) && !(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1)) && !(await c.act.make("wooden_pickaxe", c.inv.count("wooden_pickaxe") + 1))) throw new Fail(c.act.why ?? "craft");
     const need = async (n) => { for (let k = 0; c.inv.count(COBBLE) < n; k++) { if (k > 6) throw new Fail("no_stone"); await dig(c, n); } };
-    if (!c.inv.has(PICK)) {
+    if (!pick(c)) {
       await need(3);
-      if (!(await c.act.make("stone_pickaxe"))) throw new Fail(c.act.why ?? "craft", "stone pickaxe");
+      if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) throw new Fail(c.act.why ?? "craft", "stone pickaxe");
     }
     if (!c.inv.has(/^(stone|iron|diamond|netherite)_sword$/)) { await need(2); if (!(await c.act.make("stone_sword"))) throw new Fail(c.act.why ?? "craft", "stone sword"); }
     if (!c.inv.has("furnace")) { await need(8); if (!(await c.act.make("furnace"))) throw new Fail("no_furnace"); }

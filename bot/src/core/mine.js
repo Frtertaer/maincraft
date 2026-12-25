@@ -25,7 +25,7 @@ export class Mine {
     const level = y ?? oreLevels(c.bot.registry)[kind].best;
     while (c.inv.count(drop) < n && !until?.()) {
       if (c.inv.freeSlots() < 4) await c.inv.tidy();
-      this.needPick(kind);
+      await this.needPick(kind);
       const o = this.next([kind]);
       if (o) { await this.take(o); continue; }
       await this.strip(level, [kind]);
@@ -33,11 +33,14 @@ export class Mine {
     return true;
   }
 
-  /** Stop and say so when no carried pickaxe can harvest this ore. */
-  needPick(kind) {
+  /** A new stone pickaxe when the last one is worn out; stop and say so when no pickaxe that can be had harvests this ore. */
+  async needPick(kind) {
     const c = this.ctx;
     const b = c.bot.registry.blocksByName[oreBlocks(kind)[0]];
-    if (c.inv.toolFor(b.minStateId, { mustHarvest: true }) === undefined) throw new Fail("no_pickaxe", kind);
+    const can = () => c.inv.toolFor(b.minStateId, { mustHarvest: true }) !== undefined;
+    if (can()) return;
+    if (c.inv.has(["cobblestone", "cobbled_deepslate", "blackstone"], 3)) await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1);
+    if (!can()) throw new Fail("no_pickaxe", kind);
   }
 
   next(kinds, radius = 40) {
