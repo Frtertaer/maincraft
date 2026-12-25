@@ -2,38 +2,20 @@
  * Паритет Rust ↔ JS (M17): одни и те же входы проходят через модули на JS (эталон) и через их порт на Rust
  * (бинарник maincraft-parity из rust/), итоги сравниваются побайтно.
  *
- *   cd rust && cargo build -p maincraft-parity && cd .. && node --test scripts/test/rust-parity.test.mjs
+ *   cd rust && cargo build -p maincraft-parity && cd .. && node --test "scripts/test/rust-parity*.test.mjs"
  *
- * Без собранного бинарника тест пропускается (у кого нет Rust); в CI задание rust ставит REQUIRE_RUST_PARITY=1,
- * и тогда отсутствие бинарника — провал. Свой бинарник — MAINCRAFT_PARITY_BIN.
+ * Здесь — числа, JSON, токены и хаб моста; фильтр текстов — rust-parity-moderation.test.mjs. Откуда берётся
+ * бинарник и когда тесты пропускаются — scripts/rust-parity/binary.mjs.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createHmac } from "node:crypto";
 import { Rng } from "../../modules/core/src/rng.js";
 import { issueToken, verifyToken } from "../../modules/bridge/src/token.js";
+import { rust, skip } from "../rust-parity/binary.mjs";
 import { genHubTrace, runHubJs } from "../rust-parity/hub-driver.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const BIN = process.env.MAINCRAFT_PARITY_BIN || join(ROOT, "rust/target/debug/maincraft-parity");
-const REQUIRED = process.env.REQUIRE_RUST_PARITY === "1";
-const skip = !existsSync(BIN) && !REQUIRED ? `нет ${BIN}: cd rust && cargo build -p maincraft-parity` : false;
 const SEEDS = Number(process.env.RUST_PARITY_TRACES || 60);
-
-/** Строки на вход бинарнику в режиме mode → строки ответа. */
-function rust(mode, lines) {
-  const r = spawnSync(BIN, [mode], { input: lines.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 });
-  if (r.error) throw r.error;
-  if (r.status !== 0) throw new Error(`maincraft-parity ${mode}: код ${r.status}\n${r.stderr}`);
-  const out = r.stdout.split("\n");
-  if (out.at(-1) === "") out.pop();
-  assert.equal(out.length, lines.length, `${mode}: ответов столько же, сколько входов`);
-  return out;
-}
 
 const hex = (x) => {
   const b = Buffer.alloc(8);

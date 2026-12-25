@@ -1,5 +1,5 @@
 //! Паритет Rust ↔ JS: модули на Rust получают те же входы, что и их двойники на JS, и печатают итог.
-//! Сравнивает scripts/test/rust-parity.test.mjs (входы и эталон — из модулей на JS).
+//! Сравнивают scripts/test/rust-parity*.test.mjs (входы и эталон — из модулей на JS).
 //!
 //!   maincraft-parity <режим>   — по строке JSON на вход, по строке JSON на выход
 //!
@@ -8,8 +8,13 @@
 //! - `stringify` — любой JSON → JSON.stringify(JSON.parse(строка)) (или {"error":"bad_json"})
 //! - `token`     — {"verify": {secret, token, now, longTtlSec, revoked}} | {"issue": {secret, claims, now, maxTtlSec}}
 //! - `hub`       — {"ops": [...]} → {"out": [[событие, …] на каждую операцию]} (сценарий хаба, см. hub_trace)
+//! - `texts`, `scan`, `spans`, `moderator` — фильтр текстов зрителей (см. moderation)
+//! - `scan-time` — ["текст", …] → [нс на разбор, …]: замер для scripts/rust-parity/scan-bench.mjs
+//! - `rng`, `intake`, `antispam`, `director` — генератор случайных чисел и донаты (см. donations)
 
+mod donations;
 mod hub_trace;
+mod moderation;
 
 use maincraft_bridge::json;
 use maincraft_bridge::token::{issue_token, verify_token, Claims, VerifyOptions};
@@ -30,8 +35,17 @@ fn main() {
             "stringify" => stringify(&line),
             "token" => token(&line),
             "hub" => hub_trace::run(&line),
+            "texts" => moderation::texts(&line),
+            "scan" => moderation::scan(&line),
+            "scan-time" => moderation::scan_time(&line),
+            "spans" => moderation::spans(&line),
+            "moderator" => moderation::moderator(&line),
+            "rng" => donations::rng(&line),
+            "intake" => donations::intake(&line),
+            "antispam" => donations::antispam(&line),
+            "director" => donations::director(&line),
             other => {
-                eprintln!("неизвестный режим {other:?}: numbers, stringify, token, hub");
+                eprintln!("неизвестный режим {other:?}, список — в начале main.rs");
                 std::process::exit(2);
             }
         };
