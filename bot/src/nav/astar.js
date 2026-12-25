@@ -87,6 +87,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
  * @param opts.waterCell надбавка за каждую клетку воды на пути
+ * @param opts.extra (x,y,z,grid) => цена клетки по правилам этапа (Нижний мир: лава внизу, пол крепости)
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
  * @returns {{ok, partial, path:[{x,y,z,t}], cost, nodes, ms, reason}}
  */
@@ -111,6 +112,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const under = opts.dive ?? 25; // голова под водой: воздух кончается, утопленники рядом; плывём по поверхности
   const wetDig = opts.wet ?? 40;
   const own = opts.own || (() => false);
+  const extra = opts.extra || null;
   const wade = opts.waterCell ?? 0; // надбавка за клетку воды: в туннеле вода значит затопленную пещеру
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
@@ -159,6 +161,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     if ((g.f(x + 1, y, z) | g.f(x - 1, y, z) | g.f(x, y, z + 1) | g.f(x, y, z - 1)) & F.LAVA) c += 40;
     if ((g.f(x + 1, y - 1, z) | g.f(x - 1, y - 1, z) | g.f(x, y - 1, z + 1) | g.f(x, y - 1, z - 1)) & F.LAVA) c += 8;
     if (g.f(x, y + 2, z) & F.LAVA) c += 30;
+    if (extra) c += extra(x, y, z, g);
     for (const a of avoid) {
       const d = Math.hypot(a.x - x, (a.y ?? y) - y, a.z - z);
       if (d < a.r) c += a.cost * (1 - d / a.r) + 1;

@@ -143,7 +143,7 @@ export class Nav {
   async plug(cell) {
     const { cells: C, act } = this.ctx;
     let ok = true;
-    for (const y of [cell.y, cell.y + 1]) if (C.refresh().at(cell.x, y, cell.z) & (F.PASS | F.LOW)) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
+    for (const y of [cell.y, cell.y + 1]) if (C.refresh().at(cell.x, y, cell.z) & (F.PASS | F.LOW | F.LAVA)) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
     return ok;
   }
   /** Wall in the current cell: sides, floor, roof. */
@@ -157,13 +157,13 @@ export class Nav {
     // the side the danger comes from goes up first
     const side = from ? [...DIRS].sort((a, b) => b[0] * (from.x - p.x) + b[1] * (from.z - p.z) - a[0] * (from.x - p.x) - a[1] * (from.z - p.z)) : DIRS;
     for (const [dx, dz] of side) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
-    for (const y of [f.y - 1, f.y + 2]) if (C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW)) ok = (await act.place(new Vec3(f.x, y, f.z))) && ok;
+    for (const y of [f.y - 1, f.y + 2]) if (C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW | F.LAVA)) ok = (await act.place(new Vec3(f.x, y, f.z))) && ok;
     return ok;
   }
   sealed() {
     const C = this.ctx.cells.refresh();
     const f = this.feet();
-    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW)) !== 0;
+    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA)) !== 0;
     return !DIRS.some(([dx, dz]) => open(f.x + dx, f.y, f.z + dz) || open(f.x + dx, f.y + 1, f.z + dz)) && !open(f.x, f.y + 2, f.z) && !open(f.x, f.y - 1, f.z);
   }
 }

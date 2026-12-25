@@ -8,11 +8,12 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { Perch } from "../end/perch.js";
+import { scout } from "../end/scout.js";
+import { install, leg, picks } from "../nether/roam.js";
 import { eyesNeeded, eyeStock } from "./eyes.js";
 const { Vec3 } = vec3;
 
 const FOREST = ["warped_nylium", "warped_stem"];
-const STEP = 96;
 const OPEN = { digCost: 5, maxNodes: 40000 }; // netherrack is so soft that the shortest way is a tunnel, and a tunnel has no view
 export const pearls = (c) => c.inv.count("ender_pearl") + eyeStock(c);
 
@@ -25,6 +26,8 @@ export default {
 
   async run(c) {
     notePortal(c);
+    install(c);
+    await picks(c);
     const perch = (c.perch ??= new Perch(c));
     while (!this.done(c)) {
       if (perch.targets().length && c.ticks > (perch.shy ?? 0)) await hunt(c, perch);
@@ -43,28 +46,9 @@ export function notePortal(c) {
 /** Forest that was seen but not walked through yet, nearest first. */
 const fresh = (c, radius) => c.sight.known(FOREST, { radius, limit: 2000 }).filter((p) => c.perch.been.every((b) => Math.hypot(p.x - b.x, p.z - b.z) > 20));
 
-/** Squares of 96 blocks, the nearest one not seen yet first. */
+/** No forest in sight: go and look for one. */
 async function search(c) {
-  const seen = (c.memory.netherSeen ??= {});
-  const f = c.nav.feet();
-  const home = c.memory.netherPortal ?? (c.netherHome ??= { x: f.x, z: f.z }); // the squares must not move with the bot
-  let best = null;
-  const gx = Math.round((f.x - home.x) / STEP), gz = Math.round((f.z - home.z) / STEP);
-  seen[`${gx},${gz}`] = true;
-  for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) {
-    const k = `${gx + a},${gz + b}`;
-    if (seen[k]) continue;
-    const x = home.x + (gx + a) * STEP, z = home.z + (gz + b) * STEP;
-    const s = Math.hypot(x - f.x, z - f.z) + 0.35 * Math.hypot(x - home.x, z - home.z);
-    if (!best || s < best.s) best = { s, x, z, k };
-  }
-  if (!best) throw new Fail("no_forest");
-  const to = best;
-  const t0 = c.ticks;
-  const ok = await c.nav.go(goal.xz(to, 10), { timeout: 2400, stall: 500, soft: true, plan: OPEN, until: () => c.ticks % 20 === 0 && (!!fresh(c, 48)[0] || (c.ticks > (c.perch.shy ?? 0) && c.perch.targets(40).length > 0)) });
-  if (to.k) seen[to.k] = true;
-  c.journal.log("pearls", { what: "leg", to: [Math.round(to.x), Math.round(to.z)], ok, ticks: c.ticks - t0, pos: c.where(), forest: !!fresh(c)[0] });
-  return true;
+  if (!(await scout(c, { key: "forestLegs", step: 144, seen: () => !!fresh(c)[0] || c.perch.targets(40).length > 0 }))) throw new Fail("no_forest");
 }
 
 async function hunt(c, perch) {
@@ -106,6 +90,8 @@ async function roam(c, perch) {
   const parts = fresh(c);
   if (!parts.length) return search(c);
   const to = parts[0];
+  // far away: through the rock like everywhere in the Nether; inside the forest only endermen live, so walk and look
+  if (Math.hypot(to.x - f.x, to.z - f.z) > 40) return void (await leg(c, goal.near(new Vec3(to.x, to.y + 1, to.z), 6), { timeout: 2400 }));
   const t0 = c.ticks;
   const ok = await c.nav.go(goal.near(new Vec3(to.x, to.y + 1, to.z), 4), { timeout: 900, stall: 300, soft: true, plan: OPEN, until: () => c.ticks % 10 === 0 && c.ticks > (perch.shy ?? 0) && perch.targets(48).length > 0 });
   c.journal.log("pearls", { what: "roam", to: [to.x, to.y, to.z], ok, ticks: c.ticks - t0, pos: c.where(), parts: parts.length, seen: perch.targets().length });
