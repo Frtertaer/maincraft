@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 384 · функций: 3887 · рёбер вызова: 4339
+Файлов: 386 · функций: 3906 · рёбер вызова: 4357
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -3181,7 +3181,7 @@ _нет функций_
 | `A` | 80–80 |  |  |
 | `parseOverrides` | 132–144 | 4 | `parseAction` |
 | `effectivePolicy` | 155–170 | 3 | `stricter` |
-| `decide` | 180–200 | 3 | `stricter` |
+| `decide` | 180–200 | 4 | `stricter` |
 
 ## modules/moderation/src/render.js · 91 строк
 
@@ -4066,7 +4066,7 @@ _нет функций_
 | `ArenaBuilder.wallFrom` | 301–316 | 1 | `ArenaBuilder.inside` |
 | `ArenaBuilder.sculkPatches` | 319–328 | 1 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
 | `ArenaBuilder.botSpot` | 331–351 | 1 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
-| `generateArena` | 359–365 | 2 | `ArenaBuilder.build` |
+| `generateArena` | 359–365 | 3 | `ArenaBuilder.build` |
 | `spawnWarden` | 368–390 | 1 |  |
 
 ## modules/warden-killer/src/ballistics.js · 131 строк
@@ -4364,7 +4364,7 @@ _нет функций_
 | `Episode.finish` | 494–497 | 1 |  |
 | `runEpisode` | 504–520 |  | `Episode.observe`, `Episode.step`, `summarize` |
 | `total` | 522–522 | 1 |  |
-| `summarize` | 529–577 | 3 | `q`, `total` |
+| `summarize` | 529–577 | 4 | `q`, `total` |
 | `q` | 541–541 | 1 |  |
 
 ## modules/warden-killer/src/vibrations.js · 111 строк
@@ -5063,7 +5063,7 @@ _нет функций_
 | `missing` | 21–21 |  |  |
 | `run` | 27–32 | 2 |  |
 | `rust` | 35–39 | 1 | `run` |
-| `rustJson` | 42–42 |  | `rust` |
+| `rustJson` | 42–42 | 2 | `rust` |
 | `rustLogged` | 45–51 | 1 | `run` |
 
 ## scripts/rust-parity/config-driver.mjs · 163 строк
@@ -5193,6 +5193,25 @@ _нет функций_
 |---|---|---|---|
 | `time` | 21–25 |  | `check.js:scan` |
 | `summary` | 27–30 |  | `stats.js:summarize` |
+
+## scripts/rust-parity/warden-driver.mjs · 176 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sha256` | 11–11 | 2 |  |
+| `using` | 40–44 |  |  |
+| `stateOf` | 47–56 | 1 |  |
+| `stateLog` | 59–71 | 1 | `record` |
+| `record` | 63–67 | 2 | `stateOf` |
+| `resultOf` | 74–78 | 1 | `sha256`, `sim.js:summarize` |
+| `playJs` | 81–93 | 1 | `policy.js:decide`, `record`, `resultOf`, `stateLog` |
+| `firstDifference` | 96–105 | 1 | `binary.mjs:rustJson` |
+| `randomPlayer` | 111–175 |  | `bow`, `newPlan`, `pillar`, `place` |
+| `newPlan` | 118–136 | 1 |  |
+| `aim` | 139–146 |  |  |
+| `bow` | 149–152 | 1 |  |
+| `place` | 154–158 | 1 |  |
+| `pillar` | 159–162 | 1 |  |
 
 ## scripts/serve-overlay.mjs · 30 строк
 
@@ -5465,6 +5484,16 @@ _нет функций_
 ## scripts/test/rust-parity-show.test.mjs · 26 строк
 
 _нет функций_
+
+## scripts/test/rust-parity-warden.test.mjs · 97 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `arena` | 21–24 |  | `arena.js:generateArena`, `warden-driver.mjs:sha256` |
+| `randomOptions` | 27–34 |  |  |
+| `compareEpisodes` | 48–62 |  | `binary.mjs:rustJson`, `warden-driver.mjs:firstDifference`, `warden-driver.mjs:playJs` |
+| `sum` | 73–73 |  |  |
+| `tactic` | 87–93 |  |  |
 
 ## scripts/test/rust-parity.test.mjs · 182 строк
 

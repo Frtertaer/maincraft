@@ -13,9 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json.workspace = true
+sha2.workspace = true
 maincraft-bridge = { path = "../bridge" }
 maincraft-core = { path = "../core" }
 maincraft-donations = { path = "../donations" }
 maincraft-moderation = { path = "../moderation" }
 maincraft-show = { path = "../show" }
+maincraft-warden = { path = "../warden" }
 tokio = { version = "1", features = ["rt", "net", "time"] }

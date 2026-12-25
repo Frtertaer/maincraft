@@ -430,7 +430,9 @@ dependencies = [
  "maincraft-donations",
  "maincraft-moderation",
  "maincraft-show",
+ "maincraft-warden",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -455,6 +457,13 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "webpki-roots",
+]
+
+[[package]]
+name = "maincraft-warden"
+version = "0.1.0"
+dependencies = [
+ "maincraft-core",
 ]
 
 [[package]]

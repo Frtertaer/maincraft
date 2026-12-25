@@ -15,6 +15,7 @@
 //! - `host` — сценарий очереди донатов целиком (см. host)
 //! - `dotenv`, `config` — файл .env и настройки show-сервиса (см. show)
 //! - `files` — журнал донатов, стоп-лист и журнал модерации на диске (см. files)
+//! - `arena`, `episode` — арена и бой с Варденом по записанным действиям (см. warden)
 //! - `live` — живое соединение DonationAlerts: одна строка на вход, событие на строку, пока не остановят (см. live)
 
 mod donations;
@@ -24,6 +25,7 @@ mod hub_trace;
 mod live;
 mod moderation;
 mod show;
+mod warden;
 
 use maincraft_bridge::json;
 use maincraft_bridge::token::{issue_token, verify_token, Claims, VerifyOptions};
@@ -59,6 +61,8 @@ fn main() {
             "dotenv" => show::dotenv(&line),
             "config" => show::config(&line),
             "files" => files::run(&line),
+            "arena" => warden::arena(&line),
+            "episode" => warden::episode(&line),
             "live" => live::run(&line),
             other => {
                 eprintln!("неизвестный режим {other:?}, список — в начале main.rs");
