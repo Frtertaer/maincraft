@@ -251,6 +251,18 @@ async function clickUseItem(bot, pt, ctx) {
   if (typeof lk === "function") bot.look = lk; if (typeof la === "function") bot.lookAt = la;
   if (lookErr) return { ok: false, reason: "look-failed", message: "speedrun-cast: look failed" };
   const ref = pt?.rayRef, target = pt?.rayTarget, held = norm(pt?.rayItem || heldName(bot));
+  if ((held === "flint_and_steel" || held === "fire_charge") && ref && target && pt) {
+    const rp = bot.entity.position, realEye = new Vec3(rp.x, rp.y + EYE_STAND, rp.z);
+    if (!(rayHitsRefFace(bot, realEye, ref, target, pt, SPEEDRUN_REACH))) return { ok: false, reason: "ray-blocked", message: "speedrun-cast: ray blocked" };
+    if (typeof bot._client?.write === "function" || typeof bot.activateBlock === "function") {
+      const dx = target.x - ref.x, dy = target.y - ref.y, dz = target.z - ref.z, direction = dy < 0 ? 0 : dy > 0 ? 1 : dz < 0 ? 2 : dz > 0 ? 3 : dx < 0 ? 4 : 5, cl = (v) => Math.max(0, Math.min(1, v)), cursor = new Vec3(cl(pt.x - ref.x), cl(pt.y - ref.y), cl(pt.z - ref.z));
+      try {
+        if (typeof bot._client?.write === "function") { bot._client.write("block_place", { location: new Vec3(ref.x, ref.y, ref.z), direction, hand: 0, cursorX: cursor.x, cursorY: cursor.y, cursorZ: cursor.z, insideBlock: false, sequence: 0, worldBorderHit: false }); bot.swingArm?.("right"); }
+        else await bot.activateBlock(blockAt(bot, ref.x, ref.y, ref.z) || { position: new Vec3(ref.x, ref.y, ref.z) }, new Vec3(dx, dy, dz), cursor);
+        if (isLavaHazardNow(bot)) return lavaAbort(); await pause(ctx, 120); if (isLavaHazardNow(bot)) return lavaAbort(); return { ok: true };
+      } catch (err) { return { ok: false, message: err?.message || "activate failed" }; }
+    }
+  }
   if ((held === "lava_bucket" || held === "water_bucket") && ref && target && pt) {
     if (isLavaHazardNow(bot)) return lavaAbort(); const rp = bot.entity.position, realEye = new Vec3(rp.x, rp.y + EYE_STAND, rp.z);
     if (!rayHitsRefFace(bot, realEye, ref, target, pt, SPEEDRUN_REACH)) return { ok: false, reason: "ray-blocked", message: "speedrun-cast: ray blocked" };
@@ -653,18 +665,26 @@ async function cleanStageStep(bot, sc, site, ctx, runAction, bfs, say) {
   sc.stage = "light"; return { ok: true, acted: true, message: "speedrun-cast: frame complete, interior dry, front lip removed", reason: "speedrun-clean" };
 }
 async function lightStageStep(bot, sc, site, ctx, runAction, bfs, say) {
-  const interior = P.interior.map((uv) => siteCell(site, uv));
-  for (const p of interior) if (bname(blockAt(bot, p.x, p.y, p.z)) === "nether_portal") return { ok: true, done: true, lit: true, portal: { x: p.x, y: p.y, z: p.z }, message: "PORTAL_LIT via speedrun-cast", reason: "speedrun-light" };
+  const interior = P.interior.map((uv) => siteCell(site, uv)), litAt = () => { for (const p of interior) if (bname(blockAt(bot, p.x, p.y, p.z)) === "nether_portal") return p; return null; };
+  const done = (p) => { say?.("PORTAL_LIT via speedrun-cast"); return { ok: true, acted: true, done: true, lit: true, fallback: false, portal: { x: p.x, y: p.y, z: p.z }, message: "PORTAL_LIT via speedrun-cast", reason: "speedrun-light" }; };
+  const pre = litAt(); if (pre) return done(pre);
   for (const uv of P.frame) { const c = siteCell(site, uv); if (bname(blockAt(bot, c.x, c.y, c.z)) !== "obsidian") return { acted: false, message: `speedrun-cast: frame incomplete before ignite at ${c.x},${c.y},${c.z}`, reason: "speedrun-light" }; }
   for (const p of interior) { const b = blockAt(bot, p.x, p.y, p.z); if (!b || !dryPassable(b)) return { acted: false, message: `speedrun-cast: interior not air at ${p.x},${p.y},${p.z}`, reason: "speedrun-light" }; }
   let lighter = itemCount(bot, "flint_and_steel") > 0 ? "flint_and_steel" : itemCount(bot, "fire_charge") > 0 ? "fire_charge" : null;
   if (!lighter) { if (itemCount(bot, "flint") > 0 && itemCount(bot, "iron_ingot") > 0 && typeof runAction === "function") { try { await runAction(bot, ctx, { type: "craft", item: "flint_and_steel", count: 1 }); } catch { /* craft best-effort */ } if (itemCount(bot, "flint_and_steel") > 0) lighter = "flint_and_steel"; } if (!lighter) return { ok: false, acted: false, needFlintAndSteel: true, message: "speedrun-cast: flint_and_steel needed", reason: "speedrun-kit" }; }
-  const base = siteCell(site, [1, 0, 0]), face = new Vec3(base.x + 0.5, base.y + 1, base.z + 0.5), stands = standCells(bot, bfs, sc, interior, face, { rayIgnore: keyOf(base.x, base.y, base.z), faceNormal: new Vec3(0, 1, 0) }); if (!stands.length) return { acted: false, message: "speedrun-cast: no dry lighting stance", reason: "speedrun-light" };
-  const used = await useAt(bot, sc, stands, lighter, face, ctx, runAction, bfs);
-  if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message };
-  if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}`, reason: "speedrun-light" };
-  for (let i = 0; i < 8; i += 1) { for (const p of interior) if (bname(blockAt(bot, p.x, p.y, p.z)) === "nether_portal") { say?.("PORTAL_LIT via speedrun-cast"); return { ok: true, done: true, lit: true, portal: { x: p.x, y: p.y, z: p.z }, message: "PORTAL_LIT via speedrun-cast", reason: "speedrun-light" }; } await pause(ctx, 50); }
-  sc.lightTries = (Number(sc.lightTries) || 0) + 1; return { acted: false, message: "speedrun-cast: ignition did not verify yet", reason: "speedrun-light" };
+  const cands = P.frame.filter(([u, v, w]) => v === 0 && w === 0).map(([u, , w]) => { const base = siteCell(site, [u, 0, w]), target = siteCell(site, [u, 1, w]), face = new Vec3(base.x + 0.5, base.y + 1, base.z + 0.5); face.rayRef = base; face.rayTarget = target; face.rayItem = lighter; return { base, face }; });
+  const start = (Number(sc.lightTries) || 0) % cands.length; let hadStands = false;
+  for (let i = 0; i < cands.length; i += 1) {
+    const { base, face } = cands[(start + i) % cands.length], stands = standCells(bot, bfs, sc, interior, face, { rayIgnore: keyOf(base.x, base.y, base.z), faceNormal: new Vec3(0, 1, 0) }); if (!stands.length) continue;
+    hadStands = true;
+    const used = await useAt(bot, sc, stands, lighter, face, ctx, runAction, bfs);
+    if (used.nostall) return used.reason === "speedrun-lava" ? lavaAbort() : budgetStop(used);
+    if (!used.ok) continue;
+    for (let t = 0; t < 16; t += 1) { const p = litAt(); if (p) return done(p); await pause(ctx, 50); }
+    const p = litAt(); if (p) return done(p);
+    sc.lightTries = (Number(sc.lightTries) || 0) + 1; return { ok: true, acted: false, done: false, fallback: false, reason: "speedrun-light", message: "speedrun-cast: ignition did not verify yet" };
+  }
+  sc.lightTries = (Number(sc.lightTries) || 0) + 1; return hadStands ? { ok: true, acted: false, done: false, fallback: false, reason: "speedrun-light", message: "speedrun-cast: ignition did not verify yet" } : { acted: false, message: "speedrun-cast: no dry lighting stance", reason: "speedrun-light" };
 }
 async function escalateSpeedrun(bot, st, sc, site, pool, ctx, runAction, say, last) {
   if (sc && site) {
