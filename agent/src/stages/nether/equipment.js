@@ -380,14 +380,14 @@ export function portalSupplyDeficits(bot, snapshot, { onSurface = null, state = 
   // shield, the iron pick and the lighter already carried, one log is a real
   // reserve — demanding two logs turned the #18D surface exit into a phantom
   // 1.5-plank deficit that outranked the climb.
-  const kitReady =
-    craftingTables >= PORTAL_SUPPLY_MIN.craftingTables &&
+  const kitCoreReady =
     (armor >= PORTAL_SUPPLY_MIN.armor || armorSoftBypassActive(bot, snap, state)) &&
     (strongPieces >= PORTAL_SUPPLY_MIN.strongArmorPieces || armorSoftBypassActive(bot, snap, state)) &&
     shield &&
     ironPickUses >= PORTAL_SUPPLY_MIN.ironPickUses &&
     lighter;
-  const woodFloor = kitReady ? PORTAL_SUPPLY_READY_WOOD_UNITS : PORTAL_SUPPLY_MIN.woodUnits;
+  const kitReady = craftingTables >= PORTAL_SUPPLY_MIN.craftingTables && kitCoreReady;
+  const woodFloor = kitReady || (kitCoreReady && planks >= PORTAL_SUPPLY_READY_WOOD_UNITS) ? PORTAL_SUPPLY_READY_WOOD_UNITS : PORTAL_SUPPLY_MIN.woodUnits;
   if (woodEquiv < woodFloor) missing.push("wood");
   if (sticks < PORTAL_SUPPLY_MIN.sticks) missing.push("sticks");
   if (craftingTables < PORTAL_SUPPLY_MIN.craftingTables) missing.push("crafting_table");
@@ -7070,7 +7070,9 @@ export async function ensurePortalPickaxe(bot, ctx, { onSurface = false, require
   const need = Math.max(minUses, Math.min(120, depth * 2 + 8));
   const picks = carriedPickaxes(bot);
   const working = picks.filter((item) => pickRemainingUses(item) > 0);
-  const uses = working.reduce((best, item) => Math.max(best, pickRemainingUses(item)), 0);
+  const stoneSum = working.reduce((sum, item) => sum + (normalizeName(item?.name) === "stone_pickaxe" ? pickRemainingUses(item) : 0), 0);
+  const otherBest = working.reduce((best, item) => normalizeName(item?.name) === "stone_pickaxe" ? best : Math.max(best, pickRemainingUses(item)), 0);
+  const uses = Math.max(stoneSum, otherBest);
   if (working.length && uses >= need) {
     await equipCheapestPickForBlock(bot, ctx, "stone");
     return null;
@@ -7121,6 +7123,14 @@ async function ensureFreeCraftSlot(bot, ctx) {
   await dropJunkInline(bot, ctx);
   if (inventoryFreeSlots(bot) >= 1) return true;
   await dropWornStonePicks(bot, ctx);
+  if (inventoryFreeSlots(bot) >= 1) return true;
+  const healthyPicks = inventoryItems(bot)
+    .filter((entry) => normalizeName(entry?.name) === "stone_pickaxe" && pickRemainingUses(entry) >= 15)
+    .sort((a, b) => pickRemainingUses(a) - pickRemainingUses(b));
+  for (const pick of healthyPicks.slice(0, Math.max(0, healthyPicks.length - STONE_PICK_CRAFT_BATCH))) {
+    if (inventoryFreeSlots(bot) >= 1) break;
+    await tossJunkEntry(bot, ctx, { type: "drop", item: "stone_pickaxe", count: 1, itemType: pick.type, stacks: [pick], excessOnly: false });
+  }
   return inventoryFreeSlots(bot) >= 1;
 }
 
@@ -7142,6 +7152,9 @@ async function ensureStonePickaxeStep(bot, ctx, minUses = IRON_TUNNEL_PICK_MIN_U
     (entry) => normalizeName(entry?.name) === "stone_pickaxe" && pickRemainingUses(entry) > 0
   );
   const stoneUses = stonePicks.reduce((sum, entry) => sum + pickRemainingUses(entry), 0);
+  const healthyCount = stonePicks.filter((entry) => pickRemainingUses(entry) >= 15).length;
+  const bestStoneUses = stonePicks.reduce((best, entry) => Math.max(best, pickRemainingUses(entry)), 0);
+  if (healthyCount >= STONE_PICK_CRAFT_BATCH && (bestStoneUses >= minUses || stoneUses >= minUses)) return null;
   if (stonePicks.length >= 2 && stoneUses >= STONE_PICK_HARD_CAP_USES) return null;
   if (!stonePickCraftPossible(bot)) return null;
   const craftOptions = { depth: Math.max(0, Number(depth) || 0) + 1 };
@@ -7761,6 +7774,11 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
     });
   }
 
+  if (junkDropDue(bot, ctx)) {
+    const dropped = await dropJunkIfNeeded(bot, ctx).catch(() => null);
+    if (dropped?.status === STAGE_STATUS.ACTED) return dropped;
+  }
+
   if (supply.ironPickUses < IRON_PICK_RESERVE_USES) {
     const ingots = count(snapshot, bot, "iron_ingot");
     if (ingots >= 3 && ctx.mcData?.itemsByName?.iron_pickaxe) {
@@ -7830,14 +7848,27 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
   const woodFloor = Number.isFinite(Number(supply.woodFloor)) ? Number(supply.woodFloor) : PORTAL_SUPPLY_MIN.woodUnits;
   if (woodEquiv < woodFloor) {
     if (onSurface) {
+      if (inventoryFreeSlots(bot) <= 2) await dropJunkInline(bot, ctx).catch(() => false);
+      const forcedRelocate = forcedResolve || forcedTunnelRelocateRequested(ctx);
+      if (forcedRelocate) {
+        ctxState._forceTunnelRelocate = false; ctxState._forceSupplyResolve = false;
+        if (ctxState.memory && typeof ctxState.memory === "object") { delete ctxState.memory._forceTunnelRelocate; delete ctxState.memory._forceSupplyResolve; }
+        if (inventoryFreeSlots(bot) <= 4) await dropJunkInline(bot, ctx).catch(() => false);
+        ctxState._supplySpiralLeg = Math.max(0, Number(ctxState._supplySpiralLeg) || 0) + 1; ctxState._supplySpiralStep = 0;
+        if (gotoBudgetLeft(ctx) > 0) { const relocated = await shiftForSupplyScout(bot, ctx, "wood"); if (relocated) return relocated; }
+      }
       const gathered = await gatherSurfaceLogs(bot, ctx, 3);
       if (gathered) return gathered;
-      const shifted = await shiftForSupplyScout(bot, ctx, "wood");
-      if (shifted) return shifted;
-      return waiting(`wood reserve ${woodEquiv}/${woodFloor} planks-equivalent`, {
-        phase: "nether_prep",
-        reason: "supply-wood",
-      });
+      if (!forcedRelocate) {
+        const shifted = await shiftForSupplyScout(bot, ctx, "wood");
+        if (shifted) return shifted;
+      }
+      if (supply.craftingTables >= PORTAL_SUPPLY_MIN.craftingTables || countInventoryRegex(bot, /_planks$/) < 4) {
+        return waiting(`wood reserve ${woodEquiv}/${woodFloor} planks-equivalent`, {
+          phase: "nether_prep",
+          reason: "supply-wood",
+        });
+      }
     }
     // Underground there is no tree to fetch: every beat must add height or at
     // least leave the cell the ascent refuses. Reporting `waiting` here is the
