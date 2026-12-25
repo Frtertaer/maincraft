@@ -58,8 +58,19 @@ export async function hull(c, keep = []) {
       if (q.y === f.y) await nav.plug(q); // over a drop: lay its foot first
     }
     list = faces(c, f, keep);
-    for (const q of list) await act.place(q, { tries: 2 });
-    return faces(c, f, keep).length === 0;
+    for (const q of list) if (q.y < f.y + 2) await act.place(q, { tries: 2 });
+    const top = new Vec3(f.x, f.y + 2, f.z);
+    if (list.some((q) => q.y === top.y) && !(await act.place(top, { tries: 1 }))) {
+      // open sky: a block on top of one wall, put there in a jump, then the roof leans on it
+      for (const [dx, dz] of SIDES) {
+        if (c.cells.refresh().at(f.x + dx, f.y + 1, f.z + dz) & (OPEN | F.LAVA) || !(await act.placeInJump(top.offset(dx, 0, dz)))) continue;
+        await act.place(top, { tries: 2 });
+        break;
+      }
+    }
+    list = faces(c, f, keep);
+    if (list.length) c.journal.log("survive", { what: "hull", left: list.map((q) => [q.x - f.x, q.y - f.y, q.z - f.z].join("/")).join(" "), blocks: c.inv.countBlocks(), at: c.where() });
+    return list.length === 0;
   } finally { survive.enabled = was; }
 }
 
