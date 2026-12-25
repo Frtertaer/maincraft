@@ -51,6 +51,20 @@ test("Запросы провайдеров: Anthropic, OpenAI-совмести�
   assert.equal(parseResponse("openai", null), null);
 });
 
+test("Anthropic: размышляющей модели — малое усилие и запас длины вместо температуры, старой и чужой — температура", () => {
+  const body = (model) =>
+    JSON.parse(buildRequest("anthropic", { baseUrl: "https://api.example.test", model, apiKey: KEY, system: "S", user: "U", maxTokens: 60, temperature: 0.9 }).init.body);
+  const rest = { system: "S", messages: [{ role: "user", content: "U" }] };
+  for (const model of ["claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-opus-4-6", "anthropic.claude-haiku-5-5"]) {
+    assert.deepEqual(body(model), { model, max_tokens: 1084, output_config: { effort: "low" }, ...rest });
+  }
+  for (const model of ["claude-haiku-4-5", "claude-sonnet-4-5-20250929", "claude-3-5-haiku-20241022", "qwen3:8b"]) {
+    assert.deepEqual(body(model), { model, max_tokens: 60, temperature: 0.9, ...rest });
+  }
+  const byDefault = new LlmClient({ provider: "anthropic", apiKey: KEY }).model;
+  assert.equal(body(byDefault).temperature, undefined, "модель по умолчанию температуру не принимает");
+});
+
 test("Без ключа или с провайдером none клиент сразу отказывает и не ходит в сеть", async () => {
   const f = mockFetch(() => anthropicOk("x"));
   for (const c of [new LlmClient({ provider: "none", fetch: f }), new LlmClient({ provider: "anthropic", apiKey: null, fetch: f })]) {
@@ -104,6 +118,8 @@ test("Ошибки ответа: HTTP, сеть, битый JSON, пустой �
     [() => Promise.reject(new Error("ECONNRESET")), "network"],
     [() => ({ ok: true, status: 200, text: async () => "<html>" }), "bad_json"],
     [() => jsonRes({ content: [] }), "empty"],
+    [() => jsonRes({ content: [{ type: "thinking", thinking: "", signature: "s" }], stop_reason: "max_tokens" }), "empty"],
+    [() => jsonRes({ content: [{ type: "text", text: "оборванный" }], stop_reason: "refusal" }), "refusal"],
     [() => ({ ok: true, status: 200, text: async () => "x".repeat(70_000) }), "too_large"],
   ];
   for (const [h, reason] of cases) {
@@ -148,6 +164,24 @@ test("Предохранитель: открывается после 3 отка
   mode = "ok";
   assert.equal((await c.complete({ system: "s", user: "u8" })).ok, true);
   assert.equal(c.stats().breakerOpened, 2);
+});
+
+test("Отказ модели отвечать предохранитель не открывает, а после поломки — закрывает", async () => {
+  const c0 = clock();
+  let answer = () => jsonRes({ content: [], stop_reason: "refusal" });
+  const f = mockFetch(() => answer());
+  const c = new LlmClient({ provider: "anthropic", model: "m", apiKey: KEY, fetch: f, now: c0.now, breakerFailures: 3, breakerCooldownMs: 30_000 });
+  const ask = async (user) => (await c.complete({ system: "s", user })).reason;
+  for (let i = 0; i < 5; i++) assert.equal(await ask(`грубость ${i}`), "refusal");
+  assert.equal(c.state, "closed");
+  assert.deepEqual([c.stats().failed, c.stats().reasons], [5, { refusal: 5 }]);
+  answer = () => jsonRes({}, 503);
+  for (let i = 0; i < 3; i++) assert.equal(await ask(`сбой ${i}`), "http_503");
+  assert.equal(c.state, "open");
+  c0.advance(30_000);
+  answer = () => jsonRes({ content: [], stop_reason: "refusal" });
+  assert.equal(await ask("пробный"), "refusal");
+  assert.equal(c.state, "closed", "сервис ответил — он работает");
 });
 
 test("Не больше maxConcurrent запросов одновременно, очередь ограничена maxQueue", async () => {

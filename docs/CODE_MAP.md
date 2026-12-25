@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 373 · функций: 3771 · рёбер вызова: 4238
+Файлов: 373 · функций: 3777 · рёбер вызова: 4242
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -2355,30 +2355,33 @@ _нет функций_
 | `fallbackLine` | 251–276 | 3 | `pickNoRepeat`, `rng.js:hashSeed`, `text.js:clip` |
 | `render` | 267–267 | 1 | `capFirst`, `fill` |
 
-## modules/character-engine/src/llm.js · 375 строк
+## modules/character-engine/src/llm.js · 406 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `trimSlash` | 28–28 | 1 |  |
-| `buildRequest` | 31–80 | 1 | `trimSlash` |
-| `parseResponse` | 83–101 | 1 |  |
-| `LlmClient.constructor` | 113–155 |  |  |
-| `LlmClient.enabled` | 158–160 |  |  |
-| `LlmClient.ready` | 163–169 |  | `LlmClient.windowCount` |
-| `LlmClient.complete` | 175–218 |  | `LlmClient.acquire`, `LlmClient.admit`, `LlmClient.cacheGet`, `LlmClient.cacheSet`, `LlmClient.onFailure`, `LlmClient.onSuccess`, `LlmClient.reject`, `LlmClient.release`, `LlmClient.send`, `LlmClient.windowCount` +2 |
-| `LlmClient.send` | 220–251 | 1 | `buildRequest`, `parseResponse` |
-| `LlmClient.admit` | 256–266 | 1 |  |
-| `LlmClient.onSuccess` | 268–273 | 1 |  |
-| `LlmClient.onFailure` | 275–284 | 1 | `LlmClient.open` |
-| `LlmClient.open` | 286–290 | 1 |  |
-| `LlmClient.acquire` | 294–302 | 1 |  |
-| `LlmClient.release` | 305–309 | 1 |  |
-| `LlmClient.windowCount` | 311–315 | 2 |  |
-| `LlmClient.cacheGet` | 317–327 | 1 |  |
-| `LlmClient.cacheSet` | 329–333 | 1 |  |
-| `LlmClient.reject` | 335–338 | 1 |  |
-| `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
-| `clientFromEnv` | 362–374 | 2 |  |
+| `thinks` | 40–42 | 1 |  |
+| `anthropicLimits` | 49–52 |  | `thinks` |
+| `buildRequest` | 55–104 | 2 | `trimSlash` |
+| `parseResponse` | 107–125 | 1 |  |
+| `refused` | 128–128 | 1 |  |
+| `LlmClient.constructor` | 140–182 |  |  |
+| `LlmClient.enabled` | 185–187 |  |  |
+| `LlmClient.ready` | 190–196 |  | `LlmClient.windowCount` |
+| `LlmClient.complete` | 202–248 |  | `LlmClient.acquire`, `LlmClient.admit`, `LlmClient.cacheGet`, `LlmClient.cacheSet`, `LlmClient.onFailure`, `LlmClient.onSuccess`, `LlmClient.reject`, `LlmClient.release`, `LlmClient.send`, `LlmClient.windowCount` +2 |
+| `LlmClient.send` | 250–282 | 1 | `buildRequest`, `parseResponse`, `refused` |
+| `LlmClient.admit` | 287–297 | 1 |  |
+| `LlmClient.onSuccess` | 299–304 | 1 |  |
+| `LlmClient.onFailure` | 306–315 | 1 | `LlmClient.open` |
+| `LlmClient.open` | 317–321 | 1 |  |
+| `LlmClient.acquire` | 325–333 | 1 |  |
+| `LlmClient.release` | 336–340 | 1 |  |
+| `LlmClient.windowCount` | 342–346 | 2 |  |
+| `LlmClient.cacheGet` | 348–358 | 1 |  |
+| `LlmClient.cacheSet` | 360–364 | 1 |  |
+| `LlmClient.reject` | 366–369 | 1 |  |
+| `LlmClient.stats` | 371–386 |  | `stats.js:percentile` |
+| `clientFromEnv` | 393–405 | 2 |  |
 
 ## modules/character-engine/src/memory.js · 165 строк
 
@@ -2452,15 +2455,18 @@ _нет функций_
 | `personasByArchetype` | 12–19 |  | `persona.js:makePersona` |
 | `byTactic` | 61–61 |  | `lines.js:baseOfLine`, `lines.js:fallbackLine` |
 
-## modules/character-engine/test/llm.test.mjs · 213 строк
+## modules/character-engine/test/llm.test.mjs · 247 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `clock` | 8–11 |  |  |
 | `mockFetch` | 14–22 |  |  |
 | `fn` | 16–19 |  | `api.js:handler` |
-| `jsonRes` | 24–24 | 1 |  |
+| `jsonRes` | 24–24 | 2 |  |
 | `anthropicOk` | 25–25 |  | `jsonRes` |
+| `body` | 55–56 |  | `llm.js:buildRequest` |
+| `answer` | 171–171 |  | `jsonRes` |
+| `ask` | 174–174 |  |  |
 
 ## modules/character-engine/test/persona.test.mjs · 172 строк
 
@@ -3293,7 +3299,7 @@ _нет функций_
 | `isChaosSource` | 18–20 | 1 |  |
 | `chaosForUpstream` | 27–32 | 2 | `isChaosSource` |
 
-## modules/show-service/src/config.js · 345 строк
+## modules/show-service/src/config.js · 347 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3305,14 +3311,14 @@ _нет функций_
 | `num` | 146–152 | 1 |  |
 | `filePath` | 154–158 | 2 |  |
 | `platformsFromEnv` | 160–167 | 2 | `text.js:head` |
-| `moderationFromEnv` | 173–212 | 1 | `filePath`, `flag`, `int`, `list`, `llm.js:clientFromEnv`, `num`, `platformsFromEnv`, `policy.js:parseOverrides`, `text.js:head` |
-| `tokensFromEnv` | 215–227 | 1 | `int`, `list`, `token.js:isTokenId` |
-| `ratesFromEnv` | 230–240 | 1 |  |
-| `donationsFromEnv` | 242–278 | 1 | `banwordsFromEnv`, `filePath`, `flag`, `int`, `moderationFromEnv`, `ratesFromEnv`, `secretOk`, `text.js:head` |
-| `banwordsFromEnv` | 281–292 | 1 | `check.js:compileBanwords` |
-| `directorFromEnv` | 294–321 | 1 | `directorStyle`, `flag`, `int`, `llm.js:clientFromEnv`, `noLookFromEnv` |
-| `directorStyle` | 323–327 | 1 |  |
-| `noLookFromEnv` | 330–344 | 1 |  |
+| `moderationFromEnv` | 173–214 | 1 | `filePath`, `flag`, `int`, `list`, `llm.js:clientFromEnv`, `num`, `platformsFromEnv`, `policy.js:parseOverrides`, `text.js:head` |
+| `tokensFromEnv` | 217–229 | 1 | `int`, `list`, `token.js:isTokenId` |
+| `ratesFromEnv` | 232–242 | 1 |  |
+| `donationsFromEnv` | 244–280 | 1 | `banwordsFromEnv`, `filePath`, `flag`, `int`, `moderationFromEnv`, `ratesFromEnv`, `secretOk`, `text.js:head` |
+| `banwordsFromEnv` | 283–294 | 1 | `check.js:compileBanwords` |
+| `directorFromEnv` | 296–323 | 1 | `directorStyle`, `flag`, `int`, `llm.js:clientFromEnv`, `noLookFromEnv` |
+| `directorStyle` | 325–329 | 1 |  |
+| `noLookFromEnv` | 332–346 | 1 |  |
 
 ## modules/show-service/src/cpu-wait.js · 61 строк
 

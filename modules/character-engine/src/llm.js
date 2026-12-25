@@ -6,8 +6,8 @@
  * {ok: true, text} или {ok: false, reason}. Защита:
  * - нет ключа или провайдер "none" → мгновенный отказ "disabled" (движок берёт детерминированный фолбэк);
  * - кеш LRU с TTL по хешу запроса (одинаковый контекст не тратит токены);
- * - автомат-предохранитель: после breakerFailures отказов подряд запросы не отправляются breakerCooldownMs,
- *   затем один пробный (half-open); каждый новый отказ удваивает паузу до breakerMaxCooldownMs;
+ * - автомат-предохранитель: после breakerFailures ошибок подряд запросы не отправляются breakerCooldownMs,
+ *   затем один пробный (half-open); каждая новая ошибка удваивает паузу до breakerMaxCooldownMs;
  * - не больше maxConcurrent запросов одновременно и maxQueue в очереди, не больше maxPerMinute в минуту;
  * - тайм-аут через AbortController, ограничение размера ответа.
  * Ключ хранится только в заголовке запроса: в stats() и ошибки он не попадает.
@@ -27,6 +27,30 @@ export const PROVIDER_DEFAULTS = Object.freeze({
 
 const trimSlash = (s) => String(s).replace(/\/+$/, "");
 
+/** Запас max_tokens на размышления: они считаются в тот же предел, что и ответ. */
+const THINKING_TOKENS = 1024;
+
+/** Claude до версии 4.6: размышляет только по просьбе, температуру принимает, параметра effort не знает. */
+const OLD_CLAUDE = Object.freeze(["claude-3", "claude-haiku-4", "claude-sonnet-4-5"]);
+
+/**
+ * Модели Claude, которые размышляют без просьбы и на temperature, отличную от 1, отвечают 400. Остальные имена —
+ * старые Claude и модели других поставщиков за Anthropic-совместимым адресом: им — обычный запрос с температурой.
+ */
+function thinks(model) {
+  return model.includes("claude") && !OLD_CLAUDE.some((old) => model.includes(old));
+}
+
+/**
+ * Настройки ответа для Anthropic. Размышляющей модели вместо температуры задаётся малое усилие (реплика и оценка
+ * короткого текста — простые задачи, а ждать нельзя), и к длине ответа добавляется запас: с пределом под короткий
+ * ответ она остановилась бы на размышлениях, не написав ни слова.
+ */
+function anthropicLimits(model, maxTokens, temperature) {
+  if (thinks(model)) return { max_tokens: maxTokens + THINKING_TOKENS, output_config: { effort: "low" } };
+  return { max_tokens: maxTokens, temperature };
+}
+
 /** Запрос к провайдеру: {url, init} без сигнала отмены. */
 export function buildRequest(provider, { baseUrl, model, apiKey, system, user, maxTokens, temperature }) {
   const base = trimSlash(baseUrl);
@@ -36,7 +60,7 @@ export function buildRequest(provider, { baseUrl, model, apiKey, system, user, m
       init: {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-        body: JSON.stringify({ model, max_tokens: maxTokens, temperature, system, messages: [{ role: "user", content: user }] }),
+        body: JSON.stringify({ model, ...anthropicLimits(model, maxTokens, temperature), system, messages: [{ role: "user", content: user }] }),
       },
     };
   }
@@ -99,6 +123,9 @@ export function parseResponse(provider, data) {
   }
   return null;
 }
+
+/** Отказалась ли модель отвечать на этот запрос: ответ пришёл, но текста в нём нет или он оборван. */
+const refused = (provider, data) => provider === "anthropic" && data?.stop_reason === "refusal";
 
 export class LlmClient {
   /**
@@ -210,7 +237,10 @@ export class LlmClient {
       this.cacheSet(key, r.text);
       return { ok: true, text: r.text, cached: false, ms };
     }
-    this.onFailure();
+    // отказ модели отвечать на этот текст — работа исправного сервиса: предохранитель считает только поломки, иначе
+    // трёх таких текстов подряд от зрителей хватило бы, чтобы отключить модель для всех
+    if (r.reason === "refusal") this.onSuccess();
+    else this.onFailure();
     this.counters.failed++;
     if (r.reason === "timeout") this.counters.timeouts++;
     this.counters.reasons[r.reason] = (this.counters.reasons[r.reason] ?? 0) + 1;
@@ -240,6 +270,7 @@ export class LlmClient {
       } catch {
         return { ok: false, reason: "bad_json" };
       }
+      if (refused(this.provider, data)) return { ok: false, reason: "refusal" };
       const text = parseResponse(this.provider, data);
       if (typeof text !== "string" || !text.trim()) return { ok: false, reason: "empty" };
       return { ok: true, text };

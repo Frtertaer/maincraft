@@ -557,9 +557,12 @@ fn moderation(v: Vars) -> Result<Moderation> {
         ["hold", "drop_text"],
         "hold или drop_text",
     )?;
+    // запрос живёт столько же, сколько ждёт модератор: SHOW_LLM_TIMEOUT_MS — про реплики мобов
+    let classify_timeout =
+        v.int("SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS", 8000_i64, 500..=30_000)?;
     let classifier = match mode {
         "off" => None,
-        _ => llm_config(v, v.int("SHOW_LLM_TIMEOUT_MS", 4000, 200..=60_000)?)?,
+        _ => llm_config(v, classify_timeout.unsigned_abs())?,
     };
     let protected_names = v
         .list("SHOW_MODERATION_PROTECTED_NAMES")
@@ -581,7 +584,7 @@ fn moderation(v: Vars) -> Result<Moderation> {
         tts_delay: tts_delay * 1000,
         hold_ttl: hold_ttl * 1000,
         on_error: OnError::parse(on_error).unwrap_or(OnError::Hold),
-        classify_timeout: v.int("SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS", 8000, 500..=30_000)?,
+        classify_timeout,
         max_len: v.int("SHOW_MODERATION_MAX_LEN", 200, 40..=500)?,
         donor_texts_per_min: v.int("SHOW_MODERATION_DONOR_TEXTS_PER_MIN", 3, 1..=60)?,
         ..moderator::Params::default()

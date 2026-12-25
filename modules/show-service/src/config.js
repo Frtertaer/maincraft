@@ -26,7 +26,7 @@
  * | SHOW_DIRECTOR_NO_LOOK | [] | зоны без взгляда (JSON [{"x","z","r"}], мир; до 32, r 1–64): туда охотники не ходят |
  * | SHOW_DIRECTOR_PROFILE_SEC | 120 | как часто LLM настраивает профиль охотников (60–300 с; без LLM — правила) |
  * | CE_LLM_PROVIDER … | none | LLM для реплик мобов (character-engine/src/llm.js): anthropic, openai, ollama |
- * | SHOW_LLM_TIMEOUT_MS | 4000 | таймаут запроса LLM |
+ * | SHOW_LLM_TIMEOUT_MS | 4000 | таймаут запроса LLM (реплики мобов; у классификатора свой) |
  * | SHOW_LLM_DEADLINE_MS | 1500 | сколько реплика ждёт LLM; потом звучит детерминированный фолбэк |
  * | SHOW_DONATIONS | 0 | 1 — очередь донатов в сервисе (вебхук, DonationAlerts, эмулятор) |
  * | SHOW_DONATIONS_TRIGGER_GAMEPLAY | 0 | donations.triggerGameplay: 1 — донаты запускают воздействия в игре (только SHOW MODE) |
@@ -183,10 +183,12 @@ function moderationFromEnv(env) {
   if (mode === "on" && provider === "none") throw new ConfigError("SHOW_MODERATION_CLASSIFIER=on: нужен CE_LLM_PROVIDER (или off — только правила)");
   const onError = (env.SHOW_MODERATION_CLASSIFIER_ON_ERROR || "hold").toLowerCase();
   if (!["hold", "drop_text"].includes(onError)) throw new ConfigError("SHOW_MODERATION_CLASSIFIER_ON_ERROR: hold или drop_text");
+  // запрос живёт столько же, сколько ждёт модератор: SHOW_LLM_TIMEOUT_MS — про реплики мобов, им нужно быстрее
+  const classifierTimeoutMs = int(env, "SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS", 8000, 500, 30_000);
   let llm = null;
   if (mode !== "off" && provider !== "none") {
     try {
-      llm = clientFromEnv(env, { timeoutMs: int(env, "SHOW_LLM_TIMEOUT_MS", 4000, 200, 60_000) });
+      llm = clientFromEnv(env, { timeoutMs: classifierTimeoutMs });
     } catch (e) {
       throw new ConfigError(`CE_LLM_*: ${e.message}`);
     }
@@ -201,7 +203,7 @@ function moderationFromEnv(env) {
     overrides,
     classifier: mode,
     classifierOnError: onError,
-    classifierTimeoutMs: int(env, "SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS", 8000, 500, 30_000),
+    classifierTimeoutMs,
     protectedNames,
     maxLen: int(env, "SHOW_MODERATION_MAX_LEN", 200, 40, 500),
     donorTextsPerMin: int(env, "SHOW_MODERATION_DONOR_TEXTS_PER_MIN", 3, 1, 60),
