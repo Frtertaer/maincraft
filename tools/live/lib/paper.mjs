@@ -1,9 +1,11 @@
 // Один сервер Paper для стенда: свой каталог, порт, сид и консоль.
 // Всё, что стенд знает о прогоне, берётся отсюда (события сервера), а не из слов бота.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isReadOnly } from "./honesty.mjs";
 import { PRESET } from "./rules.mjs";
 
@@ -35,9 +37,9 @@ export function parseSnbtItems(text) {
 }
 
 export class Paper extends EventEmitter {
-  constructor({ template, dir, port, seed, heapMb = 2600, view = 10, sim = 10, player = "OpusBot", java = process.env.MC_JAVA || "java", difficulty = "normal", hardcore = false }) {
+  constructor({ template, dir, port, seed, heapMb = 2600, view = 10, sim = 10, player = "OpusBot", java = process.env.MC_JAVA || "java", difficulty = "normal", hardcore = false, rate = 20 }) {
     super();
-    Object.assign(this, { template, dir, port, seed, heapMb, view, sim, player, java, difficulty, hardcore });
+    Object.assign(this, { template, dir, port, seed, heapMb, view, sim, player, java, difficulty, hardcore, rate });
     this.lines = [];
     this.waiters = [];
     this.closed = false;
@@ -79,13 +81,27 @@ export class Paper extends EventEmitter {
     }
   }
 
+  /** На обычной скорости — нетронутый Paper. Ускоренный считает копание по часам на стене, поэтому для отладки у него подменён один класс (bot/bench/fast-paper.py). */
+  jar() {
+    if (!(this.rate > 20)) return ["-jar", "paper.jar"];
+    const base = path.join(os.tmpdir(), "maincraft-fast");
+    const fast = path.join(base, `fast-${this.rate}`);
+    fs.mkdirSync(base, { recursive: true });
+    for (const f of ["versions", "libraries"]) if (!fs.existsSync(path.join(base, f))) fs.symlinkSync(path.join(this.template, f), path.join(base, f));
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+    if (!fs.existsSync(fast)) execFileSync("python3", ["-I", path.join(root, "bot/bench/fast-paper.py"), base, String(this.rate)]);
+    const jars = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? jars(path.join(dir, e.name)) : e.name.endsWith(".jar") ? [path.join(dir, e.name)] : []));
+    const main = jars(fs.realpathSync(path.join(base, "versions")));
+    return ["-cp", [fast, main[0], ...jars(fs.realpathSync(path.join(base, "libraries")))].join(":"), "org.bukkit.craftbukkit.Main"];
+  }
+
   start({ timeoutMs = 180000 } = {}) {
     const env = { ...process.env };
     delete env.JAVA_TOOL_OPTIONS; // прокси и сертификаты контейнера серверу не нужны
     this.logStream = fs.createWriteStream(path.join(this.dir, "console.log"), { flags: "a" });
     this.proc = spawn(
       this.java,
-      [`-Xms${Math.min(1000, this.heapMb)}M`, `-Xmx${this.heapMb}M`, "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=100", "-Dpaper.playerconnection.keepalive=300", "-Dterminal.jline=false", "-Dterminal.ansi=false", "-jar", "paper.jar", "--nogui"],
+      [`-Xms${Math.min(1000, this.heapMb)}M`, `-Xmx${this.heapMb}M`, "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=100", "-Dpaper.playerconnection.keepalive=300", "-Dterminal.jline=false", "-Dterminal.ansi=false", ...this.jar(), "--nogui"],
       { cwd: this.dir, env, stdio: ["pipe", "pipe", "pipe"] }
     );
     let buf = "";
@@ -138,8 +154,8 @@ export class Paper extends EventEmitter {
   }
 
   /** Отладочное ускорение. Только быстрее обычного: медленный сервер дал бы боту лишнее время. */
-  speed(rate) {
-    if (rate > 20 && !this.closed) this.proc.stdin.write(`tick rate ${rate}\n`);
+  hurry() {
+    if (this.rate > 20 && !this.closed) this.proc.stdin.write(`tick rate ${this.rate}\n`);
   }
 
   waitFor(re, timeoutMs = 10000) {

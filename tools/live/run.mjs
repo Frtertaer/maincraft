@@ -89,7 +89,7 @@ function botCopy(dir) {
 
 function botCommand(dir, port, player) {
   // Договор с любым ботом: адрес, имя и каталог для своих журналов. Ни сид, ни каталог сервера боту не сообщаются.
-  const env = { ...process.env, MC_HOST: "127.0.0.1", MC_PORT: String(port), MC_USERNAME: player, LIVE_GOAL: opt.goal, LIVE_OUT: dir, ...(opt.hardcore ? { MC_HARDCORE: "1" } : {}) };
+  const env = { ...process.env, ...(opt.rate > 20 ? { DIG_CLOCK: "ticks" } : {}), MC_HOST: "127.0.0.1", MC_PORT: String(port), MC_USERNAME: player, LIVE_GOAL: opt.goal, LIVE_OUT: dir, ...(opt.hardcore ? { MC_HARDCORE: "1" } : {}) };
   delete env.JAVA_TOOL_OPTIONS;
   if (!legacy) return { cmd: "bash", argv: ["-c", `exec ${opt.cmd}`], env, cwd: ROOT };
   const big = String(6 * 3600 * 1000);
@@ -129,7 +129,7 @@ async function oneRun({ seed, save }, idx) {
   fs.mkdirSync(dir, { recursive: true });
   const port = opt.port + idx;
   const player = save?.player || "OpusBot"; // вещи и место в мире записаны на имя, с которым бот играл
-  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore, player });
+  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore, player, rate: opt.rate });
   const link = save ? { id: save.id, stage: save.stage, commit: save.bot.commit, honest: save.honest, seconds: save.seconds, deaths: save.deaths } : null;
   const res = {
     id, seed, start: save ? save.id : "пустые руки", startStage: save?.stage || null, chain: save ? [...(save.chain || []), link] : [], continuous: !save,
@@ -184,7 +184,7 @@ async function oneRun({ seed, save }, idx) {
     const { cmd, argv, env, cwd } = botCommand(dir, port, player);
     const logFile = path.join(dir, "bot.log");
     const out = fs.openSync(logFile, "w");
-    if (opt.rate !== 20) paper.speed(opt.rate);
+    paper.hurry();
     child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
     t0 = Date.now();
     live = true;
