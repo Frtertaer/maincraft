@@ -173,6 +173,7 @@ class ShowService {
       port: cfg.http.port,
       path: BRIDGE_PATH,
       maxMessage: hub.limits.maxFrameBytes,
+      maxConnections: cfg.wsMax,
       allowOrigins: cfg.wsOrigins,
       health: () => ({ ok: true, proto: PROTO, service: SERVICE_NAME, upstream: this.upstream.state, mode: hub.mode, clients: hub.clients.size }),
       onRequest: (req, res, url) => api(req, res, url) || statics(req, res, url) || notFound(req, res, url),

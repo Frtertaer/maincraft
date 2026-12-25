@@ -287,15 +287,17 @@ function reject(socket, status, text, extra = "") {
 
 /**
  * HTTP-сервер с одним путём WebSocket и /health для проверок контейнера.
+ * maxConnections — открытых WebSocket сразу (как у плагина); лишнему — 503, остальные работают дальше.
  * onConnection(conn, req) — после успешного рукопожатия.
  * onRequest(req, res, url) — свои HTTP-маршруты (show-сервис: REST и статика); вернул true — запрос обработан.
  */
 export class WsServer {
-  constructor({ host = "127.0.0.1", port = 0, path = "/bridge", maxMessage = 64 * 1024, allowOrigins = null, health = null, onConnection, onRequest = null }) {
+  constructor({ host = "127.0.0.1", port = 0, path = "/bridge", maxMessage = 64 * 1024, maxConnections = 64, allowOrigins = null, health = null, onConnection, onRequest = null }) {
     this.host = host;
     this.port = port;
     this.path = path;
     this.maxMessage = maxMessage;
+    this.maxConnections = maxConnections;
     this.allowOrigins = allowOrigins;
     this.health = health;
     this.onConnection = onConnection;
@@ -330,6 +332,7 @@ export class WsServer {
     if (h["sec-websocket-version"] !== "13") return this.refuse(socket, 426, "Upgrade Required", "Sec-WebSocket-Version: 13\r\n");
     if (!validKey(h["sec-websocket-key"])) return this.refuse(socket, 400, "Bad Request");
     if (this.allowOrigins && h.origin && !this.allowOrigins.includes(h.origin)) return this.refuse(socket, 403, "Forbidden");
+    if (this.connections.size >= this.maxConnections) return this.refuse(socket, 503, "Service Unavailable", "Retry-After: 5\r\n");
     socket.write(
       "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
         `Sec-WebSocket-Accept: ${acceptKey(h["sec-websocket-key"])}\r\n\r\n`,

@@ -172,6 +172,24 @@ test("сервер: рукопожатие, эхо через глобальны
   }
 });
 
+test("сервер: сверх предела соединений — 503; место освобождается, когда кто-то ушёл", async () => {
+  const srv = new WsServer({ maxConnections: 2, onConnection: (conn) => (conn.onmessage = (text) => conn.send(text)) });
+  const { port } = await srv.listen();
+  try {
+    const all = await Promise.all(Array.from({ length: 6 }, () => rawClient(port)));
+    const [a, b] = all.filter((c) => c.status === 101);
+    assert.deepEqual(all.map((c) => c.status).sort(), [101, 101, 503, 503, 503, 503]);
+    assert.match(all.find((c) => c.status === 503).head, /Retry-After: 5/);
+    b.send(OP.text, "живой");
+    await until(() => b.frames.texts.length === 1);
+    a.send(OP.close, Buffer.from([0x03, 0xe8]));
+    await until(() => srv.connections.size === 1);
+    assert.equal((await rawClient(port)).status, 101);
+  } finally {
+    await srv.close();
+  }
+});
+
 test("сервер: отказы в рукопожатии, ping → pong, закрытие клиентом, слишком большое сообщение", async () => {
   const closes = [];
   const srv = new WsServer({

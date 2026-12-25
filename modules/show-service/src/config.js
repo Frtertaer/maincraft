@@ -15,6 +15,7 @@
  * | MAINCRAFT_BRIDGE_SECRET | — | …или секрет моста: сервис сам выпускает токен operator и обновляет его |
  * | SHOW_CORS_ORIGINS | * | откуда сайт может звать REST (через запятую) |
  * | SHOW_WS_ORIGINS | (любые) | откуда браузеры могут открыть WS (через запятую) |
+ * | SHOW_WS_MAX | 256 | открытых WS сразу (1–10000): оверлеи и страницы сайта; лишнему — 503 |
  * | SHOW_EVENTS_KEEP | 500 | сколько последних событий отдаёт /api/v1/events |
  * | SHOW_DIRECTOR | 0 | 1 — ИИ-Директор в сервисе (работает только в SHOW MODE) |
  * | SHOW_DIRECTOR_SEED | show | сид Директора и личностей мобов |
@@ -129,6 +130,7 @@ export function configFromEnv(env) {
     upstream: { url, token, secret: bridgeSecret, tokenTtlSec: 12 * 3600 },
     cors: list(env.SHOW_CORS_ORIGINS) ?? ["*"],
     wsOrigins: list(env.SHOW_WS_ORIGINS),
+    wsMax: int(env, "SHOW_WS_MAX", 256, 1, 10_000),
     eventsKeep: int(env, "SHOW_EVENTS_KEEP", 500, 10, 10_000),
     restControlPerSec: 2,
     staticRoot: MODULES_ROOT,

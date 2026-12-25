@@ -65,6 +65,8 @@ test("configFromEnv: секреты обязательны, длинные и р
   const lists = configFromEnv({ ...BASE, SHOW_CORS_ORIGINS: "https://a.example, https://b.example", SHOW_WS_ORIGINS: "https://a.example", SHOW_HTTP_HOST: "0.0.0.0", SHOW_HTTP_PORT: "9000" });
   assert.deepEqual(lists.cors, ["https://a.example", "https://b.example"]);
   assert.deepEqual(lists.wsOrigins, ["https://a.example"]);
+  assert.equal(lists.wsMax, 256);
+  err({ ...BASE, SHOW_WS_MAX: "0" }, /SHOW_WS_MAX/);
   assert.deepEqual(lists.http, { host: "0.0.0.0", port: 9000 });
 });
 
