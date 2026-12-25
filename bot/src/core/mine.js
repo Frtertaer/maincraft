@@ -60,6 +60,7 @@ export class Mine {
     }
     c.sight.scan();
     await c.act.collect(p.offset(0.5, 0.5, 0.5), { radius: 3, mode: "mole", timeout: 100 });
+    if (c.survive.bare()) await c.nav.tight([p]);
     return true;
   }
 

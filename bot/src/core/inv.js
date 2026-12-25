@@ -1,5 +1,6 @@
 /** Inventory questions and choices: counts, best tool, weapon, armour, food. Names only, never numeric ids. */
 const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt"];
+const WOOD = /_(planks|log|wood)$/;
 const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
 const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
 const JUNK = /^(sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|flint_dup)$/;
@@ -24,8 +25,10 @@ export class Inv {
   has(what, n = 1) { return this.count(what) >= n; }
   find(what) { const m = this.match(what); return this.items.find((i) => m(i.name)) ?? null; }
 
-  fill() { for (const n of FILL) { const it = this.find(n); if (it) return it; } return null; }
-  countBlocks() { return this.count(FILL); }
+  fill() { for (const n of FILL) { const it = this.find(n); if (it) return it; } return this.pressed() ? this.find(WOOD) : null; }
+  countBlocks() { return this.count(FILL) + (this.pressed() ? this.count(WOOD) : 0); }
+  /** With a mob at the throat logs and planks are walls as good as any. */
+  pressed() { return !this.ctx.survive.enabled; }
 
   usesLeft(item) {
     const max = item.maxDurability ?? this.ctx.cells.mc.itemsByName[item.name]?.maxDurability;

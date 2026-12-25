@@ -49,6 +49,9 @@ export class Survive {
     return act.clearLine(act.eye(), e.position.offset(0, h * 0.85, 0)) || act.clearLine(act.eye(), e.position.offset(0, h * 0.4, 0));
   }
 
+  /** No iron on yet, in the overworld. */
+  bare() { return this.ctx.dimension === "overworld" && this.ctx.inv.armorPoints() < 10; }
+
   /** Places the navigator should stay away from: mobs around now and spots where one was walled off. */
   zones() {
     const now = this.ctx.ticks;
@@ -160,7 +163,10 @@ export class Survive {
     const at = e.position.clone();
     const t0 = c.ticks;
     this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: k.shoots ? 36 : 16, cost: 60, until: c.ticks + 4000 }];
-    const ok = await c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, plan: { maxNodes: 12000 } });
+    // running into the next one's arrows is worse than a wall right here
+    const hp = c.bot.health, bad = () => c.bot.health <= hp - 4 || c.bot.health <= 6;
+    let ok = await c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, until: bad, plan: { maxNodes: 12000 } });
+    if (bad() && this.hostiles(16).some((x) => this.canSee(x.e))) ok = false;
     c.journal.log("survive", { what: "flee", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
     return ok;
   }
