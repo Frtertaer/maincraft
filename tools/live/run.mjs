@@ -193,6 +193,18 @@ async function oneRun({ seed, save }, idx) {
     let n = 0;
     let netherSince = null;
     let clock = null;
+    const keep = async (stage) => {
+      if (!opt.saves || !res.honest || res.rules.diff.length || !(last?.hp > 0) || res.saves.some((s) => s.stage === stage)) return;
+      const meta = {
+        stage, seed, server: "Paper 1.21.1", mode: opt.mode, difficulty: opt.difficulty, hardcore: opt.hardcore, honest: true, rate: opt.rate, rules: res.rules.seen, parent: save?.id || null, chain: res.chain,
+        seconds: at(), total: at() + (save ? save.total || save.seconds : 0), deaths: res.deaths.length, milestones: res.milestones, bot: { ...version, cmd: res.bot }, now: { pos: last.pos, dim: last.dim, hp: last.hp, items: res.last?.items },
+      };
+      try {
+        const s = await takeSave({ paper, lib: opt.saves, meta, memoryFile, tmp: dir });
+        res.saves.push({ id: s.id, stage, t: at(), bytes: s.bytes });
+        say(`${id} +${(at() / 60).toFixed(1)}m сохранение ${s.id} (${(s.bytes / 1e6).toFixed(1)} МБ)`);
+      } catch (e) { say(`${id} сохранение после ${stage} не вышло: ${e.message}`); }
+    };
     const poll = (async () => {
       while (live) {
         const t = await paper.truth({ inventory: n % 4 === 0 }).catch(() => null);
@@ -219,16 +231,7 @@ async function oneRun({ seed, save }, idx) {
         // конец этапа у бота — место для честного сохранения
         for (const line of news()) {
           const stage = /stage\.done .*?stage=(\w+)/.exec(line)?.[1];
-          if (!stage || !SAVE_AFTER.includes(stage) || !opt.saves || !live || !res.honest || res.rules.diff.length || !(last?.hp > 0) || res.saves.some((s) => s.stage === stage)) continue;
-          const meta = {
-            stage, seed, server: "Paper 1.21.1", mode: opt.mode, difficulty: opt.difficulty, hardcore: opt.hardcore, honest: true, rate: opt.rate, rules: res.rules.seen, parent: save?.id || null, chain: res.chain,
-            seconds: at(), total: at() + (save ? save.total || save.seconds : 0), deaths: res.deaths.length, milestones: res.milestones, bot: { ...version, cmd: res.bot }, now: { pos: last.pos, dim: last.dim, hp: last.hp, items: res.last?.items },
-          };
-          try {
-            const s = await takeSave({ paper, lib: opt.saves, meta, memoryFile, tmp: dir });
-            res.saves.push({ id: s.id, stage, t: at(), bytes: s.bytes });
-            say(`${id} +${(at() / 60).toFixed(1)}m сохранение ${s.id} (${(s.bytes / 1e6).toFixed(1)} МБ)`);
-          } catch (e) { say(`${id} сохранение после ${stage} не вышло: ${e.message}`); }
+          if (stage && SAVE_AFTER.includes(stage) && live) await keep(stage);
         }
         await sleep(Math.max(1000, 100000 / opt.rate));
       }
@@ -238,6 +241,8 @@ async function oneRun({ seed, save }, idx) {
     live = false;
     res.seconds = at();
     await Promise.race([poll, sleep(20000)]);
+    // цель взята: с этого места пойдёт следующий кусок
+    if (res.stop === "GOAL" && opt.goal !== "dragon" && !paper.closed) await keep(opt.goal);
   } catch (err) {
     res.stop = `STAND_ERROR ${err?.message || err}`;
     say(`${id} ошибка стенда: ${err?.stack || err}`);
