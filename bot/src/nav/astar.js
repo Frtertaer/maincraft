@@ -338,7 +338,8 @@ export async function findPath(bot, start, goal, opts = {}) {
     // --- вертикаль
     if (wet) {
       const up = g.f(x, y + 1, z);
-      if (up & F.WATER) add(x, y + 1, z, 7, M.SWIM_UP, i, 0);
+      // the head must fit too: under a ceiling the swimmer stays 0.2 below the cell and never arrives
+      if (up & F.WATER && g.f(x, y + 2, z) & F.PASS) add(x, y + 1, z, 7, M.SWIM_UP, i, 0);
       else if (up & (F.PASS | F.DIG)) { /* поверхность */ }
       if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11 + DIVE + wade, M.SWIM_DOWN, i, 0);
     } else {

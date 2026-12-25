@@ -37,7 +37,7 @@ P
 [ "$RATE" = 20 ] || (sleep 1; echo "tick rate $RATE" > console) &
 # hold the fifo open so the server never sees EOF
 exec 3<>console
-JAVA=(java "-Xms${HEAP:-1800M}" "-Xmx${HEAP:-1800M}" -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -Dpaper.playerconnection.keepalive=300)
+JAVA=(java -Xms700M "-Xmx${HEAP:-1400M}" -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -Dpaper.playerconnection.keepalive=300)
 if [ "$RATE" = 20 ]; then exec "${JAVA[@]}" -jar paper.jar --nogui <&3 > server.log 2>&1; fi
 [ -d "$BASE/fast-$RATE" ] || python3 -I "$HERE/fast-paper.py" "$BASE" "$RATE" > /dev/null
 CP="$BASE/fast-$RATE:$(ls "$BASE"/versions/*/*.jar | head -1):$(find "$BASE/libraries" -name '*.jar' | tr '\n' ':')"
