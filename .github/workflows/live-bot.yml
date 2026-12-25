@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 5 # остальные машины остаются другим веткам и обычным проверкам репозитория
+      max-parallel: 10 # остальные машины остаются другим веткам и обычным проверкам репозитория
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4

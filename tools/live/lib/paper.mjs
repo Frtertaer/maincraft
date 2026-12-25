@@ -4,9 +4,10 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { isReadOnly } from "./honesty.mjs";
+import { PRESET } from "./rules.mjs";
 
 const HEAVY = ["paper.jar", "libraries", "versions", "cache"];
-const COPY = ["bukkit.yml", "spigot.yml", "commands.yml", "eula.txt", "config"];
 
 export function parseSnbtItems(text) {
   // [{count: 3, Slot: 0b, id: "minecraft:dirt"}, ...] — порядок ключей не важен
@@ -34,12 +35,13 @@ export function parseSnbtItems(text) {
 }
 
 export class Paper extends EventEmitter {
-  constructor({ template, dir, port, seed, heapMb = 1800, view = 5, sim = 4, player = "OpusBot", java = process.env.MC_JAVA || "java", difficulty = "normal", hardcore = false }) {
+  constructor({ template, dir, port, seed, heapMb = 2600, view = 10, sim = 10, player = "OpusBot", java = process.env.MC_JAVA || "java", difficulty = "normal", hardcore = false }) {
     super();
     Object.assign(this, { template, dir, port, seed, heapMb, view, sim, player, java, difficulty, hardcore });
     this.lines = [];
     this.waiters = [];
     this.closed = false;
+    this.meddling = []; // всё, что стенд написал в консоль сверх чтения и записи мира: делает прогон нечестным
   }
 
   prepare({ worlds = null } = {}) {
@@ -48,8 +50,9 @@ export class Paper extends EventEmitter {
       const dst = path.join(this.dir, f);
       if (!fs.existsSync(dst)) fs.symlinkSync(path.join(this.template, f), dst);
     }
-    for (const f of COPY) fs.cpSync(path.join(this.template, f), path.join(this.dir, f), { recursive: true });
-    fs.mkdirSync(path.join(this.dir, "plugins"), { recursive: true });
+    // настройки шаблона не берём: Paper создаёт файлы со своими значениями по умолчанию, поверх только правки к обычной игре
+    fs.writeFileSync(path.join(this.dir, "eula.txt"), "eula=true\n");
+    for (const [f, text] of Object.entries(PRESET)) fs.writeFileSync(path.join(this.dir, f), text);
     const set = {
       "server-ip": "127.0.0.1",
       "server-port": this.port,
@@ -60,20 +63,12 @@ export class Paper extends EventEmitter {
       "simulation-distance": this.sim,
       difficulty: this.difficulty,
       hardcore: String(!!this.hardcore),
-      "sync-chunk-writes": "false",
       "online-mode": "false",
+      "enforce-secure-profile": "false",
+      "max-tick-time": "-1", // сторож Paper не убивает сервер на медленной машине
       motd: "maincraft live stand",
     };
-    const src = fs.readFileSync(path.join(this.template, "server.properties"), "utf8").split("\n");
-    const out = src.map((l) => {
-      const k = l.split("=")[0];
-      if (!(k in set)) return l;
-      const v = set[k];
-      delete set[k];
-      return `${k}=${v}`;
-    });
-    for (const [k, v] of Object.entries(set)) out.push(`${k}=${v}`);
-    fs.writeFileSync(path.join(this.dir, "server.properties"), out.join("\n"));
+    fs.writeFileSync(path.join(this.dir, "server.properties"), Object.entries(set).map(([k, v]) => `${k}=${v}\n`).join(""));
     // Бот на стенде — обычный игрок без прав оператора: честность проверяется самим сервером.
     fs.writeFileSync(path.join(this.dir, "ops.json"), "[]");
     if (worlds) {
@@ -108,8 +103,7 @@ export class Paper extends EventEmitter {
     this.closed = false;
     this.proc.on("exit", (code) => {
       this.closed = true;
-      if (!this.freezing) this.emit("exit", code);
-      this.emit("down", code);
+      this.emit("exit", code);
     });
     return this.waitFor(/Done \([\d.]+s\)!/, timeoutMs);
   }
@@ -139,6 +133,7 @@ export class Paper extends EventEmitter {
   }
 
   cmd(line) {
+    if (!isReadOnly(line)) this.meddling.push(line.slice(0, 160));
     if (!this.closed) this.proc.stdin.write(`${line}\n`);
   }
 
@@ -188,19 +183,10 @@ export class Paper extends EventEmitter {
       hp: parseFloat(await this.data("Health")),
       food: parseInt(await this.data("foodLevel"), 10),
     };
+    if (inventory) out.gametime = Number((await this.ask("time query gametime", /^The time is (\d+)$/, 4000).catch(() => null))?.[1] ?? NaN);
     if (inventory) out.gamemode = parseInt(await this.data("playerGameType"), 10);
     if (inventory) out.items = parseSnbtItems((await this.data("Inventory")) || "");
     return out;
-  }
-
-  // Остановить с записью мира, не сообщая о конце прогона. Возвращает каталог сервера.
-  async freeze() {
-    this.freezing = true;
-    const gone = new Promise((r) => this.once("down", r));
-    this.cmd("stop");
-    await gone;
-    this.freezing = false;
-    return this.dir;
   }
 
   async stop() {
