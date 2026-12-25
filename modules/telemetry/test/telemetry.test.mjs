@@ -45,6 +45,41 @@ test("FrameProfiler: ловит перерасход бюджета и фриз"
   assert.equal(problems.length, 2, problems.join("; "));
 });
 
+test("FrameProfiler: один пропущенный vsync — пропуск, а не фриз, как бы ни округлились метки кадров", () => {
+  const run = (intervals) => {
+    const p = new FrameProfiler({ now: () => 0 });
+    let ts = 0;
+    p.beginFrame(ts);
+    for (const dt of intervals) p.beginFrame((ts += dt));
+    return p;
+  };
+  // Chromium округляет метки до 0.1 мс: два периода (33.33 мс) меряются как 33.2, 33.3, 33.4 или 33.5
+  for (const dt of [33.2, 33.3, 33.4, 33.5]) {
+    const s = run([16.7, dt, 16.7]).summary();
+    assert.deepEqual([s.dropped, s.freezes], [1, 0], `интервал ${dt} мс`);
+  }
+  const two = run([16.7, 50, 16.7]).summary();
+  assert.deepEqual([two.dropped, two.freezes], [1, 1], "два пропуска подряд — фриз");
+  assert.equal(run([6.9, 36, 6.9]).summary().freezes, 1, "экран 144 Гц: 36 мс — тоже фриз");
+});
+
+test("FrameProfiler.check: пропусков vsync — не больше 1 % кадров (P99 интервала — один период)", () => {
+  const run = (missed) => {
+    const clock = fakeClock();
+    const p = new FrameProfiler({ now: clock.now });
+    for (let i = 0; i < 1200; i++) {
+      p.beginFrame(clock.now());
+      p.endFrame();
+      clock.advance((i % 60 === 30 && i / 60 < missed ? 2 : 1) * (1000 / 60));
+    }
+    return p.check();
+  };
+  assert.deepEqual(run(12), []);
+  const problems = run(13);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /пропусков vsync 13 из 1200/);
+});
+
 test("FrameProfiler.markGap: пауза скрытого источника не считается фризом и не роняет FPS", () => {
   const clock = fakeClock();
   const p = new FrameProfiler({ now: clock.now });

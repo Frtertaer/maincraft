@@ -12,8 +12,8 @@
  *   стрима: вчетверо чаще заказы, предупреждения, голосования, карточки и смены сцен.
  *
  * Пороги для каждого сценария (код 1 при нарушении): P99 времени работы кадра ≤ 16.67 мс,
- * 0 кадров > 33.3 мс (и по интервалу, и по работе), FPS ≥ 58, 0 long tasks, ни одного потерянного доната,
- * 0 ошибок консоли; донатов, пришедших от воркера, ровно столько, сколько попало в очередь оверлея. Для песочницы
+ * 0 кадров > 33.3 мс (и по интервалу, и по работе), пропусков vsync ≤ 1 % кадров, FPS ≥ 58, 0 long tasks, ни
+ * одного потерянного доната, 0 ошибок консоли; донатов, пришедших от воркера, ровно столько, сколько попало в очередь оверлея. Для песочницы
  * ещё: сквозная сверка — донатов и событий заказов отправлено воркером (с конца перемотки) = пришло на главный
  * поток = применено виджетами; 0 потерянных и 0 задвоенных заказов на доске хаоса; замер не пустой — в окне
  * были донаты и заказы. Дополнительно — занятость главного потока по CDP (вся работа, включая растр
@@ -25,6 +25,7 @@ import { createRequire } from "node:module";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { printCheck } from "../../server-pack/scripts/checks.mjs";
 import { startStaticServer } from "./serve.mjs";
 
 const require = createRequire(import.meta.url);
@@ -133,7 +134,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`  панели: ${JSON.stringify(r.panels)}`);
     }
     console.log(`  перерисовок слоёв: ${JSON.stringify(r.layerRedraws)}`);
-    console.log(r.pass ? "  PASS" : `  FAIL: ${r.problems.join("; ")}`);
+    printCheck("оверлей, стресс", sc.name, r.pass, r.problems.join("; "));
   }
   const pass = runs.length > 0 && runs.every((r) => r.pass);
   if (JSON_OUT) {

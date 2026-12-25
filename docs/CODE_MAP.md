@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 345 · функций: 3533 · рёбер вызова: 3986
+Файлов: 345 · функций: 3536 · рёбер вызова: 3988
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -3681,24 +3681,24 @@ _нет функций_
 | `runFeed` | 11–43 |  |  |
 | `h` | 143–143 |  |  |
 
-## modules/telemetry/src/frame-profiler.js · 174 строк
+## modules/telemetry/src/frame-profiler.js · 181 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `FrameProfiler.constructor` | 23–29 |  | `FrameProfiler.reset` |
-| `FrameProfiler.reset` | 31–48 | 1 |  |
-| `FrameProfiler.markGap` | 54–59 |  |  |
-| `FrameProfiler.beginFrame` | 62–77 |  |  |
-| `FrameProfiler.endFrame` | 80–90 |  |  |
-| `FrameProfiler.summary` | 93–111 |  | `pick`, `round`, `stats.js:summarize` |
-| `FrameProfiler.check` | 117–124 |  | `round`, `summary` |
-| `EventLoopMonitor.constructor` | 132–140 |  |  |
-| `EventLoopMonitor.start` | 142–154 |  |  |
-| `tick` | 145–152 |  |  |
-| `EventLoopMonitor.stop` | 156–159 |  |  |
-| `EventLoopMonitor.summary` | 161–164 |  | `round`, `stats.js:summarize` |
-| `pick` | 167–169 | 1 | `round` |
-| `round` | 171–173 | 4 |  |
+| `FrameProfiler.constructor` | 28–34 |  | `FrameProfiler.reset` |
+| `FrameProfiler.reset` | 36–53 | 1 |  |
+| `FrameProfiler.markGap` | 59–64 |  |  |
+| `FrameProfiler.beginFrame` | 67–82 |  |  |
+| `FrameProfiler.endFrame` | 85–95 |  |  |
+| `FrameProfiler.summary` | 98–116 |  | `pick`, `round`, `stats.js:summarize` |
+| `FrameProfiler.check` | 123–131 |  | `round`, `summary` |
+| `EventLoopMonitor.constructor` | 139–147 |  |  |
+| `EventLoopMonitor.start` | 149–161 |  |  |
+| `tick` | 152–159 |  |  |
+| `EventLoopMonitor.stop` | 163–166 |  |  |
+| `EventLoopMonitor.summary` | 168–171 |  | `round`, `stats.js:summarize` |
+| `pick` | 174–176 | 1 | `round` |
+| `round` | 178–180 | 4 |  |
 
 ## modules/telemetry/src/index.js · 3 строк
 
@@ -3721,12 +3721,14 @@ _нет функций_
 | `Interpolator.sample` | 174–197 |  | `lerpAngle` |
 | `lerpAngle` | 201–206 | 1 |  |
 
-## modules/telemetry/test/telemetry.test.mjs · 178 строк
+## modules/telemetry/test/telemetry.test.mjs · 213 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fakeClock` | 6–9 |  |  |
-| `run` | 51–58 |  |  |
+| `fakeClock` | 6–9 | 1 |  |
+| `run` | 49–55 |  |  |
+| `run` | 67–76 |  | `fakeClock` |
+| `run` | 86–93 |  |  |
 
 ## modules/warden-killer/adapter/dig-fix.js · 98 строк
 
@@ -4582,29 +4584,30 @@ _нет функций_
 | `sum` | 322–333 |  | `mean`, `q`, `round`, `sorted` |
 | `pct` | 352–352 |  |  |
 
-## scripts/bench/linux-overlay.mjs · 380 строк
+## scripts/bench/linux-overlay.mjs · 389 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 41–44 |  |  |
-| `sleep` | 64–64 | 1 |  |
-| `secret` | 65–65 | 1 |  |
-| `pct` | 68–68 | 1 | `stats.js:percentile` |
-| `cdpMetrics` | 70–73 | 2 |  |
-| `pluginEmulator` | 76–173 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
-| `chaosSent` | 159–161 | 1 |  |
-| `startEvents` | 162–164 | 2 |  |
-| `stopEvents` | 165–167 | 2 |  |
-| `close` | 168–171 | 3 |  |
-| `donationFeed` | 176–201 | 1 | `one`, `sent`, `stop` |
-| `one` | 180–183 | 1 |  |
-| `sent` | 194–196 | 1 |  |
-| `stop` | 197–199 | 2 |  |
-| `runLinuxOverlay` | 203–298 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `pct`, `pluginEmulator`, `secret`, `sleep`, `startEvents`, `stop` +1 |
-| `busy` | 256–256 | 2 |  |
-| `redactUrl` | 301–305 | 1 |  |
-| `runExternal` | 308–339 |  | `busy`, `cdpMetrics`, `close`, `redactUrl` |
-| `busy` | 327–327 | 2 |  |
+| `opt` | 43–46 |  |  |
+| `sleep` | 66–66 | 1 |  |
+| `secret` | 67–67 | 1 |  |
+| `pct` | 70–70 | 1 | `stats.js:percentile` |
+| `cdpMetrics` | 72–75 | 2 |  |
+| `pluginEmulator` | 78–175 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
+| `chaosSent` | 161–163 | 1 |  |
+| `startEvents` | 164–166 | 2 |  |
+| `stopEvents` | 167–169 | 2 |  |
+| `close` | 170–173 | 3 |  |
+| `donationFeed` | 178–203 | 1 | `one`, `sent`, `stop` |
+| `one` | 182–185 | 1 |  |
+| `sent` | 196–198 | 1 |  |
+| `stop` | 199–201 | 2 |  |
+| `runLinuxOverlay` | 205–300 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `pct`, `pluginEmulator`, `secret`, `sleep`, `startEvents`, `stop` +1 |
+| `busy` | 258–258 | 2 |  |
+| `redactUrl` | 303–307 | 1 |  |
+| `runExternal` | 310–341 |  | `busy`, `cdpMetrics`, `close`, `redactUrl` |
+| `busy` | 329–329 | 2 |  |
+| `verdict` | 344–348 |  | `checks.mjs:printCheck` |
 
 ## scripts/bench/serve.mjs · 70 строк
 
@@ -4612,15 +4615,15 @@ _нет функций_
 |---|---|---|---|
 | `startStaticServer` | 25–69 | 2 |  |
 
-## scripts/bench/stress-60fps.mjs · 146 строк
+## scripts/bench/stress-60fps.mjs · 147 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 35–38 |  |  |
-| `cdpMetrics` | 43–46 | 1 |  |
-| `overlayQuery` | 56–66 | 1 |  |
-| `runStress` | 68–109 |  | `busy`, `cdpMetrics`, `overlayQuery`, `serve.mjs:startStaticServer` |
-| `busy` | 86–86 | 1 |  |
+| `opt` | 36–39 |  |  |
+| `cdpMetrics` | 44–47 | 1 |  |
+| `overlayQuery` | 57–67 | 1 |  |
+| `runStress` | 69–110 |  | `busy`, `cdpMetrics`, `overlayQuery`, `serve.mjs:startStaticServer` |
+| `busy` | 87–87 | 1 |  |
 
 ## scripts/bench/warden-adapter.mjs · 172 строк
 
@@ -4983,7 +4986,7 @@ _нет функций_
 | `escProp` | 18–18 | 2 | `escData` |
 | `errorAnnotation` | 21–25 | 1 | `escData`, `escProp`, `formatCheck` |
 | `logTailAnnotation` | 31–41 |  | `escData`, `escProp` |
-| `printCheck` | 47–50 | 5 | `errorAnnotation`, `formatCheck` |
+| `printCheck` | 47–50 | 6 | `errorAnnotation`, `formatCheck` |
 
 ## server-pack/scripts/demo-director.mjs · 219 строк
 

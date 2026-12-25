@@ -32,7 +32,7 @@ export declare class FrameProfiler {
   endFrame(): void
   markGap(): void
   summary(): FrameSummary
-  check(opts?: { p99WorkMs?: number; maxFreezes?: number; minFps?: number }): string[]
+  check(opts?: { p99WorkMs?: number; maxFreezes?: number; maxDropped?: number; minFps?: number }): string[]
 }
 
 export declare class EventLoopMonitor {

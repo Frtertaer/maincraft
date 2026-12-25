@@ -5,13 +5,18 @@
  *  - interval — время между соседними кадрами (rAF timestamp): то, что видит зритель (пейсинг, фризы);
  *  - work — сколько миллисекунд занял сам кадр (update + render): то, что контролирует код (бюджет 16.67 мс).
  * Интервал на 60 Гц всегда «дрожит» на доли миллисекунды из-за vsync, поэтому бюджет проверяется по work,
- * а пропуски кадров и фризы — по interval (порог 1.5 и 2 периода).
+ * а пропуски vsync и фризы — по interval: пропуск — дольше 1.5 периода, фриз — дольше 33.3 мс (двух периодов).
  */
 import { NumberRing } from "../../core/src/ring-buffer.js";
 import { summarize } from "../../core/src/stats.js";
 
 export const FRAME_BUDGET_MS = 1000 / 60; // 16.67
 export const FREEZE_MS = 1000 / 30; // 33.3
+/**
+ * Погрешность метки кадра. Один пропущенный vsync — это ровно 33.33 мс, а браузер округляет метки (Chromium — до
+ * 0.1 мс): без допуска тот же пропуск оказывался то 33.3, то 33.4 мс и считался фризом через раз.
+ */
+const TS_ERROR_MS = 1;
 
 export class FrameProfiler {
   /**
@@ -39,7 +44,7 @@ export class FrameProfiler {
     this.overBudget = 0; // work > 16.67
     this.overFreeze = 0; // work > 33.3
     this.dropped = 0; // interval > 1.5 периода (пропущен vsync)
-    this.freezes = 0; // interval > 33.3
+    this.freezes = 0; // interval > 33.3 (с погрешностью метки): пропущено два vsync подряд и больше
     this.worstIntervalMs = 0;
     this.worstWorkMs = 0;
     this.gaps = 0; // разрывов (markGap)
@@ -69,7 +74,7 @@ export class FrameProfiler {
       const dt = ts - this.lastFrameTs;
       this.intervals.push(dt);
       if (dt > this.periodMs * 1.5) this.dropped++;
-      if (dt > FREEZE_MS) this.freezes++;
+      if (dt > FREEZE_MS + TS_ERROR_MS) this.freezes++;
       if (dt > this.worstIntervalMs) this.worstIntervalMs = dt;
     }
     this.lastFrameTs = ts;
@@ -111,14 +116,16 @@ export class FrameProfiler {
   }
 
   /**
-   * Проверка порогов. По умолчанию: P99 work ≤ 16.67 мс и ни одного кадра (ни по work, ни по interval) > 33.3 мс.
+   * Проверка порогов. По умолчанию: P99 work ≤ 16.67 мс, ни одного кадра (ни по work, ни по interval) > 33.3 мс,
+   * одиночных пропусков vsync — не больше 1 % кадров (P99 интервала — один период).
    * Возвращает список нарушений (пустой — всё в норме).
    */
-  check({ p99WorkMs = FRAME_BUDGET_MS, maxFreezes = 0, minFps = 0 } = {}) {
+  check({ p99WorkMs = FRAME_BUDGET_MS, maxFreezes = 0, maxDropped = 0.01, minFps = 0 } = {}) {
     const s = this.summary();
     const problems = [];
     if (s.work.p99 > p99WorkMs) problems.push(`P99 work ${s.work.p99} мс > ${round(p99WorkMs)} мс`);
     if (s.freezes + s.overFreeze > maxFreezes) problems.push(`кадров > 33.3 мс: interval ${s.freezes}, work ${s.overFreeze}`);
+    if (s.dropped > maxDropped * s.frames) problems.push(`пропусков vsync ${s.dropped} из ${s.frames} кадров (> ${round(maxDropped * 100)} %)`);
     if (minFps && s.fps < minFps) problems.push(`FPS ${round(s.fps)} < ${minFps}`);
     return problems;
   }

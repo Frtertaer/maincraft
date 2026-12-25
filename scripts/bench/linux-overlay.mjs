@@ -9,8 +9,9 @@
  * - live-nominal — 20 мобов, 4 доната/с (+ всплеск 8 донатов каждые 10 с), воздействие раз в 2 с;
  * - live-heavy — 100 мобов, 20 донатов/с, 2 воздействия/с (запас ×5).
  *
- * Пороги (код 1 при нарушении), как у stress-60fps: P99 работы кадра ≤ 16.67 мс, 0 кадров > 33.3 мс,
- * FPS ≥ 58, 0 long tasks, 0 ошибок консоли, ни одного потерянного доната. Плюс для живого источника:
+ * Пороги (код 1 при нарушении), как у stress-60fps: P99 работы кадра ≤ 16.67 мс, 0 кадров > 33.3 мс, пропусков
+ * vsync ≤ 1 % кадров, FPS ≥ 58, 0 long tasks, 0 ошибок консоли, ни одного потерянного доната. В GitHub Actions
+ * причина провала печатается ещё и аннотацией `::error`. Плюс для живого источника:
  * - связь оверлея с сервисом открылась один раз и не рвалась;
  * - сквозная сверка: донатов и воздействий опубликовано (сервис и эмулятор плагина) = пришло в воркер оверлея
  *   (после окна замера — пауза на доставку); в окне: отдано воркером = пришло на главный поток = в виджетах;
@@ -33,6 +34,7 @@ import { startBridgeServer, issueToken } from "../../modules/bridge/src/server.j
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
 import { percentile } from "../../modules/core/src/stats.js";
+import { printCheck } from "../../server-pack/scripts/checks.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -338,6 +340,13 @@ export async function runExternal(raw, seconds = SECONDS) {
   }
 }
 
+/** Итог сцены одной строкой: «ok  сцена» или «FAIL сцена — причины и цифры кадра» (в CI — ещё и аннотацией). */
+function verdict(r) {
+  const f = r.frame;
+  const figures = `FPS ${f.fps.toFixed(2)}, кадров ${f.frames}, пропуски vsync ${f.dropped}, фризы ${f.freezes}, интервал max ${f.interval.max} мс, work P99 ${f.work.p99} / max ${f.work.max} мс, long tasks ${r.longTasks.count} (max ${r.longTasks.maxMs} мс)`;
+  printCheck("оверлей 60 FPS", r.scenario, r.pass, `${r.problems.join("; ")} [${figures}]`);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) && URL_ARG) {
   const r = await runExternal(URL_ARG, SECONDS);
   const f = r.frame;
@@ -346,7 +355,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   console.log(`  work:     P50 ${f.work.p50} | P95 ${f.work.p95} | P99 ${f.work.p99} | max ${f.work.max} мс; > 16.67: ${f.overBudget}, > 33.3: ${f.overFreeze}`);
   console.log(`  interval: P50 ${f.interval.p50} | P95 ${f.interval.p95} | P99 ${f.interval.p99} | max ${f.interval.max} мс; пропуски vsync: ${f.dropped}, > 33.3: ${f.freezes}`);
   console.log(`  long tasks: ${r.longTasks.count}; радар: ${r.entities ?? "—"} сущностей; связь: ${r.link?.state ?? "—"}`);
-  console.log(r.pass ? "PASS" : `FAIL: ${r.problems.join("; ")}`);
+  verdict(r);
   if (JSON_OUT) {
     mkdirSync(dirname(resolve(JSON_OUT)), { recursive: true });
     writeFileSync(resolve(JSON_OUT), JSON.stringify({ generatedAt: new Date().toISOString(), node: process.version, pass: r.pass, runs: [r] }, null, 2) + "\n");
@@ -367,7 +376,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  радар: ${r.entities} сущностей; донаты: пришло ${r.donations.pushed}, карточек ${r.donations.cards}, сводок ${r.donations.summaries}, потеряно ${r.donations.lost}`);
     console.log(`  доставка: ${JSON.stringify({ donations: r.delivery.donations, chaos: r.delivery.chaos })}; связь: ${(r.delivery.link?.changes ?? []).map((c) => c.state).join(" → ")}`);
     console.log(`  Node (сервис + эмулятор плагина): CPU ${s.nodeCpuPct}% одного ядра, event loop P99 ${s.eventLoopP99Ms} мс; ретрансляция P50 ${s.relayMs.p50} | P99 ${s.relayMs.p99} | max ${s.relayMs.max} мс (${s.relayMs.samples})`);
-    console.log(r.pass ? "  PASS" : `  FAIL: ${r.problems.join("; ")}`);
+    verdict(r);
   }
   const pass = runs.length > 0 && runs.every((r) => r.pass);
   if (JSON_OUT) {
