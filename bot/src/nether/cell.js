@@ -64,6 +64,8 @@ export function layouts(c, S) {
  * The farm. `L` is the column the bot works in: the cell, or for a short time the pit in the opposite corner, where the
  * cell's windows do not reach.
  */
+const STALE = 1500; // ticks without a single blow
+
 export class Farm {
   constructor(c, S, { need = () => 0 } = {}) {
     this.c = c;
@@ -474,7 +476,10 @@ export class Farm {
       if (bot.health < 8) return "weak";
       const did = this.f.douse() ? "wait" : this.f.step();
       quiet = did === "idle" ? quiet + 1 : 0;
+      if (did === "hit" || this.blowAt === undefined) this.blowAt = c.ticks;
       if (did === "hit") lastHit = c.ticks;
+      // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
+      if (c.ticks - this.blowAt > STALE && quiet > 20) return drops.length ? "collect" : "stale";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
       if (c.ticks - lastHit > 160 && did !== "hit" && this.crowd().length >= 2) return "pit";
       if (drops.length && did !== "hit" && (drops.length >= missing || drops.length >= 4 || drops.some((e) => c.ticks - e.seenAt > 2400))) return "collect";
@@ -565,11 +570,13 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
     else if (why === "pit") { await this.pit(); inside = false; }
+    else if (why === "stale") { await this.duck(); return "stale"; }
     else if (why === "weak") { inside = false; await this.heal(); }
   }
   // leave nothing behind: rods still on the floor are cheap insurance
   if (this.drops().length) await this.collect();
   if (!(await this.duck())) throw new Fail("cell_duck");
+  return "enough";
 };
 /** Sit under the closed floor, eat, wait for the hearts. */
 Farm.prototype.heal = async function heal() {

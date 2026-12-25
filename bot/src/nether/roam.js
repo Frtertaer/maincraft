@@ -26,9 +26,16 @@ export function install(c) {
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
   Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 18, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 3 }, blaze: { near: 30, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
-  // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
-  c.bot.on("soundEffectHeard", (name, pos) => { if (/entity[._]blaze[._]/.test(String(name)) && c.dimension === "nether" && !Object.values(c.bot.entities).some((e) => e.name === "blaze" && e.position.distanceTo(pos) < 5 && c.survive.canSee(e))) heed(c, pos, true); });
   const s = c.survive;
+  // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
+  const sounds = c.bot.registry.sounds ?? {};
+  const shift = sounds[0] ? 0 : 1; // the data count sounds from one, the packets from zero
+  c.bot._client.on("sound_effect", (k) => {
+    const name = k.sound?.data?.soundName ?? sounds[(k.sound?.soundId ?? k.soundId) + shift]?.name;
+    if (c.dimension !== "nether" || !/blaze/.test(name ?? "")) return;
+    const pos = new Vec3(k.x / 8, k.y / 8, k.z / 8);
+    if (!Object.values(c.bot.entities).some((e) => e.name === "blaze" && e.position.distanceTo(pos) < 5 && s.canSee(e))) heed(c, pos, true);
+  });
   const usual = s.mob.bind(s);
   s.mob = async (threat) => {
     if (c.dimension !== "nether") return usual(threat);
@@ -82,6 +89,7 @@ export function install(c) {
     return hostiles(range === undefined ? 60 : range).filter((x) => {
       const n = x.e.name;
       if (n === "piglin") return !gilded(c) && (x.d <= 9 || archer(x.e)); // gold on the feet or the head makes them friendly
+      if (n === "ghast") return aims(c, x.e); // they float everywhere: only one that shoots at us is worth stopping for
       if (n === "blaze") return x.d < 3.4 || burning(c, x.e) > 34;
       return true;
     });
@@ -105,6 +113,16 @@ function burning(c, e) {
   if (!(Number(e.metadata?.[16] ?? 0) & 1)) { c.lit.delete(e.id); return 0; }
   if (!c.lit.has(e.id)) c.lit.set(e.id, c.ticks);
   return c.ticks - c.lit.get(e.id) + 1;
+}
+/** The mouth is open or its fireball is already on the way. */
+function aims(c, e) {
+  if (e.metadata?.[16] === true || e.metadata?.[16] === 1) return true;
+  const me = c.bot.entity.position;
+  return Object.values(c.bot.entities).some((q) => {
+    if (q.name !== "fireball") return false;
+    const v = q.velocity, d = q.position.distanceTo(me);
+    return d < 45 && (!v || (v.x === 0 && v.y === 0 && v.z === 0) || (me.x - q.position.x) * v.x + (me.y - q.position.y) * v.y + (me.z - q.position.z) * v.z > 0);
+  });
 }
 /** Three fireballs from afar: stand behind the shield while they come, then five quiet seconds to go on. */
 async function parry(c) {
@@ -353,7 +371,11 @@ export function price(c) {
 export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {} } = {}) {
   const m = mode ?? (hot(c) || WAY === "mole" ? "mole" : "walk");
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
-  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: 8, openAir: 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
+  // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
+  const have = c.inv.countBlocks();
+  if (have < 14) await gather(c);
+  const poor = have < 60;
+  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
 const WAY = process.env.WAY ?? "mole";
 
@@ -375,6 +397,16 @@ export function windows(c, { rock = 5, min = 14 } = {}) {
   }
   return out.sort((a, b) => b.s - a.s);
 }
+/** Blocks for the pockets: a stretch of tunnel through solid rock. */
+export async function gather(c, want = 64) {
+  for (let k = 0; k < 5 && c.inv.countBlocks() < want; k++) {
+    const p = c.nav.feet();
+    await c.nav.go(goal.away([{ x: p.x, z: p.z }], 12), { mode: "mole", timeout: 400, stall: 200, soft: true, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, weight: 2, maxDrop: 3 } });
+  }
+  c.journal.log("note", { text: `blocks ${c.inv.countBlocks()}` });
+  return c.inv.countBlocks() >= want;
+}
+
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
 export async function picks(c, uses = 150) {
   const left = c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i), 0);

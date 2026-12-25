@@ -73,7 +73,7 @@ async function inspect(c, bricks) {
   const me = c.nav.feet();
   from.push({ x: me.x, y: me.y, z: me.z });
   c.remember({ fort: m.fort });
-  const fresh = (p) => Math.min(...from.map((q) => Math.hypot(p.x - q.x, (p.y - q.y) * 1.5, p.z - q.z)));
+  const fresh = (p) => Math.min(...from.map((q) => Math.hypot(p.x - q.x, (p.y - q.y) * 0.4, p.z - q.z))); // the piers go down to the sea: a look at each height of the same place is a waste
   // several places at once: the nearest by the look of it may hang over an abyss
   const pick = (list, gap) => {
     const rated = list.map((p) => ({ p, f: fresh(p) })).filter((q) => q.f >= gap).map(({ p, f }) => ({ p, s: f - Math.hypot(p.x - me.x, p.z - me.z) * 0.6 })).sort((a, b) => b.s - a.s);
