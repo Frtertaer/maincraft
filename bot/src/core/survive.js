@@ -143,6 +143,7 @@ export class Survive {
     const e = c.bot.entities[id];
     if (!e) return;
     const k = MOBS[e.name] ?? {};
+    this.met = [...(this.met ?? []).filter((t) => t > c.ticks - 3000), c.ticks];
     const pack = this.hostiles(9).filter((x) => !x.k.shoots && this.canSee(x.e)).length;
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
     // a shooter that is not in reach only gets free shots at a shield: break the line of sight
@@ -191,6 +192,8 @@ export class Survive {
     c.journal.log("survive", { what: "flee", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
     return ok;
   }
+  /** How many fights in the last two and a half minutes: a cave that keeps sending them is not worth what lies in it. */
+  toll() { return (this.met ?? []).filter((t) => t > this.ctx.ticks - 3000).length; }
   /** A place where trouble was met a while ago. */
   unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8 && Math.abs(s.y - p.y) < 14); }
 

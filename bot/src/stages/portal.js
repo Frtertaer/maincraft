@@ -269,7 +269,14 @@ async function delve(c, seen, what) {
   // higher caves hold more teeth than lava: through the rock past them, and only down there by eye
   const deep = level + 14;
   const price = (q) => (q.y > Math.max(low - 3, level + 12) ? Infinity : 2.5 * Math.max(0, q.y - level));
-  const cave = () => { if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
+  // a cave that costs a fight every few steps is left for good: back into the rock and on along the lava level
+  if ((c._caveOff ?? -1) < c.ticks && c.survive.toll() >= 4) {
+    c._caveOff = c.ticks + 6000;
+    eyes.open.clear();
+    c.journal.note(`${what}: too many mobs in this cave, on through the rock`);
+  }
+  const off = (c._caveOff ?? -1) > c.ticks;
+  const cave = () => { if (off) return false; if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
   if (c.nav.feet().y <= deep && cave()) {
     c.journal.note(`${what}: walking the cave from ${c.where()}, ${eyes.open.size} places`);
     const r = await eyes.walk({ until: seen, budget: 5000, price: (q) => (q.y > Math.max(c.nav.feet().y + 8, level + 16) ? Infinity : 2.5 * Math.max(0, q.y - level)) });
@@ -288,15 +295,24 @@ async function delve(c, seen, what) {
     await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 25, openAir: 30 } });
     return;
   }
+  if (off && c._caveOff !== c._turned) { c._turned = c._caveOff; c.memory.lavaDir = away(c, f); }
   const h = (c.memory.lavaDir ??= Math.floor(Math.random() * 4));
   const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][h];
   c.journal.note(`${what}: tunnel ${dx},${dz} at ${f.y}`);
   // short legs and a strong pull forward: in solid rock every step is a dig, a plain search would drown in choices
   let ok = true;
   for (let k = 1; k <= 4 && ok && !stop(); k++) {
-    ok = await c.nav.go(goal.xz({ x: f.x + dx * 14 * k, z: f.z + dz * 14 * k }, 2), { timeout: 2400, until: stop, soft: true, sprint: false, plan: { minY: level - 1, maxY: level + 4, weight: 10 } });
+    ok = await c.nav.go(goal.xz({ x: f.x + dx * 14 * k, z: f.z + dz * 14 * k }, 2), { timeout: 2400, until: stop, soft: true, sprint: false, plan: { minY: level - 1, maxY: level + 4, weight: 10, ...(off ? { cave: 40, openAir: 70 } : {}) } });
   }
   if (!ok && digsLeft(c) > 5) c.memory.lavaDir = (h + 1) % 4;
+}
+
+/** The side of the world with the fewest places of trouble in it: 0 to 3 as in lavaDir. */
+function away(c, f) {
+  const spots = (c.survive.spots ?? []).filter((s) => s.until > c.ticks && Math.hypot(s.x - f.x, s.z - f.z) < 80);
+  const met = spots.length ? spots : c.survive.hostiles(24).map((x) => x.e.position);
+  const pull = ([dx, dz]) => met.reduce((n, s) => { const d = Math.max(4, Math.hypot(s.x - f.x, s.z - f.z)); return n + ((s.x - f.x) * dx + (s.z - f.z) * dz) / d / d; }, 0);
+  return [[1, 0], [0, 1], [-1, 0], [0, -1]].map((d, i) => ({ i, p: pull(d) })).sort((a, b) => a.p - b.p)[0].i;
 }
 
 export const portal = {
