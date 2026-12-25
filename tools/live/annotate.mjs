@@ -2,7 +2,7 @@
 /**
  * Итог серии строкой ::notice:: для GitHub Actions: видно через API проверок, без скачивания архива.
  *   node tools/live/annotate.mjs <папка серии> <имя>
- * Первая заметка: summary.md. Дальше по две на прогон: ход по этапам и конец журнала бота. GitHub режет заметку на 4096 знаках и берёт 10 на шаг.
+ * Первая заметка: summary.md. Дальше на прогон: ход по этапам, последние секунды перед смертью и конец журнала бота. GitHub режет заметку на 4096 знаках и берёт 10 на шаг.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +31,7 @@ if (!existsSync(join(dir, "summary.md"))) {
 }
 say(`${name}: сводка`, readFileSync(join(dir, "summary.md"), "utf8"));
 const runs = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(dir, d.name, "bot.log")));
-for (const d of runs.slice(0, 4)) {
+for (const d of runs.slice(0, 3)) {
   const lines = readFileSync(join(dir, d.name, "bot.log"), "utf8").trimEnd().split("\n");
   const seen = new Map(); // одинаковый провал этапа показываем один раз, со счётом
   const course = [];
@@ -46,5 +46,7 @@ for (const d of runs.slice(0, 4)) {
     course.push(row);
   }
   say(`${name}: ${d.name} ход`, fit(course.map((r) => (r.n > 1 ? `${r.text}  ×${r.n}` : r.text))));
-  say(`${name}: ${d.name} конец`, fit(fold(lines.filter((l) => !/^\[ *\d+\] (nav|dig|stall|lib)/.test(l)).slice(-400), 220)));
+  const tape = lines.filter((l) => /^\[ *\d+\] (tape|death) /.test(l));
+  if (tape.length) say(`${name}: ${d.name} смерти`, fit(tape.slice(-82).filter((l, i, a) => i % 2 === a.length % 2 || / death /.test(l)).map((l) => l.replace(/^\[ *\d+\] tape /, "").slice(0, 170))));
+  say(`${name}: ${d.name} конец`, fit(fold(lines.filter((l) => !/^\[ *\d+\] (nav|dig|stall|lib|tape)/.test(l)).slice(-400), 220)));
 }

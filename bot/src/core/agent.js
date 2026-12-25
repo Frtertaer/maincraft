@@ -59,6 +59,7 @@ export class Agent {
     this.killer = null;
     this.gone = null;
     this.waiters = [];
+    this.tape = [];
     this.spent = {};
     this.memoryFile = memoryFile;
     this.memory = memoryFile && existsSync(memoryFile) ? JSON.parse(readFileSync(memoryFile, "utf8")) : {};
@@ -78,6 +79,7 @@ export class Agent {
       this.ticks++;
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
+      if (this.ticks % 5 === 0) this.record();
       const w = this.waiters;
       this.waiters = [];
       for (const f of w) f();
@@ -86,6 +88,8 @@ export class Agent {
     bot.on("death", () => {
       this.stats.deaths++;
       this.dead = true;
+      for (const l of this.tape) this.journal.log("tape", { text: l });
+      this.tape = [];
       this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths });
       this.wake();
     });
@@ -93,6 +97,17 @@ export class Agent {
     bot.on("messagestr", (m, pos) => { if (m.startsWith(`${bot.username} `)) { this.killer = m; this.journal.log("chat", { text: m }); } });
     bot.on("end", (r) => { this.gone = `end: ${r}`; this.wake(); });
     bot.on("kicked", (r) => { this.gone = `kicked: ${JSON.stringify(r).slice(0, 200)}`; this.wake(); });
+  }
+  /** The last ten seconds, kept to be printed when the bot dies: without them a death in a long series explains nothing. */
+  record() {
+    const { bot } = this;
+    const p = bot.entity?.position;
+    if (!p) return;
+    const near = Object.values(bot.entities).filter((e) => e !== bot.entity && e.type !== "player" && !/^(item|experience_orb)$/.test(e.name ?? "") && e.position.distanceTo(p) < 12)
+      .sort((a, b) => a.position.distanceTo(p) - b.position.distanceTo(p)).slice(0, 4).map((e) => `${e.name}@${e.position.minus(p).toArray().map((v) => v.toFixed(1))}`);
+    const keys = ["forward", "back", "left", "right", "jump", "sprint", "sneak"].filter((k) => bot.controlState?.[k]).join("+");
+    this.tape.push(`${this.ticks} ${p.toArray().map((v) => v.toFixed(1))} hp=${bot.health?.toFixed(1)} air=${bot.oxygenLevel ?? 20} ${bot.entity.onGround ? "ground" : "air"}${bot.entity.isInWater ? " water" : ""}${bot.entity.isInLava ? " lava" : ""} ${keys || "-"} ${bot.heldItem?.name ?? "hand"} | ${near.join(" ")}`);
+    if (this.tape.length > 40) this.tape.shift();
   }
   wake() { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
 
