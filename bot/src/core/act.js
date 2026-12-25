@@ -3,7 +3,8 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
-import { land } from "./camp.js";
+import { ascend, land, openSky } from "./camp.js";
+import { leg } from "./outlook.js";
 import { getSpeed } from "./warp.js";
 import { craftOnServer, openWindow, Clicks } from "./craft.js";
 
@@ -272,6 +273,15 @@ export class Act {
       spot = await this._station(name, busy);
       // no such place around: this is a sea or a swamp
       if (!spot && this.ctx.survive.enabled && (await land(this.ctx))) spot = await this._station(name, busy);
+      // a pit in wet sand, a crack between two lakes: somewhere else altogether
+      for (let k = 1; k <= 3 && !spot && this.ctx.survive.enabled; k++) {
+        const c = this.ctx, f = c.nav.feet();
+        if (!openSky(c) && f.y > 50) await ascend(c);
+        else if (openSky(c)) await leg(c, "land", 20 * k, { timeout: 900 });
+        else await c.nav.go(goal.near(f.offset(k % 2 ? 10 : 0, 0, k % 2 ? 0 : 10), 2), { mode: "mole", timeout: 900, soft: true });
+        await c.nav.go(goal.workplace(c), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
+        spot = await this._station(name, busy);
+      }
     }
     if (!spot) this.why = `no_place:${name}`;
     return spot;
