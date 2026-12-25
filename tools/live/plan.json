@@ -28,20 +28,28 @@
    }
   },
   {
-   "name": "old-portal",
+   "name": "handover",
    "seeds": [
-    2011,
-    2012,
-    2013,
-    2014
+    2031,
+    2032,
+    2033,
+    2034,
+    2035,
+    2036,
+    2037,
+    2038,
+    2039,
+    2040,
+    2041,
+    2042
    ],
    "perMachine": 2,
    "ref": "",
    "args": {
-    "stage": "portal",
+    "stage": "handover",
     "goal": "nether60",
     "minutes": 45,
-    "bot": "utility"
+    "cmd": "node bot/src/main.js"
    }
   }
  ]

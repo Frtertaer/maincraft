@@ -45,6 +45,20 @@ export function cast(C, eye, to, { liquids = false, reach = REACH } = {}) {
 
 const eyeOf = (c) => c.act.eye();
 
+/** Turn to a point and make sure the click will land there: in a current the feet move between the turn and the click. */
+async function aim(c, to, liquids, good) {
+  for (let k = 0; k < 5; k++) {
+    await c.bot.lookAt(to, true);
+    await c.tick();
+    const { yaw, pitch } = c.bot.entity;
+    const eye = eyeOf(c);
+    const end = eye.offset(-Math.sin(yaw) * Math.cos(pitch) * REACH, Math.sin(pitch) * REACH, -Math.cos(yaw) * Math.cos(pitch) * REACH);
+    const h = cast(c.cells.refresh(), eye, end, { liquids });
+    if (h && good(h)) return true;
+  }
+  return false;
+}
+
 export async function scoop(c, cell) {
   const C = c.cells.refresh();
   if (!isSource(C, cell.x, cell.y, cell.z)) return false;
@@ -56,8 +70,7 @@ export async function scoop(c, cell) {
     const to = new Vec3(cell.x + o[0], cell.y + o[1], cell.z + o[2]);
     const hit = cast(C.refresh(), eyeOf(c), to, { liquids: true });
     if (!hit?.source || !hit.cell.equals(new Vec3(cell.x, cell.y, cell.z))) continue;
-    await c.bot.lookAt(to, true);
-    await c.tick(2);
+    if (!(await aim(c, to, true, (h) => h.source && h.cell.equals(new Vec3(cell.x, cell.y, cell.z))))) continue;
     c.bot.activateItem();
     for (let t = 0; t < 10; t++) { await c.tick(); if (c.inv.count(full) > had) return true; }
   }
@@ -79,8 +92,7 @@ export async function pour(c, cell, item) {
       const past = to.plus(to.minus(eye).scaled(0.02 / Math.max(0.1, to.distanceTo(eye))));
       const hit = cast(c.cells, eye, past);
       if (!hit?.face || !hit.cell.equals(w) || !hit.cell.plus(hit.face).equals(want)) continue;
-      await c.bot.lookAt(past, true);
-      await c.tick(2);
+      if (!(await aim(c, past, false, (h) => h.face && h.cell.equals(w) && h.cell.plus(h.face).equals(want)))) continue;
       c.bot.activateItem();
       for (let t = 0; t < 10; t++) { await c.tick(); if (c.inv.count(item) < had) return true; }
     }

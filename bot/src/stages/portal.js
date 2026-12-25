@@ -33,11 +33,13 @@ const past = (c) => c.dimension !== "overworld" || !!c.memory.netherDone;
 
 // ---- frame geometry ------------------------------------------------------------------------------------------------
 export const INSIDE = [[1, 0], [2, 0], [1, 1], [2, 1], [1, 2], [2, 2]];
-export const WATER_AT = { low: [1, 0], high: [1, 2], top: [2, 4] };
-/** Order matters: every niche is filled while water runs beside or above it. `from`: where the bot stands. */
+/** Where the source stands. Every niche touches the source itself or the column falling from it: which way water spreads on
+ *  a floor depends on holes four blocks away, so nothing here relies on that (two worlds of twelve were lost to it). */
+export const WATER_AT = { l2: [2, 0], l1: [1, 0], h1: [1, 2], h2: [2, 2], top: [2, 4] };
+/** Order matters. `from`: where the bot stands. */
 export const NICHES = [
-  { at: [2, -1], water: "low", from: 1 }, { at: [1, -1], water: "low", from: 2 }, { at: [0, 0], water: "low", from: 2 }, { at: [3, 0], water: "low", from: 1 },
-  { at: [0, 1], water: "high", from: 2 }, { at: [0, 2], water: "high", from: 2 }, { at: [3, 1], water: "high", from: 1 }, { at: [3, 2], water: "high", from: 1 },
+  { at: [2, -1], water: "l2", from: 1 }, { at: [3, 0], water: "l2", from: 1 }, { at: [1, -1], water: "l1", from: 2 }, { at: [0, 0], water: "l1", from: 2 },
+  { at: [0, 1], water: "h1", from: 2 }, { at: [0, 2], water: "h1", from: 2 }, { at: [3, 1], water: "h2", from: 1 }, { at: [3, 2], water: "h2", from: 1 },
   { at: [1, 3], water: "top", from: 1 }, { at: [2, 3], water: "top", from: 2 },
 ];
 
@@ -107,6 +109,7 @@ export const picks = {
   budget: 3000,
   done: (c) => past(c) || lit(c) || digsLeft(c) >= 70 || !canMakePick(c),
   async run(c) {
+    if (c.inv.freeSlots() < 3) await c.inv.tidy();
     if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) throw new Fail(c.act.why ?? "craft", "pickaxe");
   },
 };
@@ -177,10 +180,10 @@ export const water = {
   done: (c) => past(c) || lit(c) || c.inv.has("water_bucket") || (c.memory.site && waterInside(c, new Frame(c.memory.site))),
   ready: (c) => c.inv.has("bucket") || "no_bucket",
   async run(c) {
-    let at = -99;
+    let at = -99, last = [];
     const known = () => {
-      if (c.ticks - at >= 20) { at = c.ticks; c.sight.scan(["water"], { range: 48, budget: 600 }); }
-      return sources(c, "water", { limit: 80, radius: 90, filter: (p) => !c.badWater?.has(`${p.x >> 2},${p.z >> 2}`) });
+      if (c.ticks - at >= 20) { at = c.ticks; last = waterSeen(c); }
+      return last;
     };
     const src = known();
     if (!src.length) return delve(c, () => known().length > 0, "water");
@@ -191,6 +194,12 @@ export const water = {
     throw new Fail("water_out_of_reach");
   },
 };
+
+/** Still water with nothing on top, in sight right now. */
+function waterSeen(c) {
+  const C = c.cells;
+  return c.sight.look(["water"], { radius: 40, limit: 40, tries: 300, filter: (p) => isSource(C, p.x, p.y, p.z) && !(C.at(p.x, p.y + 1, p.z) & (F.WATER | F.LAVA)) && !c.badWater?.has(`${p.x >> 2},${p.z >> 2}`) });
+}
 
 export const lava = {
   name: "lava",
@@ -289,6 +298,11 @@ export const nether = {
   ready: (c) => lit(c) || "no_portal",
   async run(c) {
     const p = new Vec3(...c.memory.portal);
+    // whoever has just come through stays on cooldown for as long as he stands in the portal: out first, then in again
+    if (c.cells.nameAt(c.bot.entity.position.floored()) === "nether_portal") {
+      await c.nav.go({ done: (x, y, z) => Math.hypot(x - p.x, z - p.z) >= 1.9 && !nearPortal(c, x, y, z), h: () => 0 }, { timeout: 400, soft: true, plan: { maxNodes: 4000 } });
+      await c.tick(20);
+    }
     await c.nav.go(goal.near(p, 1), { timeout: 2400, plan: { maxDrop: 2 } });
     c.survive.mute("mob", 200);
     try {
@@ -312,7 +326,7 @@ export const foothold = {
     const home = new Vec3(...at);
     const C = c.cells.refresh();
     // a stand next to the frame, not in it: nothing may push the bot back through. Over lava the navigator lays the floor.
-    const g = { done: (x, y, z) => !(C.at(x, y, z) & F.HURT) && !C.grid.lavaNear(x, y, z) && Math.hypot(x - home.x, z - home.z) >= 1.9 && Math.hypot(x - home.x, z - home.z) <= 6, h: (x, y, z) => Math.max(0, 2 - Math.hypot(x - home.x, z - home.z)) * 3.6 };
+    const g = { done: (x, y, z) => !(C.at(x, y, z) & F.HURT) && !nearPortal(c, x, y, z) && !C.grid.lavaNear(x, y, z) && Math.hypot(x - home.x, z - home.z) >= 1.9 && Math.hypot(x - home.x, z - home.z) <= 6, h: (x, y, z) => Math.max(0, 2 - Math.hypot(x - home.x, z - home.z)) * 3.6 };
     await c.nav.go(g, { timeout: 1200, plan: { maxDrop: 2 } });
     const closed = await c.nav.bunker();
     const t0 = c.ticks;
@@ -320,10 +334,18 @@ export const foothold = {
       if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
       await c.tick(10);
     }
+    if (!inNether(c)) throw new Fail("carried_back");
     c.remember({ foothold: c.where() });
     c.journal.log("note", { text: `foothold in the nether, hp ${c.bot.health.toFixed(0)}, bunker ${closed ? "closed" : "open"}` });
   },
 };
+
+/** A portal cell here or beside: standing there long enough carries the bot away. */
+function nearPortal(c, x, y, z) {
+  const C = c.cells;
+  for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1]) if (C.name(x + dx, y + dy, z + dz) === "nether_portal") return true;
+  return false;
+}
 
 export const TO_NETHER = [picks, lighter, water, lava, portal, nether, foothold];
 
@@ -332,7 +354,7 @@ export const TO_NETHER = [picks, lighter, water, lava, portal, nether, foothold]
 function lakeNow(c) {
   if (c._lakeAt && c.ticks - c._lakeAt < 20) return c._lake;
   c._lakeAt = c.ticks;
-  const all = sources(c, "lava", { radius: 120, limit: 600 });
+  const all = sources(c, "lava", { radius: 120, limit: 600, filter: (p) => !c.badLakes?.some((q) => Math.hypot(p.x - q[0], p.z - q[2]) < 14) });
   c._lake = null;
   const need = c.memory.site ? missing(c, new Frame(c.memory.site)).length + 1 : 12;
   for (let i = 0; i < Math.min(all.length, 60); i += 4) {
@@ -351,7 +373,8 @@ async function fill(c, lake, fr, want = 9) {
     c.cells.refresh();
     const live = lake.filter((p) => !bad.has(`${p.x},${p.y},${p.z}`) && isSource(c.cells, p.x, p.y, p.z) && !(c.cells.at(p.x, p.y + 1, p.z) & F.LAVA));
     if (!live.length) throw new Fail("lake_empty");
-    await c.nav.go(scoopGoal(c, live), { timeout: 3000, plan: fr ? { keep: fr.keep } : {} });
+    const plan = fr ? { keep: fr.keep } : {};
+    if (!(await c.nav.go(scoopGoal(c, live), { timeout: 3000, soft: true, plan: { ...plan, maxNodes: 20000 } })) && !(await pier(c, live, plan))) { giveUp(c, lake); throw new Fail("lava_no_way"); }
     await c.nav.center(); // the aim was computed for the middle of the cell
     let got = false;
     for (const p of near(c, live, 4.6)) if ((got = await scoop(c, p))) break;
@@ -361,6 +384,32 @@ async function fill(c, lake, fr, want = 9) {
       if (k >= 6) throw new Fail("lava_out_of_reach");
     }
   }
+}
+
+/** The shore is scooped empty: lay a block into the lava next to the shore and go on from there. */
+async function pier(c, live, plan) {
+  for (let k = 0; k < 6; k++) {
+    const C = c.cells.refresh();
+    const edge = (x, y, z) => [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(x + dx, y - 1, z + dz)).filter((p) => C.at(p.x, p.y, p.z) & F.LAVA && C.at(p.x, p.y + 1, p.z) & F.PASS && !(C.at(p.x, p.y + 1, p.z) & F.LAVA) && C.at(p.x, p.y + 2, p.z) & F.PASS);
+    const gap = (p) => Math.min(...live.map((q) => Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z)));
+    const g = { done: (x, y, z) => !(C.at(x, y, z) & F.LAVA) && edge(x, y, z).some((p) => gap(p) < 7), h: (x, y, z) => Math.max(0, gap({ x, y, z }) - 6) * 3.6 };
+    if (!(await c.nav.go(g, { timeout: 1200, soft: true, plan: { ...plan, maxNodes: 20000 } }))) return false;
+    await c.nav.center();
+    const f = c.nav.feet();
+    const to = edge(f.x, f.y, f.z).sort((a, b) => gap(a) - gap(b))[0];
+    if (!to || !(await c.act.place(to))) return false;
+    c.journal.note(`pier into the lava at ${to.x},${to.y},${to.z}`);
+    if (await c.nav.go(scoopGoal(c, live), { timeout: 600, soft: true, plan: { ...plan, maxNodes: 8000 } })) return true;
+  }
+  return false;
+}
+/** This lake is of no use. A frame that is only begun is left with it, a frame nearly done waits for lava from elsewhere. */
+function giveUp(c, lake) {
+  const p = lake[0];
+  (c.badLakes ??= []).push([p.x, p.y, p.z]);
+  c._lakeAt = -99;
+  const begun = c.memory.site ? 10 - missing(c, new Frame(c.memory.site)).length : 0;
+  c.remember({ lake: null, ...(begun < 5 ? { site: null } : {}) });
 }
 
 /** Out through the doorway on foot: in running water the navigator would swim and hit the lintel. */
@@ -382,7 +431,7 @@ async function fetchLava(c, fr, want) {
   await leave(c, fr);
   c.brace.free();
   const p = c.memory.lake;
-  let lake = lakeNow(c) ?? sources(c, "lava", { from: new Vec3(...p), radius: 14, limit: 400 });
+  let lake = lakeNow(c) ?? (p ? sources(c, "lava", { from: new Vec3(...p), radius: 14, limit: 400 }) : []);
   if (!lake.length) throw new Fail("lake_empty");
   await fill(c, lake, fr, want);
   c.journal.note(`lava buckets ${c.inv.count("lava_bucket")}`);
@@ -451,9 +500,10 @@ async function putWater(c, fr, k) {
   if (now) await takeWater(c, fr);
   if (!c.inv.has("water_bucket")) throw new Fail("no_water");
   if (k === "top") for (const q of [[2, 3], [2, 4], [1, 3]]) { const p = fr.at(...q); if (!isObsidian(c, p)) { await stepTo(c, fr.at(q[0], 0)); if (!(await c.act.dig(p))) throw new Fail("carve", q.join()); } }
-  for (const s of [2, 1]) {
+  const u = WATER_AT[k][0];
+  for (const s of k === "top" ? [u, 3 - u] : [3 - u, u]) {
     await stepTo(c, fr.at(s, 0));
-    if (await pour(c, fr.at(...WATER_AT[k]), "water_bucket")) { c.journal.note(`water ${k}`); await c.tick(k === "low" ? 12 : 30); return; }
+    if (await pour(c, fr.at(...WATER_AT[k]), "water_bucket")) { c.journal.note(`water ${k}`); await c.tick(k[0] === "l" ? 6 : 26); return; }
   }
   throw new Fail("water_pour", k);
 }
@@ -486,7 +536,11 @@ async function cast1(c, fr, n) {
 
 async function light(c, fr) {
   if (!inside(c, fr)) await enter(c, fr);
-  for (const [u, v] of INSIDE) if (!c.cells.is(fr.at(u, v), F.PASS)) await c.act.dig(fr.at(u, v));
+  // a wall of the hiding place, or lava that landed one cell off: obsidian breaks under an iron pickaxe too, it only drops nothing
+  for (const [u, v] of INSIDE) if (!c.cells.is(fr.at(u, v), F.PASS)) {
+    if (isObsidian(c, fr.at(u, v))) await stepTo(c, fr.at(3 - u, 0));
+    await c.act.dig(fr.at(u, v), isObsidian(c, fr.at(u, v)) ? { mustHarvest: true, tool: c.inv.find(/^(iron|stone)_pickaxe$/) } : {});
+  }
   if (waterInside(c, fr) !== "top") await takeWater(c, fr);
   const wet = () => INSIDE.some(([u, v]) => c.cells.is(fr.at(u, v), F.WATER));
   for (let t = 0; t < 300 && wet(); t += 5) await c.tick(5);
