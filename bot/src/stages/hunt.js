@@ -66,7 +66,7 @@ export async function kill(c, prey) {
 }
 
 /** Nothing around: walk 50 blocks at a time in one direction. */
-async function search(c) {
+export async function search(c) {
   const legs = (c.memory.preyLegs = (c.memory.preyLegs ?? 0) + 1);
   if (legs > 10) { c.memory.noPreyUntil = c.ticks + 24000; c.memory.preyLegs = 0; throw new Fail("no_prey"); }
   const f = c.nav.feet();

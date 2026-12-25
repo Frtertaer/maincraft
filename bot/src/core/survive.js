@@ -84,6 +84,8 @@ export class Survive {
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
     const bite = (b.food <= 14 || (b.food <= 17 && b.health <= 14)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
+    // nothing left to eat: whatever is being done now, food comes first (stages/meals.js)
+    if (c.ticks % 40 === 0 && !muted("hungry") && c.memory.kit && !c.memory.netherDone && c.dimension === "overworld" && b.food < 18 && b.entity.onGround && c.inv.foodBank() < 6) return { kind: "hungry" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
     if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
@@ -106,6 +108,7 @@ export class Survive {
       if (threat.kind === "lava") return await this.outOfLava();
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
+      if (threat.kind === "hungry") return this.mute("hungry", 2400); // the runner looks at the route again after every alarm
       if (threat.kind === "rest") return await this.rest();
       if (threat.kind === "night") { if (!(await nightCamp(c))) this.mute("night", 600); return; }
       if (threat.kind === "mob") return await this.mob(threat);

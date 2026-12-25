@@ -68,7 +68,7 @@ export class Inv {
     return best;
   }
   /** Total nourishment carried, in hunger points. */
-  foodBank() { return this.items.reduce((s, i) => s + (BAD_FOOD.has(i.name) ? 0 : this.foodPoints(i) * i.count), 0); }
+  foodBank({ skip = {} } = {}) { return this.items.reduce((s, i) => s + (BAD_FOOD.has(i.name) || i.name in skip ? 0 : this.foodPoints(i) * i.count), 0); }
 
   /** Put on the best armour and shield. Cheap to call often. */
   async wear({ goldFeet = false } = {}) {
