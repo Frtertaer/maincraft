@@ -78,7 +78,7 @@ export async function hull(c, keep = []) {
 export async function shut(c, max = 170) {
   const ok = await hull(c);
   if (!ok) return false;
-  for (let t = 0, calm = 0; t < max && calm < 8; t++) { calm = blazes(c, 24).some((e) => burning(c, e) > 0) ? 0 : calm + 1; await c.tick(); }
+  for (let t = 0, calm = 0; t < max && calm < 8; t++) { calm = blazes(c, 40).some((e) => burning(c, e) > 0) ? 0 : calm + 1; await c.tick(); }
   return true;
 }
 
@@ -96,11 +96,11 @@ export function install(c) {
       const b = path[i];
       const C = c.cells.refresh();
       const bare = path[i].t === M.BRIDGE || (C.at(b.x, b.y, b.z) | C.at(b.x, b.y + 1, b.z)) & F.PASS;
-      if (bare && c.inv.countBlocks() < 9) return "no-blocks"; // enough to close the cell we stand in, not for one more
+      if (path[i].t === M.BRIDGE && c.inv.countBlocks() < 9) return "no-blocks"; // enough to close the cell we stand in, not for one more
       if (!bare || !volley(c)) return null;
       const a = path[i - 1];
       await hull(c, [[a.x * 2 - b.x, b.y, a.z * 2 - b.z], [a.x * 2 - b.x, b.y + 1, a.z * 2 - b.z]]);
-      for (let t = 0; t < 130 && blazes(c, 24).some((e) => burning(c, e) > 0); t++) await c.tick();
+      for (let t = 0; t < 130 && blazes(c, 40).some((e) => burning(c, e) > 0); t++) await c.tick();
       return "shut";
     },
     async after(path, i) {

@@ -394,7 +394,8 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   c.tube = m === "mole" && (hot(c) || !!c.memory.fort || c.stage === "rods");
   if (c.tube && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
-  if (have < (c.tube ? 70 : 14)) await gather(c, c.tube ? 130 : 64); // the walled bridge eats up to seven blocks a metre
+  const tube = c.tube;
+  if (have < (tube ? 70 : 14)) { await gather(c, tube ? 130 : 64); c.tube = tube; } // the walled bridge eats up to seven blocks a metre
   const poor = have < 60 || c.tube || hot(c); // and so does one who has just been hunted
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
@@ -420,6 +421,7 @@ export function windows(c, { rock = 5, min = 14 } = {}) {
 }
 /** Blocks for the pockets: a stretch of tunnel through solid rock. */
 export async function gather(c, want = 64) {
+  c.tube = false; // the walls would eat what the tunnel gives
   for (let k = 0; k < 5 && c.inv.countBlocks() < want; k++) {
     const p = c.nav.feet();
     await c.nav.go(goal.away([{ x: p.x, z: p.z }], 12), { mode: "mole", timeout: 400, stall: 200, soft: true, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, weight: 2, maxDrop: 3 } });
