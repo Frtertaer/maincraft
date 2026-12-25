@@ -179,6 +179,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const raised = (x, y, z) => !!(g.f(x, y, z) & F.LOW) && g.top(x, y, z) > 0.2;
 
   let best = 0;
+  let far = 0; // просто ближайший к цели: берём его, когда по цене любой шаг кажется хуже места
   let bestScore = Infinity;
   const add = (x, y, z, cost, t, from, placed) => {
     if (!(cost < 1e6) || y < minY || y > maxY || Math.abs(x - start.x) > 1000 || Math.abs(z - start.z) > 1000) return;
@@ -219,6 +220,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       break;
     }
     // край известного: лучший узел тот, от которого ближе всего до цели, с поправкой на пройденное
+    if (H[i] < H[far]) far = i;
     const score = H[i] + G[i] * 0.15;
     if (score < bestScore) {
       bestScore = score;
@@ -395,7 +397,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     }
   }
 
-  const end = found >= 0 ? found : best;
+  const end = found >= 0 ? found : best || far;
   const path = [];
   for (let i = end; i >= 0; i = P[i]) path.push({ x: X[i], y: Y[i], z: Z[i], t: T[i] });
   path.reverse();
