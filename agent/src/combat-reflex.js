@@ -884,6 +884,7 @@ export class CombatReflex {
     this.running = false;
     if (this._timer) clearTimeout(this._timer);
     this._timer = null;
+    if (this._packEscapeTimer) clearTimeout(this._packEscapeTimer); this._packEscapeTimer = null;
     if (this._onHurt) this.bot.removeListener("entityHurt", this._onHurt);
     if (this._onEntitySwingArm) this.bot.removeListener("entitySwingArm", this._onEntitySwingArm);
     if (this._onEntityGone) this.bot.removeListener("entityGone", this._onEntityGone);
@@ -2522,7 +2523,8 @@ export class CombatReflex {
     } catch { /* ignore */ }
     this._engagedUntil = Math.max(this._engagedUntil || 0, now + 1200); this._stats.kites += 1;
     await this._startBlock();
-    setTimeout(() => { try { bot.setControlState("forward", false); bot.setControlState("sprint", false); } catch { /* ignore */ } }, 1100);
+    if (this._packEscapeTimer) { clearTimeout(this._packEscapeTimer); this._packEscapeTimer = null; }
+    this._packEscapeTimer = setTimeout(() => { this._packEscapeTimer = null; try { bot.setControlState("forward", false); bot.setControlState("sprint", false); } catch { /* ignore */ } }, 1100);
     return true;
   }
 
@@ -3743,7 +3745,7 @@ export class CombatReflex {
       !finishConfirmed &&
       !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpNow));
     const dropEdgeGuard = this._dropEdgeKnockbackGuard(target, hpNow, null) && !finishConfirmed;
-    const shieldGuard = !!this._shieldMeleeHold(4.5) && hpNow <= 12 && !finishConfirmed && (this._inNether() || !this._surfacePacked(7));
+    const shieldGuard = !!this._shieldMeleeHold(4.5) && hpNow <= 12 && !finishConfirmed;
     if (lowHpNetherGuard || dropEdgeGuard || shieldGuard) {
       if (shieldGuard && target?.position) this._faceThreat(target.position, name);
       await this._startBlock();
@@ -3806,7 +3808,7 @@ export class CombatReflex {
         !finishAfterAim &&
         !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpAfterAim));
       const dropEdgeAfterAim = this._dropEdgeKnockbackGuard(target, hpAfterAim, null) && !finishAfterAim;
-      const shieldAfterAim = !!this._shieldMeleeHold(4.5) && hpAfterAim <= 12 && !finishAfterAim && (this._inNether() || !this._surfacePacked(7));
+      const shieldAfterAim = !!this._shieldMeleeHold(4.5) && hpAfterAim <= 12 && !finishAfterAim;
       if (lowHpAfterAim || dropEdgeAfterAim || shieldAfterAim) {
         if (shieldAfterAim && target?.position) this._faceThreat(target.position, name);
         await this._startBlock();
@@ -3981,6 +3983,13 @@ export class CombatReflex {
 
     const packInfo = !this._inNether() ? this._surfacePackInfo(7) : null;
     if (packInfo?.packed && (hp <= 16 || packInfo.threats.length >= 3) && await this._surfacePackEscape(packInfo, now)) { bot._combatReflexUntil = now + 400; return; }
+    if (packInfo?.packed && (hp <= 16 || packInfo.threats.length >= 3)) {
+      bot._combatReflexUntil = now + 400;
+      if (bot._phaseMove) { bot._phaseMove = null; try { bot.pathfinder?.setGoal?.(null); } catch {} }
+      if (packInfo.nearest?.e?.position) this._faceThreat(packInfo.nearest.e.position, packInfo.nearest.name);
+      try { bot.setControlState("forward", false); bot.setControlState("sprint", false); } catch {}
+      await this._startBlock(); return;
+    }
     if (!this._inNether() && hp <= 12 && !packInfo?.packed && !activeNetherMelee) {
       const lone = this._groundMeleeContact(4.5);
       if (lone) { this._engagedUntil = Math.max(this._engagedUntil, now + 1200); this._kiteAway(lone.e); bot._combatReflexUntil = now + 400; return; }
