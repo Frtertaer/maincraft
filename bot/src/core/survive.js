@@ -7,12 +7,20 @@ import vec3 from "vec3";
 import { F } from "./cells.js";
 const { Vec3 } = vec3;
 
-/** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
+/** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover; calm: only when provoked. */
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 6, calm: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
+
+/** The screaming face of an enderman: a metadata flag, found by name because its index differs between versions. */
+export function angry(bot, e) {
+  const keys = bot.registry.entitiesByName.enderman?.metadataKeys;
+  const i = keys ? keys.findIndex((k) => /creepy/.test(k)) : -1;
+  const v = e.metadata?.[i < 0 ? 17 : i];
+  return v === true || v === 1;
+}
 
 export class Survive {
   constructor(ctx) {
@@ -20,6 +28,7 @@ export class Survive {
     this.enabled = true;
     this.hurtAt = -1e9;
     this.lastHp = 20;
+    this.perched = false; // on a post among endermen: they are the work, not a threat
     this.cool = new Map(); // kind -> tick until which the alarm is muted (it was handled and nothing better can be done)
   }
 
@@ -30,6 +39,7 @@ export class Survive {
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
       if (!k || e === bot.entity || !e.isValid) continue;
+      if (k.calm && (this.perched || !angry(bot, e))) continue;
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
     }
@@ -91,6 +101,7 @@ export class Survive {
     const k = MOBS[e.name] ?? {};
     const weapon = c.inv.weapon();
     const strong = c.bot.health >= 10 && weapon && !/pickaxe/.test(weapon.name);
+    if (k.blast && c.bot.inventory.slots[45]?.name === "shield") return this.brace(e, k);
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
     if ((k.flee || k.blast || !strong) && c.inv.countBlocks() >= 8 && c.bot.entity.onGround) {
       const ok = await c.nav.bunker();
@@ -98,6 +109,33 @@ export class Survive {
       if (ok) { await this.rest({ min: 60, max: 600 }); this.mute("mob", 40); return; }
     }
     await this.fight(e, k, weapon);
+  }
+
+  /**
+   * Creeper: face it with the shield up until it has blown itself up. A raised shield takes the whole blast, while a blow
+   * lowers it for longer than the fuse forgives, and a wall only postpones the meeting: it waits right behind.
+   */
+  async brace(e, k) {
+    const { bot } = this.ctx;
+    const c = this.ctx;
+    const hp = bot.health;
+    const t0 = c.ticks;
+    let far = 0, last = null;
+    this.ctx.nav.halt();
+    bot.activateItem(true);
+    try {
+      while (c.ticks - t0 < 300 && far < 30) {
+        const t = bot.entities[e.id];
+        if (!t?.isValid) break;
+        last = this.gap(t);
+        far = last > (k.near ?? 6) + 3 || !this.canSee(t) ? far + 1 : 0;
+        await bot.lookAt(t.position.offset(0, 1, 0), true);
+        await c.tick();
+      }
+      await c.tick(3);
+    } finally { bot.deactivateItem(); }
+    c.journal.log("survive", { what: "brace", mob: e.name, gone: !bot.entities[e.id], d: last && +last.toFixed(1), lost: +(hp - bot.health).toFixed(1), ticks: c.ticks - t0 });
+    if (bot.entities[e.id]) this.mute("mob", 20);
   }
 
   /** Melee with the full attack cooldown, shield up between the blows. */

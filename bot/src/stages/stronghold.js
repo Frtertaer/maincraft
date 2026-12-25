@@ -110,7 +110,7 @@ const explorer = (c) => { let x = explorers.get(c); if (!x) explorers.set(c, (x 
 
 async function search(c, est) {
   const x = explorer(c);
-  x.look();
+  if (c.nav.feet().y < 50) x.look();
   if (x.rooms() < 6) await digIn(c, x, est);
   const watch = () => { if (c.ticks - x.lastLook >= 8) x.look(); return !!ring(c); };
   for (let k = 0; k < 400; k++) {
@@ -192,7 +192,8 @@ async function openDoor(c, p) {
 async function digIn(c, x, est) {
   const at = { x: est.x + 4, z: est.z + 4 };
   const low = (c.bot.game.minY ?? 0) + 12;
-  const inside = () => { if (c.ticks - x.lastLook >= 6) x.look(); return x.rooms() >= 6; };
+  const top = c.nav.feet().y - 5; // the sky and the hills are not worth remembering
+  const inside = () => { if (c.nav.feet().y > top) return false; if (c.ticks - x.lastLook >= 6) x.look(); return x.rooms() >= 6; };
   const off = (a, b) => Math.max(0, Math.hypot(a - at.x, b - at.z) - 1.5);
   const down = { done: (a, y, b) => y <= low && off(a, b) < 2, h: (a, y, b) => off(a, b) * 14 + (y - low) * 12 };
   const r = await c.nav.go(down, { timeout: 7200, stall: 1200, soft: true, until: inside, plan: { weight: 1.5, maxNodes: 60000, wet: 300, swim: 60, dive: 60 } });

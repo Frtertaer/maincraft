@@ -1,0 +1,146 @@
+/**
+ * Endermen from a post. The bot stands on a column of three blocks: an enderman is 2.9 tall and its arms do not reach up,
+ * so nobody around the foot can touch it, while the sword reaches three blocks down to their heads. Three blocks and
+ * three seconds per post, so the post goes where an enderman was seen, not the other way round.
+ */
+import vec3 from "vec3";
+import { goal } from "../core/nav.js";
+import { F } from "../core/cells.js";
+import { angry } from "../core/survive.js";
+const { Vec3 } = vec3;
+
+const HEAD = 2.55; // eye height of an enderman
+const TALL = 3;
+const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+
+export class Perch {
+  constructor(c) { this.c = c; this.top = null; this.foot = null; this.kills = 0; this.been = []; this.skip = new Map(); this.bad = new Set(); }
+
+  /** Endermen in sight, nearest first. */
+  targets(r = 60, eye = this.c.act.eye()) {
+    const { c } = this;
+    return Object.values(c.bot.entities)
+      .filter((e) => e.name === "enderman" && e.isValid && (this.skip.get(e.id) ?? -1) < c.ticks && dist(e.position, eye) < r && c.act.clearLine(eye, e.position.offset(0, HEAD, 0)))
+      .sort((a, b) => dist(a.position, eye) - dist(b.position, eye));
+  }
+  near(r) { const { c } = this; return Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && c.survive.gap(e) < r).sort((a, b) => c.survive.gap(a) - c.survive.gap(b)); }
+
+  /**
+   * Floor cell for the column. All floors within two blocks are at most one block above it, most of them level; the
+   * top is three blocks above the highest of them. An enderman must be visible from the top.
+   */
+  site(r = 7) {
+    const { c } = this;
+    const C = c.cells.refresh();
+    const f = c.nav.feet();
+    const seen = Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && dist(e.position, c.bot.entity.position) < 60);
+    const floor = (x, y, z) => { for (let h = 3; h >= -3; h--) if (C.at(x, y + h - 1, z) & F.STAND && C.at(x, y + h, z) & F.PASS && C.at(x, y + h + 1, z) & F.PASS) return h; return null; };
+    const list = [];
+    for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -3; dy <= 3; dy++) {
+      const x = f.x + dx, y = f.y + dy, z = f.z + dz;
+      if (!(C.at(x, y - 1, z) & F.STAND) || C.at(x, y - 1, z) & F.FALL || this.bad.has(`${x},${y},${z}`)) continue;
+      let up = 0, level = 0, ok = true;
+      for (let a = -2; ok && a <= 2; a++) for (let b = -2; ok && b <= 2; b++) {
+        if (C.at(x + a, y - 1, z + b) & F.LAVA || C.at(x + a, y, z + b) & (F.LAVA | F.WATER)) ok = false;
+        const h = floor(x + a, y, z + b);
+        if (h === null) continue;
+        if (h > 1) ok = false;
+        else { up = Math.max(up, h); if (Math.abs(a) <= 1 && Math.abs(b) <= 1 && h > -1) level++; }
+      }
+      if (!ok || level < 6) continue;
+      const top = y + TALL + up;
+      for (let h = y; ok && h <= top + 2; h++) if (!(C.at(x, h, z) & F.PASS) || C.at(x, h, z) & F.WATER) ok = false;
+      if (!ok) continue;
+      const eye = new Vec3(x + 0.5, top + 1.62, z + 0.5);
+      const n = seen.filter((e) => c.act.clearLine(eye, e.position.offset(0, HEAD, 0), null, C)).length;
+      if (n) list.push({ x, y, z, top, n, s: Math.hypot(dx, dz) + Math.abs(dy) * 2 + up - Math.min(n, 3) });
+    }
+    return list.sort((a, b) => a.s - b.s)[0] ?? null;
+  }
+
+  /** Walk to the site and raise the column. */
+  async climb(s) {
+    const { c } = this;
+    const floor = new Vec3(s.x, s.y, s.z);
+    this.top = new Vec3(s.x, s.top, s.z);
+    this.foot = floor;
+    if (!(await c.nav.go(goal.at(floor), { timeout: 500, stall: 200, soft: true }))) return this.fail(s);
+    for (let y = s.y; y < s.top; y++) {
+      const r = await c.nav.trip.walker._pillar({ x: s.x, y, z: s.z }, { x: s.x, y: y + 1, z: s.z }, () => c.nav.guard());
+      if (!r.ok) return this.fail(s);
+    }
+    c.nav.halt();
+    return true;
+  }
+  fail(s) { this.bad.add(`${s.x},${s.y},${s.z}`); this.top = null; return false; }
+  up() { return !!this.top && this.c.bot.entity.position.y > this.top.y - 0.3; }
+
+  /** Dig the column from under the feet: the blocks come along. */
+  async down() {
+    const { c } = this;
+    if (!this.top) return;
+    const { x, z } = this.top;
+    for (let y = this.top.y - 1; y >= this.foot.y; y--) {
+      await c.act.dig(new Vec3(x, y, z));
+      for (let t = 0; t < 12 && !(c.bot.entity.onGround && c.bot.entity.position.y < y + 0.1); t++) await c.tick();
+    }
+    this.top = null;
+  }
+
+  /** Look one in the eyes until it screams, then look away: it freezes while it is stared at. */
+  async provoke(e) {
+    const { c } = this;
+    let yes = false;
+    for (let t = 0; t < 60 && e.isValid && !yes; t++) {
+      await c.bot.lookAt(e.position.offset(0, HEAD, 0), true);
+      await c.tick();
+      yes = angry(c.bot, e);
+      if (t === 30 && !c.act.clearLine(c.act.eye(), e.position.offset(0, HEAD, 0))) break;
+    }
+    if (!yes) this.skip.set(e.id, c.ticks + 200);
+    await this.away();
+    return yes;
+  }
+  /** Straight down is the only direction with no eyes in it. */
+  async away() { await this.c.bot.look(this.c.bot.entity.yaw, -1.45, true); }
+
+  /** Hit whoever stands at the foot. Ends with a kill or when nobody has come for a while. */
+  async fight({ patience = 200 } = {}) {
+    const { c } = this;
+    const { bot } = c;
+    const w = c.inv.weapon();
+    if (w) await c.act.hold(w);
+    const speed = /sword/.test(w?.name ?? "") ? 13 : /axe/.test(w?.name ?? "") ? 22 : 10;
+    let last = -100, quiet = c.ticks, hits = 0;
+    const mine = new Map(), drops = [];
+    bot.setControlState("sneak", true); // the top is one block wide
+    try {
+      while (c.ticks - quiet < patience && this.up()) {
+        const e = this.near(2.95)[0];
+        if (e && c.ticks - last >= speed) {
+          await bot.lookAt(this.spot(e), true);
+          bot.attack(e);
+          last = quiet = c.ticks;
+          hits++;
+          mine.set(e.id, e.position.clone());
+        } else if (!e || c.ticks - last === 2) await this.away();
+        for (const [id, pos] of mine) {
+          const q = bot.entities[id];
+          if (q?.isValid) mine.set(id, q.position.clone());
+          else { mine.delete(id); if (pos.distanceTo(bot.entity.position) < 8) { this.kills++; drops.push(pos); } }
+        }
+        if (drops.length && !this.wild().length) break;
+        await c.tick();
+      }
+    } finally { bot.setControlState("sneak", false); }
+    return { hits, drops };
+  }
+  /** Angry ones that are still around. */
+  wild(r = 32) { const { c } = this; const p = c.bot.entity.position; return Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && dist(e.position, p) < r && angry(c.bot, e)); }
+  /** Point of the body nearest to the eye. */
+  spot(e) {
+    const eye = this.c.act.eye();
+    return new Vec3(cl(eye.x, e.position.x - 0.25, e.position.x + 0.25), cl(eye.y, e.position.y + 0.2, e.position.y + 2.8), cl(eye.z, e.position.z - 0.25, e.position.z + 0.25));
+  }
+}
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
