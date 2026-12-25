@@ -264,9 +264,11 @@ async function delve(c, seen, what) {
   const level = lavaLevel(c.bot.registry) + 2;
   const eyes = (c.eyes ??= new Explorer(c));
   const low = (c.memory.lavaLow = Math.min(c.memory.lavaLow ?? 999, c.nav.feet().y));
+  // higher caves hold more teeth than lava: through the rock past them, and only down there by eye
+  const deep = level + 14;
   const price = (q) => (q.y > Math.max(low - 3, level + 12) ? Infinity : 2.5 * Math.max(0, q.y - level));
   const cave = () => { if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
-  if (c.nav.feet().y < 45 && cave()) {
+  if (c.nav.feet().y <= deep && cave()) {
     c.journal.note(`${what}: walking the cave from ${c.where()}, ${eyes.open.size} places`);
     const r = await eyes.walk({ until: seen, budget: 5000, price: (q) => (q.y > Math.max(c.nav.feet().y + 8, level + 16) ? Infinity : 2.5 * Math.max(0, q.y - level)) });
     c.journal.note(`${what}: ${r} at ${c.where()}`);
@@ -274,14 +276,14 @@ async function delve(c, seen, what) {
     if (seen()) return;
     if (r === "budget") eyes.open.clear();
   }
-  const stop = () => seen() || (c.nav.feet().y < 45 && cave());
+  const stop = () => seen() || (c.nav.feet().y <= deep && cave());
   const f = c.nav.feet();
   if (f.y > level + 1) {
     // inside the rock the navigator keeps away from water by itself; from a shore or a sea floor it would dig a well
     const C = c.cells.refresh();
     if (C.at(f.x, f.y, f.z) & F.WATER || (f.y > 50 && !dryAt(C, f.x, f.y, f.z))) return ashore(c);
     c.journal.note(`${what}: digging down from ${f.y}`);
-    await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 0, openAir: 0 } });
+    await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 25, openAir: 30 } });
     return;
   }
   const h = (c.memory.lavaDir ??= Math.floor(Math.random() * 4));
