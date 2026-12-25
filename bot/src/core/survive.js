@@ -74,6 +74,8 @@ export class Survive {
     const C = c.cells;
     C.refresh();
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
+    // magma under the feet; at the bottom of a flooded cave it also pulls down harder than anyone can swim
+    if (c.dimension !== "nether" && c.ticks - this.hurtAt < 25 && !muted("magma") && C.name(f.x, f.y - 1, f.z) === "magma_block") return { kind: "magma" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
     // in a tunnel water over the head is an accident: back to the air while it is still close
@@ -109,6 +111,7 @@ export class Survive {
     try {
       if (threat.kind === "eat") { if (!(await c.act.eat({ safe: c.bot.food > 2 }))) this.mute("eat", 400); return; }
       if (threat.kind === "lava") return await this.outOfLava();
+      if (threat.kind === "magma") { const f = c.nav.feet(); if (!(await c.act.dig(f.offset(0, -1, 0)))) { this.mute("magma", 60); await c.nav.go({ done: (x, y, z) => c.cells.name(x, y - 1, z) !== "magma_block" && Math.abs(x - f.x) + Math.abs(z - f.z) > 0, h: () => 0 }, { timeout: 200, soft: true, plan: { maxNodes: 3000 } }); } return; }
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
       if (threat.kind === "hungry") return this.mute("hungry", 2400); // the runner looks at the route again after every alarm
