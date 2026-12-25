@@ -494,6 +494,10 @@ jobs:
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
           playwright install --with-deps chromium
 
+      # сторож хоста в замере кадра: остановка процессора раннера и фриз самой страницы — разные вещи
+      - name: Real-time priority for the host witness
+        run: sudo setcap cap_sys_nice+ep "$(readlink -f "$(command -v chrt)")"
+
       - name: bench-linux-overlay
         run: scripts/bench-linux-overlay.sh --seconds 20 --json "$RUNNER_TEMP/linux-overlay.json"
 
@@ -548,6 +552,10 @@ jobs:
         with:
           path: server-pack/.cache
           key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      # сторож хоста в замере кадра: остановка процессора раннера и фриз самой страницы — разные вещи
+      - name: Real-time priority for the host witness
+        run: sudo setcap cap_sys_nice+ep "$(readlink -f "$(command -v chrt)")"
 
       - name: overlay-colocated (TPS ≥ 19.5, P99 MSPT < 35 ms, overlay ≥ 58 FPS with x264 running)
         run: node server-pack/scripts/overlay-colocated.mjs --accept-eula --seconds 20 --json "$RUNNER_TEMP/overlay-colocated.json"

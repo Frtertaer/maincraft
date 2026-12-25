@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 380 · функций: 3846 · рёбер вызова: 4292
+Файлов: 383 · функций: 3881 · рёбер вызова: 4338
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -3713,15 +3713,15 @@ _нет функций_
 |---|---|---|---|
 | `rec` | 8–8 |  |  |
 
-## modules/stream-overlay/overlay-main.js · 229 строк
+## modules/stream-overlay/overlay-main.js · 234 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `num` | 27–30 |  |  |
-| `frame` | 117–138 |  |  |
-| `startBench` | 155–228 |  | `delta`, `sent` |
-| `sent` | 177–177 | 1 |  |
-| `delta` | 183–183 | 1 |  |
+| `frame` | 119–140 |  |  |
+| `startBench` | 157–233 |  | `delta`, `sent` |
+| `sent` | 180–180 | 1 |  |
+| `delta` | 186–186 | 1 |  |
 
 ## modules/stream-overlay/src/boards.js · 225 строк
 
@@ -3888,24 +3888,25 @@ _нет функций_
 | `runFeed` | 11–43 |  |  |
 | `h` | 143–143 |  |  |
 
-## modules/telemetry/src/frame-profiler.js · 181 строк
+## modules/telemetry/src/frame-profiler.js · 194 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `FrameProfiler.constructor` | 28–34 |  | `FrameProfiler.reset` |
-| `FrameProfiler.reset` | 36–53 | 1 |  |
-| `FrameProfiler.markGap` | 59–64 |  |  |
-| `FrameProfiler.beginFrame` | 67–82 |  |  |
-| `FrameProfiler.endFrame` | 85–95 |  |  |
-| `FrameProfiler.summary` | 98–116 |  | `pick`, `round`, `stats.js:summarize` |
-| `FrameProfiler.check` | 123–131 |  | `round`, `summary` |
-| `EventLoopMonitor.constructor` | 139–147 |  |  |
-| `EventLoopMonitor.start` | 149–161 |  |  |
-| `tick` | 152–159 |  |  |
-| `EventLoopMonitor.stop` | 163–166 |  |  |
-| `EventLoopMonitor.summary` | 168–171 |  | `round`, `stats.js:summarize` |
-| `pick` | 174–176 | 1 | `round` |
-| `round` | 178–180 | 4 |  |
+| `FrameProfiler.constructor` | 30–36 |  | `FrameProfiler.reset` |
+| `FrameProfiler.reset` | 38–56 | 1 |  |
+| `FrameProfiler.logFreeze` | 58–60 | 2 |  |
+| `FrameProfiler.markGap` | 66–71 |  |  |
+| `FrameProfiler.beginFrame` | 74–92 |  | `FrameProfiler.logFreeze` |
+| `FrameProfiler.endFrame` | 95–108 |  | `FrameProfiler.logFreeze` |
+| `FrameProfiler.summary` | 111–129 |  | `pick`, `round`, `stats.js:summarize` |
+| `FrameProfiler.check` | 136–144 |  | `round`, `summary` |
+| `EventLoopMonitor.constructor` | 152–160 |  |  |
+| `EventLoopMonitor.start` | 162–174 |  |  |
+| `tick` | 165–172 |  |  |
+| `EventLoopMonitor.stop` | 176–179 |  |  |
+| `EventLoopMonitor.summary` | 181–184 |  | `round`, `stats.js:summarize` |
+| `pick` | 187–189 | 1 | `round` |
+| `round` | 191–193 | 4 |  |
 
 ## modules/telemetry/src/index.js · 3 строк
 
@@ -3928,14 +3929,15 @@ _нет функций_
 | `Interpolator.sample` | 174–197 |  | `lerpAngle` |
 | `lerpAngle` | 201–206 | 1 |  |
 
-## modules/telemetry/test/telemetry.test.mjs · 213 строк
+## modules/telemetry/test/telemetry.test.mjs · 237 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `fakeClock` | 6–9 | 1 |  |
 | `run` | 49–55 |  |  |
-| `run` | 67–76 |  | `fakeClock` |
-| `run` | 86–93 |  |  |
+| `frame` | 69–74 |  |  |
+| `run` | 91–100 |  | `fakeClock` |
+| `run` | 110–117 |  |  |
 
 ## modules/warden-killer/adapter/dig-fix.js · 98 строк
 
@@ -4769,6 +4771,26 @@ _нет функций_
 | `slowSet` | 678–678 | 1 |  |
 | `f` | 746–746 | 2 |  |
 
+## scripts/bench/frame-stalls.mjs · 161 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `r1` | 24–24 | 2 |  |
+| `recordStalls` | 31–55 | 4 | `explain`, `host-witness.mjs:startHostWitness`, `stop` |
+| `finish` | 35–39 | 2 | `stop` |
+| `explain` | 45–48 | 1 | `finish` |
+| `stop` | 50–53 | 2 | `finish` |
+| `frameProblems` | 58–63 | 3 |  |
+| `threadKey` | 65–65 | 3 |  |
+| `pageClock` | 68–73 | 1 | `threadKey` |
+| `heaviest` | 76–83 | 1 |  |
+| `cost` | 85–85 | 1 | `r1` |
+| `describeThreads` | 88–101 | 1 | `cost`, `heaviest`, `threadKey` |
+| `explainStalls` | 110–128 |  | `describeThreads`, `host-witness.mjs:stalledMs`, `pageClock`, `r1`, `threadKey` |
+| `describeStalls` | 131–136 | 3 |  |
+| `steadyMeasure` | 145–153 | 2 | `describeStalls` |
+| `printFrameVerdict` | 156–160 |  | `checks.mjs:printCheck`, `describeStalls` |
+
 ## scripts/bench/hardcore-governor.mjs · 404 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4791,30 +4813,42 @@ _нет функций_
 | `sum` | 322–333 |  | `mean`, `q`, `round`, `sorted` |
 | `pct` | 352–352 |  |  |
 
-## scripts/bench/linux-overlay.mjs · 389 строк
+## scripts/bench/host-witness.mjs · 112 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `opt` | 43–46 |  |  |
-| `sleep` | 66–66 | 1 |  |
-| `secret` | 67–67 | 1 |  |
-| `pct` | 70–70 | 1 | `stats.js:percentile` |
-| `cdpMetrics` | 72–75 | 2 |  |
-| `pluginEmulator` | 78–175 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
-| `chaosSent` | 161–163 | 1 |  |
-| `startEvents` | 164–166 | 2 |  |
-| `stopEvents` | 167–169 | 2 |  |
-| `close` | 170–173 | 3 |  |
-| `donationFeed` | 178–203 | 1 | `one`, `sent`, `stop` |
-| `one` | 182–185 | 1 |  |
-| `sent` | 196–198 | 1 |  |
-| `stop` | 199–201 | 2 |  |
-| `runLinuxOverlay` | 205–300 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `pct`, `pluginEmulator`, `secret`, `sleep`, `startEvents`, `stop` +1 |
-| `busy` | 258–258 | 2 |  |
-| `redactUrl` | 303–307 | 1 |  |
-| `runExternal` | 310–341 |  | `busy`, `cdpMetrics`, `close`, `redactUrl` |
-| `busy` | 329–329 | 2 |  |
-| `verdict` | 344–348 |  | `checks.mjs:printCheck` |
+| `monotonicMs` | 24–24 | 1 |  |
+| `parseCpuList` | 27–35 | 1 |  |
+| `allowedCpus` | 38–44 |  | `parseCpuList` |
+| `watch` | 46–63 |  | `monotonicMs`, `ok` |
+| `ok` | 53–53 | 1 |  |
+| `startHostWitness` | 70–95 | 1 | `proc-sampler.mjs:ProcSampler.resolve`, `stop` |
+| `stop` | 88–93 | 1 |  |
+| `stalledMs` | 98–109 | 1 |  |
+
+## scripts/bench/linux-overlay.mjs · 390 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `opt` | 45–48 |  |  |
+| `sleep` | 68–68 | 1 |  |
+| `secret` | 69–69 | 1 |  |
+| `pct` | 72–72 | 1 | `stats.js:percentile` |
+| `cdpMetrics` | 74–77 | 2 |  |
+| `pluginEmulator` | 80–177 | 1 | `chaosSent`, `close`, `server.js:startBridgeServer`, `startEvents`, `stopEvents` |
+| `chaosSent` | 163–165 | 1 |  |
+| `startEvents` | 166–168 | 2 |  |
+| `stopEvents` | 169–171 | 2 |  |
+| `close` | 172–175 | 3 |  |
+| `donationFeed` | 180–205 | 1 | `one`, `sent`, `stop` |
+| `one` | 184–187 | 1 |  |
+| `sent` | 198–200 | 1 |  |
+| `stop` | 201–203 | 3 |  |
+| `runLinuxOverlay` | 207–304 |  | `busy`, `cdpMetrics`, `close`, `donationFeed`, `frame-stalls.mjs:frameProblems`, `frame-stalls.mjs:recordStalls`, `pct`, `pluginEmulator`, `secret`, `sleep` +3 |
+| `busy` | 262–262 | 2 |  |
+| `redactUrl` | 307–311 | 1 |  |
+| `runExternal` | 314–347 |  | `busy`, `cdpMetrics`, `close`, `frame-stalls.mjs:frameProblems`, `frame-stalls.mjs:recordStalls`, `redactUrl`, `stop` |
+| `busy` | 335–335 | 2 |  |
 
 ## scripts/bench/serve.mjs · 70 строк
 
@@ -4822,15 +4856,15 @@ _нет функций_
 |---|---|---|---|
 | `startStaticServer` | 25–69 | 2 |  |
 
-## scripts/bench/stress-60fps.mjs · 147 строк
+## scripts/bench/stress-60fps.mjs · 150 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `opt` | 36–39 |  |  |
-| `cdpMetrics` | 44–47 | 1 |  |
-| `overlayQuery` | 57–67 | 1 |  |
-| `runStress` | 69–110 |  | `busy`, `cdpMetrics`, `overlayQuery`, `serve.mjs:startStaticServer` |
-| `busy` | 87–87 | 1 |  |
+| `cdpMetrics` | 45–48 | 1 |  |
+| `overlayQuery` | 58–68 | 1 |  |
+| `runStress` | 70–113 |  | `busy`, `cdpMetrics`, `frame-stalls.mjs:frameProblems`, `frame-stalls.mjs:recordStalls`, `overlayQuery`, `serve.mjs:startStaticServer` |
+| `busy` | 90–90 | 1 |  |
 
 ## scripts/bench/warden-adapter.mjs · 172 строк
 
@@ -5321,6 +5355,18 @@ _нет функций_
 | `run` | 31–31 |  | `fetch-paper.mjs:fetchPaper` |
 | `build` | 73–73 |  |  |
 
+## scripts/test/frame-stalls.test.mjs · 153 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `at` | 33–33 | 1 |  |
+| `x` | 34–34 |  | `at` |
+| `stalls` | 82–82 |  |  |
+| `run` | 87–92 |  | `frame-stalls.mjs:steadyMeasure` |
+| `wait` | 130–140 |  | `check` |
+| `check` | 132–132 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
+| `sleep` | 141–141 |  |  |
+
 ## scripts/test/gen-code-map.test.mjs · 64 строк
 
 _нет функций_
@@ -5416,16 +5462,18 @@ _нет функций_
 | `hex` | 20–24 |  |  |
 | `junk` | 58–68 |  |  |
 
-## server-pack/scripts/checks.mjs · 51 строк
+## server-pack/scripts/checks.mjs · 57 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `formatCheck` | 11–14 | 2 |  |
-| `escData` | 17–17 | 3 |  |
-| `escProp` | 18–18 | 2 | `escData` |
-| `errorAnnotation` | 21–25 | 1 | `escData`, `escProp`, `formatCheck` |
+| `escData` | 17–17 | 4 |  |
+| `escProp` | 18–18 | 3 | `escData` |
+| `cut` | 20–20 | 2 |  |
+| `errorAnnotation` | 23–25 | 1 | `cut`, `escData`, `escProp`, `formatCheck` |
 | `logTailAnnotation` | 31–41 |  | `escData`, `escProp` |
 | `printCheck` | 47–50 | 7 | `errorAnnotation`, `formatCheck` |
+| `printWarning` | 53–56 |  | `cut`, `escData`, `escProp` |
 
 ## server-pack/scripts/demo-director.mjs · 219 строк
 
@@ -5577,26 +5625,28 @@ _нет функций_
 | `fetchPaper` | 93–113 | 2 | `digest`, `fromApi`, `unpack` |
 | `opt` | 117–120 |  |  |
 
-## server-pack/scripts/overlay-colocated.mjs · 377 строк
+## server-pack/scripts/overlay-colocated.mjs · 395 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `r1` | 53–53 | 2 |  |
-| `r2` | 54–54 | 4 |  |
-| `startX264` | 59–87 | 1 |  |
-| `tickRate` | 91–96 | 2 |  |
-| `stat` | 98–101 | 1 | `r2`, `stats.js:percentile` |
-| `settle` | 107–118 | 1 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
-| `measureWindow` | 121–146 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stat`, `stats.js:percentile`, `tickRate` |
-| `overlayPhase` | 149–172 | 1 | `measureWindow`, `r2` |
-| `hostInfo` | 174–183 | 1 |  |
-| `main` | 187–369 |  | `check`, `director-stress.mjs:bootServer`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:streamerBot`, `director-stress.mjs:streamerFights`, `hostInfo`, `measureWindow`, `one`, `opt` +9 |
-| `opt` | 189–192 | 1 |  |
-| `check` | 215–218 | 1 | `checks.mjs:printCheck` |
-| `stopFight` | 229–229 | 1 |  |
-| `one` | 268–271 | 1 |  |
-| `groups` | 288–288 |  |  |
-| `fmt` | 325–325 |  |  |
+| `r1` | 57–57 | 2 |  |
+| `r2` | 58–58 | 4 |  |
+| `startX264` | 63–91 | 1 |  |
+| `tickRate` | 95–100 | 2 |  |
+| `stat` | 102–105 | 1 | `r2`, `stats.js:percentile` |
+| `settle` | 111–122 | 1 | `paper-it.mjs:sleep`, `r1`, `r2`, `stats.js:percentile`, `tickRate` |
+| `measureWindow` | 125–150 | 2 | `paper-it.mjs:sleep`, `r1`, `r2`, `stat`, `stats.js:percentile`, `tickRate` |
+| `overlayOk` | 152–152 | 2 |  |
+| `overlayPhase` | 155–164 | 1 | `frame-stalls.mjs:recordStalls`, `overlayWindow` |
+| `overlayWindow` | 166–191 | 1 | `frame-stalls.mjs:describeStalls`, `measureWindow`, `overlayOk`, `r2` |
+| `hostInfo` | 193–202 | 1 |  |
+| `main` | 206–387 |  | `check`, `director-stress.mjs:bootServer`, `director-stress.mjs:placeStreamer`, `director-stress.mjs:startDirectorService`, `director-stress.mjs:streamerBot`, `director-stress.mjs:streamerFights`, `frame-stalls.mjs:steadyMeasure`, `hostInfo`, `measureWindow`, `one` +11 |
+| `opt` | 208–211 | 1 |  |
+| `check` | 234–237 | 1 | `checks.mjs:printCheck` |
+| `stopFight` | 248–248 | 1 |  |
+| `one` | 287–290 | 1 |  |
+| `groups` | 307–307 |  |  |
+| `fmt` | 343–343 |  |  |
 
 ## server-pack/scripts/paper-it.mjs · 1118 строк
 
@@ -5662,7 +5712,7 @@ _нет функций_
 | `field` | 103–110 | 1 |  |
 | `r1` | 114–114 | 1 |  |
 | `ProcSampler.constructor` | 122–135 |  |  |
-| `ProcSampler.resolve` | 138–150 | 23 | `descendants`, `processTable` |
+| `ProcSampler.resolve` | 138–150 | 25 | `descendants`, `processTable` |
 | `ProcSampler.start` | 153–159 |  | `ProcSampler.resolve`, `procStat` |
 | `ProcSampler.sample` | 165–197 |  | `ProcSampler.resolve`, `memKb`, `procStat` |
 | `ProcSampler.summary` | 200–215 |  | `r1`, `stats.js:percentile` |

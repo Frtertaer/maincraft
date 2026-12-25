@@ -13,7 +13,7 @@
  *   skip=300        — перемотка песочницы в начале, секунд стрима
  *   dpm, raid       — донатов в минуту вне рейда и период рейдов в минутах (поток зрителей песочницы)
  *   bench=20        — режим бенчмарка: прогрев 2 с после готовности источника, затем N секунд замера,
- *                     результат в window.__overlayResult
+ *                     результат в window.__overlayResult; начало окна — отметка BENCH_MARK в трассе браузера
  *   stats=1         — показывать FPS/P99 в углу (для настройки сцены в OBS)
  *
  * Цикл кадра: события копятся и применяются один раз в начале кадра, снапшоты 20 Гц интерполируются на 60 Гц.
@@ -34,6 +34,8 @@ const speed = Math.min(16, Math.max(1, Math.round(num("speed", 1))));
 const skipSec = Math.max(0, num("skip", 300));
 const benchSeconds = num("bench", 0);
 const showStats = params.get("stats") === "1";
+/** Отметка начала окна замера (performance.mark). */
+const BENCH_MARK = "overlay-bench";
 
 const canvas = document.getElementById("overlay");
 const renderer = new OverlayRenderer(canvas, { speed: source === "sandbox" ? speed : 1 });
@@ -157,7 +159,7 @@ function startBench() {
   let measuring = false;
   if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
     new PerformanceObserver((list) => {
-      if (measuring) for (const e of list.getEntries()) longTasks.push(e.duration);
+      if (measuring) for (const e of list.getEntries()) longTasks.push({ at: e.startTime, ms: e.duration });
     }).observe({ type: "longtask" });
   }
   setTimeout(() => {
@@ -167,6 +169,7 @@ function startBench() {
     const t0 = { ticks, events, counts: feedCounts ? { ...feedCounts } : null, board: { seen: renderer.board.seen, finished: renderer.board.finished }, votes: renderer.votes.started };
     simMsMax = 0;
     measuring = true;
+    performance.mark(BENCH_MARK); // общая точка отсчёта времени страницы и трассы браузера (разбор пауз в раннере)
     window.__overlayMeasuring = performance.now(); // сигнал раннеру: начать снимать метрики CDP
     setTimeout(() => {
       measuring = false;
@@ -191,7 +194,9 @@ function startBench() {
         frame: summary,
         problems: profiler.check(),
         eventLoopLagMs: loopMonitor.summary(),
-        longTasks: { count: longTasks.length, maxMs: Math.round(Math.max(0, ...longTasks) * 100) / 100 },
+        longTasks: { count: longTasks.length, maxMs: Math.round(Math.max(0, ...longTasks.map((t) => t.ms)) * 100) / 100 },
+        // когда и сколько длилась каждая пауза (мс performance.now): раннер ищет причину в трассе и у сторожа хоста
+        stalls: { freezes: profiler.freezeLog, longTasks: longTasks.slice(0, 32) },
         simTicks: ticks - t0.ticks,
         simEvents: events - t0.events,
         simTickMsMax: Math.round(simMsMax * 1000) / 1000,

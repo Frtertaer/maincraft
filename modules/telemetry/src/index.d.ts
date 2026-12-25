@@ -27,6 +27,8 @@ export interface FrameSummary {
 
 export declare class FrameProfiler {
   constructor(opts?: { capacity?: number; now?: () => number; targetHz?: number })
+  /** Первые фризы со временем начала и длительностью (мс performance.now). */
+  readonly freezeLog: { kind: 'interval' | 'work'; at: number; ms: number }[]
   reset(): void
   beginFrame(ts?: number): void
   endFrame(): void

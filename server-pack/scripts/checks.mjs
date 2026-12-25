@@ -17,11 +17,11 @@ export function formatCheck(name, ok, detail) {
 const escData = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 const escProp = (s) => escData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
 
+const cut = (text) => (text.length > MAX_DETAIL ? `${text.slice(0, MAX_DETAIL)}…` : text);
+
 /** Команда `::error title=…::…` для проваленной проверки; длинные подробности обрезаются. */
 export function errorAnnotation(title, name, detail) {
-  let text = formatCheck(name, false, detail).slice("FAIL ".length);
-  if (text.length > MAX_DETAIL) text = `${text.slice(0, MAX_DETAIL)}…`;
-  return `::error title=${escProp(title)}::${escData(text)}`;
+  return `::error title=${escProp(title)}::${escData(cut(formatCheck(name, false, detail).slice("FAIL ".length)))}`;
 }
 
 /**
@@ -47,4 +47,10 @@ export function logTailAnnotation(title, text, { lines = 40, width = 300, max = 
 export function printCheck(title, name, ok, detail, { env = process.env, log = console.log } = {}) {
   log(formatCheck(name, ok, detail));
   if (!ok && env.GITHUB_ACTIONS === "true") log(errorAnnotation(title, name, detail));
+}
+
+/** Предупреждение: проверка продолжается, но в отчёте о прогоне это должно остаться видно (аннотация `::warning`). */
+export function printWarning(title, text, { env = process.env, log = console.log } = {}) {
+  log(`  внимание: ${text}`);
+  if (env.GITHUB_ACTIONS === "true") log(`::warning title=${escProp(title)}::${escData(cut(text))}`);
 }

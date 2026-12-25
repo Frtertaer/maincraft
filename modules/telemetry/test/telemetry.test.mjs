@@ -63,6 +63,30 @@ test("FrameProfiler: один пропущенный vsync — пропуск, �
   assert.equal(run([6.9, 36, 6.9]).summary().freezes, 1, "экран 144 Гц: 36 мс — тоже фриз");
 });
 
+test("FrameProfiler: журнал фризов — когда и сколько, не больше 32 первых", () => {
+  const clock = fakeClock();
+  const p = new FrameProfiler({ now: clock.now });
+  const frame = (work, gap) => {
+    p.beginFrame(clock.now());
+    clock.advance(work);
+    p.endFrame();
+    clock.advance(gap);
+  };
+  frame(2, 98); // пауза вне работы кадра: следующий интервал — 100 мс
+  frame(40, 0); // долгая работа кадра: 40 мс и по работе, и по интервалу
+  frame(2, 14);
+  assert.deepEqual(p.freezeLog, [
+    { kind: "interval", at: 0, ms: 100 },
+    { kind: "work", at: 100, ms: 40 },
+    { kind: "interval", at: 100, ms: 40 },
+  ]);
+  for (let i = 0; i < 100; i++) frame(2, 98);
+  assert.equal(p.freezeLog.length, 32);
+  assert.equal(p.freezes, 101);
+  p.reset();
+  assert.deepEqual(p.freezeLog, []);
+});
+
 test("FrameProfiler.check: пропусков vsync — не больше 1 % кадров (P99 интервала — один период)", () => {
   const run = (missed) => {
     const clock = fakeClock();

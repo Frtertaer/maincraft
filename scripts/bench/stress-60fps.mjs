@@ -17,7 +17,7 @@
  * ещё: сквозная сверка — донатов и событий заказов отправлено воркером (с конца перемотки) = пришло на главный
  * поток = применено виджетами; 0 потерянных и 0 задвоенных заказов на доске хаоса; замер не пустой — в окне
  * были донаты и заказы. Дополнительно — занятость главного потока по CDP (вся работа, включая растр
- * canvas и композитинг).
+ * canvas и композитинг). Окно, которое испортил только хост (стоял процессор), замеряется заново: frame-stalls.mjs.
  *
  *   node scripts/bench/stress-60fps.mjs [--seconds 20] [--only nominal|heavy|sandbox|sandbox-x4] [--json docs/bench/stress-60fps.json]
  */
@@ -25,7 +25,7 @@ import { createRequire } from "node:module";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { printCheck } from "../../server-pack/scripts/checks.mjs";
+import { frameProblems, printFrameVerdict, recordStalls, steadyMeasure } from "./frame-stalls.mjs";
 import { startStaticServer } from "./serve.mjs";
 
 const require = createRequire(import.meta.url);
@@ -40,6 +40,7 @@ const opt = (name, def) => {
 const SECONDS = Number(opt("seconds", "20"));
 const ONLY = opt("only", null);
 const JSON_OUT = opt("json", null);
+const TITLE = "оверлей, стресс";
 
 async function cdpMetrics(cdp) {
   const { metrics } = await cdp.send("Performance.getMetrics");
@@ -69,6 +70,7 @@ function overlayQuery(seconds, sc) {
 export async function runStress({ seconds = SECONDS, ...sc } = {}) {
   const server = await startStaticServer({ "/modules": join(ROOT, "modules") });
   const browser = await chromium.launch();
+  const recorder = await recordStalls(browser);
   const errors = [];
   try {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
@@ -84,11 +86,11 @@ export async function runStress({ seconds = SECONDS, ...sc } = {}) {
     const m1 = await cdpMetrics(cdp);
     const wallSec = (Date.now() - t0) / 1000;
     const result = await page.evaluate(() => window.__overlayResult);
+    const stalls = await recorder.explain(result.stalls);
     const busy = (k) => Math.round(((m1[k] - m0[k]) * 1000 * 100) / wallSec) / 100; // мс работы главного потока в секунду
     result.mainThreadMsPerSec = { task: busy("TaskDuration"), script: busy("ScriptDuration"), layout: busy("LayoutDuration"), style: busy("RecalcStyleDuration") };
-    const problems = [...result.problems];
-    if (result.longTasks.count) problems.push(`long tasks: ${result.longTasks.count}`);
-    if (result.frame.fps < 58) problems.push(`FPS ${result.frame.fps.toFixed(2)} < 58`);
+    const timing = frameProblems(result);
+    const problems = [];
     if (errors.length) problems.push(`ошибок консоли: ${errors.length}`);
     if (result.donations.lost !== 0) problems.push(`потеряно донатов: ${result.donations.lost}`);
     const pd = result.pipeline.donations;
@@ -102,8 +104,9 @@ export async function runStress({ seconds = SECONDS, ...sc } = {}) {
       if (!(result.feed?.donations > 0)) problems.push("в окне замера не было донатов");
       if (!(result.chaos.seenInWindow > 0)) problems.push("в окне замера не было заказов хаоса");
     }
-    return { ...result, chromium: browser.version(), consoleErrors: errors, problems, pass: problems.length === 0 };
+    return { ...result, stalls, chromium: browser.version(), consoleErrors: errors, problems: [...timing, ...problems], timingOnly: problems.length === 0, pass: timing.length + problems.length === 0 };
   } finally {
+    await recorder.stop();
     await browser.close();
     await server.close();
   }
@@ -112,7 +115,7 @@ export async function runStress({ seconds = SECONDS, ...sc } = {}) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const runs = [];
   for (const sc of SCENARIOS.filter((x) => !ONLY || x.name === ONLY)) {
-    const r = { scenario: sc.name, ...(await runStress({ seconds: SECONDS, ...sc })) };
+    const r = await steadyMeasure(TITLE, async () => ({ scenario: sc.name, ...(await runStress({ seconds: SECONDS, ...sc })) }));
     runs.push(r);
     const f = r.frame;
     const d = r.donations;
@@ -134,7 +137,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`  панели: ${JSON.stringify(r.panels)}`);
     }
     console.log(`  перерисовок слоёв: ${JSON.stringify(r.layerRedraws)}`);
-    printCheck("оверлей, стресс", sc.name, r.pass, r.problems.join("; "));
+    printFrameVerdict(TITLE, r);
   }
   const pass = runs.length > 0 && runs.every((r) => r.pass);
   if (JSON_OUT) {

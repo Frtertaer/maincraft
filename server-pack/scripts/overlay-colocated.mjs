@@ -27,7 +27,10 @@
  *     Директор и драйвер Playwright — один процесс);
  *   - кадры оверлея тем же замером, что scripts/bench/linux-overlay.mjs (?bench=N на странице): FPS, P99 работы
  *     кадра, long tasks;
- *   - темп кодировщика: кадров в секунду (60 — успевает в реальном времени).
+ *   - темп кодировщика: кадров в секунду (60 — успевает в реальном времени);
+ *   - чем был занят главный поток оверлея в каждой паузе и стоял ли процессор хоста (scripts/bench/frame-stalls.mjs).
+ *     Фаза, которую испортила только остановка ядра, замеряется заново. Нагрузка сервера и x264 — часть сцены, на
+ *     неё паузы не списываются: нужен сторож с приоритетом реального времени (root или chrt с cap_sys_nice).
  * Пороги — как у director-stress и рубрики критика: TPS ≥ 19.5 и P99 MSPT < 35 мс во всех фазах; оверлей ≥ 58 FPS,
  * P99 работы кадра ≤ 16.67 мс, 0 long tasks, 0 ошибок консоли. Кодировщик, который не успевает в реальном времени, —
  * свойство машины, а не проекта: в отчёте это предупреждение (--x264-strict — ошибка). Код выхода 0 — все проверки
@@ -46,6 +49,7 @@ import { issueToken } from "../../modules/bridge/src/token.js";
 import { percentile } from "../../modules/core/src/stats.js";
 import { ProcSampler } from "./proc-sampler.mjs";
 import { printCheck } from "./checks.mjs";
+import { describeStalls, recordStalls, steadyMeasure } from "../../scripts/bench/frame-stalls.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -145,15 +149,27 @@ async function measureWindow(ctx, sampler, { seconds, done = null, x264 = null }
   };
 }
 
+const overlayOk = (o) => o.fps >= THRESH.fps && o.workMs.p99 <= THRESH.frameWorkP99 && o.longTasks === 0 && o.link === "open";
+
 /** Оверлей в Chromium: страница с ?bench=N, окно замера — пока страница меряет кадры. */
-async function overlayPhase(ctx, sampler, page, overlayUrl, seconds, x264 = null) {
+async function overlayPhase(name, ctx, sampler, page, overlayUrl, seconds, x264 = null) {
   const u = new URL(overlayUrl);
   u.searchParams.set("bench", String(seconds));
+  const recorder = await recordStalls(page.context().browser());
+  try {
+    return await overlayWindow(name, ctx, sampler, page, u, seconds, x264, recorder);
+  } finally {
+    await recorder.stop();
+  }
+}
+
+async function overlayWindow(name, ctx, sampler, page, u, seconds, x264, recorder) {
   await page.goto(u.toString());
   await page.waitForFunction(() => window.__overlayLink?.state === "open", null, { timeout: 30_000, polling: 50 });
   await page.waitForFunction(() => window.__overlayMeasuring, null, { timeout: 60_000, polling: 20 });
   const win = await measureWindow(ctx, sampler, { seconds, x264, done: () => page.evaluate(() => Boolean(window.__overlayResult)) });
   const res = await page.evaluate(() => ({ ...window.__overlayResult, link: window.__overlayLink ?? null }));
+  const stalls = await recorder.explain(res.stalls);
   const f = res.frame;
   win.overlay = {
     fps: r2(f.fps),
@@ -167,8 +183,11 @@ async function overlayPhase(ctx, sampler, page, overlayUrl, seconds, x264 = null
     entities: res.entities ?? null,
     link: res.link?.state ?? null,
     problems: res.problems,
+    stalls: describeStalls(stalls),
   };
-  return win;
+  // без приоритета реального времени сторожа задерживают и соседи по сцене (x264, JVM) — это не хост
+  const allHost = stalls.allHost && stalls.realtime;
+  return { name, ...win, scenario: name, pass: overlayOk(win.overlay), timingOnly: win.overlay.link === "open", stalls: { ...stalls, allHost } };
 }
 
 function hostInfo() {
@@ -305,16 +324,15 @@ async function main() {
     const overlayUrl = `${svc.service.httpUrl}/overlay?token=${encodeURIComponent(svc.tokens.overlay)}`;
 
     console.log(`— фаза B: плюс оверлей в Chromium ${report.chromium} (1920×1080); ${opts.seconds} с`);
-    const b = await overlayPhase(ctx, sampler, page, overlayUrl, opts.seconds);
-    report.phases.push({ name: "paper+overlay", ...b });
+    report.phases.push(await steadyMeasure("overlay-colocated", () => overlayPhase("paper+overlay", ctx, sampler, page, overlayUrl, opts.seconds)));
 
     if (opts.x264) {
       console.log(`— фаза C: плюс x264 (${opts.x264Preset}, 1080p60, 6 Мбит/с, реальное время); ${opts.seconds} с`);
       x264 = startX264(opts.x264Preset);
       await sleep(4000);
-      const c = await overlayPhase(ctx, sampler, page, overlayUrl, opts.seconds, x264);
+      const c = await steadyMeasure("overlay-colocated", () => overlayPhase("paper+overlay+x264", ctx, sampler, page, overlayUrl, opts.seconds, x264));
       c.x264 = { ...(c.x264 ?? {}), preset: opts.x264Preset, errors: x264.st.errors.slice(0, 5) };
-      report.phases.push({ name: "paper+overlay+x264", ...c });
+      report.phases.push(c);
     }
     report.consoleErrors = consoleErrors;
     report.donationsSent = donationsSent;
@@ -331,7 +349,7 @@ async function main() {
       check(`${ph.name}: P99 MSPT < ${THRESH.msptP99} мс`, ph.mspt && ph.mspt.p99 < THRESH.msptP99, ph.mspt);
       if (ph.overlay) {
         const o = ph.overlay;
-        check(`${ph.name}: оверлей ≥ ${THRESH.fps} FPS, P99 работы кадра ≤ ${THRESH.frameWorkP99} мс, без long tasks`, o.fps >= THRESH.fps && o.workMs.p99 <= THRESH.frameWorkP99 && o.longTasks === 0 && o.link === "open", o);
+        check(`${ph.name}: оверлей ≥ ${THRESH.fps} FPS, P99 работы кадра ≤ ${THRESH.frameWorkP99} мс, без long tasks`, overlayOk(o), o);
       }
       if (ph.x264) {
         const ok = ph.x264.fps >= THRESH.x264Fps;

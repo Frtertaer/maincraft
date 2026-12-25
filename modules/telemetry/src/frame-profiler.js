@@ -17,6 +17,8 @@ export const FREEZE_MS = 1000 / 30; // 33.3
  * 0.1 мс): без допуска тот же пропуск оказывался то 33.3, то 33.4 мс и считался фризом через раз.
  */
 const TS_ERROR_MS = 1;
+/** Сколько фризов помнить вместе со временем: для разбора причины хватает первых. */
+const FREEZE_LOG = 32;
 
 export class FrameProfiler {
   /**
@@ -45,11 +47,16 @@ export class FrameProfiler {
     this.overFreeze = 0; // work > 33.3
     this.dropped = 0; // interval > 1.5 периода (пропущен vsync)
     this.freezes = 0; // interval > 33.3 (с погрешностью метки): пропущено два vsync подряд и больше
+    this.freezeLog = []; // первые фризы со временем: {kind: "interval" | "work", at — начало, ms — длительность}
     this.worstIntervalMs = 0;
     this.worstWorkMs = 0;
     this.gaps = 0; // разрывов (markGap)
     this.gapFrom = null;
     this.gapMs = 0; // время, выпавшее на разрывы (не входит в FPS)
+  }
+
+  logFreeze(kind, at, ms) {
+    if (this.freezeLog.length < FREEZE_LOG) this.freezeLog.push({ kind, at, ms });
   }
 
   /**
@@ -74,7 +81,10 @@ export class FrameProfiler {
       const dt = ts - this.lastFrameTs;
       this.intervals.push(dt);
       if (dt > this.periodMs * 1.5) this.dropped++;
-      if (dt > FREEZE_MS + TS_ERROR_MS) this.freezes++;
+      if (dt > FREEZE_MS + TS_ERROR_MS) {
+        this.freezes++;
+        this.logFreeze("interval", this.lastFrameTs, dt);
+      }
       if (dt > this.worstIntervalMs) this.worstIntervalMs = dt;
     }
     this.lastFrameTs = ts;
@@ -87,7 +97,10 @@ export class FrameProfiler {
     const w = this.now() - this.frameStart;
     this.work.push(w);
     if (w > FRAME_BUDGET_MS) this.overBudget++;
-    if (w > FREEZE_MS) this.overFreeze++;
+    if (w > FREEZE_MS) {
+      this.overFreeze++;
+      this.logFreeze("work", this.frameStart, w);
+    }
     if (w > this.worstWorkMs) this.worstWorkMs = w;
     this.frames++;
     this.lastTs = this.lastFrameTs;

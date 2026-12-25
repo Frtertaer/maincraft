@@ -11,7 +11,9 @@
  *
  * Пороги (код 1 при нарушении), как у stress-60fps: P99 работы кадра ≤ 16.67 мс, 0 кадров > 33.3 мс, пропусков
  * vsync ≤ 1 % кадров, FPS ≥ 58, 0 long tasks, 0 ошибок консоли, ни одного потерянного доната. В GitHub Actions
- * причина провала печатается ещё и аннотацией `::error`. Плюс для живого источника:
+ * причина провала печатается ещё и аннотацией `::error`: у каждой паузы — чем был занят главный поток и стоял ли
+ * процессор хоста. Окно, которое испортил только хост, замеряется заново (frame-stalls.mjs). Плюс для живого
+ * источника:
  * - связь оверлея с сервисом открылась один раз и не рвалась;
  * - сквозная сверка: донатов и воздействий опубликовано (сервис и эмулятор плагина) = пришло в воркер оверлея
  *   (после окна замера — пауза на доставку); в окне: отдано воркером = пришло на главный поток = в виджетах;
@@ -34,7 +36,7 @@ import { startBridgeServer, issueToken } from "../../modules/bridge/src/server.j
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
 import { percentile } from "../../modules/core/src/stats.js";
-import { printCheck } from "../../server-pack/scripts/checks.mjs";
+import { frameProblems, printFrameVerdict, recordStalls, steadyMeasure } from "./frame-stalls.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -221,6 +223,7 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
   });
   probe.start();
   const browser = await chromium.launch();
+  const recorder = await recordStalls(browser);
   const errors = [];
   let donations = null;
   try {
@@ -250,6 +253,7 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
     const cpu1 = process.cpuUsage(cpu0);
     loop.disable();
     const result = await page.evaluate(() => window.__overlayResult);
+    const stalls = await recorder.explain(result.stalls);
     // остановить источники и дождаться доставки всего опубликованного
     donations.stop();
     plugin.stopEvents();
@@ -272,9 +276,8 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
       link: final.link,
       worldEntities: plugin.entities,
     };
-    const problems = [...result.problems];
-    if (result.longTasks.count) problems.push(`long tasks: ${result.longTasks.count}`);
-    if (result.frame.fps < 58) problems.push(`FPS ${result.frame.fps.toFixed(2)} < 58`);
+    const timing = frameProblems(result);
+    const problems = [];
     if (errors.length) problems.push(`ошибок консоли: ${errors.length}`);
     if (result.donations.lost !== 0) problems.push(`потеряно донатов в очереди оверлея: ${result.donations.lost}`);
     const pd = result.pipeline.donations;
@@ -289,10 +292,11 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
     if (result.entities !== plugin.entities) problems.push(`на радаре ${result.entities} сущностей, в мире ${plugin.entities}`);
     if (!(pd.sent > 0) || !(pc.sent > 0)) problems.push("в окне замера не было донатов или воздействий");
     if (!(result.service.relayMs.samples > 0) || result.service.relayMs.p99 > 250) problems.push(`задержка ретрансляции P99 ${result.service.relayMs.p99} мс`);
-    return { ...result, scenario: sc.name, chromium: browser.version(), consoleErrors: errors, problems, pass: problems.length === 0 };
+    return { ...result, stalls, scenario: sc.name, chromium: browser.version(), consoleErrors: errors, problems: [...timing, ...problems], timingOnly: problems.length === 0, pass: timing.length + problems.length === 0 };
   } finally {
     donations?.stop();
     probe.stop();
+    await recorder.stop();
     await browser.close();
     await service.close();
     await plugin.close();
@@ -311,6 +315,7 @@ export async function runExternal(raw, seconds = SECONDS) {
   const u = new URL(raw);
   u.searchParams.set("bench", String(seconds));
   const browser = await chromium.launch();
+  const recorder = await recordStalls(browser);
   const errors = [];
   try {
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
@@ -326,36 +331,32 @@ export async function runExternal(raw, seconds = SECONDS) {
     const wallSec = (Date.now() - t0) / 1000;
     const m1 = await cdpMetrics(cdp);
     const result = await page.evaluate(() => ({ ...window.__overlayResult, link: window.__overlayLink ?? null }));
+    const stalls = await recorder.explain(result.stalls);
     const busy = (k) => Math.round(((m1[k] - m0[k]) * 1000 * 100) / wallSec) / 100;
     result.mainThreadMsPerSec = { task: busy("TaskDuration"), script: busy("ScriptDuration"), layout: busy("LayoutDuration"), style: busy("RecalcStyleDuration") };
-    const problems = [...result.problems];
-    if (result.longTasks.count) problems.push(`long tasks: ${result.longTasks.count}`);
-    if (result.frame.fps < 58) problems.push(`FPS ${result.frame.fps.toFixed(2)} < 58`);
+    const timing = frameProblems(result);
+    const problems = [];
     if (errors.length) problems.push(`ошибок консоли: ${errors.length}`);
     if (result.donations.lost !== 0) problems.push(`потеряно донатов: ${result.donations.lost}`);
     if (result.source === "live" && result.link?.state !== "open") problems.push(`связь оверлея: ${result.link?.state ?? "нет данных"}${result.link?.changes?.at(-1)?.code ? ` (код ${result.link.changes.at(-1).code})` : ""}`);
-    return { ...result, scenario: "url", url: redactUrl(raw), chromium: browser.version(), consoleErrors: errors, problems, pass: problems.length === 0 };
+    return { ...result, stalls, scenario: "url", url: redactUrl(raw), chromium: browser.version(), consoleErrors: errors, problems: [...timing, ...problems], timingOnly: problems.length === 0, pass: timing.length + problems.length === 0 };
   } finally {
+    await recorder.stop();
     await browser.close();
   }
 }
 
-/** Итог сцены одной строкой: «ok  сцена» или «FAIL сцена — причины и цифры кадра» (в CI — ещё и аннотацией). */
-function verdict(r) {
-  const f = r.frame;
-  const figures = `FPS ${f.fps.toFixed(2)}, кадров ${f.frames}, пропуски vsync ${f.dropped}, фризы ${f.freezes}, интервал max ${f.interval.max} мс, work P99 ${f.work.p99} / max ${f.work.max} мс, long tasks ${r.longTasks.count} (max ${r.longTasks.maxMs} мс)`;
-  printCheck("оверлей 60 FPS", r.scenario, r.pass, `${r.problems.join("; ")} [${figures}]`);
-}
+const TITLE = "оверлей 60 FPS";
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) && URL_ARG) {
-  const r = await runExternal(URL_ARG, SECONDS);
+  const r = await steadyMeasure(TITLE, () => runExternal(URL_ARG, SECONDS));
   const f = r.frame;
   console.log(`[url] ${r.url}, ${r.seconds} с, Chromium ${r.chromium} без окна, источник ${r.source}`);
   console.log(`  кадров ${f.frames}, FPS ${f.fps.toFixed(2)}`);
   console.log(`  work:     P50 ${f.work.p50} | P95 ${f.work.p95} | P99 ${f.work.p99} | max ${f.work.max} мс; > 16.67: ${f.overBudget}, > 33.3: ${f.overFreeze}`);
   console.log(`  interval: P50 ${f.interval.p50} | P95 ${f.interval.p95} | P99 ${f.interval.p99} | max ${f.interval.max} мс; пропуски vsync: ${f.dropped}, > 33.3: ${f.freezes}`);
   console.log(`  long tasks: ${r.longTasks.count}; радар: ${r.entities ?? "—"} сущностей; связь: ${r.link?.state ?? "—"}`);
-  verdict(r);
+  printFrameVerdict(TITLE, r);
   if (JSON_OUT) {
     mkdirSync(dirname(resolve(JSON_OUT)), { recursive: true });
     writeFileSync(resolve(JSON_OUT), JSON.stringify({ generatedAt: new Date().toISOString(), node: process.version, pass: r.pass, runs: [r] }, null, 2) + "\n");
@@ -364,7 +365,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 } else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const runs = [];
   for (const sc of SCENARIOS.filter((x) => !ONLY || x.name === ONLY)) {
-    const r = await runLinuxOverlay({ seconds: SECONDS, ...sc });
+    const r = await steadyMeasure(TITLE, () => runLinuxOverlay({ seconds: SECONDS, ...sc }));
     runs.push(r);
     const f = r.frame;
     const s = r.service;
@@ -376,7 +377,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  радар: ${r.entities} сущностей; донаты: пришло ${r.donations.pushed}, карточек ${r.donations.cards}, сводок ${r.donations.summaries}, потеряно ${r.donations.lost}`);
     console.log(`  доставка: ${JSON.stringify({ donations: r.delivery.donations, chaos: r.delivery.chaos })}; связь: ${(r.delivery.link?.changes ?? []).map((c) => c.state).join(" → ")}`);
     console.log(`  Node (сервис + эмулятор плагина): CPU ${s.nodeCpuPct}% одного ядра, event loop P99 ${s.eventLoopP99Ms} мс; ретрансляция P50 ${s.relayMs.p50} | P99 ${s.relayMs.p99} | max ${s.relayMs.max} мс (${s.relayMs.samples})`);
-    verdict(r);
+    printFrameVerdict(TITLE, r);
   }
   const pass = runs.length > 0 && runs.every((r) => r.pass);
   if (JSON_OUT) {
