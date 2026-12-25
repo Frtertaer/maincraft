@@ -77,7 +77,7 @@ function predictedWaterKeys(bot, site, ph) {
   addDrop(wc.x, wc.y - 1, wc.z);
   return keys;
 }
-function standSafeAfterWater(stand, waterKeys) { const c = stand?.cell || stand, x = Math.floor(c.x), y = Math.floor(c.y), z = Math.floor(c.z); if (waterKeys.has(keyOf(x, y, z)) || waterKeys.has(keyOf(x, y + 1, z))) return false; for (const [dx, dz] of DIRS4) for (const yy of [y, y + 1]) if (waterKeys.has(keyOf(x + dx, yy, z + dz))) return false; return true; }
+function standSafeAfterWater(stand, waterKeys) { const c = stand?.cell || stand, x = Math.floor(c.x), y = Math.floor(c.y), z = Math.floor(c.z); if (waterKeys.has(keyOf(x, y, z)) || waterKeys.has(keyOf(x, y + 1, z))) return false; for (const [dx, dz] of DIRS4) for (const yy of [y - 1, y, y + 1]) if (waterKeys.has(keyOf(x + dx, yy, z + dz))) return false; return true; }
 function rayClear(bot, eye, point, ignoreKey = null, opts = {}) {
   const dx = point.x - eye.x, dy = point.y - eye.y, dz = point.z - eye.z, len = Math.hypot(dx, dy, dz); if (!(len > 1e-6)) return true;
   let x = Math.floor(eye.x), y = Math.floor(eye.y), z = Math.floor(eye.z);
@@ -389,6 +389,9 @@ async function reachStand(bot, sc, cell, runAction, ctx, bfs) {
   const key = keyOf(cell.x, cell.y, cell.z); if (Math.floor(me.x) === cell.x && Math.floor(me.y) === cell.y && Math.floor(me.z) === cell.z) return { ok: true };
   const now = Date.now(); if (Number(sc?.standBans?.[key]) > now) return { ok: false, banned: true, message: "stand banned" };
   const path = bfs && typeof bfs.get === "function" ? bfsPath(bfs, key) : null, hops = path ? path.length - 1 : 0, wpActive = !!(sc && Number(sc.waypointModeUntil) > now), wpHop = Number(sc?.waypointHopCap) || 3, wpSteps = Number(sc?.waypointSteps) || 0;
+  const cx = Math.floor(me.x), cy = Math.floor(me.y), cz = Math.floor(me.z);
+  let rimWater = false; if (path && hops > 1) for (let dx = -1; dx <= 1 && !rimWater; dx += 1) for (let dz = -1; dz <= 1 && !rimWater; dz += 1) { if (!dx && !dz) continue; const b = blockAt(bot, cx + dx, cy - 1, cz + dz); if (b && (b.waterlogged || WATER_RE.test(bname(b)))) rimWater = true; }
+  if (path && hops > 1 && rimWater) { let moved = false; const r = await speedrunGoto(bot, new Vec3(path[1].x + 0.5, path[1].y, path[1].z + 0.5), runAction, ctx, { range: 0.55, timeoutMs: 4000 }); if (sc) { sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = 1; } if (r?.reason === "speedrun-lava" || isLavaHazardNow(bot)) return lavaAbort(); if (isBudgetReason(r)) return { ok: false, budget: true, moved: Boolean(moved), reason: r.reason || "speedrun-budget", message: r.message || "speedrun goto budget spent" }; return { ok: false, budget: true, moved: Boolean(r?.ok || moved), reason: "speedrun-waypoint", message: "speedrun-cast: rim step in progress" }; }
   const wpReady = !!(wpActive && path && wpSteps < 24 && hops > 1 && (hops > 3 || wpHop === 1));
   if (!wpReady) {
     const res = await speedrunGoto(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 });
@@ -536,7 +539,9 @@ async function placePhaseWater(bot, sc, site, phase, ctx, runAction, bfs, say) {
   const refs = [[phase.water[0], phase.water[1], phase.water[2] - 1], [phase.water[0] - 1, phase.water[1], phase.water[2]], [phase.water[0], phase.water[1] - 1, phase.water[2]]], dirs = [[0, 0, 1], [1, 0, 0], [0, 1, 0]], pKeys = predictedWaterKeys(bot, site, phase);
   for (let i = 0; i < refs.length; i += 1) { const refCell = siteCell(site, refs[i]), refB = blockAt(bot, refCell.x, refCell.y, refCell.z); if (!isSolidSafe(refB)) continue;
     const d = worldDir(site, dirs[i]), face = new Vec3(refCell.x + 0.5 + d.x * 0.5, refCell.y + 0.5 + d.y * 0.5, refCell.z + 0.5 + d.z * 0.5); face.rayRef = refCell; face.rayTarget = wc; face.rayItem = "water_bucket";
-    const stands = standCells(bot, bfs, sc, [wc], face, { rayIgnore: keyOf(refCell.x, refCell.y, refCell.z), faceNormal: d }); if (!stands.length) continue; const safe = stands.filter((s) => standSafeAfterWater(s, pKeys)), list = safe.length ? safe : stands, used = await useAt(bot, sc, list, "water_bucket", face, ctx, runAction);
+    let stands = standCells(bot, bfs, sc, [wc], face, { rayIgnore: keyOf(refCell.x, refCell.y, refCell.z), faceNormal: d }); if (!stands.length) continue;
+    { const safe = stands.filter((s) => standSafeAfterWater(s, pKeys)); const shore = safe.filter((s) => s.y <= wc.y); const list = shore.length ? shore : (safe.length ? safe : stands); if (shore.length && shore.length < safe.length) stands = list; }
+    const safe = stands.filter((s) => standSafeAfterWater(s, pKeys)), list = safe.length ? safe : stands, used = await useAt(bot, sc, list, "water_bucket", face, ctx, runAction);
     if (used.nostall) return { acted: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return { acted: false, message: `speedrun-cast: ${used.message}` };
     if (WATER_RE.test((await pollBlockName(bot, wc, ctx, ["water", "flowing_water"], 300)).name)) { sc.phaseWater = true; say?.(`water placed at ${wc.x},${wc.y},${wc.z}`); return { ok: true, acted: true, message: `speedrun-cast: water placed at ${wc.x},${wc.y},${wc.z}`, reason: "speedrun-water" }; }
     return { acted: false, message: `speedrun-cast: water did not land at ${wc.x},${wc.y},${wc.z}` };
