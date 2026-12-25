@@ -261,6 +261,9 @@ export class Walker {
         const low = !(grid.f(b.x, b.y + 2, b.z) & F.PASS) || !(grid.f(a.x, a.y + 2, a.z) & F.PASS);
         jump = wetB ? p.y < b.y + (low ? 0.02 : 0.35) || b.t === M.SWIM_UP : true;
         if (b.t === M.SWIM_DOWN || wade) jump = false;
+        // the sneak key pulls a swimmer down (goDownInWater of the real client), the physics library does not know it:
+        // without this a block of depth takes 40 ticks of sinking instead of 5
+        if (b.t === M.SWIM_DOWN) { bot.setControlState("sneak", true); e.velocity.y -= 0.04; }
       } else if (b.t === M.WALK && e.isCollidedHorizontally && e.onGround && t > 8 && jumped < 3) {
         jump = true; // порог из полублока или края ковра
         jumped += 1;
