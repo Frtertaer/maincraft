@@ -11,7 +11,7 @@ const IRON = [
 ];
 const ARMOR = { head: "iron_helmet", chest: "iron_chestplate", legs: "iron_leggings", feet: "iron_boots", offhand: "shield" };
 
-export const STAGE_REV = 1; // поднять, если меняется подготовка этапа: старые миры из --cache станут негодны
+export const STAGE_REV = 2; // поднять, если меняется подготовка этапа: старые миры из --cache станут негодны
 // То, с чем новый бот честно приходит к порталу (bot/README.md): пустые вёдра, ни огнива, ни воды, слиток на огниво.
 const HANDOVER = [
   ["iron_pickaxe", 1], ["iron_sword", 1], ["stone_pickaxe", 1], ["bucket", 2], ["iron_ingot", 1],
@@ -143,6 +143,8 @@ export async function setupStage({ paper, stage, agentDir, log }) {
     const f = bot.entity.position.floored();
     c(`setblock ${f.x} ${f.y} ${f.z} end_portal`);
     if (!(await waitDim(/end/, 30000))) throw new Error("setup: end portal did not carry the player");
+    // вспомогательный клиент не должен злить эндерменов взглядом: сразу глаза в пол
+    await bot.look(bot.entity.yaw, -Math.PI / 2, true);
     await sleep(2000);
     where = `end ${bot.entity.position.floored()}`;
   }

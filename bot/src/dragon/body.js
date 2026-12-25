@@ -39,9 +39,11 @@ export class Body {
         if (this.trail.length > 14) this.trail.shift();
         const phase = this.meta(d, "phase", 0);
         if (phase !== this.phase) {
+          if (process.env.END_DEBUG) this.log(`· фаза ${this.phase ?? "?"} -> ${phase} (${this.ticks - (this.phaseAt ?? this.ticks)} тактов) дракон ${d.position.floored()}`);
           this.phase = phase;
           this.phaseAt = this.ticks;
         }
+        this.watchSight(d, phase);
         this.yaws = [d.yaw, ...(this.yaws || [])].slice(0, 6);
       }
       this.noteAnger();
@@ -73,6 +75,28 @@ export class Body {
     bot.on("death", this._death);
   }
 
+  /**
+   * Видит ли нас севший дракон. Сервер проверяет прямую видимость один раз, на первом осмотре, и
+   * больше к ней не возвращается: память зрения чистит serverAiStep, а дракон его не зовёт.
+   * Кто в тот миг был за блоком, для осмотра и рёва невидим до конца боя.
+   * null — ещё не проверял, true — видит, false — не видит.
+   */
+  watchSight(d, phase) {
+    if (this.sightId !== `${d.id}:${this.bot.entity.id}`) {
+      this.sightId = `${d.id}:${this.bot.entity.id}`;
+      this.sees = null;
+      this.nearFor = 0;
+    }
+    if (phase === PHASE.ROAR || phase === PHASE.FLAME) this.sees = true;
+    if (phase !== PHASE.SCAN) {
+      this.nearFor = 0;
+      return;
+    }
+    const p = this.bot.entity.position;
+    const near = p.distanceTo(d.position) < 19 && Math.abs(p.y - d.position.y) < 9.5;
+    this.nearFor = near ? (this.nearFor || 0) + 1 : 0;
+    if (this.nearFor > 36 && this.sees !== true) this.sees = false; // видел бы — на 26-м такте заревел бы
+  }
   dispose() {
     this.bot.removeListener("physicsTick", this.onTick);
     this.bot.removeListener("health", this._health);
@@ -88,6 +112,7 @@ export class Body {
 
   // ---------- такт ----------
   async tick(n = 1) {
+    this.looks = 0;
     for (let i = 0; i < n; i += 1) {
       await new Promise((res) => {
         const done = () => {
@@ -153,6 +178,11 @@ export class Body {
     return cellOf(this.pos);
   }
   ents(re) {
+    // сторож: цикл, который столько раз осмотрелся и не отдал ни одного такта, запер бы весь процесс
+    if ((this.looks = (this.looks || 0) + 1) > 30000) {
+      this.looks = 0;
+      throw new Interrupt("цикл", { note: new Error().stack.split("\n").slice(2, 6).map((l) => l.trim().replace(/\(?file:.*\//, "(")).join(" < ") });
+    }
     return Object.values(this.bot.entities).filter((e) => e !== this.bot.entity && e.position && re.test(e.name || ""));
   }
   meta(e, name, dflt = null) {
@@ -198,6 +228,7 @@ export class Body {
   }
   // Дракон ещё докручивается после посадки: место у головы считать рано.
   spinning() {
+    if (this.sees === false) return false;
     const y = this.yaws || [];
     if (y.length < 6 || this.ticks - (this.phaseAt ?? 0) < 8) return true;
     const a = y[0] - y[5];
@@ -205,6 +236,7 @@ export class Body {
   }
   // Сколько тактов до выдоха: осмотр 25, рёв 40, облако появляется на 10-м такте.
   toFlame() {
+    if (this.sees === false) return 999;
     const el = this.ticks - (this.phaseAt ?? this.ticks);
     if (this.phase === PHASE.SCAN) return 75 - el;
     if (this.phase === PHASE.ROAR) return 50 - el;
@@ -467,7 +499,8 @@ export class Body {
       const jump = up && d < 1.6 && this.bot.entity.onGround;
       const slow = careful || (last && d < 1.2);
       this.steer(target, { sprint: sprint && !slow && !up, jump });
-      if (slow && d < 0.7) this.bot.setControlState("sneak", true);
+      // крадучись с края не сойти: вниз шагаем в полный рост
+      if (slow && d < 0.7 && t.y > this.pos.y - 0.4) this.bot.setControlState("sneak", true);
       else this.bot.setControlState("sneak", false);
       await this.tick();
       if (this.pos.distanceTo(lastP) < 0.03) stuck += 1;
@@ -475,6 +508,7 @@ export class Body {
       lastP = this.pos.clone();
       if (stuck > 14) {
         // упёрлись: прыжок в сторону цели, потом новый путь
+        if (process.env.END_DEBUG) this.log(`· застрял в ${this.pos.x.toFixed(2)},${this.pos.y.toFixed(2)},${this.pos.z.toFixed(2)} по пути в ${t.x},${t.y},${t.z} ${t.kind || ""}`);
         this.bot.setControlState("jump", true);
         await this.tick(4);
         this.stop();
