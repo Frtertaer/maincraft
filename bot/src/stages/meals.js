@@ -1,0 +1,42 @@
+/**
+ * Food after the iron kit is made. Health only comes back on a full stomach, so an empty bag in the lava caves is death by the
+ * third skeleton. Below LOW points the bot leaves what it does, goes up for meat by day, cooks it and comes back.
+ * In: overworld. Out: at least FULL points when it was outside anyway, LOW elsewhere (a steak is 8).
+ */
+import { Fail } from "../core/errors.js";
+import { ascend, openSky } from "../core/camp.js";
+import { nearest, kill, search, daylight } from "./hunt.js";
+import { cook } from "./stone.js";
+
+export const LOW = 16, FULL = 64;
+const RAW = { beef: 8, porkchop: 8, mutton: 6, chicken: 6, rabbit: 5 };
+const raw = (c) => Object.entries(RAW).reduce((s, [n, p]) => s + c.inv.count(n) * p, 0);
+/** Points in the bag once everything is cooked. */
+export const supply = (c) => c.inv.items.reduce((s, i) => s + (RAW[i.name] ? RAW[i.name] * i.count : 0), 0) + c.inv.foodBank({ skip: RAW });
+const rest = (c) => (c.memory.noPreyUntil ?? -1) > c.ticks;
+
+export default {
+  name: "meals",
+  budget: 16000, // a night may have to be sat out first
+  attempts: 8,
+  done: (c) => c.dimension !== "overworld" || !!c.memory.netherDone
+    || ((supply(c) >= (openSky(c) && daylight(c) ? FULL : LOW) || rest(c)) && (!raw(c) || (c.rawUntil ?? -1) > c.ticks)),
+
+  async run(c) {
+    const full = supply(c) >= FULL || rest(c) || (supply(c) >= LOW && !openSky(c)) || (supply(c) >= LOW && !daylight(c));
+    if (full) {
+      try { await cook(c, { keep: 1 }); } catch (e) { if (!(e instanceof Fail)) throw e; c.rawUntil = c.ticks + 6000; c.journal.note(`meals: ${e.reason}, eaten raw`); }
+      return true;
+    }
+    if (!daylight(c)) {
+      if (!c.nav.sealed()) await c.nav.bunker();
+      while (!daylight(c)) await c.tick(20);
+    }
+    if (!(await ascend(c))) throw new Fail("no_way_up");
+    const prey = nearest(c);
+    if (!prey) return search(c);
+    c.memory.preyLegs = 0;
+    await kill(c, prey);
+    return true;
+  },
+};
