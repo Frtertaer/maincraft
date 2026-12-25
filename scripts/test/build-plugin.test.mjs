@@ -49,8 +49,9 @@ function runEnv(t, env, ...args) {
 function toolsDir(dir) {
   const tools = join(dir, "tools");
   mkdirSync(tools);
-  for (const name of ["sed", "head", "awk", "readlink", "find", "sort", "xargs", "sha256sum", "cut", "mkdir", "dirname", "cat", "basename", "rm"]) {
-    const r = spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" });
+  for (const name of ["sed", "head", "awk", "readlink", "find", "sort", "xargs", "sha256sum", "cut", "mkdir", "dirname", "cat", "basename", "rm", "mktemp", "tee", "grep"]) {
+    // системные каталоги — первыми: в PATH бывают обёртки (sccache, защита rm), которым нужен остальной PATH
+    const r = spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8", env: { PATH: `/usr/bin:/bin:${process.env.PATH}` } });
     assert.equal(r.status, 0, `нет утилиты ${name}`);
     symlinkSync(r.stdout.trim(), join(tools, name));
   }
@@ -242,4 +243,51 @@ test("сборка: gradlew получает JAVA_HOME выбранного JDK 
   assert.equal(bad.code, 1);
   assert.match(bad.err, /build-plugin: нужен JDK 21\+/);
   assert.ok(!existsSync(join(tree.plugin, "gradlew-java-home.txt")), "gradlew не звали");
+});
+
+/** Дерево, где скрипт доходит до gradlew: библиотеки Paper и JDK поддельные; gradlew печатает n-й ответ из replies и пишет свои параметры. */
+function treeWithGradlew(t, replies) {
+  const tree = fakeTree();
+  t.after(() => rmSync(tree.dir, { recursive: true, force: true }));
+  const jdk = fakeJdk(tree.dir, "jdk-21", "21.0.5");
+  mkdirSync(join(tree.dir, "server-pack/scripts"), { recursive: true });
+  writeFileSync(join(tree.dir, "server-pack/scripts/fetch-paper.mjs"), `console.log(JSON.stringify({ libraries: ${JSON.stringify(tree.dir)} }));\n`);
+  const answers = join(tree.dir, "answers");
+  mkdirSync(answers);
+  replies.forEach((text, i) => writeFileSync(join(answers, String(i + 1)), text));
+  writeFileSync(
+    join(tree.plugin, "gradlew"),
+    `#!/bin/sh\necho "$*" >> gradlew-args.txt\nn=$(wc -l < gradlew-args.txt)\nif [ -f "${answers}/$n" ]; then cat "${answers}/$n" >&2; exit 1; fi\nprintf jar > build/libs/MaincraftBridge-9.9.1.jar\n`,
+  );
+  chmodSync(join(tree.plugin, "gradlew"), 0o755);
+  const r = runEnv(tree, { PATH: process.env.PATH, JAVA_HOME: jdk, HOME: tree.dir, BUILD_PLUGIN_RETRY_PAUSES: "0 0 0" });
+  return { ...r, calls: readFileSync(join(tree.plugin, "gradlew-args.txt"), "utf8").trim().split("\n") };
+}
+
+const NET = [
+  "> Could not resolve org.junit:junit-bom:5.11.3.\n   > Could not GET 'https://repo.maven.apache.org/maven2/org/junit/junit-bom/5.11.3/junit-bom-5.11.3.pom'. Received status code 429 from server: Too Many Requests\n",
+  "   > Could not GET 'https://repo.maven.apache.org/x.jar'.\n      > Read timed out\n",
+  'Exception in thread "main" java.io.IOException: Server returned HTTP response code: 503 for URL: https://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n',
+];
+
+test("сборка: 429 от Maven Central, тайм-аут, 5xx — повтор, уже с зеркалом; четвёртый сбой подряд — ошибка", { skip: !LINUX && "только Linux" }, (t) => {
+  const ok = treeWithGradlew(t, NET);
+  assert.equal(ok.code, 0, ok.out + ok.err);
+  assert.equal(ok.calls.length, 4);
+  assert.doesNotMatch(ok.calls[0], /mavenMirror/, "сначала — сам Central");
+  for (const call of ok.calls.slice(1)) assert.match(call, / -PmavenMirror=https:\/\/maven-central\.storage-download\.googleapis\.com\/maven2\/$/);
+  assert.match(ok.out, /status code 429[^]*сеть подвела — повтор через 0 с/, "причина видна в выводе");
+  const down = treeWithGradlew(t, [...NET, NET[0], NET[0]]);
+  assert.equal(down.code, 1);
+  assert.equal(down.calls.length, 4);
+  assert.match(down.err, /сборка Gradle не удалась/);
+});
+
+test("сборка: упавший тест, ошибка компиляции и отказ прокси (403) не повторяются", { skip: !LINUX && "только Linux" }, (t) => {
+  for (const text of ["HubTest > resume() FAILED\n    org.opentest4j.AssertionFailedError: expected: <1> but was: <2>\n", "A.java:3: error: cannot find symbol\n", "> Could not GET 'https://repo.maven.apache.org/x.pom'. Received status code 403 from server: Forbidden\n"]) {
+    const r = treeWithGradlew(t, [text]);
+    assert.equal(r.code, 1, text);
+    assert.equal(r.calls.length, 1, text);
+    assert.ok(r.out.includes(text.trim()), "вывод Gradle — на экране");
+  }
 });

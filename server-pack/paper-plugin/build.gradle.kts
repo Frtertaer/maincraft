@@ -15,7 +15,11 @@ version = "0.6.1"
 val paperApi = "io.papermc.paper:paper-api:1.21.1-R0.1-SNAPSHOT"
 val paperLibs: String? = providers.gradleProperty("paperLibs").orNull
 
+// Зеркало Maven Central — раньше самого Central: scripts/build-plugin.sh задаёт его, когда скачать из Central не вышло.
+val mavenMirror: String? = providers.gradleProperty("mavenMirror").orNull
+
 repositories {
+    if (mavenMirror != null) maven(mavenMirror)
     mavenCentral()
     if (paperLibs == null) maven("https://repo.papermc.io/repository/maven-public/")
 }

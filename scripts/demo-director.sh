@@ -12,7 +12,7 @@
 # --accept-eula — согласие с Minecraft EULA (https://aka.ms/MinecraftEULA): без него сервер не запускается.
 # Печатает адрес сервера (зашедшие — зрители), ссылку оверлея для OBS и раз в 5 с строку состояния.
 # Нужны: Node.js 22+, Java 21+, собранный плагин (docs/SERVER_PACK.md), для бота — Mineflayer из agent/node_modules
-# (cd agent && npm ci; код agent/ не меняется). Paper 1.21.1-133 при первом запуске скачивается с fill.papermc.io.
+# (cd agent && npm ci; код agent/ не меняется). Paper 1.21.1-133 при первом запуске скачивается с fill-data.papermc.io.
 # Реплики мобов по умолчанию детерминированные; с LLM — переменные show-сервиса (docs/WEB_API.md), например:
 #   CE_LLM_PROVIDER=anthropic CE_LLM_MODEL=<модель> OPUS_API_KEY=<ключ> scripts/demo-director.sh --accept-eula
 # Медленной модели (ответ дольше 1.5 с) нужны SHOW_LLM_TIMEOUT_MS и SHOW_LLM_DEADLINE_MS больше (docs/WEB_API.md).

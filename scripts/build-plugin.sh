@@ -2,7 +2,7 @@
 # Сборка Paper-плагина MaincraftBridge одной командой, без ручных шагов и без репозитория PaperMC (R1.f):
 #   - Gradle — обёрткой из репозитория (server-pack/paper-plugin/gradlew, Gradle 8.14.3 скачивается один раз);
 #   - API Paper — из библиотек той же сборки Paper 1.21.1-133, что ставится на сервер: fetch-paper.mjs скачивает
-#     её с fill.papermc.io, сверяет SHA-256 и раскладывает библиотеки (кеш — server-pack/.cache);
+#     её с fill-data.papermc.io, сверяет SHA-256 и раскладывает библиотеки (кеш — server-pack/.cache);
 #   - сборка проходит тесты плагина (JUnit); jar воспроизводим — из тех же исходников тем же JDK тот же SHA-256.
 # Рядом с jar пишется хеш исходников, из которых он собран: по нему --check отличает свежий jar от оставшегося
 # от прошлой сборки. Скрипты установки (deploy-staging-linux.sh) зовут сборку сами, если jar нет или он устарел.
@@ -19,7 +19,10 @@
 #   --jdk          ничего не собирать, только выбрать JDK
 #
 # Нужны JDK 21 (javac: apt install openjdk-21-jdk-headless) и Node.js 22+. Сеть нужна один раз: services.gradle.org
-# (Gradle), repo.maven.apache.org (JUnit), fill.papermc.io и fill-data.papermc.io (Paper), piston-data.mojang.com.
+# (Gradle), repo.maven.apache.org (JUnit), fill-data.papermc.io (Paper), piston-data.mojang.com.
+# Обрыв, тайм-аут, 429 или 5xx при скачивании зависимостей Gradle — до трёх повторов, и зависимости тогда ищутся
+# сначала в зеркале Maven Central у Google: раннерам CI Central отвечает 429 (Too Many Requests) минутами подряд.
+# Ошибка сборки или теста не повторяется.
 # JDK один и для проверки версии, и для Gradle: JAVA_HOME, если там JDK 21+, иначе JDK того javac, что первый в PATH.
 # Выбранный передаётся gradlew в JAVA_HOME. sudo сбрасывает окружение, и JAVA_HOME приходит из /etc/environment
 # (pam_env): там бывает старый JDK, хотя в PATH JDK 21 (так в CI на раннере GitHub). Без выбора Gradle собирал бы
@@ -154,7 +157,24 @@ echo "   $LIBS"
 
 echo "== MaincraftBridge $VERSION: gradlew $TASK (JDK $JDK_VER: $JDK_HOME)"
 if [ -n "$JDK_NOTE" ]; then echo "   $JDK_NOTE"; fi
-(cd "$PLUGIN" && JAVA_HOME="$JDK_HOME" ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}")
+GRADLE_LOG=$(mktemp)
+trap 'rm -f -- "$GRADLE_LOG"' EXIT
+gradle() {
+  (cd "$PLUGIN" && JAVA_HOME="$JDK_HOME" ./gradlew "$TASK" -PpaperLibs="$LIBS" --no-daemon --console=plain -q "${OFFLINE[@]}" "$@") 2>&1 | tee "$GRADLE_LOG"
+}
+network_failure() {
+  grep -Eq 'status code (408|429|5[0-9][0-9])|HTTP response code: (429|5[0-9][0-9])|[Tt]imed out|Connection (reset|refused)|UnknownHostException|(Name|service) not known|Temporary failure in name resolution|terminated the handshake' "$GRADLE_LOG"
+}
+MIRROR=https://maven-central.storage-download.googleapis.com/maven2/
+MIRROR_ARG=()
+read -ra PAUSES <<< "${BUILD_PLUGIN_RETRY_PAUSES:-5 30 90}" # секунды; переменная — для тестов скрипта
+for pause in "${PAUSES[@]}" last; do
+  if gradle "${MIRROR_ARG[@]}"; then break; fi
+  if [ "$pause" = last ] || ! network_failure; then die "сборка Gradle не удалась"; fi
+  echo "   сеть подвела — повтор через $pause с, зависимости сначала из $MIRROR"
+  MIRROR_ARG=("-PmavenMirror=$MIRROR")
+  sleep "$pause"
+done
 [ -f "$JAR" ] || die "после сборки нет $JAR"
 # прежние версии jar в build/libs не оставляем: установка берёт ровно один jar
 find "$PLUGIN/build/libs" -maxdepth 1 -name 'MaincraftBridge-*.jar' ! -name "$(basename "$JAR")" -delete
