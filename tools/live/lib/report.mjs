@@ -53,8 +53,9 @@ export function renderSummary({ opt, version, results }) {
   const odd = rs.filter((r) => r.rules?.diff.length);
   const seen = rs.find((r) => r.rules)?.rules.seen || {};
   out.push("", odd.length ? `**Настройки не как в обычной игре, прогоны незачётные: ${odd.map((r) => `${r.seed}: ${r.rules.diff.slice(0, 6).join(", ")}`).join("; ")}.**` : `Настройки сервера сверены с обычной игрой: дальность ${seen.view}, симуляция ${seen.sim}, лимит монстров ${seen.monsters}, сложность ${seen.difficulty}${seen.hardcore ? ", хардкор" : ""}, гейм-правила по умолчанию.`);
-  const slow = rs.filter((r) => r.tps && r.tps.mean < 19);
-  if (slow.length) out.push("", `**Сервер не держал 20 тактов в секунду: ${slow.map((r) => `${r.seed}: ${r.tps.mean}`).join(", ")}.**`);
+  if (opt.rate !== 20) out.push("", `**Время ускорено до ${opt.rate} тактов в секунду: отладочная серия, в зачёт не идёт.** Правила игры те же, боту так труднее: на ход остаётся меньше времени.`);
+  const slow = rs.filter((r) => r.tps && r.tps.mean < opt.rate * 0.95);
+  if (slow.length) out.push("", `**Сервер не держал заданную скорость: ${slow.map((r) => `${r.seed}: ${r.tps.mean}`).join(", ")}.**`);
   if (opt.control) out.push("", "Сиды контрольные, отладка на них не велась.");
   out.push("");
   return out.join("\n");

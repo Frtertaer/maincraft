@@ -2,6 +2,7 @@
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { fuelFor } from "./fuel.js";
+import { openSky } from "../core/camp.js";
 
 const COBBLE = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const PICK = /^(stone|iron|diamond|netherite)_pickaxe$/;
@@ -35,7 +36,7 @@ async function dig(c, n) {
   if (enough()) return;
   // at the bottom of the leg, or no way down here: move sideways
   const a = Math.floor(Math.random() * 4) * (Math.PI / 2);
-  await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * (ok ? 12 : 30)), z: Math.round(f.z + Math.sin(a) * (ok ? 12 : 30)) }, 2), { mode: ok ? "mole" : "walk", timeout: 2500, until: enough, soft: true });
+  await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * (ok ? 12 : 30)), z: Math.round(f.z + Math.sin(a) * (ok ? 12 : 30)) }, 2), { mode: ok || !openSky(c) ? "mole" : "walk", timeout: 2500, until: enough, soft: true });
 }
 
 /** Cook everything raw behind closed walls, up to three kinds at once. Fuel: coal, else planks. */

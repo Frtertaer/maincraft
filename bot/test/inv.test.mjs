@@ -7,7 +7,7 @@ function bag(list) {
   let items = list.map(([name, count]) => ({ name, count, maxDurability: null }));
   const log = [];
   const bot = { registry: { foodsByName: FOOD }, inventory: { items: () => items, slots: [], emptySlotCount: () => 36 - items.length }, async tossStack(i) { log.push(i.name); items = items.filter((x) => x !== i); } };
-  const inv = new Inv({ bot, cells: { mc: { foodsByName: FOOD } }, journal: { log() {} }, quietly: (_, f) => f(), tick: async () => {} });
+  const inv = new Inv({ bot, cells: { mc: { foodsByName: FOOD } }, journal: { log() {} }, survive: { enabled: true }, quietly: (_, f) => f(), tick: async () => {} });
   return { inv, log };
 }
 const full = (first) => [...first, ...Array.from({ length: 36 - first.length }, () => ["iron_ingot", 64])];

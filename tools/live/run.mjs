@@ -23,7 +23,7 @@ const args = Object.fromEntries(
     return [k, v.length ? v.join(" ") : true];
   })
 );
-for (const k of ["stage", "kit", "armor", "checkpoint", "cache", "rate"]) if (args[k] && args[k] !== "fresh") throw new Error(`--${k} больше нет: стенд ничего не выдаёт. Старт с пустых рук или --from-stage / --from из честных сохранений`);
+for (const k of ["stage", "kit", "armor", "checkpoint", "cache"]) if (args[k] && args[k] !== "fresh") throw new Error(`--${k} больше нет: стенд ничего не выдаёт. Старт с пустых рук или --from-stage / --from из честных сохранений`);
 const opt = {
   seeds: String(args.seeds || "1001,1002").split(",").map((s) => s.trim()).filter(Boolean),
   from: args.from ? String(args.from).split(",") : null, // конкретные сохранения библиотеки
@@ -51,12 +51,14 @@ const opt = {
   saves: args["no-saves"] ? null : libraryDir(args.saves === true ? null : args.saves), // куда складывать честные сохранения
   label: String(args.label || ""),
   keepWorld: !!args["keep-world"],
+  rate: Number(args.rate || 20), // тактов в секунду: быстрее 20 только для отладки, в зачёт такой прогон не идёт (боту от этого труднее, а не легче)
 };
 if (!LADDER.some((l) => l.id === opt.goal)) throw new Error(`нет вехи ${opt.goal}; есть: ${LADDER.map((l) => l.id).join(", ")}`);
 if (opt.hardcore) Object.assign(opt, { difficulty: "hard", oneLife: true });
 if (opt.oneLife) opt.deaths = 1;
 if (opt.control) opt.seeds = JSON.parse(fs.readFileSync(path.join(ROOT, "tools/live/control-seeds.json"), "utf8")).seeds.slice(0, opt.count || 20).map(String);
-opt.mode = opt.hardcore ? "hardcore" : `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`;
+if (!(opt.rate >= 20)) throw new Error("медленнее 20 тактов в секунду нельзя: это дало бы боту лишнее время");
+opt.mode = `${opt.hardcore ? "hardcore" : `${opt.difficulty}${opt.oneLife ? ", одна жизнь" : ""}`}${opt.rate !== 20 ? `, ускорено до ${opt.rate}` : ""}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const git = (...a) => { try { return execFileSync("git", a, { cwd: ROOT, encoding: "utf8" }).trim(); } catch { return ""; } };
@@ -131,13 +133,13 @@ async function oneRun({ seed, save }, idx) {
   const res = {
     id, seed, start: save ? save.id : "пустые руки", startStage: save?.stage || null, chain: save ? [...(save.chain || []), link] : [], continuous: !save,
     bot: legacy ? opt.entry || opt.bot : opt.cmd, version, mode: opt.mode, difficulty: opt.difficulty, oneLife: opt.oneLife, hardcore: opt.hardcore, control: opt.control, label: opt.label, goal: opt.goal,
-    milestones: {}, deaths: [], lag: 0, commands: [], cheats: [], saves: [], honest: true, rules: null, tps: null, pass: false, stop: null,
+    milestones: {}, deaths: [], lag: 0, commands: [], cheats: [], saves: [], honest: true, rate: opt.rate, rules: null, tps: null, pass: false, stop: null,
   };
   const foul = (what) => { if (!res.cheats.includes(what)) { res.cheats.push(what); say(`${id} НЕЧЕСТНО: ${what}`); } res.honest = false; };
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
   let live = false;
-  const at = () => Math.round((Date.now() - t0) / 1000);
+  const at = () => Math.round(((Date.now() - t0) / 1000) * (opt.rate / 20)); // секунды игры
   let finish;
   const finished = new Promise((r) => (finish = r));
   stops.add(finish);
@@ -181,11 +183,12 @@ async function oneRun({ seed, save }, idx) {
     const { cmd, argv, env, cwd } = botCommand(dir, port);
     const logFile = path.join(dir, "bot.log");
     const out = fs.openSync(logFile, "w");
+    if (opt.rate !== 20) paper.speed(opt.rate);
     child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
     t0 = Date.now();
     live = true;
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
-    const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
+    const timer = setTimeout(() => finish("TIME"), (opt.minutes * 60000 * 20) / opt.rate);
     const news = follow(logFile);
     let n = 0;
     let netherSince = null;
@@ -202,7 +205,7 @@ async function oneRun({ seed, save }, idx) {
           if (netherSince != null && at() - netherSince >= 60) mark("nether60", "измерение");
           if (t.gametime) {
             const now = { real: Date.now(), game: t.gametime };
-            clock ??= { first: now, last: now, worst: 20 };
+            clock ??= { first: now, last: now, worst: opt.rate };
             if (now.real - clock.last.real > 55000) { clock.worst = Math.min(clock.worst, ((now.game - clock.last.game) * 1000) / (now.real - clock.last.real)); clock.last = now; }
             if (now.real > clock.first.real) res.tps = { mean: +(((now.game - clock.first.game) * 1000) / (now.real - clock.first.real)).toFixed(1), worst: +clock.worst.toFixed(1) };
           }
@@ -218,7 +221,7 @@ async function oneRun({ seed, save }, idx) {
           const stage = /stage\.done .*?stage=(\w+)/.exec(line)?.[1];
           if (!stage || !SAVE_AFTER.includes(stage) || !opt.saves || !live || !res.honest || res.rules.diff.length || !(last?.hp > 0) || res.saves.some((s) => s.stage === stage)) continue;
           const meta = {
-            stage, seed, server: "Paper 1.21.1", mode: opt.mode, difficulty: opt.difficulty, hardcore: opt.hardcore, honest: true, rules: res.rules.seen, parent: save?.id || null, chain: res.chain,
+            stage, seed, server: "Paper 1.21.1", mode: opt.mode, difficulty: opt.difficulty, hardcore: opt.hardcore, honest: true, rate: opt.rate, rules: res.rules.seen, parent: save?.id || null, chain: res.chain,
             seconds: at(), total: at() + (save ? save.total || save.seconds : 0), deaths: res.deaths.length, milestones: res.milestones, bot: { ...version, cmd: res.bot }, now: { pos: last.pos, dim: last.dim, hp: last.hp, items: res.last?.items },
           };
           try {
@@ -227,7 +230,7 @@ async function oneRun({ seed, save }, idx) {
             say(`${id} +${(at() / 60).toFixed(1)}m сохранение ${s.id} (${(s.bytes / 1e6).toFixed(1)} МБ)`);
           } catch (e) { say(`${id} сохранение после ${stage} не вышло: ${e.message}`); }
         }
-        await sleep(5000);
+        await sleep(Math.max(1000, 100000 / opt.rate));
       }
     })();
     res.stop = await finished;

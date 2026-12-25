@@ -17,6 +17,7 @@ import { kill, nearest, meat } from "./hunt.js";
 import { cook } from "./stone.js";
 import wood from "./wood.js";
 import { locate } from "./stronghold.js";
+import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
 export const NEED = { arrows: 24, food: 12, blocks: 100 };
@@ -133,7 +134,8 @@ async function roam(c, need) {
   }
   const f = c.nav.feet();
   const to = c.memory.stronghold;
-  const a = to && Math.hypot(to.x - f.x, to.z - f.z) > 80 ? Math.atan2(to.z - f.z, to.x - f.x) : (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 56), z: Math.round(f.z + Math.sin(a) * 56) }, 6), { timeout: 1200, stall: 400, soft: true, until: () => c.ticks % 20 === 0 && (!!target(c, need) || !!onGround(c) || isNight(c)) });
-  if (!ok) c.memory.heading = ((c.memory.heading ?? 0) + 3) % 8;
+  const until = () => c.ticks % 20 === 0 && (!!target(c, need) || !!onGround(c) || isNight(c));
+  if (!to || Math.hypot(to.x - f.x, to.z - f.z) <= 80) { await leg(c, "prey", 56, { stall: 400, until }); return; }
+  const a = Math.atan2(to.z - f.z, to.x - f.x);
+  await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 56), z: Math.round(f.z + Math.sin(a) * 56) }, 6), { timeout: 1200, stall: 400, soft: true, until });
 }

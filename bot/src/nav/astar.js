@@ -112,7 +112,8 @@ export async function findPath(bot, start, goal, opts = {}) {
   const openAir = opts.openAir ?? 0;
   const SWIM = opts.swim ?? SWIM_COST;
   const under = opts.dive ?? 25; // голова под водой: воздух кончается, утопленники рядом; плывём по поверхности
-  const wetDig = opts.wet ?? 40;
+  // кто уже в воде, тому копать у воды не страшно: иначе из подводной ямы не выйти
+  const wetDig = g.f(start.x, start.y, start.z) & F.WATER ? 40 : opts.wet ?? 40;
   const own = opts.own || (() => false);
   const keep = opts.keep || null;
   const extra = opts.extra || null;

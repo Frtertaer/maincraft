@@ -77,6 +77,8 @@ export class Agent {
     this.mine = new Mine(this);
     bot.on("physicsTick", () => {
       this.ticks++;
+      this.watchFall();
+      this.watchBlows();
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
       if (this.ticks % 5 === 0) this.record();
@@ -90,10 +92,10 @@ export class Agent {
       this.dead = true;
       for (const l of this.tape) this.journal.log("tape", { text: l });
       this.tape = [];
-      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths });
+      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths, trail: (this.trail ?? []).slice(-12), blows: this.blows ?? [] });
       this.wake();
     });
-    bot.on("respawn", () => this.sight.forgetWorld());
+    bot.on("respawn", () => { this.groundY = undefined; this.sight.forgetWorld(); });
     bot.on("messagestr", (m, pos) => { if (m.startsWith(`${bot.username} `)) { this.killer = m; this.journal.log("chat", { text: m }); } });
     bot.on("end", (r) => { this.gone = `end: ${r}`; this.wake(); });
     bot.on("kicked", (r) => { this.gone = `kicked: ${JSON.stringify(r).slice(0, 200)}`; this.wake(); });
@@ -108,6 +110,30 @@ export class Agent {
     const keys = ["forward", "back", "left", "right", "jump", "sprint", "sneak"].filter((k) => bot.controlState?.[k]).join("+");
     this.tape.push(`${this.ticks} ${p.toArray().map((v) => v.toFixed(1))} hp=${bot.health?.toFixed(1)} air=${bot.oxygenLevel ?? 20} ${bot.entity.onGround ? "ground" : "air"}${bot.entity.isInWater ? " water" : ""}${bot.entity.isInLava ? " lava" : ""} ${keys || "-"} ${bot.heldItem?.name ?? "hand"} | ${near.join(" ")}`);
     if (this.tape.length > 40) this.tape.shift();
+  }
+  /** The last steps and digs, printed when something goes wrong. */
+  track(text) { (this.trail ??= []).push(`${this.ticks} ${text}`); if (this.trail.length > 24) this.trail.shift(); }
+  /** Every loss of health with what was being done and who stood where: the alarms are off inside a fight, so this is the only trace. */
+  watchBlows() {
+    const hp = this.bot.health;
+    if (hp < (this.hpWas ?? 20) - 0.4 && this.bot.entity) {
+      const near = this.survive.hostiles().slice(0, 5).map((x) => `${x.e.name}@${x.d.toFixed(1)}`).join(" ");
+      const held = this.bot.heldItem?.name ?? "";
+      (this.blows ??= []).push(`${this.ticks} ${this.hpWas?.toFixed(1)}>${hp.toFixed(1)} ${this.survive.step ?? this._spending ?? ""} ${held} ${this.where().join(",")} | ${near}`);
+      if (this.blows.length > 12) this.blows.shift();
+    }
+    this.hpWas = hp;
+  }
+  /** A fall deeper than any planned step is written down with what led to it. */
+  watchFall() {
+    const e = this.bot.entity;
+    if (!e) return;
+    if (e.onGround || e.isInWater || e.isInLava || !(this.groundY > -1e8)) { this.groundY = e.position.y; this.falling = false; this.edge = this.where(); return; }
+    if (e.position.y > this.groundY) this.groundY = e.position.y;
+    if (!this.falling && this.groundY - e.position.y > 3.6) {
+      this.falling = true;
+      this.journal.log("fall", { from: this.edge, at: this.where(), stage: this.stage, doing: this._spending, alarms: this.survive.enabled, trail: (this.trail ?? []).slice(-10) });
+    }
   }
   wake() { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
 

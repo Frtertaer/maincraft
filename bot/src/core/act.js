@@ -3,6 +3,7 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
+import { land } from "./camp.js";
 import { getSpeed } from "./warp.js";
 import { craftOnServer, openWindow, Clicks } from "./craft.js";
 
@@ -25,6 +26,17 @@ export class Act {
     return this.ctx.quietly("equip", async () => { await this.bot.equip(item, "hand"); return this.bot.heldItem?.name === item.name; });
   }
   async holdBlock() { const it = this.ctx.inv.fill(); return it ? this.hold(it) : false; }
+
+  /** The block the bot stands on with a deep hole or lava below it: digging it out is a fall. */
+  support(pos) {
+    const p = this.bot.entity.position;
+    if (pos.y !== Math.floor(p.y - 0.01) || Math.abs(p.x - pos.x - 0.5) > 0.8 || Math.abs(p.z - pos.z - 0.5) > 0.8 || this.bot.entity.isInWater) return false;
+    const C = this.ctx.cells;
+    let d = 1;
+    while (d <= 3 && C.at(pos.x, pos.y - d, pos.z) & F.PASS && !(C.at(pos.x, pos.y - d, pos.z) & F.WATER)) d++;
+    const under = C.at(pos.x, pos.y - d, pos.z);
+    return !!(under & F.LAVA) || (d > 3 && !(under & F.WATER));
+  }
 
   /** The face of the block that the eyes can see, or null. Digging and placing go through a visible face, as for a player. */
   visibleFace(pos) {
@@ -73,6 +85,7 @@ export class Act {
       if (f & F.LAVA) return false;
       if (f & F.PASS && (!mustHarvest || round > 0 || /air$|^water$/.test(C.name(pos.x, pos.y, pos.z)))) return true;
       if (!(f & F.DIG) && !mustHarvest) return false;
+      if (this.support(pos)) return false;
       if (this.eye().distanceTo(new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)) > REACH + 0.9) return false;
       const it = tool ?? ctx.inv.toolFor(s, { mustHarvest });
       if (it === undefined) throw new Fail("no_tool", C.name(pos.x, pos.y, pos.z));
@@ -122,6 +135,7 @@ export class Act {
         continue;
       }
       ctx.stats.dug++;
+      ctx.track(`dig ${pos.x},${pos.y},${pos.z}`);
       ctx.nav.markTunnel(pos.x, pos.y, pos.z);
       // sand and gravel come down after 2+ ticks
       C.refresh();
@@ -165,6 +179,10 @@ export class Act {
   async _place(pos, { item = null, sneak = false, tries = 3 } = {}) {
     const { ctx, bot } = this;
     const C = ctx.cells;
+    // a body leaning over the edge of its cell keeps the server from putting a block there
+    const me = bot.entity.position;
+    const beside = Math.floor(me.x) !== pos.x || Math.floor(me.z) !== pos.z;
+    if (beside && bot.entity.onGround && Math.abs(me.x - pos.x - 0.5) < 0.81 && Math.abs(me.z - pos.z - 0.5) < 0.81 && me.y < pos.y + 1 && me.y + 1.8 > pos.y) await ctx.nav.center();
     for (let k = 0; k < tries; k++) {
       C.refresh();
       const f = C.at(pos.x, pos.y, pos.z);
@@ -251,6 +269,8 @@ export class Act {
       // standing in a river or on a ledge: find a proper place first
       await this.ctx.nav.go(goal.workplace(this.ctx), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
       spot = await this._station(name, busy);
+      // no such place around: this is a sea or a swamp
+      if (!spot && this.ctx.survive.enabled && (await land(this.ctx))) spot = await this._station(name, busy);
     }
     if (!spot) this.why = `no_place:${name}`;
     return spot;

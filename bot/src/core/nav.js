@@ -10,7 +10,7 @@
 import vec3 from "vec3";
 import { Traveller } from "../nav/travel.js";
 import { startCell, stopMoving } from "../nav/walk.js";
-import { findPath, goalXZ, goalNear, goalBlock, goalAway } from "../nav/astar.js";
+import { MNAME, findPath, goalXZ, goalNear, goalBlock, goalAway } from "../nav/astar.js";
 import { Alarm, Dead, Fail } from "./errors.js";
 import { F } from "./cells.js";
 
@@ -30,16 +30,20 @@ export const MODES = {
   mole: { cave: 16, openAir: 12, wet: 5000, waterCell: 120, dive: 150, maxDrop: 2, weight: 5, maxNodes: 80000 },
 };
 
+/** Without iron on, a cave is where the run ends: rather twenty blocks of solid rock than one step through it. */
+const BARE = { cave: 45, openAir: 70, weight: 3, wet: Infinity };
+
 export const goal = {
   xz: (p, r = 1) => goalXZ(p.x, p.z, r),
   near: (p, r = 1) => goalNear(p.x, p.y, p.z, r),
   at: (p) => goalBlock(p.x, p.y, p.z),
   away: goalAway,
   y: (level) => ({ done: (x, y) => y === level, h: (x, y) => Math.abs(y - level) * 5 }),
-  /** Beside the block with the arm in reach, or under / above it. */
-  reach: (p) => ({
+  /** Beside the block with the arm in reach, or under it. On top of it only when the ground below is solid (needs c). */
+  reach: (p, c = null) => ({
     floor: true,
     done: (x, y, z) => {
+      if (x === p.x && z === p.z && y === p.y + 1 && !(c && c.cells.at(p.x, p.y - 1, p.z) & F.STAND)) return false;
       const d = Math.abs(x - p.x) + Math.abs(z - p.z), dy = p.y - y;
       return (d === 1 && dy >= -1 && dy <= 2) || (d === 0 && dy >= 2 && dy <= 3) || (d === 0 && dy === -1);
     },
@@ -89,6 +93,7 @@ export class Nav {
     this.tunnel = new Set();
     this.threat = null;
     this.trip = new Traveller(ctx.bot, { guard: () => this.guard(), avoid: () => ctx.survive.zones(), log: (t) => ctx.journal.log("nav", { text: t }) });
+    this.trip.walker.onStep = (a, b) => ctx.track(`${MNAME[b.t]} ${a.x},${a.y},${a.z}>${b.x},${b.y},${b.z}`);
     // the walker digs and places through the same hands as the stages: one implementation, one set of checks
     const h = this.trip.walker.hands;
     h.equip = (item) => ctx.act.hold(item);
@@ -103,6 +108,8 @@ export class Nav {
     if (c.gone) return "gone";
     this.threat = c.survive.check();
     if (this.threat) return "alarm";
+    // inside a handler the alarms are off, but nobody walks on under water without air
+    if (!c.survive.enabled && c.survive.step !== "surface" && (c.bot.oxygenLevel ?? 20) < 8 && c.survive.headWet()) return "air";
     if (c.ticks > c.deadline && c.survive.enabled) return "budget";
     return null;
   }
@@ -113,10 +120,15 @@ export class Nav {
   go(target, opt) { return this.ctx.spend(`go.${opt?.mode ?? "walk"}`, () => this._go(target, opt)); }
   async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false } = {}) {
     const c = this.ctx;
-    const r = await this.trip.go(onFloor(c.cells.refresh(), target), {
+    const run = (extra) => this.trip.go(onFloor(c.cells.refresh(), target), {
       timeoutMs: timeout * 50, stall: stall * 50, until, sprint: sprint && mode === "walk",
-      plan: { maxMs: 3000 * c.speed(), ...MODES[mode], own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
+      plan: { maxMs: 3000 * c.speed(), ...MODES[mode], ...extra, own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
     });
+    const bare = mode === "mole" && c.survive.bare();
+    this.mode = mode;
+    let r = await run(bare ? BARE : {});
+    if (bare && !soft && !r.ok && /^no-(path|progress)$/.test(r.reason)) r = await run({});
+    this.mode = null;
     this.halt();
     if (r.ok) return true;
     if (r.reason === "alarm" && this.threat) throw new Alarm(this.threat);
@@ -176,6 +188,20 @@ export class Nav {
       ok = up && (await act.place(new Vec3(f.x, f.y + 2, f.z))) && ok;
     }
     return ok;
+  }
+  /** Holes from our tunnel into a cave: what was not dug by us and lies open next to the body gets a block. */
+  async tight(extra = []) {
+    const { cells: C, act, inv } = this.ctx;
+    await this.settle();
+    const f = this.feet();
+    let n = 0;
+    for (const p of [...extra, ...DIRS.flatMap(([dx, dz]) => [new Vec3(f.x + dx, f.y, f.z + dz), new Vec3(f.x + dx, f.y + 1, f.z + dz)]), new Vec3(f.x, f.y + 2, f.z)]) {
+      if (inv.countBlocks() < 6) break;
+      const own = extra.includes(p) ? !SIX.some(([x, y, z]) => C.at(p.x + x, p.y + y, p.z + z) & F.PASS && !this.isTunnel(p.x + x, p.y + y, p.z + z)) : this.isTunnel(p.x, p.y, p.z);
+      if (own || !(C.refresh().at(p.x, p.y, p.z) & F.PASS)) continue;
+      if (await act.place(p, { tries: 1 })) n++;
+    }
+    return n;
   }
   sealed() {
     const C = this.ctx.cells.refresh();

@@ -18,7 +18,8 @@ const TRACES = [
   [/^(Summoned new|Killed |Damaged )/, "правка существ"],
   [/^(Gamerule .* is now set|The difficulty has been set|Made \w+ a server operator)/, "правила сервера"],
   [/^(Modified entity data|Modified block data|Granted the advancement|Set spawn point)/, "правка данных"],
-  [/^(The target tick rate|The game is (now )?(sprinting|frozen|running normally))/, "ускорение времени"],
+  [/^The game is (now )?(sprinting|frozen)/, "остановка или прокрутка времени"],
+  [/^Set the target tick rate to (?:1?\d|\d)(?:\.\d+)? /, "замедление времени"],
 ];
 
 /** @param text консоль сервера; @param player имя бота. Возвращает список нарушений без повторов. */

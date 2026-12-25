@@ -137,6 +137,11 @@ export class Paper extends EventEmitter {
     if (!this.closed) this.proc.stdin.write(`${line}\n`);
   }
 
+  /** Отладочное ускорение. Только быстрее обычного: медленный сервер дал бы боту лишнее время. */
+  speed(rate) {
+    if (rate > 20 && !this.closed) this.proc.stdin.write(`tick rate ${rate}\n`);
+  }
+
   waitFor(re, timeoutMs = 10000) {
     return new Promise((resolve, reject) => {
       const w = {
