@@ -17,3 +17,4 @@ maincraft-bridge = { path = "../bridge" }
 maincraft-core = { path = "../core" }
 maincraft-donations = { path = "../donations" }
 maincraft-moderation = { path = "../moderation" }
+maincraft-show = { path = "../show" }

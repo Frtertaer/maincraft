@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 364 · функций: 3700 · рёбер вызова: 4164
+Файлов: 370 · функций: 3735 · рёбер вызова: 4190
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1762,6 +1762,13 @@ _нет функций_
 | `probe` | 123–127 | 1 | `Probe.open` |
 | `ackOf` | 168–168 | 1 | `Probe.waitFor` |
 
+## modules/bridge/conformance/raw-client.mjs · 46 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `rawClient` | 14–45 | 1 | `ws-server.js:encodeFrame` |
+| `onData` | 22–30 |  | `proc-sampler.mjs:ProcSampler.resolve` |
+
 ## modules/bridge/src/client.js · 299 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -1830,7 +1837,7 @@ _нет функций_
 | `grantedChannels` | 114–125 | 1 | `isRole` |
 | `canWrite` | 127–129 | 1 | `isRole` |
 | `envelope` | 132–134 | 3 |  |
-| `encode` | 136–138 | 3 |  |
+| `encode` | 136–138 | 4 |  |
 | `encodeBatch` | 141–143 | 1 |  |
 | `utf8Length` | 146–158 | 5 |  |
 | `decode` | 164–180 | 5 |  |
@@ -1854,42 +1861,43 @@ _нет функций_
 |---|---|---|---|
 | `startBridgeServer` | 20–39 | 4 | `token.js:verifyToken` |
 
-## modules/bridge/src/token.js · 100 строк
+## modules/bridge/src/token.js · 110 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `isTokenId` | 25–25 | 4 |  |
-| `checkSecret` | 27–31 | 2 |  |
-| `sign` | 33–35 | 2 |  |
-| `issueToken` | 43–59 | 12 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
-| `verifyToken` | 71–99 | 2 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
+| `tokenRole` | 28–35 | 2 | `protocol.js:isRole` |
+| `checkSecret` | 37–41 | 2 |  |
+| `sign` | 43–45 | 2 |  |
+| `issueToken` | 53–69 | 15 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
+| `verifyToken` | 81–109 | 2 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
 
-## modules/bridge/src/ws-server.js · 370 строк
+## modules/bridge/src/ws-server.js · 373 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `acceptKey` | 16–18 | 1 |  |
-| `encodeFrame` | 25–50 | 2 |  |
+| `encodeFrame` | 25–50 | 3 |  |
 | `validCloseCode` | 53–55 | 2 |  |
 | `FrameParser.constructor` | 62–70 |  |  |
 | `FrameParser.push` | 72–82 | 3 | `FrameParser.parseOne` |
 | `FrameParser.fail` | 84–88 | 2 |  |
 | `FrameParser.parseOne` | 90–168 | 1 | `FrameParser.deliver`, `FrameParser.fail`, `FrameParser.push`, `validCloseCode` |
 | `FrameParser.deliver` | 170–184 | 1 | `FrameParser.fail` |
-| `WsConnection.constructor` | 196–228 |  | `FrameParser.push`, `WsConnection.finish`, `WsConnection.sendClose`, `WsConnection.writeFrame`, `close` |
-| `WsConnection.bufferedAmount` | 230–232 |  |  |
-| `WsConnection.writeFrame` | 234–241 | 3 | `encodeFrame` |
-| `WsConnection.send` | 243–246 |  | `WsConnection.writeFrame` |
-| `WsConnection.sendClose` | 248–255 | 2 | `WsConnection.writeFrame` |
-| `WsConnection.close` | 257–265 |  | `WsConnection.sendClose`, `validCloseCode` |
-| `WsConnection.finish` | 267–275 | 1 |  |
-| `validKey` | 279–282 | 1 |  |
-| `reject` | 284–286 | 1 |  |
-| `WsServer.constructor` | 295–321 |  | `WsServer.upgrade` |
-| `WsServer.upgrade` | 323–345 | 1 | `FrameParser.push`, `WsServer.refuse`, `acceptKey`, `validKey` |
-| `WsServer.refuse` | 347–350 | 1 | `reject` |
-| `WsServer.listen` | 352–362 |  |  |
-| `WsServer.close` | 364–368 |  | `close`, `persona.js:r` |
+| `WsConnection.constructor` | 196–231 |  | `FrameParser.push`, `WsConnection.finish`, `WsConnection.sendClose`, `WsConnection.writeFrame`, `close` |
+| `WsConnection.bufferedAmount` | 233–235 |  |  |
+| `WsConnection.writeFrame` | 237–244 | 3 | `encodeFrame` |
+| `WsConnection.send` | 246–249 |  | `WsConnection.writeFrame` |
+| `WsConnection.sendClose` | 251–258 | 2 | `WsConnection.writeFrame` |
+| `WsConnection.close` | 260–268 |  | `WsConnection.sendClose`, `validCloseCode` |
+| `WsConnection.finish` | 270–278 | 1 |  |
+| `validKey` | 282–285 | 1 |  |
+| `reject` | 287–289 | 1 |  |
+| `WsServer.constructor` | 298–324 |  | `WsServer.upgrade` |
+| `WsServer.upgrade` | 326–348 | 1 | `FrameParser.push`, `WsServer.refuse`, `acceptKey`, `validKey` |
+| `WsServer.refuse` | 350–353 | 1 | `reject` |
+| `WsServer.listen` | 355–365 |  |  |
+| `WsServer.close` | 367–371 |  | `close`, `persona.js:r` |
 
 ## modules/bridge/test/client.test.mjs · 299 строк
 
@@ -1955,16 +1963,14 @@ _нет функций_
 | `signed` | 34–37 |  |  |
 | `revoked` | 71–71 |  |  |
 
-## modules/bridge/test/ws-server.test.mjs · 241 строк
+## modules/bridge/test/ws-server.test.mjs · 230 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `parseAll` | 9–23 | 1 |  |
 | `mask` | 25–25 |  |  |
 | `err` | 67–67 |  | `parseAll` |
-| `rawClient` | 94–125 |  | `ws-server.js:encodeFrame` |
-| `onData` | 102–110 |  | `proc-sampler.mjs:ProcSampler.resolve` |
-| `until` | 127–133 |  |  |
+| `until` | 93–99 |  |  |
 
 ## modules/chaos-director/net/donationalerts.js · 95 строк
 
@@ -2240,7 +2246,7 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 129–132 |  |  |
 | `ytItem` | 196–196 |  |  |
-| `fetch` | 227–231 | 14 |  |
+| `fetch` | 227–231 | 16 |  |
 
 ## modules/chaos-director/test/director.test.mjs · 485 строк
 
@@ -2341,7 +2347,7 @@ _нет функций_
 | `fallbackLine` | 251–276 | 3 | `pickNoRepeat`, `rng.js:hashSeed`, `text.js:clip` |
 | `render` | 267–267 | 1 | `capFirst`, `fill` |
 
-## modules/character-engine/src/llm.js · 374 строк
+## modules/character-engine/src/llm.js · 375 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2364,7 +2370,7 @@ _нет функций_
 | `LlmClient.cacheSet` | 329–333 | 1 |  |
 | `LlmClient.reject` | 335–338 | 1 |  |
 | `LlmClient.stats` | 340–355 |  | `stats.js:percentile` |
-| `clientFromEnv` | 362–373 | 2 |  |
+| `clientFromEnv` | 362–374 | 2 |  |
 
 ## modules/character-engine/src/memory.js · 165 строк
 
@@ -2400,7 +2406,7 @@ _нет функций_
 | `pct` | 172–172 | 1 | `math.js:clamp01` |
 | `toAppCharacterFields` | 178–193 | 1 | `pct` |
 | `fromAppTraits` | 196–213 |  | `math.js:clamp01`, `r` |
-| `r` | 202–202 | 6 | `math.js:clamp01` |
+| `r` | 202–202 | 7 | `math.js:clamp01` |
 
 ## modules/character-engine/src/profile-tuner.js · 119 строк
 
@@ -2438,7 +2444,7 @@ _нет функций_
 | `personasByArchetype` | 12–19 |  | `persona.js:makePersona` |
 | `byTactic` | 61–61 |  | `lines.js:baseOfLine`, `lines.js:fallbackLine` |
 
-## modules/character-engine/test/llm.test.mjs · 206 строк
+## modules/character-engine/test/llm.test.mjs · 213 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2578,7 +2584,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `head` | 15–19 | 10 |  |
+| `head` | 15–19 | 13 |  |
 | `clip` | 22–27 | 2 | `head` |
 | `cc` | 29–29 |  |  |
 | `sanitizeText` | 46–52 | 4 | `clip` |
@@ -3217,6 +3223,20 @@ _нет функций_
 
 _нет функций_
 
+## modules/show-service/harness/start.mjs · 101 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `RunningService.constructor` | 19–25 |  | `token.js:issueToken` |
+| `RunningService.get` | 27–30 |  | `adapters.test.mjs:fetch` |
+| `RunningService.link` | 33–35 | 1 |  |
+| `RunningService.mode` | 38–40 |  |  |
+| `RunningService.state` | 42–44 | 1 |  |
+| `RunningService.ready` | 47–49 |  | `RunningService.link`, `RunningService.state` |
+| `startBinary` | 53–88 | 1 | `persona.js:r`, `proc-sampler.mjs:ProcSampler.resolve` |
+| `close` | 80–86 |  |  |
+| `startService` | 95–100 | 2 | `startBinary` |
+
 ## modules/show-service/src/api.js · 415 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -3257,26 +3277,26 @@ _нет функций_
 | `isChaosSource` | 18–20 | 1 |  |
 | `chaosForUpstream` | 27–32 | 2 | `isChaosSource` |
 
-## modules/show-service/src/config.js · 343 строк
+## modules/show-service/src/config.js · 345 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `int` | 83–89 | 5 |  |
-| `flag` | 91–97 | 3 |  |
-| `list` | 99–106 | 3 |  |
-| `secretOk` | 108–110 | 2 |  |
-| `configFromEnv` | 116–142 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `platformsFromEnv`, `policy.js:effectivePolicy`, `secretOk`, `tokensFromEnv` |
-| `num` | 144–150 | 1 |  |
-| `filePath` | 152–156 | 2 |  |
-| `platformsFromEnv` | 158–165 | 2 |  |
-| `moderationFromEnv` | 171–210 | 1 | `filePath`, `flag`, `int`, `list`, `llm.js:clientFromEnv`, `num`, `platformsFromEnv`, `policy.js:parseOverrides` |
-| `tokensFromEnv` | 213–225 | 1 | `int`, `list`, `token.js:isTokenId` |
-| `ratesFromEnv` | 228–238 | 1 |  |
-| `donationsFromEnv` | 240–276 | 1 | `banwordsFromEnv`, `filePath`, `flag`, `int`, `moderationFromEnv`, `ratesFromEnv`, `secretOk` |
-| `banwordsFromEnv` | 279–290 | 1 | `check.js:compileBanwords` |
-| `directorFromEnv` | 292–319 | 1 | `directorStyle`, `flag`, `int`, `llm.js:clientFromEnv`, `noLookFromEnv` |
-| `directorStyle` | 321–325 | 1 |  |
-| `noLookFromEnv` | 328–342 | 1 |  |
+| `int` | 84–90 | 5 |  |
+| `flag` | 92–98 | 3 |  |
+| `list` | 100–107 | 3 |  |
+| `secretOk` | 109–111 | 2 |  |
+| `configFromEnv` | 117–144 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `platformsFromEnv`, `policy.js:effectivePolicy`, `secretOk`, `token.js:tokenRole`, `tokensFromEnv` |
+| `num` | 146–152 | 1 |  |
+| `filePath` | 154–158 | 2 |  |
+| `platformsFromEnv` | 160–167 | 2 | `text.js:head` |
+| `moderationFromEnv` | 173–212 | 1 | `filePath`, `flag`, `int`, `list`, `llm.js:clientFromEnv`, `num`, `platformsFromEnv`, `policy.js:parseOverrides`, `text.js:head` |
+| `tokensFromEnv` | 215–227 | 1 | `int`, `list`, `token.js:isTokenId` |
+| `ratesFromEnv` | 230–240 | 1 |  |
+| `donationsFromEnv` | 242–278 | 1 | `banwordsFromEnv`, `filePath`, `flag`, `int`, `moderationFromEnv`, `ratesFromEnv`, `secretOk`, `text.js:head` |
+| `banwordsFromEnv` | 281–292 | 1 | `check.js:compileBanwords` |
+| `directorFromEnv` | 294–321 | 1 | `directorStyle`, `flag`, `int`, `llm.js:clientFromEnv`, `noLookFromEnv` |
+| `directorStyle` | 323–327 | 1 |  |
+| `noLookFromEnv` | 330–344 | 1 |  |
 
 ## modules/show-service/src/cpu-wait.js · 61 строк
 
@@ -3459,21 +3479,20 @@ _нет функций_
 | `TickLog.gcIn` | 69–73 | 1 |  |
 | `TickLog.slowest` | 76–90 |  | `TickLog.gcIn`, `TickLog.last`, `r3` |
 
-## modules/show-service/src/upstream.js · 138 строк
+## modules/show-service/src/upstream.js · 127 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `tokenRole` | 14–21 | 1 | `protocol.js:isRole` |
-| `Upstream.constructor` | 38–70 |  | `Upstream.mint`, `tokenRole` |
-| `Upstream.mint` | 73–78 | 2 | `token.js:issueToken` |
-| `Upstream.start` | 80–91 |  |  |
-| `refresh` | 85–88 |  | `Upstream.mint` |
-| `Upstream.stop` | 93–97 |  |  |
-| `Upstream.state` | 99–101 |  |  |
-| `Upstream.world` | 103–105 |  |  |
-| `Upstream.open` | 107–109 |  |  |
-| `Upstream.control` | 116–121 |  |  |
-| `Upstream.status` | 124–136 |  |  |
+| `Upstream.constructor` | 27–59 |  | `Upstream.mint`, `token.js:tokenRole` |
+| `Upstream.mint` | 62–67 | 2 | `token.js:issueToken` |
+| `Upstream.start` | 69–80 |  |  |
+| `refresh` | 74–77 |  | `Upstream.mint` |
+| `Upstream.stop` | 82–86 |  |  |
+| `Upstream.state` | 88–90 |  |  |
+| `Upstream.world` | 92–94 |  |  |
+| `Upstream.open` | 96–98 |  |  |
+| `Upstream.control` | 105–110 |  |  |
+| `Upstream.status` | 113–125 |  |  |
 
 ## modules/show-service/test/api.test.mjs · 98 строк
 
@@ -3488,11 +3507,11 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/test/config.test.mjs · 175 строк
+## modules/show-service/test/config.test.mjs · 180 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `err` | 52–52 |  |  |
+| `err` | 53–53 |  |  |
 
 ## modules/show-service/test/cpu-wait.test.mjs · 134 строк
 
@@ -3569,7 +3588,24 @@ _нет функций_
 | `statSync` | 22–26 | 1 |  |
 | `readFileSync` | 27–31 | 1 |  |
 
-## modules/show-service/test/service.test.mjs · 383 строк
+## modules/show-service/test/service-wire.test.mjs · 227 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `token` | 16–16 |  | `token.js:issueToken` |
+| `withService` | 19–34 |  | `start.mjs:startService` |
+| `open` | 28–28 | 1 | `raw-client.mjs:rawClient` |
+| `until` | 36–42 | 1 |  |
+| `closedWith` | 45–51 |  | `until` |
+| `status` | 55–59 |  | `open` |
+| `message` | 85–85 |  | `protocol.js:encode` |
+| `masked` | 97–97 |  | `ws-server.js:encodeFrame` |
+| `flip` | 98–101 |  |  |
+| `call` | 146–150 | 1 | `adapters.test.mjs:fetch` |
+| `mode` | 151–151 |  | `call` |
+| `start` | 159–162 |  |  |
+
+## modules/show-service/test/service.test.mjs · 380 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3578,9 +3614,10 @@ _нет функций_
 | `fakePlugin` | 27–60 | 1 | `close`, `server.js:startBridgeServer` |
 | `close` | 55–58 | 1 |  |
 | `tokens` | 62–71 |  |  |
-| `startPair` | 73–79 |  | `fakePlugin`, `until` |
-| `get` | 81–81 |  | `adapters.test.mjs:fetch` |
-| `post` | 82–83 |  | `adapters.test.mjs:fetch` |
+| `startPair` | 73–78 |  | `fakePlugin`, `start.mjs:startService`, `until` |
+| `get` | 80–80 |  | `adapters.test.mjs:fetch` |
+| `post` | 81–82 |  | `adapters.test.mjs:fetch` |
+| `linked` | 288–288 |  |  |
 
 ## modules/show-service/test/tick-log.test.mjs · 80 строк
 
@@ -4897,12 +4934,26 @@ _нет функций_
 | `main` | 164–184 |  | `opt`, `pack` |
 | `opt` | 166–169 | 1 |  |
 
-## scripts/rust-parity/binary.mjs · 35 строк
+## scripts/rust-parity/binary.mjs · 39 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rust` | 23–31 | 1 |  |
-| `rustJson` | 34–34 |  | `rust` |
+| `missing` | 21–21 |  |  |
+| `rust` | 27–35 | 1 |  |
+| `rustJson` | 38–38 |  | `rust` |
+
+## scripts/rust-parity/config-driver.mjs · 163 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `secret` | 10–10 | 1 |  |
+| `token` | 12–12 |  | `secret`, `token.js:issueToken` |
+| `INT` | 14–14 |  |  |
+| `environments` | 93–108 |  |  |
+| `describe` | 110–110 | 1 |  |
+| `shown` | 113–143 |  | `describe` |
+| `dotenvs` | 148–153 |  |  |
+| `parsed` | 155–162 |  |  |
 
 ## scripts/rust-parity/donations-driver.mjs · 190 строк
 
@@ -5173,6 +5224,15 @@ _нет функций_
 |---|---|---|---|
 | `run` | 53–53 |  |  |
 
+## scripts/test/rust-parity-cli.test.mjs · 148 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `run` | 19–23 | 1 |  |
+| `common` | 26–26 | 1 |  |
+| `NOW` | 29–29 |  |  |
+| `both` | 109–116 |  | `common`, `run` |
+
 ## scripts/test/rust-parity-donations.test.mjs · 60 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -5184,6 +5244,10 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `chunks` | 21–21 |  |  |
+
+## scripts/test/rust-parity-show.test.mjs · 26 строк
+
+_нет функций_
 
 ## scripts/test/rust-parity.test.mjs · 182 строк
 
@@ -5438,7 +5502,7 @@ _нет функций_
 | `field` | 103–110 | 1 |  |
 | `r1` | 114–114 | 1 |  |
 | `ProcSampler.constructor` | 122–135 |  |  |
-| `ProcSampler.resolve` | 138–150 | 23 | `descendants`, `processTable` |
+| `ProcSampler.resolve` | 138–150 | 24 | `descendants`, `processTable` |
 | `ProcSampler.start` | 153–159 |  | `ProcSampler.resolve`, `procStat` |
 | `ProcSampler.sample` | 165–197 |  | `ProcSampler.resolve`, `memKb`, `procStat` |
 | `ProcSampler.summary` | 200–215 |  | `r1`, `stats.js:percentile` |

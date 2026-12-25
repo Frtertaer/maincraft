@@ -8,7 +8,7 @@
 
 use crate::json;
 use crate::protocol::{role, LIMITS};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
 use sha2::Sha256;
 

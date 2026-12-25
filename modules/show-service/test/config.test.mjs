@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv, loadEnv, EnvError, configFromEnv, ConfigError, resolveStatic, MODULES_ROOT, EventLog } from "../src/index.js";
+import { issueToken } from "../../bridge/src/token.js";
 
 const S1 = "config-test-secret-one-0123456789-abcdefgh";
 const S2 = "config-test-secret-two-0123456789-abcdefgh";
@@ -59,9 +60,13 @@ test("configFromEnv: секреты обязательны, длинные и р
   err({ ...BASE, MAINCRAFT_BRIDGE_SECRET: S1 }, /различаться/);
   err({ ...BASE, SHOW_HTTP_PORT: "70000" }, /SHOW_HTTP_PORT/);
   err({ ...BASE, SHOW_EVENTS_KEEP: "3" }, /SHOW_EVENTS_KEEP/);
-  const tokenOnly = configFromEnv({ ...BASE, MAINCRAFT_BRIDGE_SECRET: "", SHOW_BRIDGE_TOKEN: "x.y" });
-  assert.equal(tokenOnly.upstream.token, "x.y");
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const token = issueToken(S2, { role: "operator", exp });
+  const tokenOnly = configFromEnv({ ...BASE, MAINCRAFT_BRIDGE_SECRET: "", SHOW_BRIDGE_TOKEN: token });
+  assert.equal(tokenOnly.upstream.token, token);
   assert.equal(tokenOnly.upstream.secret, null);
+  // испорченный токен — причина при запуске, а не стек из недр клиента моста
+  err({ ...BASE, SHOW_BRIDGE_TOKEN: "x.y" }, /SHOW_BRIDGE_TOKEN: токен испорчен/);
   const lists = configFromEnv({ ...BASE, SHOW_CORS_ORIGINS: "https://a.example, https://b.example", SHOW_WS_ORIGINS: "https://a.example", SHOW_HTTP_HOST: "0.0.0.0", SHOW_HTTP_PORT: "9000" });
   assert.deepEqual(lists.cors, ["https://a.example", "https://b.example"]);
   assert.deepEqual(lists.wsOrigins, ["https://a.example"]);

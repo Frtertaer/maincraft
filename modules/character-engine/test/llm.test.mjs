@@ -202,4 +202,11 @@ test("Клиент из переменных окружения", () => {
   assert.equal(clientFromEnv({ CE_LLM_PROVIDER: "anthropic" }).enabled, false, "без ключа выключен");
   const o = clientFromEnv({ CE_LLM_PROVIDER: "openai", CE_LLM_MODEL: "m", CE_LLM_KEY_ENV: "MY_KEY", MY_KEY: KEY }, { fetch: async () => jsonRes({}) });
   assert.equal(o.enabled, true);
+  // .env.example: переменные есть, но пусты — действуют умолчания провайдера (раньше клиент оставался без ключа)
+  const blank = { CE_LLM_BASE_URL: "", CE_LLM_MODEL: "", CE_LLM_KEY_ENV: "" };
+  const d = clientFromEnv({ CE_LLM_PROVIDER: "anthropic", OPUS_API_KEY: KEY, ...blank }, { fetch: async () => anthropicOk("x") });
+  assert.equal(d.enabled, true);
+  assert.equal(d.baseUrl, "https://api.anthropic.com");
+  assert.ok(d.model);
+  assert.equal(clientFromEnv({ CE_LLM_PROVIDER: "", ...blank }).enabled, false);
 });

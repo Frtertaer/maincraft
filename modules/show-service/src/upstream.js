@@ -7,18 +7,7 @@
  * сервис работает, но control.mode наверху получит forbidden.
  */
 import { BridgeClient } from "../../bridge/src/client.js";
-import { issueToken } from "../../bridge/src/token.js";
-import { isRole } from "../../bridge/src/protocol.js";
-
-/** Роль из токена моста без проверки подписи (её проверяет плагин): base64url(JSON {role, …}) + "." + подпись. */
-export function tokenRole(token) {
-  try {
-    const role = JSON.parse(Buffer.from(String(token).split(".")[0], "base64url").toString("utf8"))?.role;
-    return isRole(role) ? role : null;
-  } catch {
-    return null;
-  }
-}
+import { issueToken, tokenRole } from "../../bridge/src/token.js";
 
 const WANT = ["world", "bot", "warden", "director", "persona", "chaos", "telemetry", "mode"];
 

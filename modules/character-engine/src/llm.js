@@ -360,14 +360,15 @@ export class LlmClient {
  * имя которой в CE_LLM_KEY_ENV (по умолчанию OPUS_API_KEY для anthropic, OPENAI_API_KEY для openai).
  */
 export function clientFromEnv(env = globalThis.process?.env ?? {}, extra = {}) {
-  const provider = env.CE_LLM_PROVIDER ?? "none";
+  // пустое значение — как незаданное: в .env.example все эти переменные есть и пусты
+  const provider = env.CE_LLM_PROVIDER || "none";
   if (provider === "none") return new LlmClient({ provider: "none", ...extra });
-  const keyEnv = env.CE_LLM_KEY_ENV ?? (provider === "openai" ? "OPENAI_API_KEY" : "OPUS_API_KEY");
+  const keyEnv = env.CE_LLM_KEY_ENV || (provider === "openai" ? "OPENAI_API_KEY" : "OPUS_API_KEY");
   return new LlmClient({
     provider,
-    baseUrl: env.CE_LLM_BASE_URL,
-    model: env.CE_LLM_MODEL,
-    apiKey: env[keyEnv] ?? null,
+    baseUrl: env.CE_LLM_BASE_URL || undefined,
+    model: env.CE_LLM_MODEL || undefined,
+    apiKey: env[keyEnv] || null,
     ...extra,
   });
 }

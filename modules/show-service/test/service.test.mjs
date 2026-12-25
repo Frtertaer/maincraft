@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { startBridgeServer, issueToken } from "../../bridge/src/server.js";
 import { BridgeClient } from "../../bridge/src/client.js";
 import { runConformance } from "../../bridge/conformance/conformance.mjs";
-import { startShowService, configFromEnv } from "../src/index.js";
+import { startService } from "../harness/start.mjs";
 import { mkdtempSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,9 +72,8 @@ function tokens(secret = API_SECRET) {
 
 async function startPair() {
   const plugin = await fakePlugin();
-  const cfg = configFromEnv({ SHOW_API_SECRET: API_SECRET, SHOW_BRIDGE_URL: plugin.srv.url, MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET, SHOW_HTTP_PORT: "0" });
-  const service = await startShowService(cfg);
-  await until(() => service.upstream.open && service.upstream.world.ready);
+  const service = await startService({ SHOW_API_SECRET: API_SECRET, SHOW_BRIDGE_URL: plugin.srv.url, MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET, SHOW_HTTP_PORT: "0" });
+  await until(() => service.ready());
   return { plugin, service, base: service.httpUrl };
 }
 
@@ -143,7 +142,7 @@ test("режим и воздействия через REST: clean отсекае
     assert.equal(sw.body.ok, true);
     assert.equal(sw.body.data.mode, "show");
     assert.equal(plugin.srv.hub.mode, "show", "переключился сам плагин");
-    assert.ok(await until(() => service.hub.mode === "show"), "сервис зеркалит mode.state сверху");
+    assert.ok(await until(async () => (await service.mode()) === "show"), "сервис зеркалит mode.state сверху");
     assert.ok(await until(() => seen.some((m) => m.t === "mode.state" && m.d.mode === "show")), "оверлей получил mode.state");
     await sleep(1100);
     // источник обязателен и только из списка, как есть: незнакомый, иначе написанный и пустой — 400 bad_source,
@@ -196,7 +195,7 @@ test("WS сервиса: control.mode только от operator и уходит
     const m = await op.control("control.mode", { mode: "show" });
     assert.equal(m.ok, true);
     assert.equal(plugin.srv.hub.mode, "show");
-    assert.ok(await until(() => service.hub.mode === "show"));
+    assert.ok(await until(async () => (await service.mode()) === "show"));
     const noSource = await app.control("control.chaos", { effect: "nemesis", params: { donor: "Bob", kind: "zombie" } });
     assert.deepEqual({ ok: noSource.ok, reason: noSource.reason }, { ok: false, reason: "bad_source" });
     assert.equal(plugin.executed.length, 0);
@@ -206,7 +205,7 @@ test("WS сервиса: control.mode только от operator и уходит
     assert.equal(plugin.executed.at(-1).source, "chat", "источник доходит до плагина как есть: там он решает, от зрителей ли команда");
     const back = await op.control("control.mode", { mode: "clean" });
     assert.equal(back.ok, true);
-    assert.ok(await until(() => service.hub.mode === "clean"));
+    assert.ok(await until(async () => (await service.mode()) === "clean"));
     // токен, подписанный секретом моста, сервис не принимает: 4401
     const wrong = new BridgeClient({ url: service.url, token: tokens(BRIDGE_SECRET).overlay, role: "overlay" });
     wrong.start();
@@ -225,7 +224,7 @@ test("токены оверлея: долгий с jti работает в REST 
   const file = join(dir, "revoked");
   writeFileSync(file, "# отозванные токены\n");
   const plugin = await fakePlugin();
-  const cfg = configFromEnv({
+  const service = await startService({
     SHOW_API_SECRET: API_SECRET,
     SHOW_BRIDGE_URL: plugin.srv.url,
     MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET,
@@ -235,7 +234,6 @@ test("токены оверлея: долгий с jti работает в REST 
     SHOW_REVOKED_TOKENS_FILE: file,
     SHOW_REVOKED_POLL_MS: "100",
   });
-  const service = await startShowService(cfg);
   const DAY = 86400;
   const nowSec = Math.floor(Date.now() / 1000);
   const long = issueToken(API_SECRET, { role: "overlay", exp: nowSec + 20 * DAY, sub: "obs", jti: "obs-main-0001" }, nowSec, { maxTtlSec: 30 * DAY });
@@ -247,7 +245,7 @@ test("токены оверлея: долгий с jti работает в REST 
   const closes = [];
   obs.onState = (state, info) => closes.push({ state, reason: info?.reason ?? null });
   try {
-    await until(() => service.upstream.open);
+    await until(async () => (await service.link()) === "open");
     const base = service.httpUrl;
     const st = await get(base, "/api/v1/state", long);
     assert.equal(st.status, 200);
@@ -283,14 +281,14 @@ test("токены оверлея: долгий с jti работает в REST 
 test("плагин недоступен: команды — 503 upstream_down сразу, health это показывает, после возврата связь восстанавливается", async () => {
   const plugin = await fakePlugin();
   const port = plugin.srv.port;
-  const cfg = configFromEnv({ SHOW_API_SECRET: API_SECRET, SHOW_BRIDGE_URL: plugin.srv.url, MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET, SHOW_HTTP_PORT: "0" });
-  const service = await startShowService(cfg);
+  const service = await startService({ SHOW_API_SECRET: API_SECRET, SHOW_BRIDGE_URL: plugin.srv.url, MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET, SHOW_HTTP_PORT: "0" });
   const t = tokens();
   let plugin2 = null;
   try {
-    await until(() => service.upstream.open);
+    const linked = async () => (await service.link()) === "open";
+    await until(linked);
     await plugin.close();
-    assert.ok(await until(() => !service.upstream.open), "сервис заметил разрыв");
+    assert.ok(await until(async () => !(await linked())), "сервис заметил разрыв");
     const h = await get(service.httpUrl, "/api/v1/health");
     assert.notEqual(h.body.upstream, "open");
     const r = await post(service.httpUrl, "/api/v1/mode", t.operator, { mode: "show" });
@@ -305,7 +303,7 @@ test("плагин недоступен: команды — 503 upstream_down с
       plugin2.hub.sweep();
     }, 50);
     try {
-      assert.ok(await until(() => service.upstream.open, 12_000), "переподключился");
+      assert.ok(await until(linked, 12_000), "переподключился");
       assert.ok(await until(async () => (await get(service.httpUrl, "/api/v1/state", t.tool)).body.world.count === 1), "мир нового сервера");
     } finally {
       clearInterval(tick);
@@ -331,8 +329,7 @@ test("сервис проходит conformance моста как сервер �
 });
 
 test("статика сервиса: /overlay сохраняет токен и ведёт на живой оверлей, модули отдаются, выход за корень — 403; сервис живёт без плагина", async () => {
-  const cfg = configFromEnv({ SHOW_API_SECRET: API_SECRET, SHOW_BRIDGE_URL: "ws://127.0.0.1:9/bridge", MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET, SHOW_HTTP_PORT: "0" });
-  const service = await startShowService(cfg);
+  const service = await startService({ SHOW_API_SECRET: API_SECRET, SHOW_BRIDGE_URL: "ws://127.0.0.1:9/bridge", MAINCRAFT_BRIDGE_SECRET: BRIDGE_SECRET, SHOW_HTTP_PORT: "0" });
   try {
     const base = service.httpUrl;
     const r = await fetch(base + "/overlay?token=abc.def&stats=1", { redirect: "manual" });

@@ -64,12 +64,13 @@
  */
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { MIN_SECRET_BYTES, isTokenId } from "../../bridge/src/token.js";
+import { MIN_SECRET_BYTES, isTokenId, tokenRole } from "../../bridge/src/token.js";
 import { clientFromEnv } from "../../character-engine/src/llm.js";
 import { RATES } from "../../chaos-director/src/events.js";
 import { DA_API, DA_SOCKET } from "../../chaos-director/src/adapters/donationalerts.js";
 import { PLATFORMS, parseOverrides, effectivePolicy } from "../../moderation/src/policy.js";
 import { compileBanwords } from "../../moderation/src/check.js";
+import { head } from "../../core/src/text.js";
 
 export const SERVICE_NAME = "maincraft-show";
 export const SERVICE_VERSION = "0.1.0";
@@ -123,6 +124,7 @@ export function configFromEnv(env) {
   if (!token && !bridgeSecret) throw new ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли operator) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)");
   if (bridgeSecret && !secretOk(bridgeSecret)) throw new ConfigError(`MAINCRAFT_BRIDGE_SECRET: секрет от ${MIN_SECRET_BYTES} байт`);
   if (bridgeSecret && bridgeSecret === apiSecret) throw new ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина");
+  if (token && !tokenRole(token)) throw new ConfigError("SHOW_BRIDGE_TOKEN: токен испорчен или с незнакомой ролью");
   return {
     http: { host: env.SHOW_HTTP_HOST || "127.0.0.1", port: int(env, "SHOW_HTTP_PORT", 8790, 0, 65535) },
     apiSecret,
@@ -160,7 +162,7 @@ function platformsFromEnv(env) {
     .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  for (const p of names) if (!PLATFORMS.includes(p)) throw new ConfigError(`SHOW_MODERATION_PLATFORMS: неизвестная площадка «${p.slice(0, 20)}», можно ${PLATFORMS.join(", ")}`);
+  for (const p of names) if (!PLATFORMS.includes(p)) throw new ConfigError(`SHOW_MODERATION_PLATFORMS: неизвестная площадка «${head(p, 20)}», можно ${PLATFORMS.join(", ")}`);
   return [...new Set(names)];
 }
 
@@ -189,7 +191,7 @@ function moderationFromEnv(env) {
       throw new ConfigError(`CE_LLM_*: ${e.message}`);
     }
   }
-  const protectedNames = (list(env.SHOW_MODERATION_PROTECTED_NAMES) ?? []).map((n) => n.slice(0, 40)).slice(0, 50);
+  const protectedNames = (list(env.SHOW_MODERATION_PROTECTED_NAMES) ?? []).map((n) => head(n, 40)).slice(0, 50);
   return {
     platforms: platformsFromEnv(env),
     adult: flag(env, "SHOW_MODERATION_ADULT", false),
@@ -258,7 +260,7 @@ function donationsFromEnv(env, apiSecret, bridgeSecret) {
     emulator: flag(env, "SHOW_DONATIONS_EMULATOR", false),
     da: daToken ? { token: daToken, api, socketUrl } : null,
     seed,
-    botName: (env.SHOW_DONATIONS_BOT_NAME || env.MAINCRAFT_STREAMER || "бот").slice(0, 32),
+    botName: head(env.SHOW_DONATIONS_BOT_NAME || env.MAINCRAFT_STREAMER || "бот", 32),
     antispam: {
       perViewerPerMin: int(env, "SHOW_DONATIONS_PER_VIEWER_PER_MIN", 3, 1, 60),
       perMin: int(env, "SHOW_DONATIONS_PER_MIN", 20, 1, 600),

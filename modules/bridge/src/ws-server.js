@@ -223,6 +223,9 @@ export class WsConnection {
     });
     socket.setNoDelay(true);
     socket.on("data", (chunk) => this.parser.push(chunk));
+    // собеседник ушёл без кадра закрытия. Сокеты HTTP-сервера полуоткрытые: не закрыть свою сторону — значит держать
+    // место за ушедшим до проверки тишины, а остановку сервера — без конца
+    socket.on("end", () => socket.end());
     socket.on("error", () => {});
     socket.on("close", () => this.finish());
   }

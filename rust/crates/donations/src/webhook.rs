@@ -8,7 +8,7 @@
 //! сервис: поле value из тела не принимается, иначе отправитель сам назначит цену.
 
 use crate::event::{clean_message, clean_name, Kind, Rates, Source, ViewerEvent};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use maincraft_bridge::json::{as_integer, string_to_number, to_js_string, to_number};
 use maincraft_moderation::text::head;
 use maincraft_moderation::uni::is_space;

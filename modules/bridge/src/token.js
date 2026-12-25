@@ -24,6 +24,16 @@ const TOKEN_ID = /^[A-Za-z0-9_-]{8,64}$/;
 /** jti: 8–64 символа A–Z, a–z, 0–9, _ и - (так его пишут в список отзыва). */
 export const isTokenId = (v) => typeof v === "string" && TOKEN_ID.test(v);
 
+/** Роль из токена без проверки подписи (её проверяет сервер моста); null — токен испорчен или роль незнакома. */
+export function tokenRole(token) {
+  try {
+    const role = JSON.parse(Buffer.from(String(token).split(".")[0], "base64url").toString("utf8"))?.role;
+    return isRole(role) ? role : null;
+  } catch {
+    return null;
+  }
+}
+
 function checkSecret(secret) {
   if (typeof secret !== "string" || Buffer.byteLength(secret, "utf8") < MIN_SECRET_BYTES) {
     throw new RangeError(`секрет моста должен быть строкой от ${MIN_SECRET_BYTES} байт`);

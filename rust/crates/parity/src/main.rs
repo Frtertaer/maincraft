@@ -11,10 +11,12 @@
 //! - `texts`, `scan`, `spans`, `moderator` — фильтр текстов зрителей (см. moderation)
 //! - `scan-time` — ["текст", …] → [нс на разбор, …]: замер для scripts/rust-parity/scan-bench.mjs
 //! - `rng`, `intake`, `antispam`, `director` — генератор случайных чисел и донаты (см. donations)
+//! - `dotenv`, `config` — файл .env и настройки show-сервиса (см. show)
 
 mod donations;
 mod hub_trace;
 mod moderation;
+mod show;
 
 use maincraft_bridge::json;
 use maincraft_bridge::token::{issue_token, verify_token, Claims, VerifyOptions};
@@ -44,6 +46,8 @@ fn main() {
             "intake" => donations::intake(&line),
             "antispam" => donations::antispam(&line),
             "director" => donations::director(&line),
+            "dotenv" => show::dotenv(&line),
+            "config" => show::config(&line),
             other => {
                 eprintln!("неизвестный режим {other:?}, список — в начале main.rs");
                 std::process::exit(2);

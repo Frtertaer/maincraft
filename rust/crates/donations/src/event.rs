@@ -84,6 +84,10 @@ impl Rates {
         self.0.insert(currency.to_string(), rate);
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.0.iter().map(|(code, rate)| (code.as_str(), *rate))
+    }
+
     /// Ценность суммы в рублях; неизвестная валюта — 0: донат дойдёт, но ничего не купит.
     pub fn value_of(&self, amount: f64, currency: &str) -> f64 {
         if !amount.is_finite() || amount <= 0.0 {
