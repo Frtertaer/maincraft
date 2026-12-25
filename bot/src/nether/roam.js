@@ -88,7 +88,7 @@ export function install(c) {
     if (c.dimension !== "nether") return hostiles(range).filter((x) => x.d <= (USUAL[x.e.name] ?? 99));
     return hostiles(range === undefined ? 60 : range).filter((x) => {
       const n = x.e.name;
-      if (n === "piglin") return !gilded(c) && (x.d <= 9 || archer(x.e)); // gold on the feet or the head makes them friendly
+      if (n === "piglin") return !gilded(c) && (x.d <= 9 || (archer(x.e) && x.d <= 13)); // gold on the feet or the head makes them friendly
       if (n === "ghast") return aims(c, x.e); // they float everywhere: only one that shoots at us is worth stopping for
       if (n === "blaze") return x.d < 3.4 || burning(c, x.e) > 34;
       return true;
@@ -410,8 +410,12 @@ export async function gather(c, want = 64) {
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
 export async function picks(c, uses = 150) {
   const left = c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i), 0);
-  if (left >= uses || !c.act.make) return;
+  // three blows instead of four, and no sweep that would anger a zombified piglin
+  const axe = c.inv.items.some((i) => /^(stone|iron|diamond|netherite)_axe$/.test(i.name) && c.inv.usesLeft(i) > 20);
+  if (left >= uses && axe) return;
+  if (c.inv.count(["cobblestone", "cobbled_deepslate", "blackstone"]) < 6) return;
   if (!c.nav.sealed()) await c.nav.bunker();
-  await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
+  if (!axe) await c.act.make("stone_axe", c.inv.count("stone_axe") + 1);
+  if (left < uses) await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
 }
 export { hitPoint, Vec3 };
