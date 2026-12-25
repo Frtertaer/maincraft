@@ -26,6 +26,17 @@ export class Act {
   }
   async holdBlock() { const it = this.ctx.inv.fill(); return it ? this.hold(it) : false; }
 
+  /** The block the bot stands on with a deep hole or lava below it: digging it out is a fall. */
+  support(pos) {
+    const p = this.bot.entity.position;
+    if (pos.y !== Math.floor(p.y - 0.01) || Math.abs(p.x - pos.x - 0.5) > 0.8 || Math.abs(p.z - pos.z - 0.5) > 0.8 || this.bot.entity.isInWater) return false;
+    const C = this.ctx.cells;
+    let d = 1;
+    while (d <= 3 && C.at(pos.x, pos.y - d, pos.z) & F.PASS && !(C.at(pos.x, pos.y - d, pos.z) & F.WATER)) d++;
+    const under = C.at(pos.x, pos.y - d, pos.z);
+    return !!(under & F.LAVA) || (d > 3 && !(under & F.WATER));
+  }
+
   /** The face of the block that the eyes can see, or null. Digging and placing go through a visible face, as for a player. */
   visibleFace(pos) {
     const e = this.eye();
@@ -73,6 +84,7 @@ export class Act {
       if (f & F.LAVA) return false;
       if (f & F.PASS && (!mustHarvest || round > 0 || /air$|^water$/.test(C.name(pos.x, pos.y, pos.z)))) return true;
       if (!(f & F.DIG) && !mustHarvest) return false;
+      if (this.support(pos)) return false;
       if (this.eye().distanceTo(new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)) > REACH + 0.9) return false;
       const it = tool ?? ctx.inv.toolFor(s, { mustHarvest });
       if (it === undefined) throw new Fail("no_tool", C.name(pos.x, pos.y, pos.z));
@@ -122,6 +134,7 @@ export class Act {
         continue;
       }
       ctx.stats.dug++;
+      ctx.track(`dig ${pos.x},${pos.y},${pos.z}`);
       ctx.nav.markTunnel(pos.x, pos.y, pos.z);
       // sand and gravel come down after 2+ ticks
       C.refresh();

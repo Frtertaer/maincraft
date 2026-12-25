@@ -137,7 +137,9 @@ export class Grid {
     if (a & (F.VOID | F.LAVA | F.HURT)) return false;
     if (!(this.f(x, y + 1, z) & F.PASS)) return false;
     if (a & F.LOW) return true;
-    return !!(a & F.PASS) && !!(this.f(x, y - 1, z) & F.STAND);
+    const g = this.f(x, y - 1, z);
+    // песок и гравий над пустотой держатся, пока рядом ничего не тронули, а бот как раз копает рядом
+    return !!(a & F.PASS) && !!(g & F.STAND) && !(g & F.FALL && this.f(x, y - 2, z) & F.PASS);
   }
 
   /** Высота ног, если стоять в этой клетке. */

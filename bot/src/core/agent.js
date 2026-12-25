@@ -76,6 +76,7 @@ export class Agent {
     this.mine = new Mine(this);
     bot.on("physicsTick", () => {
       this.ticks++;
+      this.watchFall();
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
       const w = this.waiters;
@@ -86,13 +87,26 @@ export class Agent {
     bot.on("death", () => {
       this.stats.deaths++;
       this.dead = true;
-      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths });
+      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths, trail: (this.trail ?? []).slice(-12) });
       this.wake();
     });
-    bot.on("respawn", () => this.sight.forgetWorld());
+    bot.on("respawn", () => { this.groundY = undefined; this.sight.forgetWorld(); });
     bot.on("messagestr", (m, pos) => { if (m.startsWith(`${bot.username} `)) { this.killer = m; this.journal.log("chat", { text: m }); } });
     bot.on("end", (r) => { this.gone = `end: ${r}`; this.wake(); });
     bot.on("kicked", (r) => { this.gone = `kicked: ${JSON.stringify(r).slice(0, 200)}`; this.wake(); });
+  }
+  /** The last steps and digs, printed when something goes wrong. */
+  track(text) { (this.trail ??= []).push(`${this.ticks} ${text}`); if (this.trail.length > 24) this.trail.shift(); }
+  /** A fall deeper than any planned step is written down with what led to it. */
+  watchFall() {
+    const e = this.bot.entity;
+    if (!e) return;
+    if (e.onGround || e.isInWater || e.isInLava || !(this.groundY > -1e8)) { this.groundY = e.position.y; this.falling = false; this.edge = this.where(); return; }
+    if (e.position.y > this.groundY) this.groundY = e.position.y;
+    if (!this.falling && this.groundY - e.position.y > 3.6) {
+      this.falling = true;
+      this.journal.log("fall", { from: this.edge, at: this.where(), stage: this.stage, doing: this._spending, alarms: this.survive.enabled, trail: (this.trail ?? []).slice(-10) });
+    }
   }
   wake() { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
 

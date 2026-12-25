@@ -49,7 +49,7 @@ export class Mine {
     const c = this.ctx;
     const p = new Vec3(o.x, o.y, o.z);
     try {
-      await c.nav.go(goal.reach(p), { mode: "mole", timeout: 1500, stall: 500 });
+      await c.nav.go(goal.reach(p, c), { mode: "mole", timeout: 1500, stall: 500 });
       if (!(await c.act.dig(p, { mustHarvest: true }))) throw new Fail("ore_dig");
     } catch (e) {
       // ore that drowns or burns the miner is not worth a second trip

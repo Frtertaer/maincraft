@@ -47,13 +47,13 @@ try {
   const stop = limit ? new Promise((r) => c.bot.on("physicsTick", () => { if (c.ticks > limit) r({ ok: false, stage: c.stage, reason: "time_limit" }); })) : new Promise(() => {});
   let res;
   for (;;) {
-    res = await Promise.race([runner.run(), stop]);
+    if (!c.dead) res = await Promise.race([runner.run(), stop]);
     if (res.reason !== "dead" || opt.hardcore) break;
     // normal mode: a new life, the runner finds the first stage that is not done any more
-    await new Promise((r) => c.bot.once("spawn", r));
+    if (!(c.bot.health > 0)) await new Promise((r) => c.bot.once("spawn", r));
     c.dead = false;
     c.remember({ kit: false, netherDone: false, foothold: null });
-    await c.chunksLoaded();
+    try { await c.chunksLoaded(); } catch (e) { if (e?.name !== "Dead" && !c.dead) throw e; } // killed again next to the bed: one more life
   }
   if (res.ok && env.LIVE_OUT) await idle(c); // the stand stops the run itself once it has seen the goal
   const r = { ...res, ticks: c.ticks, deaths: c.stats.deaths, hp: c.bot.health, food: c.bot.food, pos: c.where(), dimension: c.dimension, stages: runner.table, spent: c.spent, inventory: c.inv.summary() };

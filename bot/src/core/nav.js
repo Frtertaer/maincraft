@@ -10,7 +10,7 @@
 import vec3 from "vec3";
 import { Traveller } from "../nav/travel.js";
 import { startCell, stopMoving } from "../nav/walk.js";
-import { goalXZ, goalNear, goalBlock, goalAway } from "../nav/astar.js";
+import { MNAME, goalXZ, goalNear, goalBlock, goalAway } from "../nav/astar.js";
 import { Alarm, Dead, Fail } from "./errors.js";
 import { F } from "./cells.js";
 
@@ -36,10 +36,11 @@ export const goal = {
   at: (p) => goalBlock(p.x, p.y, p.z),
   away: goalAway,
   y: (level) => ({ done: (x, y) => y === level, h: (x, y) => Math.abs(y - level) * 5 }),
-  /** Beside the block with the arm in reach, or under / above it. */
-  reach: (p) => ({
+  /** Beside the block with the arm in reach, or under it. On top of it only when the ground below is solid (needs c). */
+  reach: (p, c = null) => ({
     floor: true,
     done: (x, y, z) => {
+      if (x === p.x && z === p.z && y === p.y + 1 && !(c && c.cells.at(p.x, p.y - 1, p.z) & F.STAND)) return false;
       const d = Math.abs(x - p.x) + Math.abs(z - p.z), dy = p.y - y;
       return (d === 1 && dy >= -1 && dy <= 2) || (d === 0 && dy >= 2 && dy <= 3) || (d === 0 && dy === -1);
     },
@@ -89,6 +90,7 @@ export class Nav {
     this.tunnel = new Set();
     this.threat = null;
     this.trip = new Traveller(ctx.bot, { guard: () => this.guard(), avoid: () => ctx.survive.zones(), log: (t) => ctx.journal.log("nav", { text: t }) });
+    this.trip.walker.onStep = (a, b) => ctx.track(`${MNAME[b.t]} ${a.x},${a.y},${a.z}>${b.x},${b.y},${b.z}`);
     // the walker digs and places through the same hands as the stages: one implementation, one set of checks
     const h = this.trip.walker.hands;
     h.equip = (item) => ctx.act.hold(item);

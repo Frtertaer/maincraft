@@ -181,6 +181,7 @@ export class Walker {
     const bot = this.bot;
     const a = path[i - 1];
     const b = path[i];
+    this.onStep?.(a, b);
     const dx = Math.sign(b.x - a.x);
     const dz = Math.sign(b.z - a.z);
     const tx = b.x + 0.5;
