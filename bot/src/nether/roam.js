@@ -24,7 +24,7 @@ export function install(c) {
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
-  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 18, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 3 }, blaze: { near: 30, shoots: true } });
+  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 3 }, blaze: { near: 30, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   const s = c.survive;
   // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
@@ -51,7 +51,8 @@ export function install(c) {
       if (r === "clear" && c.bot.health >= 14) return;
     }
     const at = e.position.clone();
-    let ok = await cover(c);
+    const shooter = threat.name === "ghast" || !!MOBS[threat.name]?.shoots || archer(e);
+    let ok = await cover(c, shooter || brute);
     c.journal.log("survive", { what: "cover", mob: threat.name, d: threat.d, crowd: visible.length, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
     if (ok !== true) {
       // a ghast at 40 blocks is not worth a duel, but where there is no rock its fireball goes back to it
@@ -182,7 +183,7 @@ async function duel(c, limit = 300) {
 }
 
 /** Out of reach the cheapest way: in a tunnel plug its ends, in the open go down into the ground. true, false or "pressed". */
-export async function cover(c) {
+export async function cover(c, run = true) {
   const { cells: C, nav } = c;
   if (nav.sealed() && !pressed(c)) return true;
   if (pressed(c)) return "pressed";
@@ -196,6 +197,7 @@ export async function cover(c) {
   if (pressed(c)) return "pressed";
   C.refresh();
   if (count(nav.feet()) <= 4) return nav.bunker(); // stopped half way down: finish it from here
+  if (!run) return "pressed"; // on foot they are faster: face them
   // a bridge or a thin crust: run to the nearest ground that is deep enough, no farther than a dozen blocks
   const deep = (x, y, z) => { for (let d = 1; d <= 4; d++) { if (!(C.at(x, y - d, z) & F.STAND) || !(C.at(x, y - d, z) & F.DIG)) return false; if (d < 4) for (const [dx, dz] of SIDES) if (C.at(x + dx, y - d, z + dz) & F.LAVA) return false; } return true; };
   const me = nav.feet();
@@ -374,7 +376,7 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
   const have = c.inv.countBlocks();
   if (have < 14) await gather(c);
-  const poor = have < 60;
+  const poor = have < 60 || hot(c); // and so does one who has just been hunted
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
 const WAY = process.env.WAY ?? "mole";

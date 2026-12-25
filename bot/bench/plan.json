@@ -1,4 +1,4 @@
-{ "branch": "claude/bot-fresh", "jobs": [
-  { "name": "nether-hc", "from": 4401, "to": 4430, "perMachine": 3, "lanes": 2, "until": "nether", "minutes": 90, "hardcore": true },
-  { "name": "full", "from": 4501, "to": 4504, "perMachine": 1, "lanes": 1, "until": "dragon", "minutes": 300, "note": "v4" }
+{ "branch": "claude/bot-rods", "jobs": [
+  { "name": "rods-hc", "from": 4601, "to": 4624, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true },
+  { "name": "rods", "from": 4651, "to": 4662, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "note": "r1" }
 ] }
