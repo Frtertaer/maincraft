@@ -240,7 +240,7 @@ export class Survive {
     const met = () => c.bot.health <= hp - 3 || (c.ticks % 4 === 0 && this.hostiles(14).some((x) => (x.d < 5 || x.k.shoots) && this.canSee(x.e)));
     const from = [e.position.clone(), ...this.hostiles(16).map((x) => x.e.position.clone())];
     const t0 = c.ticks;
-    const ok = await c.nav.go(goal.away(from, 16), { mode: "mole", timeout: 700, stall: 300, soft: true, until: met, plan: { cave: 40, openAir: 80, weight: 1.5, maxNodes: 30000, own: () => false } });
+    const ok = await c.nav.go(goal.away(from, this.bare() ? 26 : 16), { mode: "mole", timeout: 1400, stall: 400, soft: true, until: met, plan: { ...(this.bare() ? {} : { cave: 40, openAir: 80, weight: 1.5 }), maxNodes: 40000, own: () => false } });
     c.journal.log("survive", { what: "retreat", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1), at: c.where() });
   }
 

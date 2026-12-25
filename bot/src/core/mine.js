@@ -84,7 +84,7 @@ export class Mine {
     for (let turn = 0; turn < 4; turn++) {
       const [dx, dz] = HEAD[this.dir];
       const to = { x: f.x + dx * legs, z: f.z + dz * legs };
-      const ok = await c.nav.go({ done: (x, y, z) => x === to.x && z === to.z, h: (x, y, z) => (Math.abs(x - to.x) + Math.abs(z - to.z)) * 3.6 }, { mode: "mole", timeout: 900, stall: 500, soft: true, until: found, plan: { minY: level - 2, maxY: level + 2, maxNodes: 6000 } });
+      const ok = await c.nav.go({ done: (x, y, z) => x === to.x && z === to.z, h: (x, y, z) => (Math.abs(x - to.x) + Math.abs(z - to.z)) * 3.6 }, { mode: "mole", timeout: 900, stall: 500, soft: true, strict: true, until: found, plan: { minY: level - 2, maxY: level + 2, maxNodes: 6000 } });
       if (ok) {
         this.far += legs;
         await this.closeBehind(dx, dz);

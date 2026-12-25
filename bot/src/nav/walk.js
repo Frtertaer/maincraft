@@ -302,11 +302,19 @@ export class Walker {
       out.push({ dig: true, x, y, z });
       return true;
     };
+    // снизу вверх низкий блок (кувшинка, ковёр) такой же потолок: сломать
+    const above = (x, y, z) => {
+      const f = g.f(x, y, z);
+      if (!(f & F.LOW) || f & F.PASS) return want(x, y, z);
+      if (!(f & F.DIG)) return false;
+      out.push({ dig: true, x, y, z });
+      return true;
+    };
     let ok = true;
     switch (b.t) {
       case M.UP:
       case M.STEP_PLACE:
-        ok = want(a.x, a.y + 2, a.z) && want(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
+        ok = above(a.x, a.y + 2, a.z) && want(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
         if (ok && b.t === M.UP && !(g.f(b.x, b.y - 1, b.z) & F.STAND)) ok = false;
         break;
       case M.WALK:
@@ -321,10 +329,10 @@ export class Walker {
         if (ok && !(g.f(b.x, b.y - 1, b.z) & F.STAND) && !(g.f(b.x, b.y, b.z) & (F.LOW | F.WATER))) ok = false;
         break;
       case M.PILLAR:
-        ok = want(a.x, a.y + 2, a.z);
+        ok = above(a.x, a.y + 2, a.z);
         break;
       case M.SWIM_UP:
-        ok = want(b.x, b.y + 1, b.z);
+        ok = above(b.x, b.y + 1, b.z);
         break;
       case M.DIAG:
         ok = g.standable(b.x, b.y, b.z);
