@@ -471,6 +471,17 @@ test("Отмена: cancel и cancelAll — копилка, ожидание и 
   assert.ok(cd.log.some((l) => l.kind === "cancel" && l.reason === "clean_mode"));
 });
 
+test("Сверка находит потерю: заказ исчез, а его донат не закрыт", () => {
+  const cd = new ChaosDirector({ seed: "audit" });
+  cd.ingest(paid("!немезида Гриша", 600, "А"), 0);
+  cd.ingest(paid("!проклятие еда", 100, "Б"), 0);
+  assert.deepEqual([cd.audit().inFlight, cd.audit().lost], [2, 0]);
+  cd.orders.delete(cd.queue[0]);
+  assert.deepEqual([cd.audit().inFlight, cd.audit().lost], [1, 1]);
+  cd.pools = {};
+  assert.deepEqual([cd.audit().inFlight, cd.audit().lost], [0, 2]);
+});
+
 test("Отмена: голосование и заказы в ожидании; cancelAll на пустом режиссёре", () => {
   const cd = new ChaosDirector({ seed: "cancel-vote" });
   assert.equal(cd.cancelAll(0, "clean_mode"), 0);

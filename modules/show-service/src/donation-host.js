@@ -50,11 +50,14 @@ import { parseCommand, hasFreeText, EFFECT_WORDS, TRAIT_WORDS, MUTATION_WORDS, C
 import { AntiSpam } from "../../donations/src/antispam.js";
 import { DonationAlertsLive } from "../../donations/src/da-live.js";
 import { pushCapped } from "../../core/src/ring-buffer.js";
-import { isSafeText } from "../../core/src/text.js";
+import { head, isSafeText } from "../../core/src/text.js";
 import { Moderator } from "../../moderation/src/moderator.js";
 import { MASK } from "../../moderation/src/render.js";
 
 export const DONATION_HOST = Object.freeze({ hz: 4, recent: 50, controlTimeoutMs: 8000, displayKeep: 2000, recoverWaitMs: 30_000 });
+
+/** Длина насмешки в мире, символов. */
+const WORLD_LINE = 90;
 
 /** Состояния записи режиссёра, после которых донат закрыт (ChaosDirector.finalize). */
 const CLOSED = new Set(["executed", "tribute", "voted", "cancelled"]);
@@ -122,7 +125,7 @@ export function worldText(text) {
 }
 
 /** Поля аргументов, нужные только оверлею и Системе A: в плагин не уходят. */
-const LOCAL_ONLY = ["traitTitle", "variantTitle", "archetypeTitle", "hates", "protect", "grudge"];
+export const LOCAL_ONLY = Object.freeze(["traitTitle", "variantTitle", "archetypeTitle", "hates", "protect", "grudge"]);
 
 /**
  * Риск смерти стримера 0..1 по тому, что шлёт плагин: здоровье (bot.status) и Варден (warden.state). Нужен воротам
@@ -557,13 +560,16 @@ export class DonationHost {
       return p;
     }
     // аргументы уже из разрешённого текста (dispatch); здесь — ещё раз правила и проверка «выхода из роли» моба
-    if (typeof p.text === "string") {
-      const t = this.moderator.inline(p.text, 90, { checked: true });
-      p.text = t && isSafeText(t) ? t : null;
-    }
+    if (typeof p.text === "string") p.text = this.worldLine(p.text);
     if (typeof p.name === "string") p.name = this.moderator.name(p.name);
     if (typeof p.donor === "string") p.donor = p.donor === ANONYMOUS ? null : this.moderator.name(p.donor);
     return p;
+  }
+
+  /** Насмешка из разрешённого текста: ещё раз по правилам, и без «выхода из роли» моба; null — нельзя. */
+  worldLine(text) {
+    const t = this.moderator.inline(text, WORLD_LINE, { checked: true });
+    return t && isSafeText(t) ? t : null;
   }
 
   send(a) {
@@ -587,7 +593,7 @@ export class DonationHost {
     } else {
       const reason = typeof ack.reason === "string" ? ack.reason : "failed";
       bump(this.stats.failed, reason);
-      if (FINAL_REASONS.has(reason)) this.director.cancel(a.id, reason);
+      if (FINAL_REASONS.has(reason)) this.director.cancel(a.id, reason, this.time());
       else this.director.ack(a.id, { ok: false, reason });
     }
     this.flushEvents();
@@ -663,8 +669,8 @@ export class DonationHost {
       if (e.effect === "inventory_curse") out.variant = e.args?.variant ?? null;
       if (e.effect === "taunt" && out.text == null && e.target === "overlay" && typeof e.args?.text === "string") {
         // насмешке не нашлось моба в игре — она звучит только на оверлее, через тот же фильтр
-        const text = this.moderator.inline(e.args.text, 90, { checked: true });
-        if (text && isSafeText(text)) out.text = text;
+        const text = this.worldLine(e.args.text);
+        if (text) out.text = text;
       }
     }
     if (status === "executed" || status === "cancelled") {
@@ -699,7 +705,7 @@ export class DonationHost {
         r = str(b.id) ? this.moderator.remove(b.id, by) : { ok: false, reason: "bad_request" };
         break;
       case "block":
-        r = str(b.id) || str(b.donor) ? this.moderator.block({ id: str(b.id), donor: str(b.donor), by, reason: str(b.reason)?.slice(0, 80) ?? null }) : { ok: false, reason: "bad_request" };
+        r = str(b.id) || str(b.donor) ? this.moderator.block({ id: str(b.id), donor: str(b.donor), by, reason: str(b.reason) && head(b.reason, 80) }) : { ok: false, reason: "bad_request" };
         break;
       case "unblock":
         r = str(b.key) || str(b.donor) ? this.moderator.unblock({ key: str(b.key), donor: str(b.donor), by }) : { ok: false, reason: "bad_request" };
@@ -713,10 +719,29 @@ export class DonationHost {
 
   // ------------------------------------------------------------------ состояние
 
+  /**
+   * Сверка: каждый принятый донат (и незакрытый с прошлого запуска) либо закрыт, либо в работе — у режиссёра, у
+   * классификатора или ждёт проведения после перезапуска. lost — донаты, которых нет нигде; обязан быть 0.
+   */
+  audit() {
+    const a = this.director.audit();
+    const only = this.overlayOnly;
+    const waiting = this.waiting.size + this.recovering.length;
+    const received = this.stats.received - this.stats.chat + this.recovery.found;
+    const final = a.final + only.count;
+    const inFlight = a.inFlight + waiting;
+    return {
+      received,
+      final,
+      inFlight,
+      lost: received - final - inFlight,
+      byState: { ...a.byState, ...(only.count ? { overlay_only: only.count } : {}), ...(waiting ? { waiting } : {}) },
+      value: +(a.value + only.value).toFixed(2),
+    };
+  }
+
   status() {
-    const audit = this.director.audit();
     const snap = this.director.snapshot();
-    const oo = this.overlayOnly.count;
     return {
       enabled: true,
       triggerGameplay: this.cfg.triggerGameplay,
@@ -731,14 +756,7 @@ export class DonationHost {
       },
       queue: snap.queue.map((q) => ({ ...q, id: `${this.tag}-${q.id}` })),
       pools: snap.pools,
-      audit: {
-        received: audit.received + oo,
-        final: audit.final + oo,
-        inFlight: audit.inFlight,
-        lost: audit.lost,
-        byState: { ...audit.byState, ...(oo ? { overlay_only: oo } : {}) },
-        value: +(audit.value + this.overlayOnly.value).toFixed(2),
-      },
+      audit: this.audit(),
       overlayOnly: this.overlayOnly,
       antispam: { ...this.antispam.stats },
       moderation: { ...this.moderator.status(), waitingForClassifier: this.waiting.size, store: this.store?.status?.() ?? null },

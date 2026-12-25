@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
 use std::time::Instant;
 
-fn text_of(v: &Value) -> &str {
+pub fn text_of(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
@@ -238,20 +238,37 @@ fn blocked(v: &Value) -> Vec<Blocked> {
     v.as_array().into_iter().flatten().map(row).collect()
 }
 
-/// `{"options": {…}, "now": мс, "ops": [...]}` → `{"out": [{"r": ответ, "ev": [события]}, …]}`.
-pub fn moderator(line: &str) -> String {
-    let q: Value = serde_json::from_str(line).expect("JSON");
-    let o = &q["options"];
-    let options = ModeratorOptions {
+pub fn options(o: &Value) -> ModeratorOptions {
+    ModeratorOptions {
         policy: policy_options(&o["policy"]).expect("политика"),
         classifier: o["classifier"].as_bool().unwrap_or(false),
         protected_names: strings(&o["protectedNames"]),
         banwords: strings(&o["banwords"]),
         params: params(&o["params"]),
         blocked: blocked(&o["blocked"]),
-    };
+    }
+}
+
+/// Ответ классификатора из сценария.
+pub fn answer(a: &Value) -> Result<Answer, String> {
+    if a["ok"] != true {
+        return Err(a["reason"].as_str().unwrap_or("error").to_string());
+    }
+    Ok(Answer {
+        class: Classification {
+            category: Category::parse(text_of(&a["category"])),
+            confidence: a["confidence"].as_f64().unwrap_or(0.0),
+        },
+        ms: a["ms"].as_i64().unwrap_or(0),
+        cached: a["cached"].as_bool().unwrap_or(false),
+    })
+}
+
+/// `{"options": {…}, "now": мс, "ops": [...]}` → `{"out": [{"r": ответ, "ev": [события]}, …]}`.
+pub fn moderator(line: &str) -> String {
+    let q: Value = serde_json::from_str(line).expect("JSON");
     let mut t = Trace {
-        m: Moderator::new(options).expect("настройки модератора"),
+        m: Moderator::new(options(&q["options"])).expect("настройки модератора"),
         now: q["now"].as_i64().unwrap_or(0),
         asked: Vec::new(),
     };
@@ -368,20 +385,7 @@ impl Trace {
             return;
         }
         let ticket = self.asked.remove(n);
-        let a = &op["a"];
-        let answer = if a["ok"] == true {
-            Ok(Answer {
-                class: Classification {
-                    category: Category::parse(text_of(&a["category"])),
-                    confidence: a["confidence"].as_f64().unwrap_or(0.0),
-                },
-                ms: a["ms"].as_i64().unwrap_or(0),
-                cached: a["cached"].as_bool().unwrap_or(false),
-            })
-        } else {
-            Err(a["reason"].as_str().unwrap_or("error").to_string())
-        };
-        self.m.classified(ticket, answer, now);
+        self.m.classified(ticket, answer(&op["a"]), now);
     }
 
     fn event(&mut self, e: Event<Value>) -> Value {

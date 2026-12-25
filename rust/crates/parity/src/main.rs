@@ -11,9 +11,11 @@
 //! - `texts`, `scan`, `spans`, `moderator` — фильтр текстов зрителей (см. moderation)
 //! - `scan-time` — ["текст", …] → [нс на разбор, …]: замер для scripts/rust-parity/scan-bench.mjs
 //! - `rng`, `intake`, `antispam`, `director` — генератор случайных чисел и донаты (см. donations)
+//! - `host` — сценарий очереди донатов целиком (см. host)
 //! - `dotenv`, `config` — файл .env и настройки show-сервиса (см. show)
 
 mod donations;
+mod host;
 mod hub_trace;
 mod moderation;
 mod show;
@@ -46,6 +48,7 @@ fn main() {
             "intake" => donations::intake(&line),
             "antispam" => donations::antispam(&line),
             "director" => donations::director(&line),
+            "host" => host::run(&line),
             "dotenv" => show::dotenv(&line),
             "config" => show::config(&line),
             other => {

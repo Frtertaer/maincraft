@@ -17,11 +17,12 @@ use crate::command::{parse_command, Command, RawArgs};
 use crate::event::{Kind, Source, ViewerEvent};
 use crate::limiter::Limiter;
 use indexmap::IndexMap;
+use maincraft_bridge::json::num;
 use maincraft_core::math::fixed;
 use maincraft_core::Rng;
 use maincraft_moderation::text::{is_safe_text, sanitize_name, sanitize_text};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// Время режиссёра, секунды.
@@ -33,6 +34,10 @@ pub const SUBSTITUTE_WAIT: Secs = 60.0;
 pub const MAX_RETRIES: u32 = 2;
 pub const RETRY_AFTER: Secs = 5.0;
 pub const FREEFORM_MIN: f64 = 50.0;
+/// Во сколько раз немезида живучее своего вида.
+const NEMESIS_HP: f64 = 1.5;
+/// На сколько всплеск угрозы поднимает угрозу Директора (0..1).
+const MENACE_SURGE: f64 = 0.3;
 /// Штраф очереди за каждый недавний заказ того же зрителя: никто не занимает её целиком.
 const FAIRNESS: Secs = 120.0;
 const FAIRNESS_WINDOW: Secs = 600.0;
@@ -51,6 +56,18 @@ pub enum EntryState {
 }
 
 impl EntryState {
+    pub const fn id(self) -> &'static str {
+        match self {
+            EntryState::Pooled => "pooled",
+            EntryState::Queued => "queued",
+            EntryState::Telegraph => "telegraph",
+            EntryState::Executing => "executing",
+            EntryState::Executed => "executed",
+            EntryState::Tribute => "tribute",
+            EntryState::Cancelled => "cancelled",
+        }
+    }
+
     /// Донат закрыт: дальше с ним ничего не случится.
     pub const fn is_final(self) -> bool {
         matches!(
@@ -126,6 +143,34 @@ pub enum Args {
         text: Option<String>,
         donor: String,
     },
+}
+
+impl Args {
+    /// Поле params команды control.chaos.
+    pub fn params(&self) -> Value {
+        let duration = |e: Effect| num(e.spec().duration);
+        match self {
+            Args::Nemesis {
+                kind,
+                nature,
+                name,
+                donor,
+            } => {
+                json!({"kind": kind, "trait": nature.id(), "name": name, "donor": donor, "hpMul": NEMESIS_HP})
+            }
+            Args::MenaceSurge => json!({ "amount": MENACE_SURGE }),
+            Args::WardenLure { distance } => {
+                json!({"distance": num(*distance), "event": "projectile_land"})
+            }
+            Args::InventoryCurse(c) => {
+                json!({"variant": c.id(), "duration": duration(Effect::InventoryCurse)})
+            }
+            Args::BossMutation(a) => {
+                json!({"archetype": a.id(), "duration": duration(Effect::BossMutation)})
+            }
+            Args::Taunt { text, donor } => json!({"text": text, "donor": donor}),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -218,6 +263,8 @@ pub struct OrderEvent {
 pub struct Audit {
     pub received: usize,
     pub closed: usize,
+    /// Лежат в живом заказе или копилке. Не закрытый и не лежащий — потерян: таких быть не должно.
+    pub in_flight: usize,
     pub by_state: IndexMap<EntryState, usize>,
     pub value: f64,
 }
@@ -835,8 +882,11 @@ impl ChaosDirector {
     }
 
     pub fn audit(&self) -> Audit {
+        let ordered: usize = self.orders.values().map(|o| o.entries.len()).sum();
+        let pooled: usize = self.pools.values().map(|p| p.contributors.len()).sum();
         let mut a = Audit {
             received: self.ledger.len(),
+            in_flight: ordered + pooled,
             ..Audit::default()
         };
         for e in self.ledger.values() {

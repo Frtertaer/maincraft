@@ -265,7 +265,7 @@ function totalsOf(rs) {
     damagePerMin: round(mean(rs.map((r) => r.damagePerMin)), 3),
     paid: sum(rs.map((r) => r.paid)),
     value: round(sum(rs.map((r) => r.value)), 2),
-    lost: sum(rs.map((r) => r.audit?.lost ?? 0)),
+    lost: sum(rs.map((r) => (r.audit ? r.paid - r.audit.final - r.audit.inFlight : 0))),
     inFlight: sum(rs.map((r) => r.audit?.inFlight ?? 0)),
     queueLeft: sum(rs.map((r) => r.queueLeft)),
     poolsLeft: sum(rs.map((r) => r.poolsLeft)),

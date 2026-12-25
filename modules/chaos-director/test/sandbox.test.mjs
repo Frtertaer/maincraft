@@ -431,6 +431,8 @@ test("Стрим песочницы: ни одного потерянного д
   const a = runChaosStream({ ...o, variant: "limiter" });
   assert.ok(a.stream.paid > 5, `донатов ${a.stream.paid}`);
   assert.equal(a.audit.lost, 0);
+  assert.equal(a.audit.received, a.stream.paid, "режиссёр учёл каждый донат потока, повторы доставки — один раз");
+  assert.equal(a.audit.value, a.stream.value);
   assert.equal(a.audit.inFlight, 0);
   assert.equal(a.queueLeft, 0);
   assert.equal(a.poolsLeft, 0);

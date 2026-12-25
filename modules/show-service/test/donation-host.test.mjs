@@ -253,6 +253,8 @@ test("классификатор: воздействие доната ждёт �
   assert.equal(h.donations().length, 0, "карточки нет, пока классификатор думает");
   assert.equal(h.host.status().moderation.waitingForClassifier, 1);
   assert.equal(h.host.status().stats.waitedForClassifier, 1);
+  const { inFlight, lost, byState } = h.host.status().audit;
+  assert.deepEqual({ inFlight, lost, byState }, { inFlight: 1, lost: 0, byState: { waiting: 1 } }, "ждущий донат в сверке — в работе");
   await h.run(2);
   assert.equal(h.up.sent.length, 0, "воздействие ждёт решения");
   assert.equal(cls.waiting[0].text, "!немезида Гриша", "классификатору — весь текст доната");

@@ -22,6 +22,7 @@
  */
 import { readFileSync, writeFileSync, renameSync, appendFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import { SOURCES, PAID_TYPES } from "../../chaos-director/src/events.js";
 import { ConfigError } from "./config.js";
 
 export const LEDGER = Object.freeze({ retentionSec: 86_400, maxKeys: 100_000, maxBytes: 4 * 1024 * 1024 });
@@ -33,6 +34,13 @@ function pickEvent(ev) {
   const out = {};
   for (const k of EV_FIELDS) if (ev[k] !== undefined) out[k] = ev[k];
   return out;
+}
+
+/** Событие из файла годится, чтобы провести донат заново: такое пишет accepted; правленое руками — может и нет. */
+function isEvent(ev) {
+  if (!ev || typeof ev !== "object") return false;
+  const strings = ["id", "user", "currency", "message"].every((k) => typeof ev[k] === "string");
+  return strings && ["amount", "value", "ts"].every((k) => Number.isFinite(ev[k])) && SOURCES.includes(ev.source) && PAID_TYPES.includes(ev.type);
 }
 
 export class DonationLedger {
@@ -97,7 +105,8 @@ export class DonationLedger {
         case "in":
           this.seen.delete(r.key);
           this.seen.set(r.key, r.at);
-          if (r.ev && typeof r.ev === "object") this.pending.set(r.key, { at: r.at, ev: r.ev, sent: false });
+          if (isEvent(r.ev)) this.pending.set(r.key, { at: r.at, ev: r.ev, sent: false });
+          else this.stats.corrupt++; // ключ помним: повтор этого доната — всё равно повтор
           break;
         case "seen":
           if (!this.seen.has(r.key)) this.seen.set(r.key, r.at);

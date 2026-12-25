@@ -154,30 +154,6 @@ pub fn antispam(line: &str) -> String {
     json::to_string(&json!({"out": out, "stats": a.stats()}))
 }
 
-/// Аргументы заказа — как в событиях режиссёра на JS.
-fn order_args(e: &OrderEvent, args: &Args) -> Value {
-    let duration = num(e.effect.spec().duration);
-    match args {
-        Args::Nemesis {
-            kind,
-            nature,
-            name,
-            donor,
-        } => json!({"kind": kind, "trait": nature.id(), "name": name, "donor": donor}),
-        Args::MenaceSurge => json!({"amount": 0.3}),
-        Args::WardenLure { distance } => {
-            json!({"distance": num(*distance), "event": "projectile_land"})
-        }
-        Args::InventoryCurse(c) => {
-            json!({"variant": c.id(), "variantTitle": c.title(), "duration": duration})
-        }
-        Args::BossMutation(a) => {
-            json!({"archetype": a.id(), "archetypeTitle": a.title(), "duration": duration})
-        }
-        Args::Taunt { text, donor } => json!({"text": text, "donor": donor}),
-    }
-}
-
 fn donation_json(e: DonationEvent) -> Value {
     json!({
         "t": "donation",
@@ -208,7 +184,7 @@ fn order_json(e: &OrderEvent) -> Value {
         "value": num(e.value),
         "origin": e.origin,
         "reason": e.reason,
-        "args": e.args.as_ref().map(|a| order_args(e, a)),
+        "args": e.args.as_ref().map(Args::params),
         "text": e.warning.as_ref().map(|w| &w.0),
         "inSec": e.warning.as_ref().map(|w| num(w.1)),
         "from": e.from.map(|x| x.id()),
@@ -296,7 +272,7 @@ impl Trace {
             "ev": events,
             "queue": self.cd.queue(),
             "pools": pools,
-            "audit": {"received": a.received, "final": a.closed, "byState": a.by_state, "value": num(a.value)},
+            "audit": {"received": a.received, "final": a.closed, "inFlight": a.in_flight, "byState": a.by_state, "value": num(a.value)},
         })
     }
 }

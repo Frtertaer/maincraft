@@ -288,11 +288,19 @@ export const BANWORDS = Object.freeze(["Петров", "улица Мира", "H
 
 // ------------------------------------------------------------------------------------------------ сценарий очереди
 
-const DONORS = ["Вася", "Петя", "Hater", "vk.cc/abc", "модератор", "Оля-Котик", "СПАМЕР", "хуй123", "", null, "Frtertaer", "Anna 7", "аnna 7"];
+export const DONORS = ["Вася", "Петя", "Hater", "vk.cc/abc", "модератор", "Оля-Котик", "СПАМЕР", "хуй123", "", null, "Frtertaer", "Anna 7", "аnna 7"];
 
-/** Случайный сценарий: тексты, ответы классификатора, время, кнопки модератора. */
-export function genModeratorTrace(rng, texts, length = 80) {
-  const options = {
+const ANSWERS = [...RULES.categories.map((c) => c.id).filter((c) => c !== "banned"), "none", "none", "none", "none"];
+
+/** Ответ классификатора: чаще — категория с уверенностью, иногда — отказ. */
+export function genAnswer(rng) {
+  if (!rng.chance(0.85)) return { ok: false, reason: rng.pick(["timeout", "breaker_open", "x".repeat(60)]) };
+  return { ok: true, category: rng.pick(ANSWERS), confidence: rng.int(0, 100) / 100, ms: rng.int(0, 900), cached: rng.chance(0.2) };
+}
+
+/** Настройки модератора. */
+export function genModeratorOptions(rng) {
+  return {
     policy: genPolicy(rng),
     classifier: rng.chance(0.5),
     protectedNames: [...NAMES],
@@ -309,8 +317,12 @@ export function genModeratorTrace(rng, texts, length = 80) {
     },
     blocked: rng.chance(0.3) ? [{ key: "спамер", name: "СПАМЕР", at: 5, by: "moderator", reason: null }] : [],
   };
+}
+
+/** Случайный сценарий: тексты, ответы классификатора, время, кнопки модератора. */
+export function genModeratorTrace(rng, texts, length = 80) {
+  const options = genModeratorOptions(rng);
   const ids = Array.from({ length: 24 }, (_, i) => `webhook:${i}`);
-  const cats = [...RULES.categories.map((c) => c.id).filter((c) => c !== "banned"), "none", "none", "none", "none"];
   const raid = rng.pick(texts);
   const op = () => {
     const id = rng.pick(ids);
@@ -319,11 +331,7 @@ export function genModeratorTrace(rng, texts, length = 80) {
     if (k < 9) return { op: "submit", id, text: rng.chance(0.15) ? raid : rng.chance(0.03) ? "  " : rng.pick(texts), donor, source: rng.pick(["webhook", "boosty", null]), meta: { n: rng.int(0, 99) } };
     if (k < 12) return { op: "wait", ms: rng.pick([1, 900, 5000, 20_000, 61_000]) };
     if (k < 14) return { op: "tick" };
-    if (k < 17) {
-      const ok = rng.chance(0.85);
-      const a = ok ? { ok, category: rng.pick(cats), confidence: rng.int(0, 100) / 100, ms: rng.int(0, 900), cached: rng.chance(0.2) } : { ok, reason: rng.pick(["timeout", "breaker_open", "x".repeat(60)]) };
-      return { op: "answer", n: rng.int(0, 2), a };
-    }
+    if (k < 17) return { op: "answer", a: genAnswer(rng), n: rng.int(0, 2) };
     if (k === 17) return { op: rng.pick(["approve", "remove"]), id };
     if (k === 18) return rng.chance(0.5) ? { op: "block", id, reason: null } : { op: "block", donor: donor ?? "", reason: rng.pick([null, "грубит"]) };
     if (k === 19) return rng.chance(0.5) ? { op: "unblock", donor: donor ?? "" } : { op: "unblock", key: rng.pick(["спамер", "вася", "нет такого"]) };

@@ -107,6 +107,23 @@ test("журнал донатов: строка, оборванная паден
     assert.equal(b.status().corrupt, 3, "битые строки посчитаны и пропущены");
   }));
 
+test("журнал донатов: испорченное событие (правка руками) — не проводится, но его повтор остаётся повтором", () =>
+  withDir((dir) => {
+    const file = join(dir, "donations.jsonl");
+    const good = ev("ok");
+    const broken = [null, "текст", { ...good, message: 5 }, { ...good, value: null }, { ...good, source: "нет такого" }, { ...good, type: "chat" }, { ...good, user: undefined }];
+    const records = [good, ...broken].map((e, i) => ({ k: "in", key: `webhook:${i}`, at: 1000, ev: e }));
+    writeFileSync(file, records.map((r) => JSON.stringify(r) + "\n").join(""));
+    const ledger = new DonationLedger({ file, now: () => 1000 });
+    const { seen, pending } = ledger.load();
+    assert.deepEqual(
+      pending.map((p) => p.key),
+      ["webhook:0"],
+    );
+    assert.equal(seen.length, records.length);
+    assert.equal(ledger.status().corrupt, broken.length);
+  }));
+
 test("журнал донатов: растёт — сжимается сам; ключей больше maxKeys — старые забываются", () =>
   withDir((dir) => {
     let clock = 1_000_000;

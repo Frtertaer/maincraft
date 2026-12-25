@@ -587,18 +587,22 @@ export class ChaosDirector {
     if (state === "executed") this.latencies.push(t - entry.at);
   }
 
-  /** Сверка: received = final + inFlight; lost обязан быть 0. */
+  /**
+   * Сверка: каждый донат либо закрыт (final), либо лежит в живом заказе или открытой копилке (inFlight). lost — донаты,
+   * которых нет нигде: заказ удалили, а их не закрыли. Обязан быть 0.
+   */
   audit() {
     const by = {};
     let final = 0;
-    let inFlight = 0;
     let value = 0;
     for (const e of this.ledger.values()) {
       by[e.state] = (by[e.state] ?? 0) + 1;
       value += e.value;
       if (FINAL.has(e.state)) final++;
-      else inFlight++;
     }
+    let inFlight = 0;
+    for (const o of this.orders.values()) inFlight += o.entries.length;
+    for (const p of Object.values(this.pools)) inFlight += p.contributors.length;
     return { received: this.ledger.size, final, inFlight, lost: this.ledger.size - final - inFlight, byState: by, value: +value.toFixed(2) };
   }
 

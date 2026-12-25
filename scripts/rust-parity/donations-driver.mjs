@@ -12,7 +12,7 @@ import { ChaosDirector } from "../../modules/chaos-director/src/director.js";
 import { parseDonationAlerts } from "../../modules/chaos-director/src/adapters/donationalerts.js";
 import { AntiSpam } from "../../modules/donations/src/antispam.js";
 import { parseWebhook, signWebhook, verifyWebhook } from "../../modules/donations/src/webhook.js";
-import { SERVICE_CATALOG, commandOnly } from "../../modules/show-service/src/donation-host.js";
+import { LOCAL_ONLY, SERVICE_CATALOG, commandOnly } from "../../modules/show-service/src/donation-host.js";
 
 // ------------------------------------------------------------------------------------------------ генератор и числа
 
@@ -156,7 +156,7 @@ const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k] ?? null]))
 function view(e) {
   if (e.t === "donation") return { ...pick(e, ["t", "id", "viewer", "amount", "currency", "value", "source", "type", "effect", "price", "status"]), chosen: e.chosenBy === "director" };
   const args = e.args && { ...e.args };
-  for (const k of ["traitTitle", "hpMul", "grudge", "hates", "protect"]) if (args) delete args[k];
+  for (const k of LOCAL_ONLY) if (args) delete args[k];
   return {
     ...pick(e, ["t", "id"]),
     status: e.status === "done" ? "executed" : e.status,
@@ -184,6 +184,6 @@ export function runDirectorJs({ seed, ops }) {
     const events = cd.drainEvents().filter((e) => e.t === "donation" || e.t === "chaos");
     const { queue, pools } = cd.snapshot();
     const a = cd.audit();
-    return JSON.parse(JSON.stringify({ r, ev: events.map(view), queue, pools, audit: pick(a, ["received", "final", "byState", "value"]) }));
+    return JSON.parse(JSON.stringify({ r, ev: events.map(view), queue, pools, audit: pick(a, ["received", "final", "inFlight", "byState", "value"]) }));
   });
 }
