@@ -65,6 +65,7 @@ export async function scoop(c, cell) {
   const full = C.name(cell.x, cell.y, cell.z) === "lava" ? "lava_bucket" : "water_bucket";
   const had = c.inv.count(full);
   await c.nav.settle();
+  if (c.inv.freeSlots() < 2) await c.inv.tidy({ keepFree: 3 }); // with a full bag the full bucket falls on the ground
   if (!(await c.act.hold(c.inv.find("bucket")))) return false;
   for (const o of IN_CELL) {
     const to = new Vec3(cell.x + o[0], cell.y + o[1], cell.z + o[2]);
