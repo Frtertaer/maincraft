@@ -359,6 +359,8 @@ export function price(c) {
   // bastions are guarded by brutes: two blows and the run is over
   const bastion = [];
   for (const p of c.sight.known(["polished_blackstone_bricks", "gilded_blackstone"], { radius: 90, limit: 4000 })) if (!bastion.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 12)) bastion.push(p);
+  // where blazes live a bridge is the last resort: rock costs nothing but time
+  const [sea, drop] = hot(c) || c.memory.fort ? [170, 60] : [70, 22];
   return (x, y, z, g) => {
     let p = y < 38 ? 5 : 0; // the shore of the lava sea
     for (const q of bastion) { const d = Math.hypot(q.x - x, (q.y - y) * 0.7, q.z - z); if (d < 34) p += 5 + (34 - d) * 2; }
@@ -372,7 +374,7 @@ export function price(c) {
         for (let q = y - 2; q > 5; q--) { const f = g.f(x, q, z); if (f & F.LAVA) { d = 1; break; } if (f & F.STAND) { d = y - q > 5 ? 2 : 0; break; } }
         depth.set(k, d);
       }
-      p += d === 1 ? 45 : d === 2 ? 15 : 0;
+      p += d === 1 ? sea : d === 2 ? drop : 0;
     } else if (/^nether_brick/.test(g.name(x, y - 1, z) ?? "")) p += 14; // floors of the fortress are patrolled
     return p;
   };
