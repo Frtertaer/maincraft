@@ -37,7 +37,8 @@ class Scene {
     const now = () => this.ms;
     this.engine = engineFor ? engineFor(now) : null;
     this.paper = new StandInPaper({ wall, senses: { sneaking: false, sprinting: false, invisible: false, light: 10, inWater: false } });
-    this.live = new LiveDirector({ seed: `warm-up:${seed}`, stressMobs, engine: this.engine, now });
+    // без бюджета тика: он растянул бы такты мозгов как раз у холодного или занятого процесса, и работы вышло бы меньше
+    this.live = new LiveDirector({ seed: `warm-up:${seed}`, stressMobs, engine: this.engine, now, timeBudgetMs: 0 });
   }
 
   step() {

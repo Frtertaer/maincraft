@@ -32,13 +32,18 @@ test("Прогрев: порции не держат цикл событий, ш
   assert.ok(w.horde.engine.counters.lines + w.alien.engine.counters.lines > 0, "личности говорят (Система A)");
 });
 
-test("Прогрев: одинаков от запуска к запуску и работает без Системы A", () => {
+test("Прогрев: одинаков от запуска к запуску, на быстрой и на занятой машине; работает без Системы A", (t) => {
   const stats = () => {
     const w = new WarmUp({ steps: 400 });
     while (!w.slice(1000));
     return [w.horde.live.stats, w.alien.live.stats];
   };
-  assert.deepEqual(stats(), stats());
+  const want = stats();
+  assert.deepEqual(stats(), want);
+  // каждый взгляд на часы — ещё 3 мс: шаги дольше бюджета тика (2 мс), в показе такты мозгов растянулись бы
+  let ms = 0;
+  t.mock.method(performance, "now", () => (ms += 3));
+  assert.deepEqual(stats(), want, "прогрев делает одну и ту же работу, сколько бы она ни заняла");
 });
 
 test("Первые 200 шагов показа после прогрева: p99 < 2 мс, у холодного процесса — дольше", async () => {
