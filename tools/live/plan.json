@@ -3,45 +3,41 @@
  "branch": "claude/dragon-run",
  "jobs": [
   {
-   "name": "portal",
+   "name": "fresh",
    "seeds": [
-    2011,
-    2012,
-    2013,
-    2014,
-    2015,
-    2016,
-    2017,
-    2018,
-    2019,
-    2020,
-    2021,
-    2022
+    2071,
+    2072,
+    2073,
+    2074,
+    2075,
+    2076,
+    2077,
+    2078,
+    2079,
+    2080
    ],
    "perMachine": 2,
    "ref": "",
    "args": {
-    "stage": "portal",
+    "stage": "fresh",
     "goal": "nether60",
-    "minutes": 45,
+    "minutes": 90,
     "cmd": "node bot/src/main.js"
    }
   },
   {
-   "name": "handover",
+   "name": "hard",
    "seeds": [
-    2031,
-    2032,
-    2033,
-    2034,
-    2035,
-    2036,
-    2037,
-    2038,
-    2039,
-    2040,
-    2041,
-    2042
+    2051,
+    2052,
+    2053,
+    2054,
+    2055,
+    2056,
+    2057,
+    2058,
+    2059,
+    2060
    ],
    "perMachine": 2,
    "ref": "",
@@ -49,6 +45,7 @@
     "stage": "handover",
     "goal": "nether60",
     "minutes": 45,
+    "hardcore": true,
     "cmd": "node bot/src/main.js"
    }
   }

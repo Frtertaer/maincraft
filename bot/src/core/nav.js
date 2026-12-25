@@ -26,8 +26,8 @@ const onFloor = (C, g) => (g.list ? goal.any(g.list.map((x) => onFloor(C, x))) :
 const flat = (dx, dz) => (Math.abs(dx) + Math.abs(dz)) * RUN;
 
 export const MODES = {
-  walk: {},
-  mole: { cave: 16, openAir: 12, wet: 5000, waterCell: 120, maxDrop: 2, weight: 5, maxNodes: 80000 },
+  walk: { dive: 150 },
+  mole: { cave: 16, openAir: 12, wet: 5000, waterCell: 120, dive: 150, maxDrop: 2, weight: 5, maxNodes: 80000 },
 };
 
 export const goal = {
@@ -62,10 +62,11 @@ export const goal = {
       h: (x, y, z) => Math.max(0, Math.abs(x - p.x) + Math.abs(z - p.z) - 4) * RUN + Math.max(0, Math.abs(y - p.y) - 5) * 3,
     };
   },
-  /** The head is in the air. */
+  /** The head is in the air, or will be: a cell that is dug out and has no water beside or above it stays dry. */
   air: (c) => {
     const C = c.cells.refresh();
-    return { h: () => 0, done: (x, y, z) => { const f = C.at(x, y + 1, z); return !!(f & F.PASS) && !(f & F.WATER) && !!((C.at(x, y - 1, z) | C.at(x, y, z)) & (F.STAND | F.WATER)); } };
+    const wet = (x, y, z) => (C.at(x + 1, y, z) | C.at(x - 1, y, z) | C.at(x, y, z + 1) | C.at(x, y, z - 1) | C.at(x, y + 1, z)) & (F.WATER | F.LAVA | F.FALL);
+    return { h: () => 0, done: (x, y, z) => { const f = C.at(x, y + 1, z); if (f & F.DIG && !(f & (F.PASS | F.LOW))) return !wet(x, y + 1, z); return !!(f & F.PASS) && !(f & F.WATER) && !!((C.at(x, y - 1, z) | C.at(x, y, z)) & (F.STAND | F.WATER)); } };
   },
   /** Dry ground with a neighbour cell where a table or a furnace can stand (free, or solid rock for a niche). */
   workplace: (c) => {

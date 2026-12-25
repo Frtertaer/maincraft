@@ -219,6 +219,7 @@ export class Walker {
     // мелкая вода с дном под ногами: идём вброд, иначе в низком ходе бот всплывает и упирается головой в притолоку
     const shallow = (q) => !!(grid.f(q.x, q.y - 1, q.z) & F.STAND) && !(grid.f(q.x, q.y + 1, q.z) & F.WATER);
     const wade = a.y === b.y && shallow(a) && shallow(b);
+    const lid = !(grid.f(b.x, b.y + 2, b.z) & F.PASS);
     // опасный край за клеткой: лава или глубокий обрыв — не разгоняться
     const edge = !straight && this._danger(grid, b.x + dx, b.y, b.z + dz);
     const deepDrop = b.t === M.DROP && a.y - b.y >= 2;
@@ -256,7 +257,8 @@ export class Walker {
         else if (rise > 0.6 && e.onGround && along < 1.35 && Math.abs(rx * dz - rz * dx) < 0.45) jump = true;
         else if (rise > 0.3 && !e.onGround) jump = false;
       } else if (inWater) {
-        jump = wetB ? p.y < b.y + 0.35 || b.t === M.SWIM_UP : true;
+        // под потолком в два блока держимся у дна, иначе голова упирается в край прохода
+        jump = wetB ? p.y < b.y + (lid ? 0.02 : 0.35) || b.t === M.SWIM_UP : true;
         if (b.t === M.SWIM_DOWN || wade) jump = false;
       } else if (b.t === M.WALK && e.isCollidedHorizontally && e.onGround && t > 8 && jumped < 3) {
         jump = true; // порог из полублока или края ковра
@@ -316,6 +318,9 @@ export class Walker {
         break;
       case M.PILLAR:
         ok = want(a.x, a.y + 2, a.z);
+        break;
+      case M.SWIM_UP:
+        ok = want(b.x, b.y + 1, b.z);
         break;
       case M.DIAG:
         ok = g.standable(b.x, b.y, b.z);

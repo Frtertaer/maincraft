@@ -123,7 +123,8 @@ export const lighter = {
     if (!c.inv.has("iron_ingot")) return ingot(c);
     if (c.inv.has("flint")) { if (!(await c.act.make("flint_and_steel"))) throw new Fail(c.act.why ?? "craft", "flint_and_steel"); return; }
     if (c.inv.has("gravel")) return knock(c);
-    const known = () => c.sight.known(["gravel"], { limit: 1, radius: 60, filter: (p) => !(c.badGravel?.has(`${p.x},${p.y},${p.z}`)) })[0];
+    const wet = (p) => [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some(([x, y, z]) => c.cells.at(p.x + x, p.y + y, p.z + z) & F.WATER);
+    const known = () => c.sight.known(["gravel"], { limit: 1, radius: 60, filter: (p) => !c.badGravel?.has(`${p.x},${p.y},${p.z}`) && !wet(p) })[0];
     const g = known();
     if (!g) return delve(c, () => !!known(), "gravel");
     const p = new Vec3(g.x, g.y, g.z);

@@ -72,7 +72,7 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
-    if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < 9 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
@@ -260,9 +260,17 @@ export class Survive {
   async surface() {
     const c = this.ctx, { bot } = c;
     const ok = () => (bot.oxygenLevel ?? 20) >= 16;
-    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    // straight up only when the water above ends in air, and only while it brings the head higher
+    const shaft = () => { const f = c.nav.feet(), C = c.cells.refresh(); for (let y = f.y + 1; y < f.y + 24; y++) { const w = C.at(f.x, y, f.z); if (w & F.WATER) continue; return !!(w & F.PASS); } return false; };
+    for (let t = 0, best = -1e9, at = 0; t < 160 && !ok() && shaft(); t++) {
+      const y = bot.entity.position.y;
+      if (y > best + 0.1) { best = y; at = t; }
+      if (t - at > 15 && this.headWet()) break;
+      bot.setControlState("jump", true);
+      await c.tick();
+    }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000 } });
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000, dive: 0 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });

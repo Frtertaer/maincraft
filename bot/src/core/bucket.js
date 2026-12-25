@@ -3,7 +3,7 @@
  *   scoop(c, cell)        take the source in `cell` with an empty bucket
  *   pour(c, cell, item)   empty a full bucket so that the liquid lands in `cell`
  *   sources(c, name)      still sources of a liquid that were honestly seen, nearest first
- *   scoopGoal(c, cells)   nav goal: a dry stand from which one of the cells can be scooped
+ *   scoopGoal(c, cells)   nav goal: a stand (or a place to swim) from which one of the cells can be scooped
  */
 import vec3 from "vec3";
 import { F } from "./cells.js";
@@ -110,7 +110,7 @@ export function scoopGoal(c, cells) {
   const list = cells.map((p) => new Vec3(p.x, p.y, p.z));
   return {
     done: (x, y, z) => {
-      if (C.at(x, y, z) & (F.WATER | F.LAVA)) return false;
+      if (C.at(x, y, z) & F.LAVA || C.at(x, y + 1, z) & (F.WATER | F.LAVA)) return false; // swimming with the head out is fine
       const eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
       return list.some((p) => {
         if (Math.abs(p.x - x) > 5 || Math.abs(p.z - z) > 5 || p.y > y + 1 || p.y < y - 4) return false;
