@@ -37,7 +37,7 @@ export class Traveller {
   plan(...a) { return findPath(...a); }
 
   /** @returns {{ok:boolean, reason:string}} */
-  async go(goal, { timeoutMs = 600000, plan = {}, stall = 90000, until = null, sprint = true } = {}) {
+  async go(goal, { timeoutMs = 600000, plan = {}, stall = 90000, until = null, sprint = true, maxFails = 6 } = {}) {
     const bot = this.bot;
     const t0 = Date.now();
     let bestH = Infinity;
@@ -69,7 +69,7 @@ export class Traveller {
       if (!p.path.length || p.path.length < 2) {
         fails += 1;
         this.log(`[nav] нет пути от ${s.x},${s.y},${s.z} (${p.reason}, узлов ${p.nodes})`);
-        if (fails > 6) return { ok: false, reason: "no-path" };
+        if (fails > maxFails) return { ok: false, reason: "no-path" };
         await this.unstick();
         continue;
       }
@@ -90,7 +90,7 @@ export class Traveller {
           const e = p.path.at(-1);
           this.scar(e.x, e.y, e.z, 10, 40, 180000);
           fails += 1;
-          if (fails > 8) return { ok: false, reason: "no-progress" };
+          if (fails > Math.min(8, maxFails + 2)) return { ok: false, reason: "no-progress" };
         }
         continue;
       }

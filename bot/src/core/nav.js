@@ -32,6 +32,8 @@ export const MODES = {
 
 /** Without iron on, a cave is where the run ends: rather twenty blocks of solid rock than one step through it. */
 const BARE = { cave: 45, openAir: 70, weight: 3, wet: Infinity };
+/** The first try: not a single step through air that is not our own tunnel. Out of a cave this means straight into its wall. */
+const SOLID = { ...BARE, cave: 60, openAir: Infinity };
 
 export const goal = {
   xz: (p, r = 1) => goalXZ(p.x, p.z, r),
@@ -118,16 +120,18 @@ export class Nav {
   feet() { const s = startCell(this.bot); return new Vec3(s.x, s.y, s.z); }
 
   go(target, opt) { return this.ctx.spend(`go.${opt?.mode ?? "walk"}`, () => this._go(target, opt)); }
-  async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false } = {}) {
+  async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false, strict = false } = {}) {
     const c = this.ctx;
-    const run = (extra) => this.trip.go(onFloor(c.cells.refresh(), target), {
-      timeoutMs: timeout * 50, stall: stall * 50, until, sprint: sprint && mode === "walk",
+    const run = (extra, maxFails) => this.trip.go(onFloor(c.cells.refresh(), target), {
+      timeoutMs: timeout * 50, stall: stall * 50, until, maxFails, sprint: sprint && mode === "walk",
       plan: { maxMs: 3000 * c.speed(), ...MODES[mode], ...extra, own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
     });
     const bare = mode === "mole" && c.survive.bare();
     this.mode = mode;
-    let r = await run(bare ? BARE : {});
-    if (bare && !soft && !r.ok && /^no-(path|progress)$/.test(r.reason)) r = await run({});
+    const lost = () => !r.ok && /^no-(path|progress)$/.test(r.reason);
+    let r = await run(bare ? SOLID : {}, bare ? 1 : undefined);
+    if (bare && !strict && lost()) r = await run(BARE);
+    if (bare && !strict && !soft && lost()) r = await run({});
     this.mode = null;
     this.halt();
     if (r.ok) return true;
