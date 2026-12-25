@@ -246,9 +246,10 @@ export class Survive {
     const at = e?.position?.clone() ?? null;
     const t0 = c.ticks, hp0 = c.bot.health;
     let ok = false;
-    for (let i = 0; i < 5 && !ok && c.inv.countBlocks() >= 2; i++) {
+    // whoever stands in the cell of a wall is hit back, and the wall goes up while he staggers
+    for (let i = 0; i < 12 && !ok && c.inv.countBlocks() >= 2; i++) {
       ok = await c.nav.bunker(at);
-      if (!ok) await this.blow();
+      if (!ok && !(await this.blow())) { if (i >= 5) break; await c.tick(2); }
     }
     if (at) this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: 12, cost: 80, until: c.ticks + 6000 }];
     c.journal.log("survive", { what: "bunker", mob: e?.name, ok, ticks: c.ticks - t0, lost: +(hp0 - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
