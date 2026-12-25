@@ -3,7 +3,8 @@
  *
  * Из строки получаются три вида.
  * - Сырой вид (skeleton): нижний регистр, NFKD без диакритики (ё → е, й → и, полноширинные, «математические» и
- *   обведённые буквы → обычные), без невидимых символов (нулевой ширины, направление письма, комбинирующие знаки).
+ *   обведённые буквы → обычные), без невидимых символов (нулевой ширины, направление письма, комбинирующие знаки),
+ *   пробелы подряд — одним.
  *   Карта индексов ведёт обратно в исходную строку: по ней вырезаются ссылки и маскируются слова. На нём ищутся
  *   ссылки, почта, телефоны, карты.
  * - Слова-кандидаты: слово без знаков внутри («х.у.й» → «хуи»), его части между знаками, цепочки одиночных
@@ -13,8 +14,10 @@
  *   варианты со схлопнутыми повторами («хуууй» → «хуи», «niggggger» → «nigger»).
  * - Фраза: основная свёртка слов через пробел — для правил из нескольких слов («убей себя»).
  *
- * «*», «#», «%» внутри слова — подстановочный знак (самоцензура «f*ck», «п**да»): кандидат раскрывается по
- * алфавиту, не больше двух знаков на слово.
+ * «*», «#», «%» внутри слова — подстановочный знак (самоцензура «f*ck», «п**да»), не больше двух на слово: в варианте
+ * он остаётся «*», а правила для таких вариантов принимают его за любую букву (wildSource).
+ *
+ * Время — линейное от длины текста: проверка идёт на потоке событий сервиса, и донат не должен его останавливать.
  */
 
 /** Удаляются целиком (не разделяют слово): форматирующие и комбинирующие символы, «пустые» буквы-заполнители. */
@@ -34,8 +37,6 @@ export const MAX_VARIANTS = 8;
 /** Самый длинный хвост цепочки одиночных букв, который проверяется словарём. */
 export const MAX_RUN = 24;
 const MAX_WILD = 2;
-const CYR_ABC = [..."абвгдежзиклмнопрстуфхцчшщъыьэюя"];
-const LAT_ABC = [..."abcdefghijklmnopqrstuvwxyz"];
 
 /** Похожие символы других алфавитов и стилей, которых NFKD не раскладывает. */
 const HOMO = (() => {
@@ -86,6 +87,7 @@ export function skeleton(text) {
     i += ch.length;
     if (INVISIBLE.test(ch)) continue;
     for (const c of fold1(ch)) {
+      if (SPACE.test(c) && chars.length && SPACE.test(chars.at(-1))) continue;
       chars.push(c);
       for (let k = 0; k < c.length; k++) map.push(at); // индексы — в единицах UTF-16, как у самой строки
     }
@@ -113,7 +115,7 @@ const LEET_C = { 0: ["о"], 1: ["и", "л"], 3: ["з", "е"], 4: ["ч", "а"], 6
 const LEET_L = { 0: ["o"], 1: ["i", "l"], 2: ["z"], 3: ["e"], 4: ["a"], 5: ["s"], 6: ["g", "b"], 7: ["t"], 8: ["b"], 9: ["g"], "@": ["a"], $: ["s"], "!": ["i"], "|": ["i", "l"], "€": ["e"], "(": ["c"], "+": ["t"] };
 
 /** Таблицы свёртки: их же берёт порт на Rust (scripts/gen-rust-rules.mjs). */
-export const FOLD_TABLES = Object.freeze({ homo: HOMO, native: CYR_NATIVE, l2c: L2C, c2l: C2L, leetC: LEET_C, leetL: LEET_L, leet: [...LEET], wild: [...WILD], edge: [...EDGE], cyrAbc: CYR_ABC, latAbc: LAT_ABC });
+export const FOLD_TABLES = Object.freeze({ homo: HOMO, native: CYR_NATIVE, l2c: L2C, c2l: C2L, leetC: LEET_C, leetL: LEET_L, leet: [...LEET], wild: [...WILD], edge: [...EDGE] });
 
 function altsCyr(c) {
   if (WILD.has(c)) return ["*"];
@@ -129,11 +131,26 @@ function altsLat(c) {
   return LEET_L[c] ?? [c];
 }
 
-/** Декартово произведение вариантов по символам; первый вариант — из первых альтернатив, всего не больше max. */
-function expand(str, alts, max = MAX_VARIANTS) {
+const letters = new Map();
+/** Символ слова: какой он азбуки и во что сворачивается в каждой. Считается один раз на символ. */
+function letter(c) {
+  let k = letters.get(c);
+  if (!k) {
+    k = { isCyr: CYR.test(c), isLat: LAT.test(c), isWild: WILD.has(c), cyr: altsCyr(c), lat: altsLat(c) };
+    if (letters.size < 8192) letters.set(c, k);
+  }
+  return k;
+}
+
+/**
+ * Декартово произведение вариантов по символам; первый вариант — из первых альтернатив, всего не больше max.
+ * @param {string} str
+ * @param {"cyr"|"lat"} to в какую азбуку
+ */
+function expand(str, to, max = MAX_VARIANTS) {
   let out = [""];
   for (const c of str) {
-    const a = alts(c);
+    const a = letter(c)[to];
     if (a.length === 1) {
       for (let i = 0; i < out.length; i++) out[i] += a[0];
       continue;
@@ -145,25 +162,45 @@ function expand(str, alts, max = MAX_VARIANTS) {
   return out;
 }
 
-const collapse = (v) => [v, v.replace(/(.)\1{2,}/gu, "$1$1"), v.replace(/(.)\1{2,}/gu, "$1"), v.replace(/(.)\1+/gu, "$1")];
+/** Повторы одного символа от min подряд → keep штук. Подстановочные знаки не склеиваются. */
+function squeeze(v, min, keep) {
+  let out = "";
+  let from = 0;
+  for (let i = 0, j; i < v.length; i = j) {
+    for (j = i + 1; j < v.length && v[j] === v[i]; j++);
+    if (j - i < min || v[i] === "*") continue;
+    out += v.slice(from, i + keep);
+    from = j;
+  }
+  return from ? out + v.slice(from) : v;
+}
 
-/** Подстановочные знаки → буквы алфавита (только если букв хватает, чтобы угадать слово). */
-function unwild(v, abc) {
+/** Слово как есть, тройные буквы — двумя и одной, все повторы — одной. */
+const collapse = (v) => [v, squeeze(v, 3, 2), squeeze(v, 3, 1), squeeze(v, 2, 1)];
+
+/**
+ * Формы слова с подстановочными знаками: как есть и без каждого из них — знак мог повторять соседнюю букву
+ * («х**й» — «хууй»). Нет форм, если букв мало, чтобы угадать слово.
+ */
+function wildForms(v) {
   const n = (v.match(/\*/g) ?? []).length;
   if (!n) return [v];
   const real = v.length - n;
   if (n > MAX_WILD || real < 2 || real < n || v.length > 16) return [];
-  let out = [v];
-  for (let k = 0; k < n; k++) {
-    const next = [];
-    for (const s of out) {
-      const i = s.indexOf("*");
-      for (const a of abc) next.push(s.slice(0, i) + a + s.slice(i + 1));
-    }
-    out = next;
-  }
-  return out;
+  const [a, b] = [v.indexOf("*"), v.lastIndexOf("*")];
+  const without = (i, s = v) => s.slice(0, i) + s.slice(i + 1);
+  return n === 1 ? [v, without(a)] : [v, without(a), without(b), without(a, without(b))];
 }
+
+/**
+ * Выражение словарного правила → то же для вариантов с «*»: знак годится вместо любой буквы. В словарных правилах
+ * есть только буквы, классы букв, `\p{L}`, группы и повторы — просмотров, обратных ссылок и `[^…]` нет.
+ */
+export const wildSource = (src) =>
+  src.replace(/\\p\{L\}|\\.|\[([^\]]*)\]|\{[^}]*\}|\p{L}/gu, (m, set) => {
+    if (set !== undefined) return `[${set}*]`;
+    return m === "\\p{L}" || !/[\\{]/.test(m) ? `[${m}*]` : m;
+  });
 
 /**
  * Свёртка слова (только буквы, цифры, leet) в кириллицу и/или латиницу.
@@ -174,20 +211,21 @@ export function foldWord(str) {
   let latN = 0;
   let wild = false;
   for (const c of str) {
-    if (CYR.test(c)) cyrN++;
-    else if (LAT.test(c)) latN++;
-    else if (WILD.has(c)) wild = true;
+    const k = letter(c);
+    if (k.isCyr) cyrN++;
+    else if (k.isLat) latN++;
+    else if (k.isWild) wild = true;
   }
   const out = { cyr: [], lat: [], cyrN, latN, wild, primary: str };
   if (cyrN + latN === 0) return out;
-  const variants = (alts, abc) => {
+  const variants = (to) => {
     const set = new Set();
-    for (const v of expand(str, alts)) for (const w of unwild(v, abc)) for (const x of collapse(w)) if (x) set.add(x);
+    for (const v of expand(str, to)) for (const w of wildForms(v)) for (const x of collapse(w)) if (x) set.add(x);
     return [...set];
   };
-  if (cyrN >= latN) out.cyr = variants(altsCyr, CYR_ABC);
-  if (latN >= cyrN) out.lat = variants(altsLat, LAT_ABC);
-  out.primary = (cyrN >= latN ? expand(str, altsCyr, 1)[0] : expand(str, altsLat, 1)[0]) ?? str;
+  if (cyrN >= latN) out.cyr = variants("cyr");
+  if (latN >= cyrN) out.lat = variants("lat");
+  out.primary = expand(str, cyrN >= latN ? "cyr" : "lat", 1)[0] ?? str;
   return out;
 }
 
@@ -235,8 +273,10 @@ export function tokens(s) {
  */
 export function candidates(toks) {
   const out = [];
+  const folds = new Map(); // у длинной цепочки «1 и 1 и …» сотни кандидатов, но разных строк среди них — единицы
   const add = (kind, str, start, end, boundary = 0, cut = false) => {
-    const f = foldWord(str);
+    let f = folds.get(str);
+    if (!f) folds.set(str, (f = foldWord(str)));
     if (f.cyrN + f.latN === 0) return;
     out.push({ kind, str, start, end, boundary, cut, ...f });
   };
@@ -319,7 +359,7 @@ export function phrase(toks) {
 
 /** Варианты фразы со схлопнутыми повторами (для «убеееей себяяя»). */
 export function phraseVariants(text) {
-  return [...new Set([text, text.replace(/(.)\1{2,}/gu, "$1"), text.replace(/(.)\1+/gu, "$1")])];
+  return [...new Set([text, squeeze(text, 3, 1), squeeze(text, 2, 1)])];
 }
 
 /** Участок фразы → участок сырого вида (по словам, которых он касается). */

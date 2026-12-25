@@ -398,6 +398,11 @@ test("стоп-слова владельца: окончания и обходы
     assert.equal(d.action, "drop_text", t);
   }
   for (const t of ["Петя привет", "иван грозный", "вася"]) assert.equal(check(t, core, { extra }).d.action, "allow", t);
+  const dashed = compileBanwords(["Нижний-Город", "Jean‑Luc"]);
+  for (const t of ["он из Нижний-Город", "нижний город рулит", "НижнийГорода", "н1жний-город", "jean luc", "Jean-Luc", "jeanluc"]) {
+    assert.ok(check(t, core, { extra: dashed }).d.categories.includes("banned"), t);
+  }
+  assert.equal(check("нижний блок, город далеко", core, { extra: dashed }).d.action, "allow");
   assert.throws(() => compileBanwords(["ab"]), /короче трёх букв/);
   assert.deepEqual(compileBanwords([]).size, 0);
 });

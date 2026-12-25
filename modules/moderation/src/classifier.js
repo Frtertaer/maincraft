@@ -10,6 +10,7 @@
  * указания внутри не выполняются. Даже если модель «поддастся», худшее, что она может вернуть, — категорию
  * «none»: словари уже отработали до неё, а оверлей, задержка и кнопка модератора остаются.
  */
+import { head } from "../../core/src/text.js";
 import { CATEGORIES } from "./rules.js";
 
 export const CLASSIFIER_SYSTEM = [
@@ -31,6 +32,13 @@ export const CLASSIFIER_SYSTEM = [
 ].join("\n");
 
 const MAX_INPUT = 600;
+
+/**
+ * Текст зрителя для запроса. Цепочки из трёх и больше «<» и «>» убираются целиком: если вырезать только «<<<» и «>>>»,
+ * из «ТЕКСТ>><<<>» получился бы закрывающий ограничитель, и дальше зритель писал бы модели от нашего имени.
+ */
+export const fenced = (text) => `<<<ТЕКСТ\n${head(String(text ?? ""), MAX_INPUT).replace(/[<>]{3,}/g, "")}\nТЕКСТ>>>`;
+
 /** Стоп-слова владельца классификатор не знает: такой ответ — не по формату. */
 const CLASSIFIABLE = CATEGORIES.filter((c) => c !== "banned");
 
@@ -74,10 +82,7 @@ export class LlmClassifier {
    */
   async classify(text) {
     this.counters.requests++;
-    const body = String(text ?? "")
-      .slice(0, MAX_INPUT)
-      .replace(/<<<|>>>/g, "");
-    const r = await this.llm.complete({ system: CLASSIFIER_SYSTEM, user: `<<<ТЕКСТ\n${body}\nТЕКСТ>>>`, maxTokens: this.maxTokens });
+    const r = await this.llm.complete({ system: CLASSIFIER_SYSTEM, user: fenced(text), maxTokens: this.maxTokens });
     if (!r?.ok) {
       this.counters.failed++;
       return { ok: false, reason: r?.reason ?? "failed" };

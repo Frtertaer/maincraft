@@ -5,8 +5,8 @@
  * Попадание: {cat, rule, conf, span: [from, to] | null, via}. span — участок исходной строки (для маски и для
  * журнала, где он заменяется названием категории); null — правило сработало на варианте фразы без карты индексов.
  */
-import { skeleton, tokens, candidates, phrase, phraseVariants, phraseSpan, latinTwin, foldPattern, foldWord } from "./normalize.js";
-import { compileRules, TARGET_WORDS, TARGET_STEMS } from "./rules.js";
+import { skeleton, tokens, candidates, phrase, phraseVariants, phraseSpan, latinTwin, foldPattern, foldWord, wildSource } from "./normalize.js";
+import { compileRules, expressions, TARGET_WORDS, TARGET_STEMS } from "./rules.js";
 import { spokenNumbers } from "./numerals.js";
 
 const TRAIL = /[.,;:!?)\]}»"'…]/u;
@@ -26,15 +26,23 @@ const WARM_TEXTS = Object.freeze([
 let warmed = false;
 
 /**
- * Прогрев один раз на процесс: собрать правила и прогнать их по нескольким текстам. V8 компилирует регулярные
- * выражения при первом запуске, и без прогрева первый донат стрима ждал бы проверку ~0.4 с (живой прогон: первый
- * вебхук 0.46–0.67 с до оверлея при p50 4 мс). Moderator зовёт прогрев в конструкторе — при запуске сервиса.
+ * Прогрев один раз на процесс: собрать правила, скомпилировать все выражения и прогнать их по нескольким текстам. V8
+ * компилирует выражение при запуске, и без прогрева первый донат стрима ждал бы проверку ~0.4 с (живой прогон: первый
+ * вебхук 0.46–0.67 с до оверлея при p50 4 мс), а первое слово со звёздочкой посреди эфира — ещё 80 мс. Moderator зовёт
+ * прогрев в конструкторе — при запуске сервиса.
  * @returns {number} сколько миллисекунд занял прогрев (0 — уже прогрето)
  */
 export function warmUp() {
   if (warmed) return 0;
   warmed = true;
   const t0 = performance.now();
+  // для строк с кириллицей и без неё у V8 разный код, а машинный он собирает только со второго запуска
+  for (const [, re] of expressions(rules())) {
+    for (const s of ["z", "z", "я", "я"]) {
+      re.lastIndex = 0;
+      re.test(s);
+    }
+  }
   for (const t of WARM_TEXTS) scan(t);
   return Math.round(performance.now() - t0);
 }
@@ -156,9 +164,10 @@ export function scan(text, { names = [], extra = null } = {}) {
       const L = R[lang];
       const own = extra?.[lang] ?? [];
       for (const v of variants) {
-        const lists = L.wordAny.test(v) ? [L.words, own] : [own];
+        const wild = v.includes("*");
+        const lists = (wild ? L.wildAny : L.wordAny).test(v) ? [L.words, own] : [own];
         for (const r of lists.flat()) {
-          const m = r.re.exec(v);
+          const m = (wild ? r.wild : r.re).exec(v);
           if (!m) continue;
           // цепочка и пара склеены из разных слов: корень — только с начала склейки, а у пары — через границу слов
           if ((c.kind === "run" || c.kind === "pair") && m.index !== 0) continue;
@@ -265,8 +274,9 @@ export function foldNames(list) {
 /**
  * Стоп-слова владельца (настоящее имя, город, ник обидчика…) → правила категории banned. Слово сворачивается так
  * же, как слова текста, и ищется с начала слова-кандидата: ловит окончания («Петров» → «Петрова») и те же обходы,
- * что словари (латиница вместо кирилицы, leet, «П е т р о в»). Несколько слов — по фразе, с границей слева.
- * Меньше трёх букв — ошибка: такое слово задело бы половину текстов.
+ * что словари (латиница вместо кирилицы, leet, «П е т р о в»). Несколько слов — по фразе, с границей слева; слово
+ * через дефис — и так, и так: «Нижний-Город» пишут и «Нижний Город». Меньше трёх букв — ошибка: такое слово задело бы
+ * половину текстов.
  * @param {string[]} list
  * @returns {{ru: object[], en: object[], phrases: object[], size: number}}
  */
@@ -277,12 +287,15 @@ export function compileBanwords(list) {
     const toks = tokens(skeleton(src).s);
     const text = phrase(toks).text;
     if ((text.match(/\p{L}/gu) ?? []).length < 3) throw new RangeError(`стоп-слово «${src}» короче трёх букв`);
-    if (text.includes(" ")) {
-      out.phrases.push({ cat: "banned", id: `banned.p${i}`, conf: 1, re: new RegExp(`(?<![\\p{L}\\p{N}])(?:${esc(text).replace(/ /g, "\\s*")})`, "gu") });
-    } else {
+    const apart = phrase(tokens(skeleton(src.replace(/[-\u2010-\u2015]/g, " ")).s)).text;
+    if (apart.includes(" ")) {
+      out.phrases.push({ cat: "banned", id: `banned.p${i}`, conf: 1, re: new RegExp(`(?<![\\p{L}\\p{N}])(?:${esc(apart).replace(/ /g, "\\s*")})`, "gu") });
+    }
+    if (!text.includes(" ")) {
       const f = foldWord(toks[0].letters);
       const lang = f.cyrN >= f.latN ? "ru" : "en";
-      out[lang].push({ cat: "banned", id: `banned.${lang}${i}`, conf: 1, re: new RegExp(`^(?:${esc(text)})`, "u") });
+      const body = `^(?:${esc(text)})`;
+      out[lang].push({ cat: "banned", id: `banned.${lang}${i}`, conf: 1, re: new RegExp(body, "u"), wild: new RegExp(wildSource(body), "u") });
     }
     out.size++;
   });

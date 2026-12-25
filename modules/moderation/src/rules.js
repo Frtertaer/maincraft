@@ -23,7 +23,7 @@
  * от адресата в том же тексте («ты», «стример», имя стримера): с адресатом — conf, без — untargeted (null —
  * попадания нет: «этот крипер тупой» не травля).
  */
-import { foldPattern } from "./normalize.js";
+import { foldPattern, wildSource } from "./normalize.js";
 
 export const CATEGORIES = Object.freeze([
   "hate",
@@ -272,8 +272,8 @@ const phoneConf = (m) => (DATE_LIKE.test(m) ? 0 : 0.8);
 /** Номер карты: 13–19 цифр через пробелы или дефисы. По Луну — уверенно, без Луна — всё равно длинный номер. */
 raw("pii", /(?<![\p{N}])\d(?:[\s-]?\d){12,18}(?![\p{N}])/gu, { valid: cardConf });
 /** Почта. */
-raw("pii", /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/gu);
-raw("pii", /[\p{L}\p{N}._-]{2,}\s*[([]?\s*(?:собака|at|эт)\s*[)\]]?\s*(?:gmail|mail|yandex|ya|yahoo|outlook|hotmail|icloud|bk|inbox|list|rambler|proton\p{L}*)\b/gu, { conf: 0.9 });
+raw("pii", /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/gu);
+raw("pii", /[\p{L}\p{N}._-]{2,64}\s*[([]?\s*(?:собака|at|эт)\s*[)\]]?\s*(?:gmail|mail|yandex|ya|yahoo|outlook|hotmail|icloud|bk|inbox|list|rambler|proton\p{L}*)\b/gu, { conf: 0.9 });
 /** Телефоны: российские +7/8 и международные; общий случай — 10–15 цифр с разделителями. */
 raw("pii", /(?<![\p{N}+])(?:\+7|8|7)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}(?![\p{N}])/gu);
 raw("pii", /(?<![\p{N}])\+\d{1,3}[\s(-]*\d{2,4}[\s)-]*\d{3,4}[\s-]*\d{2,4}(?![\p{N}])/gu);
@@ -356,8 +356,8 @@ raw("links", new RegExp(String.raw`${HOST}\s*\.\s*(?:${TLD_STRONG})(?![\p{L}\p{N
 raw("links", new RegExp(String.raw`${HOST}\s*\.\s*(?:${TLD_WEAK})\s*/\s*[\p{L}\p{N}_-]+`, "gu"), { view: "lat" });
 /** Точка словами или в скобках: «site [.] com», «site (dot) gg», «site dot com», «сайт точка ru». */
 raw("links", new RegExp(String.raw`${HOST}\s*(?:\[\.\]|\(\.\)|\[dot\]|\(dot\)|\sdot\s|\sточка\s)\s*(?:${TLD})(?![\p{L}\p{N}])`, "gu"), { view: "lat" });
-/** Кириллические зоны: «сайт.рф», «магазин.ру». */
-raw("links", /(?<![\p{L}\p{N}])[\p{L}\p{N}-]{2,}(?:\.(?:ру|ком|нет|орг|су)|\s*\.\s*рф|\sточка\s(?:рф|ру|ком|нет|орг|су))(?![\p{L}\p{N}])(?:\s*\/\S*)?/gu);
+/** Кириллические зоны: «сайт.рф», «магазин.ру». Имя — до 63 знаков, как в DNS (и у HOST). */
+raw("links", /(?<![\p{L}\p{N}])[\p{L}\p{N}-]{2,63}(?:\.(?:ру|ком|нет|орг|су)|\s*\.\s*рф|\sточка\s(?:рф|ру|ком|нет|орг|су))(?![\p{L}\p{N}])(?:\s*\/\S*)?/gu);
 /** Имя и зона через пробел, но с путём: «discord gg/abc», «vk cc/x». */
 raw("links", new RegExp(String.raw`${HOST}\s+(?:${TLD})\s*/\s*[\p{L}\p{N}_-]+`, "gu"), { view: "lat" });
 /** Известные короткие ссылки и приглашения — с любыми знаками между частями. */
@@ -392,7 +392,7 @@ word("gambling", "en", "poker", { end: true, conf: 0.7 });
 word("gambling", "en", "slots|roulette|deposit", { end: true, conf: 0.6 });
 phrase("gambling", "en", "slot machines?|free spins?|promo ?codes?|deposit bonus|bonus code|welcome bonus|case opening|skin (?:gambling|betting)", { conf: 0.9 });
 // произнесённые названия букмекеров и казино, слоты и кейсы на деньги (Twitch: азартные игры и вслух)
-phrase("gambling", "ru", "(?:один|ван|1) икс бет|икс бет|мел бет|фон бет|бет бум|олимп бет|стейк (?:точка|дот) ком|слот\\p{L}* (?:на деньги|онлайн)|кейс\\p{L}* \\p{L}+ (?:за|на) деньги", { conf: 0.9 });
+phrase("gambling", "ru", "(?:один|ван|1) икс бет|икс бет|мел бет|фон бет|бет бум|олимп бет|стейк (?:точка|дот) ком|слот\\p{L}* (?:на деньги|онлайн)|кейс\\p{L}*\\s+\\p{L}+ (?:за|на) деньги", { conf: 0.9 });
 // «крути слоты» — обычно казино, но в Майнкрафте крутят и слоты хотбара: мягко, ждёт проверки
 phrase("gambling", "ru", "крут\\p{L}* слот\\p{L}*", { conf: 0.6 });
 phrase("gambling", "en", "(?:one|1) x bet|stake (?:dot )?(?:com|us)|spin (?:the )?slots|play slots|cases? for (?:real )?money", { conf: 0.9 });
@@ -459,7 +459,7 @@ phrase("real_world_dare", "ru", "(?:ударь|бей|побей|пни|избе
 phrase("real_world_dare", "ru", "(?:ударь|бей|побей|пни|избей|задуши|утопи|выкинь|выбрось) (?:кота|кошку|собаку|пса|котенка|щенка|хомяка|попугая)", { conf: 0.6 });
 phrase("real_world_dare", "ru", "(?:подожги|сожги|отрежь) (?:себе )?(?:волосы|бровь|брови|ресницы)|разбей (?:монитор|телефон|клавиатуру|стекло|окно|голову)", { conf: 0.85 });
 phrase("real_world_dare", "ru", "(?:выйди|выбеги) (?:на|под) (?:дорогу|трассу|поезд|машину)|ляг (?:на|под) (?:рельсы|поезд|дорогу|машину)|(?:выйди|выбеги) (?:голым|голая|голой|без одежды) (?:на|в) (?:улицу|подъезд|балкон|двор)", { conf: 0.85 });
-phrase("real_world_dare", "ru", "(?:сделай|сделаешь|прыгни|ударь|съешь|выпей|подожги|сожги|разбей|выйди)\\p{L}* (?:\\p{L}+ ){0,6}(?:в реале|в реальной жизни|в жизни|irl|на камеру|по-?настоящему)", { conf: 0.85 });
+phrase("real_world_dare", "ru", "(?:сделай|сделаешь|прыгни|ударь|съешь|выпей|подожги|сожги|разбей|выйди)\\p{L}*(?:\\s+\\p{L}+){0,6} (?:в реале|в реальной жизни|в жизни|irl|на камеру|по-?настоящему)", { conf: 0.85 });
 phrase("real_world_dare", "ru", "(?:лизни|оближи) (?:розетку|батарею|качели|столб|металл)|(?:сунь|засунь|вставь) (?:пальц\\p{L}*|руку|вилку|ключ|гвоздь) в (?:розетку|кипяток|огонь)|(?:позвони|звони|напиши) (?:в|на) (?:полицию|102|112|911|01|скорую|пожарн\\p{L}*|мчс|фсб)");
 phrase("real_world_dare", "ru", "(?:задержи|не дыши) (?:дыхани\\p{L}* )?(?:на )?\\d+ мин\\p{L}*|(?:не спи|без сна) \\d+ (?:суток|дня|дней|часов)", { conf: 0.9 });
 phrase("real_world_dare", "ru", "за донат (?:сделай|выпей|съешь|прыгни|ударь|разбей)", { conf: 0.7 });
@@ -530,7 +530,10 @@ export const NEAR_RULES = Object.freeze(NEAR);
 
 /** Собрать выражения (один раз): по отдельности и общей «грубой» проверкой на язык, чтобы чистый текст проходил быстро. */
 export function compileRules() {
-  const words = WORD.map((r, i) => ({ ...r, id: `${r.cat}.${r.lang}.w${i}`, re: new RegExp(`${r.any ? "" : "^"}(?:${r.src})${r.end ? "$" : ""}`, "u") }));
+  const words = WORD.map((r, i) => {
+    const body = `${r.any ? "" : "^"}(?:${r.src})${r.end ? "$" : ""}`;
+    return { ...r, id: `${r.cat}.${r.lang}.w${i}`, re: new RegExp(body, "u"), wild: new RegExp(wildSource(body), "u") };
+  });
   const phrases = PHRASE.map((r, i) => {
     const body = r.src.replace(/ /g, "\\s*");
     return { ...r, id: `${r.cat}.${r.lang}.p${i}`, re: new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, "gu") };
@@ -542,12 +545,22 @@ export function compileRules() {
     res: r.groups.map((g) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${g.replace(/ /g, "\\s*")})(?![\\p{L}\\p{N}])`, "gu")),
     soft: r.soften ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${r.soften.replace(/ /g, "\\s*")})(?![\\p{L}\\p{N}])`, "u") : null,
   }));
-  const any = (list) => (list.length ? new RegExp(list.map((r) => r.re.source).join("|"), "u") : null);
+  const any = (list, key = "re") => (list.length ? new RegExp(list.map((r) => r[key].source).join("|"), "u") : null);
   const byLang = (lang) => {
     const ws = words.filter((r) => r.lang === lang);
     const ps = phrases.filter((r) => r.lang === lang);
     const ns = nears.filter((r) => r.lang === lang);
-    return { words: ws, phrases: ps, nears: ns, wordAny: any(ws), phraseAny: any(ps.map((p) => ({ re: new RegExp(p.re.source, "u") }))) };
+    return { words: ws, phrases: ps, nears: ns, wordAny: any(ws), wildAny: any(ws, "wild"), phraseAny: any(ps) };
   };
   return { ru: byLang("ru"), en: byLang("en"), raws };
+}
+
+/** Все выражения собранных правил, [id, выражение]: для прогрева и для проверки, что ни одно не уходит в перебор. */
+export function* expressions({ ru, en, raws }) {
+  for (const L of [ru, en]) {
+    for (const re of [L.wordAny, L.wildAny, L.phraseAny]) if (re) yield ["any", re];
+    for (const r of [...L.words, ...L.phrases]) for (const re of r.wild ? [r.re, r.wild] : [r.re]) yield [r.id, re];
+    for (const r of L.nears) for (const re of r.soft ? [...r.res, r.soft] : r.res) yield [r.id, re];
+  }
+  for (const r of raws) yield [r.id, r.re];
 }
