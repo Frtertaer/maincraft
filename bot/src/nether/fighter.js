@@ -15,10 +15,11 @@ const SHOOTER = /^(blaze|skeleton|ghast|piglin|stray)$/;
 
 const DAMAGE = { sword: { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 }, axe: { wooden: 7, golden: 7, stone: 9, iron: 9, diamond: 9, netherite: 10 } };
 const power = (n = "") => { const [t, k] = [n.split("_")[0], n.split("_").pop()]; return DAMAGE[k]?.[t] ?? 2; };
-const HP = { blaze: 20, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
+const HP = { blaze: 20, piglin: 18, piglin_brute: 60, hoglin: 40, zoglin: 40, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
 
 export class Fighter {
-  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube)$/ } = {}) {
+  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube)$/, shield = SHOOTER } = {}) {
+    this.shield = shield; // whose look brings the shield up
     this.c = c;
     this.targets = targets;
     this.minor = minor;
@@ -126,7 +127,7 @@ export class Fighter {
     const g = this.grid;
     const { bot } = this.c;
     const me = bot.entity.position;
-    return this.mobs(SHOOTER, r).filter((e) => seesMe(g, bot, e)).map((e) => ({ e, d: e.position.distanceTo(me), hot: e.name === "blaze" && !!(Number(e.metadata?.[16] ?? 0) & 1) })).sort((a, b) => (b.hot - a.hot) * 20 + a.d - b.d);
+    return this.mobs(this.shield, r).filter((e) => seesMe(g, bot, e)).map((e) => ({ e, d: e.position.distanceTo(me), hot: e.name === "blaze" && !!(Number(e.metadata?.[16] ?? 0) & 1) })).sort((a, b) => (b.hot - a.hot) * 20 + a.d - b.d);
   }
 
   /** A blaze glows for three seconds and then lets three fireballs go in one second: that second belongs to the shield. */
