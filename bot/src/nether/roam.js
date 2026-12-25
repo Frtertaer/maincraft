@@ -13,6 +13,7 @@ import { hitPoint } from "./rays.js";
 import { escape, flow, magma } from "./lava.js";
 const { Vec3 } = vec3;
 
+const USUAL = {}; // how near they matter outside the Nether
 const HOT = 700; // ticks underground after a threat
 
 /** Threats of the Nether on top of the common table; called once per connection. */
@@ -22,12 +23,15 @@ export function install(c) {
   c.heat = -1e9;
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
+  for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
   Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 18, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 3 }, blaze: { near: 30, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
   c.bot.on("soundEffectHeard", (name, pos) => { if (/entity[._]blaze[._]/.test(String(name)) && c.dimension === "nether" && !Object.values(c.bot.entities).some((e) => e.name === "blaze" && e.position.distanceTo(pos) < 5 && c.survive.canSee(e))) heed(c, pos, true); });
   const s = c.survive;
+  const usual = s.mob.bind(s);
   s.mob = async (threat) => {
+    if (c.dimension !== "nether") return usual(threat);
     const e = c.bot.entities[threat.id];
     if (!e) return;
     if (threat.name === "blaze" && s.gap(e) > 3) return parry(c);
@@ -70,9 +74,18 @@ export function install(c) {
     }
     return null;
   };
+  const matters = s.matters.bind(s);
+  s.matters = (x) => (c.dimension === "nether" ? x.k.shoots || x.k.flee || archer(x.e) || Math.abs(x.e.position.y - c.bot.entity.position.y) < 4 : matters(x));
   const hostiles = s.hostiles.bind(s);
-  // gold on the feet or the head makes piglins friendly
-  s.hostiles = (range) => hostiles(range === undefined && c.dimension === "nether" ? 60 : range).filter((x) => (x.e.name === "piglin" ? !gilded(c) && (x.d <= 9 || (archer(x.e) && !x.e.metadata?.baby)) : x.e.name === "blaze" ? x.d < 3.4 || burning(c, x.e) > 34 : true));
+  s.hostiles = (range) => {
+    if (c.dimension !== "nether") return hostiles(range).filter((x) => x.d <= (USUAL[x.e.name] ?? 99));
+    return hostiles(range === undefined ? 60 : range).filter((x) => {
+      const n = x.e.name;
+      if (n === "piglin") return !gilded(c) && (x.d <= 9 || archer(x.e)); // gold on the feet or the head makes them friendly
+      if (n === "blaze") return x.d < 3.4 || burning(c, x.e) > 34;
+      return true;
+    });
+  };
 }
 /** Blazes live only by their cage: every place where one was seen or heard is worth a look. */
 export function heed(c, p, heard = false) {
