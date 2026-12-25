@@ -108,9 +108,12 @@ export class Act {
       bot._client.write("block_dig", { status: 0, location: pos, face: dir, sequence: seq() });
       bot.swingArm();
       if (ticks > 0) {
+        const hp = bot.health;
         try {
           for (const t0 = ctx.ticks; ctx.ticks - t0 < ticks; ) {
             await ctx.tick();
+            // a long dig behind the wall while somebody bites from the back: let go and turn round
+            if (bot.health < hp - 1 && ctx.survive.step === "retreat" && ticks - (ctx.ticks - t0) > 8) { bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 }); return false; }
             if ((ctx.ticks - t0) % 6 === 5) bot.swingArm();
           }
         } catch (e) {

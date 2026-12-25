@@ -35,3 +35,16 @@ test("fights are counted for two and a half minutes", () => {
   c.ticks = 9000;
   assert.equal(s.toll(), 0);
 });
+
+test("the last pickaxe breaking is an alarm only while a new one can be made", () => {
+  const bag = (items) => {
+    const inv = { items, count: (w) => items.filter((i) => (w instanceof RegExp ? w.test(i.name) : i.name === w)).reduce((n, i) => n + (i.count ?? 1), 0), has: (w, n = 1) => inv.count(w) >= n, usesLeft: (i) => i.left ?? Infinity };
+    return Object.assign(new Survive({ ...ctxOf([]), inv }), {});
+  };
+  const sword = { name: "stone_sword" }, rock = { name: "cobblestone", count: 30 }, table = { name: "crafting_table" }, log = { name: "oak_log", count: 1 };
+  assert.equal(bag([sword, rock, table, log]).toolless(), true);
+  assert.equal(bag([sword, rock, table, log, { name: "stone_pickaxe", left: 3 }]).toolless(), true);
+  assert.equal(bag([sword, rock, table, log, { name: "stone_pickaxe", left: 60 }]).toolless(), false);
+  assert.equal(bag([sword, rock, table]).toolless(), false);
+  assert.equal(bag([rock, table, log]).toolless(), false);
+});

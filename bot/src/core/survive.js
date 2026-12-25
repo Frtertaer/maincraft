@@ -97,6 +97,8 @@ export class Survive {
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
     // nothing left to eat: whatever is being done now, food comes first (stages/meals.js)
     if (c.ticks % 40 === 0 && !muted("hungry") && c.memory.kit && !c.memory.netherDone && c.dimension === "overworld" && b.food < 18 && b.entity.onGround && c.inv.foodBank() < 6) return { kind: "hungry" };
+    // the last pickaxe is about to break: with bare hands a block of stone takes seven seconds, and there is no way out of a tunnel
+    if (c.ticks % 20 === 7 && !muted("tool") && b.entity.onGround && !b.entity.isInWater && this.toolless()) return { kind: "tool" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
     if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
@@ -123,6 +125,7 @@ export class Survive {
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
       if (threat.kind === "hungry") return this.mute("hungry", 2400); // the runner looks at the route again after every alarm
+      if (threat.kind === "tool") return await this.tool();
       if (threat.kind === "rest") return await this.rest();
       if (threat.kind === "night") { if (!(await nightCamp(c))) this.mute("night", 600); return; }
       if (threat.kind === "mob") return await this.mob(threat);
@@ -217,6 +220,7 @@ export class Survive {
     for (let k = 1; k <= 4; k++) {
       if (!(await this.fort(e))) return k > 1;
       await this.rest({ min: 60 * k, max: 900 });
+      if (this.toolless() && (this.cool.get("tool") ?? -1) <= c.ticks) await this.tool();
       await this.retreat(e);
       const x = this.hostiles(16).find((q) => this.matters(q) && this.canSee(q.e));
       if (!x) { this.mute("mob", 40); return true; }
@@ -224,6 +228,22 @@ export class Survive {
       if (this.gap(e) < 3.5 && !x.k.blast && this.courage() && !this.ledge()) { await this.fight(e, x.k); return true; }
     }
     return true;
+  }
+
+  /** No pickaxe for stone left, and everything for a new one is in the bag. */
+  toolless() {
+    const { inv } = this.ctx;
+    if (!inv.has(/^(stone|iron|diamond|netherite)_sword$/)) return false; // the stage of stone looks after its first tools itself
+    const left = inv.items.reduce((n, i) => n + (/^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name) ? Math.max(0, inv.usesLeft(i) - 1) : 0), 0);
+    return left < 4 && ["cobblestone", "cobbled_deepslate", "blackstone"].some((n) => inv.has(n, 3)) && (inv.has("crafting_table") ? inv.has("stick", 2) || inv.has(/_log$|_stem$/) || inv.has(/_planks$/, 2) : inv.has(/_log$|_stem$/, 2) || inv.has(/_planks$/, 6));
+  }
+  async tool() {
+    this.step = "tool";
+    const c = this.ctx;
+    if (!c.nav.sealed()) await c.nav.bunker();
+    const ok = await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1);
+    c.journal.log("survive", { what: "tool", ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+    if (!ok) this.mute("tool", 2400);
   }
 
   /** From behind the wall through solid rock, away from what waits outside: opening the same wall again is what kills. */
