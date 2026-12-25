@@ -12,10 +12,17 @@ const IRON = [
 const ARMOR = { head: "iron_helmet", chest: "iron_chestplate", legs: "iron_leggings", feet: "iron_boots", offhand: "shield" };
 
 export const STAGE_REV = 1; // поднять, если меняется подготовка этапа: старые миры из --cache станут негодны
+// То, с чем новый бот честно приходит к порталу (bot/README.md): пустые вёдра, ни огнива, ни воды, слиток на огниво.
+const HANDOVER = [
+  ["iron_pickaxe", 1], ["iron_sword", 1], ["stone_pickaxe", 1], ["bucket", 2], ["iron_ingot", 1],
+  ["cooked_beef", 8], ["cobblestone", 64], ["oak_log", 6], ["crafting_table", 1], ["furnace", 1], ["coal", 8],
+];
+
 export const STAGES = {
   fresh: { assisted: false, goal: "dragon", note: "новый мир, пустые руки" },
   iron: { assisted: true, from: "iron", goal: "iron_pick", kit: [["stone_pickaxe", 1], ["stone_sword", 1], ["stone_axe", 1], ["crafting_table", 1], ["furnace", 1], ["cooked_beef", 16], ["cobblestone", 40], ["oak_log", 12], ["coal", 6]], note: "каменные инструменты на поверхности" },
   portal: { assisted: true, from: "nether", goal: "nether", kit: IRON, armor: ARMOR, note: "железный набор на поверхности, портала нет" },
+  handover: { assisted: true, from: "nether", goal: "nether", kit: HANDOVER, armor: ARMOR, place: "under", note: "после железа: под землёй на y=15, пустые вёдра, без огнива и воды" },
   nether: { assisted: true, from: "fortress", goal: "fortress", kit: IRON, armor: ARMOR, place: "nether", note: "вход в Нижний мир через настоящий портал" },
   fortress: { assisted: true, from: "rod", goal: "rods7", kit: IRON, armor: ARMOR, place: "fortress", note: "внутри крепости Нижнего мира" },
   pearls: { assisted: true, from: "pearls12", goal: "pearls12", kit: [...IRON, ["blaze_rod", 7]], armor: ARMOR, place: "nether", note: "Нижний мир, семь стержней уже есть" },
@@ -75,6 +82,15 @@ export async function setupStage({ paper, stage, agentDir, log }) {
     }
     return false;
   };
+  if (spec.place === "under") {
+    // закрытая каморка 1×2 в камне, как после шахты
+    const f = bot.entity.position.floored();
+    c(`fill ${f.x - 1} 14 ${f.z - 1} ${f.x + 1} 17 ${f.z + 1} stone`);
+    c(`fill ${f.x} 15 ${f.z} ${f.x} 16 ${f.z} air`);
+    c(`tp ${p} ${f.x + 0.5} 15 ${f.z + 0.5}`);
+    where = `${f.x} 15 ${f.z}`;
+    await sleep(1500);
+  }
   if (spec.place === "nether" || spec.place === "fortress") {
     // рамка и огонь ставятся консолью рядом с точкой спавна, дальше игра сама строит выход в Нижнем мире
     const f = bot.entity.position.floored();

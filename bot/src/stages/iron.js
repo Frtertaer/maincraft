@@ -8,9 +8,9 @@ import { fuelFor } from "./fuel.js";
 
 /** name, how many, ingots each, extra condition of being done */
 const ORDER = [
-  ["shield", 1, 1], ["iron_pickaxe", 1, 3], ["iron_chestplate", 1, 8], ["iron_leggings", 1, 7], ["iron_helmet", 1, 5], ["iron_boots", 1, 4], ["iron_sword", 1, 2], ["bucket", 2, 3],
+  ["shield", 1, 1], ["iron_pickaxe", 1, 3], ["iron_chestplate", 1, 8], ["iron_leggings", 1, 7], ["iron_helmet", 1, 5], ["iron_boots", 1, 4], ["iron_sword", 1, 2], ["bucket", 2, 3], ["iron_ingot", 1, 1], // the last ingot is for the lighter
 ];
-const BETTER = { iron_pickaxe: /^(iron|diamond|netherite)_pickaxe$/, iron_sword: /^(iron|diamond|netherite)_sword$/, iron_chestplate: /^(iron|diamond|netherite)_chestplate$/, iron_leggings: /^(iron|diamond|netherite)_leggings$/, iron_helmet: /^(iron|diamond|netherite)_helmet$/, iron_boots: /^(iron|diamond|netherite)_boots$/, bucket: /^(bucket|water_bucket|lava_bucket)$/ };
+const BETTER = { iron_pickaxe: /^(iron|diamond|netherite)_pickaxe$/, iron_sword: /^(iron|diamond|netherite)_sword$/, iron_chestplate: /^(iron|diamond|netherite)_chestplate$/, iron_leggings: /^(iron|diamond|netherite)_leggings$/, iron_helmet: /^(iron|diamond|netherite)_helmet$/, iron_boots: /^(iron|diamond|netherite)_boots$/, bucket: /^(bucket|water_bucket|lava_bucket)$/, iron_ingot: /^(iron_ingot|flint_and_steel)$/ };
 
 const worn = (c, what) => { const m = c.inv.match(what); return c.bot.inventory.slots.slice(5, 9).some((i) => i && m(i.name)); };
 const got = (c, name, n) => c.inv.count(BETTER[name] ?? name) + (worn(c, BETTER[name] ?? name) ? 1 : 0) >= n;

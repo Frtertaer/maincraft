@@ -22,7 +22,7 @@ export class Survive {
     this.enabled = true;
     this.hurtAt = -1e9;
     this.lastHp = 20;
-    this.ignore = new Map(); // mob id -> tick until which it is let be: out of reach and already walled off
+    this.ignore = new Map(); // mob id -> tick until which it is let be: out of reach, or already walled off
     this.cool = new Map(); // kind -> tick until which the alarm is muted (it was handled and nothing better can be done)
   }
 
@@ -37,6 +37,11 @@ export class Survive {
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
     }
     return out.sort((a, b) => a.d - b.d);
+  }
+  /** A melee mob on another floor of the cave is no business of ours until it finds the way. */
+  matters({ e, k, d }) {
+    if ((this.ignore.get(e.id) ?? -1) >= this.ctx.ticks && d >= 4) return false;
+    return k.shoots || k.blast || k.flee || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3;
   }
   canSee(e) {
     const { act } = this.ctx;
@@ -70,7 +75,7 @@ export class Survive {
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
     if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
-      const t = this.hostiles().find((x) => ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
+      const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
@@ -120,16 +125,18 @@ export class Survive {
     const k = MOBS[e.name] ?? {};
     const pack = this.hostiles(9).filter((x) => !x.k.shoots && this.canSee(x.e)).length;
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
-    const shield = c.bot.inventory.slots[45]?.name === "shield";
+    // a shooter that is not in reach only gets free shots at a shield: break the line of sight
+    // a creeper waits outside for as long as it takes, and a shooter shoots again: in iron, with a shield, both are walked down
     const brave = this.courage();
-    // a shooter that is not in reach only gets free shots at a shield: break the line of sight. In iron he is walked down.
-    // a creeper waits outside for as long as it takes: with a sword and a shield it is hit first, the shield eats the blast
-    const hide = k.flee || pack > brave || (k.blast && !shield) || (k.shoots && (!brave || (this.gap(e) > 4 && !(shield && c.inv.armorPoints() >= 10))));
+    const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
+    const hide = k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     if (hide && openSky(c) && !isNight(c) && c.bot.food > 6 && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
     }
-    if ((await this.fight(e, k)) === "unreached") await this.screen(e);
+    if ((await this.fight(e, k)) !== "unreached") return;
+    if (k.shoots) await this.screen(e);
+    else this.ignore.set(e.id, c.ticks + 100); // it comes within 4 blocks once it finds the way
   }
 
   /** By day in the open everything that hunts on foot is slower than a sprint: leave, and stay away from that place. */
@@ -197,7 +204,7 @@ export class Survive {
     const shield = bot.inventory.slots[45]?.name === "shield";
     const speed = this.charge(weapon);
     const t0 = c.ticks;
-    let hits = 0, seenAt = c.ticks, best = Infinity, bestAt = t0, result = "done";
+    let hits = 0, seenAt = c.ticks, best = Infinity, bestAt = c.ticks, result = "done";
     let up = false;
     const guard = (on) => { if (!shield || on === up) return; if (on) bot.activateItem(true); else bot.deactivateItem(); up = on; };
     try {
@@ -208,7 +215,7 @@ export class Survive {
         if (near.length || (first && this.canSee(e))) seenAt = c.ticks;
         if (!t || c.ticks - seenAt > 30) break;
         if (t.g < best - 0.4 || t.g <= 3.2) { best = Math.min(best, t.g); bestAt = c.ticks; }
-        if (t.k.shoots && c.ticks - bestAt > 60) { result = "unreached"; break; }
+        if (c.ticks - bestAt > (t.k.shoots ? 60 : 110)) { result = "unreached"; break; }
         // one blow away from trouble, or more of them than expected: behind a wall
         if ((bot.health <= 8 || near.filter((x) => !x.k.shoots).length > this.courage() + 1) && inv.countBlocks() >= 4 && !this.headWet()) {
           guard(false); nav.halt();
