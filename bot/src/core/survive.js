@@ -73,7 +73,7 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
-    if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < 9 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
@@ -129,14 +129,29 @@ export class Survive {
     // a creeper waits outside for as long as it takes, and a shooter shoots again: in iron, with a shield, both are walked down
     const brave = this.courage();
     const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
-    const hide = k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
-    if (hide && openSky(c) && !isNight(c) && c.bot.food > 6 && (await this.flee(e, k))) return;
+    // one blow throws the bot two blocks back: never next to a drop
+    const hide = this.ledge() || k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
+    if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
     }
     if ((await this.fight(e, k)) !== "unreached") return;
     if (k.shoots) await this.screen(e);
     else this.ignore.set(e.id, c.ticks + 100); // it comes within 4 blocks once it finds the way
+  }
+
+  /** A fall of four blocks or more within two steps. */
+  ledge() {
+    const C = this.ctx.cells.refresh();
+    const f = this.ctx.nav.feet();
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (let q = 1; q <= 2; q++) {
+      const x = f.x + dx * q, z = f.z + dz * q;
+      if (!(C.at(x, f.y, z) & F.PASS)) break;
+      let d = 1;
+      while (d <= 4 && C.at(x, f.y - d, z) & F.PASS && !(C.at(x, f.y - d, z) & F.WATER)) d++;
+      if (d > 4 || C.at(x, f.y - d, z) & F.LAVA) return true;
+    }
+    return false;
   }
 
   /** By day in the open everything that hunts on foot is slower than a sprint: leave, and stay away from that place. */
@@ -203,6 +218,7 @@ export class Survive {
     if (weapon) await act.hold(weapon);
     const shield = bot.inventory.slots[45]?.name === "shield";
     const speed = this.charge(weapon);
+    const sky = openSky(c);
     const t0 = c.ticks;
     let hits = 0, seenAt = c.ticks, best = Infinity, bestAt = c.ticks, result = "done";
     let up = false;
@@ -230,9 +246,10 @@ export class Survive {
           this.swing = c.ticks;
           hits++;
         } else guard(t.g < 12);
-        // creeper: hit, step back, let the fuse die; others: hold the ground, walk up only to shooters
+        // creeper: hit, step back, let the fuse die; others: hold the ground, walk up only to shooters.
+        // Under the ground a step towards a zombie is a step into the cave it came from
         const back = t.k.blast && t.g < 3.2 && !ready;
-        const fwd = t.g > 2.6 && (t.k.shoots || c.ticks - t0 > 80) && !t.k.blast && this.safeStep(t.e);
+        const fwd = t.g > 2.6 && (t.k.shoots || (sky && c.ticks - t0 > 80)) && !t.k.blast && this.safeStep(t.e);
         bot.setControlState("back", !!back && this.safeBack(t.e));
         bot.setControlState("forward", !!fwd);
         bot.setControlState("jump", !!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround);
@@ -281,9 +298,14 @@ export class Survive {
   async surface() {
     const c = this.ctx, { bot } = c;
     const ok = () => (bot.oxygenLevel ?? 20) >= 16;
-    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    // straight up only when the air is really there, else every tick goes into the way out
+    const C = c.cells.refresh();
+    const f = c.nav.feet();
+    let up = 0;
+    while (up < 24 && C.at(f.x, f.y + 1 + up, f.z) & F.WATER) up++;
+    if (up < 24 && C.at(f.x, f.y + 1 + up, f.z) & F.PASS) for (let t = 0; t < 30 + up * 12 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000 } });
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, digCost: 25, swim: 6, dive: 0 } }); // with wet feet every dig takes 25 times longer
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });

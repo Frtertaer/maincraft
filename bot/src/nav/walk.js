@@ -256,7 +256,9 @@ export class Walker {
         else if (rise > 0.6 && e.onGround && along < 1.35 && Math.abs(rx * dz - rz * dx) < 0.45) jump = true;
         else if (rise > 0.3 && !e.onGround) jump = false;
       } else if (inWater) {
-        jump = wetB ? p.y < b.y + 0.35 || b.t === M.SWIM_UP : true;
+        // under a lintel two blocks above the floor of the cell a floating head hits the stone: stay low
+        const low = !(grid.f(b.x, b.y + 2, b.z) & F.PASS) || !(grid.f(a.x, a.y + 2, a.z) & F.PASS);
+        jump = wetB ? p.y < b.y + (low ? 0.02 : 0.35) || b.t === M.SWIM_UP : true;
         if (b.t === M.SWIM_DOWN || wade) jump = false;
       } else if (b.t === M.WALK && e.isCollidedHorizontally && e.onGround && t > 8 && jumped < 3) {
         jump = true; // порог из полублока или края ковра

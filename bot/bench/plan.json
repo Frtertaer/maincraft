@@ -1,4 +1,4 @@
 { "branch": "claude/bot-fresh", "jobs": [
   { "name": "iron-hc", "from": 4001, "to": 4030, "perMachine": 5, "lanes": 2, "until": "iron", "minutes": 60, "hardcore": true },
-  { "name": "full", "from": 4101, "to": 4112, "perMachine": 2, "lanes": 2, "until": "dragon", "minutes": 240, "note": "r2" }
+  { "name": "full", "from": 4101, "to": 4112, "perMachine": 2, "lanes": 2, "until": "dragon", "minutes": 240, "note": "r3" }
 ] }
