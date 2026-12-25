@@ -93,6 +93,8 @@ export class Survive {
   }
 
   buried(f) { const h = this.ctx.cells.at(f.x, f.y + 1, f.z); return !!(h & F.DIG) && !(h & (F.PASS | F.LOW | F.WATER | F.LAVA)); }
+  /** In water with no ground under the feet. */
+  afloat() { const f = this.ctx.nav.feet(); return !!this.ctx.bot.entity.isInWater && !(this.ctx.cells.refresh().at(f.x, f.y - 1, f.z) & F.STAND); }
   /** Under water nobody rests or walls himself in: that is how one drowns. */
   headWet() { const e = this.ctx.act.eye(); return !!(this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)) & F.WATER); }
 
@@ -137,6 +139,8 @@ export class Survive {
     const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
     // one blow throws the bot two blocks back: never next to a drop
     const hide = this.ledge() || k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
+    // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
+    if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
     if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.siege(e)) return;
@@ -289,7 +293,9 @@ export class Survive {
         const fwd = t.g > 2.6 && (t.k.shoots || (sky && c.ticks - t0 > 80)) && !t.k.blast && this.safeStep(t.e);
         bot.setControlState("back", !!back && this.safeBack(t.e));
         bot.setControlState("forward", !!fwd);
-        bot.setControlState("jump", !!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround);
+        const wet = bot.entity.isInWater;
+        bot.setControlState("jump", wet || (!!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround));
+        if (wet && this.headWet() && (bot.oxygenLevel ?? 20) < 6) break; // the air alarm knows what to do
         await c.tick();
       }
     } finally { guard(false); nav.halt(); }
@@ -334,6 +340,8 @@ export class Survive {
   /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
     const c = this.ctx, { bot } = c;
+    // a flooded cave under the ground: another way round next time
+    if (!openSky(c)) { const p = bot.entity.position; this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 16, cost: 90, until: c.ticks + 6000 }]; }
     const ok = () => (bot.oxygenLevel ?? 20) >= 16;
     // straight up only when the water above ends in air, and only while it brings the head higher
     const shaft = () => { const f = c.nav.feet(), C = c.cells.refresh(); for (let y = f.y + 1; y < f.y + 24; y++) { const w = C.at(f.x, y, f.z); if (w & F.WATER) continue; return !!(w & F.PASS); } return false; };
