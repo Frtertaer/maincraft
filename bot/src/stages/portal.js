@@ -15,6 +15,7 @@
  * Local coordinates of the frame: u along the frame (0..3), v up (-1..3), w towards the entrance (+1).
  */
 import vec3 from "vec3";
+import { install } from "../nether/roam.js";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
@@ -360,13 +361,15 @@ export const nether = {
       await c.nav.go({ done: (x, y, z) => Math.hypot(x - p.x, z - p.z) >= 1.9 && !nearPortal(c, x, y, z), h: () => 0 }, { timeout: 400, soft: true, plan: { maxNodes: 4000 } });
       await c.tick(20);
     }
-    await c.nav.go(goal.near(p, 1), { timeout: 2400, plan: { maxDrop: 2 } });
+    // brushing the portal on the way is enough to be carried: the rest of this walk belongs to the other world
+    await c.nav.go(goal.near(p, 1), { timeout: 2400, until: () => inNether(c), plan: { maxDrop: 2 } });
     c.survive.mute("mob", 200);
     try {
-      await stepTo(c, p);
+      if (!inNether(c)) await stepTo(c, p);
       for (let t = 0; t < 300 && !inNether(c); t++) await c.tick();
     } finally { c.brace?.free(); }
     if (!inNether(c)) throw new Fail("portal_did_not_carry");
+    install(c); // the mobs of this world hit harder: its own rules from the first step
     await c.chunksLoaded();
     const f = c.nav.feet();
     c.remember({ netherPortal: { x: f.x, y: f.y, z: f.z }, foothold: null });
@@ -379,6 +382,7 @@ export const foothold = {
   done: (c) => !!c.memory.foothold,
   ready: (c) => inNether(c) || "not_in_nether",
   async run(c) {
+    install(c);
     const at = c.memory.netherPortal ?? c.nav.feet();
     const home = new Vec3(at.x, at.y, at.z);
     const C = c.cells.refresh();
