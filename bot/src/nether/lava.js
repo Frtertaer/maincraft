@@ -4,6 +4,7 @@
  */
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
+import { M } from "../nav/astar.js";
 const { Vec3 } = vec3;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
@@ -30,6 +31,15 @@ export async function dam(c) {
   return n;
 }
 
+/** A floor that burns under the body (magma): the walker never plans it, a fall or a push can still end there. */
+export function magma(c) {
+  const p = c.bot.entity.position, C = c.cells;
+  if (!c.bot.entity.onGround) return false;
+  const y = Math.floor(p.y - 0.05);
+  for (const dx of [-0.3, 0.3]) for (const dz of [-0.3, 0.3]) if (C.name(Math.floor(p.x + dx), y, Math.floor(p.z + dz)) === "magma_block") return true;
+  return false;
+}
+
 /** Shortest way through open cells to one that lava does not touch. */
 function way(c) {
   const C = c.cells.refresh();
@@ -37,7 +47,7 @@ function way(c) {
   const s = [Math.floor(p.x), Math.floor(p.y + 0.01), Math.floor(p.z)];
   const open = (x, y, z) => !!(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA));
   const hot = (x, y, z) => !!((C.at(x, y, z) | C.at(x, y + 1, z)) & F.LAVA);
-  const near = (x, y, z) => hot(x, y, z) || SIDES.some(([dx, dz]) => hot(x + dx, y, z + dz)) || !!(C.at(x, y + 2, z) & F.LAVA);
+  const near = (x, y, z) => C.name(x, y - 1, z) === "magma_block" || hot(x, y, z) || SIDES.some(([dx, dz]) => hot(x + dx, y, z + dz)) || !!(C.at(x, y + 2, z) & F.LAVA);
   const best = new Map([[s.join(), 0]]);
   const list = [{ at: s, g: 0, from: null }];
   while (list.length) {
@@ -85,7 +95,8 @@ export async function escape(c) {
     let to = null;
     if (!inside && fail < 2) {
       const cells = flow(c);
-      if (!cells.length && !touched(c)) break;
+      if (!cells.length && !touched(c) && !magma(c)) break;
+      if (!cells.length && magma(c)) fail = 9; // no dam helps here: walk off it
       // a block does not fit into a cell that the body leans into: to the middle first
       if (Math.max(Math.abs(p.x - x - 0.5), Math.abs(p.z - z - 0.5)) > 0.17) to = [x, y, z];
       else {
@@ -97,13 +108,24 @@ export async function escape(c) {
       }
     } else {
       const path = way(c);
-      if (!path?.length) { n += await dam(c); await c.tick(); continue; }
+      if (!path?.length) {
+        if (!inside && !touched(c) && !flow(c).length) { c.survive.mute("lava", 60); break; } // a field of magma: the navigator has to cross it
+        n += await dam(c);
+        await c.tick();
+        continue;
+      }
       to = path[Math.min(path.length - 1, Math.hypot(path[0][0] + 0.5 - p.x, path[0][2] + 0.5 - p.z) < 0.3 ? 1 : 0)];
-      if (!inside && !touched(c) && !flow(c).length) break;
+      if (!inside && !touched(c) && !flow(c).length && !magma(c)) break;
+      if (!inside && !(C.at(to[0], to[1], to[2]) & F.LAVA)) {
+        // on foot and not burning yet: the careful walker, it knows about edges
+        const a = { x, y, z, t: M.WALK }, b = { x: to[0], y: to[1], z: to[2], t: to[1] > y ? M.UP : to[1] < y ? M.DROP : M.WALK };
+        if (Math.abs(b.x - x) + Math.abs(b.z - z) === 1 && (await nav.trip.walker.step([a, b], 1, { guard: null, sprint: false })).ok) { nav.halt(); continue; }
+      }
     }
     await bot.look(Math.atan2(-(to[0] + 0.5 - p.x), -(to[2] + 0.5 - p.z)), 0, true);
     bot.setControlState("forward", true);
     bot.setControlState("sprint", !!inside);
+    bot.setControlState("sneak", !inside && to[1] === y && magma(c)); // magma does not burn those who sneak
     bot.setControlState("jump", !!inside || (to[1] > y && bot.entity.onGround));
     await c.tick();
   }

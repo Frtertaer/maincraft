@@ -9,7 +9,7 @@ import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
 import { MOBS } from "../core/survive.js";
 import { hitPoint } from "./rays.js";
-import { escape, flow } from "./lava.js";
+import { escape, flow, magma } from "./lava.js";
 const { Vec3 } = vec3;
 
 const HOT = 700; // ticks underground after a threat
@@ -46,7 +46,7 @@ export function install(c) {
   };
   s.outOfLava = () => escape(c);
   const check = s.check.bind(s);
-  s.check = () => check() ?? (s.enabled && c.dimension === "nether" && c.bot.entity && (s.cool.get("lava") ?? -1) <= c.ticks && flow(c).length ? { kind: "lava", what: "flow" } : null);
+  s.check = () => check() ?? (s.enabled && c.dimension === "nether" && c.bot.entity && (s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c)) ? { kind: "lava", what: "flow" } : null);
   const hostiles = s.hostiles.bind(s);
   // gold on the feet or the head makes piglins friendly
   s.hostiles = (range) => hostiles(range === undefined && c.dimension === "nether" ? 60 : range).filter((x) => x.e.name !== "piglin" || !gilded(c));
@@ -174,9 +174,9 @@ export function price(c) {
 export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {} } = {}) {
   const m = mode ?? (hot(c) || WAY === "mole" ? "mole" : "walk");
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
-  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: 8, openAir: 10, weight: 2.5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
+  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: 8, openAir: 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
-const WAY = process.env.WAY ?? "walk";
+const WAY = process.env.WAY ?? "mole";
 
 /**
  * A window from the tunnel: the side where open space is nearest behind the rock and goes farthest.
