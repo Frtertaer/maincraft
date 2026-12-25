@@ -406,13 +406,13 @@ async function reachStand(bot, sc, cell, runAction, ctx, bfs) {
   if (path && hops > 1 && rimWater) { let moved = false; const r = await speedrunGoto(bot, new Vec3(path[1].x + 0.5, path[1].y, path[1].z + 0.5), runAction, ctx, { range: 0.55, timeoutMs: 4000 }); if (sc) { sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = 1; } if (r?.reason === "speedrun-lava" || isLavaHazardNow(bot)) return lavaAbort(); if (isBudgetReason(r)) return { ok: false, budget: true, moved: Boolean(moved), reason: r.reason || "speedrun-budget", message: r.message || "speedrun goto budget spent" }; return { ok: false, budget: true, moved: Boolean(r?.ok || moved), reason: "speedrun-waypoint", message: "speedrun-cast: rim step in progress" }; }
   const wpReady = !!(wpActive && path && wpSteps < 24 && hops > 1 && (hops > 3 || wpHop === 1));
   if (!wpReady) {
-    const res = await speedrunGoto(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 });
+    const beforeDist = Math.hypot(me.x - cell.x - 0.5, me.y - cell.y, me.z - cell.z - 0.5), res = await speedrunGoto(bot, { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }, runAction, ctx, { range: 0.55, timeoutMs: 4000 }); if (res?.reason === "speedrun-lava" || isLavaHazardNow(bot)) return lavaAbort();
     if (res?.ok !== false) { if (sc) { sc.waypointModeUntil = 0; sc.waypointSteps = 0; sc.waypointHopCap = 3; } return { ok: true }; }
     if (res.reason === "goto-budget" || res.reason === "no-goto") return { ok: false, budget: res.reason === "goto-budget", message: res.message || "goto unavailable" };
     if (!(isTimeoutReason(res) && path && hops > 3 && (sc?.waypointSteps || 0) < 24)) {
       if (sc && wpActive && isTimeoutReason(res) && hops > 1 && hops <= 3 && wpHop > 1 && wpSteps < 24) { sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = 1; } else {
-        if (sc) { sc.standBans = sc.standBans || {}; sc.standBans[key] = Date.now() + 90000; sc.waypointModeUntil = 0; sc.waypointHopCap = 3; }
-        return { ok: false, message: res.message || "goto refused", reason: res.reason };
+        if (isTimeoutReason(res) && hops <= 3) { if (botCellKey(bot) === key && !isLavaHazardNow(bot)) { if (sc) { sc.waypointModeUntil = 0; sc.waypointSteps = 0; sc.waypointHopCap = 3; } return { ok: true }; } const bp = bot.entity.position, afterDist = bp ? Math.hypot(bp.x - cell.x - 0.5, bp.y - cell.y, bp.z - cell.z - 0.5) : Infinity; if (wpSteps < 24 && beforeDist - afterDist >= 0.25 && !isLavaHazardNow(bot)) { if (sc) { sc.waypointSteps = wpSteps + 1; sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = 1; } return { ok: false, budget: true, moved: true, reason: "speedrun-waypoint", message: "speedrun-cast: waypoint step in progress" }; } }
+        if (sc) { sc.standBans = sc.standBans || {}; sc.standBans[key] = Date.now() + 90000; sc.waypointModeUntil = 0; sc.waypointHopCap = 3; } return { ok: false, message: res.message || "goto refused", reason: res.reason };
       }
     }
     if (sc) { sc.waypointModeUntil = Date.now() + 15000; sc.waypointHopCap = sc.waypointHopCap || 3; }
