@@ -1,0 +1,113 @@
+name: Nightly — repeats and soak
+
+# Мигают ли задания CI и держит ли шоу-стек долгий эфир (R1.h, замечание критика раунда 1: коммит прогоняется один
+# раз, и частоту мигания никто не мерил). Раз в сутки весь Linux CI идёт трижды на одном и том же коммите — упало в
+# одном повторе и прошло в другом, значит мигает; рядом — 15 минут Директора на живом Paper с порогами в каждой минуте
+# и проверкой утечек (director-stress --soak). Долю провалов по заданиям считает scripts/ci-flake-rate.mjs; красный —
+# если упал хоть один повтор.
+#
+# Расписание GitHub запускает только с ветки по умолчанию. До слияния — вручную или меткой nightly на PR (снять и
+# поставить снова — ещё один прогон). Изоляция, EULA и секреты — как в Linux CI (linux-ci.yml).
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# метка — в группе: чужая метка на том же PR не обрывает идущий прогон
+concurrency:
+  group: nightly-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Attempt ${{ matrix.attempt }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'nightly'
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3]
+    uses: ./.github/workflows/linux-ci.yml
+    with:
+      tag: -nightly-${{ matrix.attempt }}
+
+  soak:
+    name: Director soak — 15 minutes on live Paper 1.21.1
+    if: github.event_name != 'pull_request' || github.event.label.name == 'nightly'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Agent dependencies (read only; Mineflayer streamer bot)
+        working-directory: agent
+        run: npm ci
+
+      - name: Paper 1.21.1-133 cache
+        uses: actions/cache@v4
+        with:
+          path: server-pack/.cache
+          key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
+
+      - name: Plugin jar (JUnit runs in the attempts)
+        run: scripts/build-plugin.sh --skip-tests
+
+      - name: director-stress --soak 15
+        run: node server-pack/scripts/director-stress.mjs --accept-eula --soak 15 --json "$RUNNER_TEMP/director-soak.json"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-soak-report
+          path: ${{ runner.temp }}/director-soak.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  flake-rate:
+    name: Flake rate per job
+    needs: [ci, soak]
+    if: ${{ !cancelled() && needs.ci.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # результаты заданий этого запуска
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Flake rate (fails if any attempt failed or did not finish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-flake-rate.mjs --run "$GITHUB_RUN_ID" --json "$RUNNER_TEMP/flake-rate.json"
+
+      - name: Upload flake rate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flake-rate
+          path: ${{ runner.temp }}/flake-rate.json
+          if-no-files-found: ignore
+          retention-days: 90

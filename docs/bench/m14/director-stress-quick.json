@@ -17,6 +17,7 @@
     "mobs": 24,
     "warmup": 10,
     "measure": 20,
+    "soak": 0,
     "hungLlm": true,
     "keep": false
   },
@@ -31,8 +32,8 @@
   "seeds": [
     {
       "seed": 20261212,
-      "bootS": 20.4,
-      "paperDoneS": 19.919,
+      "bootS": 21.4,
+      "paperDoneS": 20.722,
       "scenes": [
         "forest",
         "forest-hung-llm"
@@ -66,10 +67,10 @@
       },
       "settle": {
         "s": 13,
-        "p99": 17.09,
+        "p99": 11.78,
         "tps": 20
       },
-      "fillS": 1.3,
+      "fillS": 2,
       "windowS": 20,
       "ticks": {
         "counted": 400,
@@ -78,17 +79,17 @@
       "tps": 20,
       "tpsPaper": 20.02,
       "mspt": {
-        "p50": 3.06,
-        "p95": 5.63,
-        "p99": 7.06,
-        "max": 7.66,
+        "p50": 3.13,
+        "p95": 6.74,
+        "p99": 7.78,
+        "max": 29.97,
         "n": 400
       },
       "bridgeMs": {
-        "p50": 0.728,
-        "p95": 3.213,
-        "p99": 4.723,
-        "max": 5.131
+        "p50": 0.762,
+        "p95": 4.286,
+        "p99": 5.022,
+        "max": 27.899
       },
       "alive": {
         "min": 24,
@@ -99,7 +100,7 @@
       "botSees": {
         "min": 24,
         "median": 24,
-        "max": 25,
+        "max": 24,
         "n": 20
       },
       "hostAlive": {
@@ -109,134 +110,134 @@
         "n": 20
       },
       "hostCpu": {
-        "busyMs": 7330,
-        "stolenMs": 50
+        "busyMs": 6920,
+        "stolenMs": 80
       },
       "director": {
-        "warmup": {
-          "steps": 2000,
-          "ms": 500
-        },
         "stepMs": {
-          "p50": 0.419,
-          "p95": 0.76,
-          "p99": 1.143,
-          "max": 1.624,
+          "p50": 0.337,
+          "p95": 0.586,
+          "p99": 0.72,
+          "max": 0.993,
           "n": 400
         },
         "stepRunMs": {
-          "p50": 0.417,
-          "p95": 0.76,
-          "p99": 1.143,
-          "max": 1.624,
+          "p50": 0.337,
+          "p95": 0.586,
+          "p99": 0.72,
+          "max": 0.993,
           "n": 400
         },
         "cpuWait": {
-          "steps": 1,
-          "maxMs": 0.126,
+          "steps": 0,
+          "maxMs": 0,
           "n": 400
         },
         "slowSteps": [
           {
-            "tick": 218,
-            "ms": 1.624,
+            "tick": 227,
+            "ms": 0.993,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 2538,
+            "cells": 778,
             "macro": false
           },
           {
-            "tick": 224,
-            "ms": 1.394,
+            "tick": 284,
+            "ms": 0.904,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
-            "fields": 1,
-            "cells": 2839,
-            "macro": false
-          },
-          {
-            "tick": 208,
-            "ms": 1.185,
-            "waitMs": 0,
-            "gcMs": 0,
-            "mobs": 24,
-            "fields": 1,
+            "fields": 0,
             "cells": 0,
             "macro": false
           },
           {
-            "tick": 220,
-            "ms": 1.16,
+            "tick": 223,
+            "ms": 0.896,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 1261,
-            "macro": true
+            "cells": 104,
+            "macro": false
           },
           {
-            "tick": 245,
-            "ms": 1.143,
+            "tick": 226,
+            "ms": 0.821,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 310,
+            "cells": 2912,
+            "macro": false
+          },
+          {
+            "tick": 225,
+            "ms": 0.719,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 473,
             "macro": false
           }
         ],
         "observeMs": {
-          "p50": 0.083,
-          "p95": 0.128,
-          "p99": 0.158,
-          "max": 0.172,
+          "p50": 0.082,
+          "p95": 0.126,
+          "p99": 0.147,
+          "max": 0.249,
           "n": 400
         },
         "loopMs": {
-          "p50": 0.657,
-          "p95": 1.128,
-          "p99": 1.468,
-          "max": 2.114,
+          "p50": 0.572,
+          "p95": 0.984,
+          "p99": 1.107,
+          "max": 2.057,
           "n": 400
+        },
+        "warmup": {
+          "steps": 2000,
+          "ms": 568
         },
         "lateMs": {
           "p50": 0,
-          "p99": 2,
-          "max": 6,
-          "n": 627
+          "p99": 4,
+          "max": 5,
+          "n": 643
         },
         "rttMs": {
-          "p50": 13,
-          "p99": 18.9,
-          "max": 32,
-          "n": 307
+          "p50": 15,
+          "p99": 21.9,
+          "max": 36,
+          "n": 314
         },
         "personaMs": {
-          "p50": 0.451,
-          "p99": 0.652,
-          "max": 0.739,
-          "n": 123
+          "p50": 0.396,
+          "p99": 0.618,
+          "max": 0.732,
+          "n": 126
         },
         "counts": {
           "activations": 1,
-          "frames": 307,
-          "acked": 307,
+          "frames": 314,
+          "acked": 314,
           "failed": {},
           "skipped": 0,
-          "terrain": 3,
+          "terrain": 4,
           "terrainFailed": {},
-          "personas": 86,
-          "lines": 18,
+          "personas": 102,
+          "lines": 16,
           "personasDropped": 23,
           "errors": 0
         },
         "engine": {
           "entities": 24,
-          "lines": 18,
-          "fallback": 18,
+          "lines": 16,
+          "fallback": 16,
           "llmLines": 0,
           "llmLate": 0,
           "llmRequests": 0,
@@ -245,7 +246,7 @@
         "llm": null,
         "state": {
           "phase": "relief",
-          "menace": 0.698,
+          "menace": 0.774,
           "squads": 5,
           "adaptations": [],
           "terrain": {
@@ -254,59 +255,57 @@
             "w": 112,
             "d": 112,
             "reached": 11099,
-            "ageMs": 9683,
-            "refreshes": 2,
-            "unchanged": 0
+            "ageMs": 76,
+            "refreshes": 3,
+            "unchanged": 2
           },
           "tickMs": {
-            "p50": 0.351,
-            "p99": 0.829,
-            "max": 1.633
+            "p50": 0.298,
+            "p99": 0.788,
+            "max": 1.953
           }
         },
         "live": {
-          "ticks": 609,
-          "frames": 308,
-          "spawnRequested": 25,
-          "spawned": 25,
+          "ticks": 624,
+          "frames": 315,
+          "spawnRequested": 24,
+          "spawned": 24,
           "spawnFailed": {},
-          "dropped": {
-            "died": 1
-          },
+          "dropped": {},
           "despawned": 0,
-          "events": 97,
+          "events": 61,
           "reanchors": 0,
-          "terrain": 3,
-          "ordersSent": 2014,
+          "terrain": 4,
+          "ordersSent": 1921,
           "engaged": 13,
-          "windups": 1,
-          "lunges": 1
+          "windups": 0,
+          "lunges": 0
         }
       },
-      "overlay": {
-        "persona": 86,
-        "lines": 18,
-        "fallbackLines": 18,
-        "llmLines": 0,
-        "state": 123
-      },
       "plugin": {
-        "frameP99Ms": 0.385,
-        "frameMaxMs": 1.875,
-        "tickP99Ms": 4.227,
-        "tickMaxMs": 4.368,
-        "terrainJobs": 3,
-        "terrainMainMaxMs": 4.832,
-        "terrainAsyncLastMs": 2.062,
-        "spawned": 25,
+        "frameP99Ms": 0.427,
+        "frameMaxMs": 0.598,
+        "tickP99Ms": 4.214,
+        "tickMaxMs": 27.21,
+        "terrainJobs": 4,
+        "terrainMainMaxMs": 4.831,
+        "terrainAsyncLastMs": 1.684,
+        "spawned": 24,
         "failed": {},
-        "paths": 918,
+        "paths": 879,
         "transformsBlocked": 0,
         "errors": 0
       },
+      "overlay": {
+        "persona": 102,
+        "lines": 16,
+        "fallbackLines": 16,
+        "llmLines": 0,
+        "state": 126
+      },
       "bot": {
         "attacks": 6,
-        "kills": 1,
+        "kills": 0,
         "deaths": 0
       }
     },
@@ -336,7 +335,7 @@
       },
       "settle": {
         "s": 8,
-        "p99": 2.18,
+        "p99": 2.43,
         "tps": 20
       },
       "fillS": 1.9,
@@ -348,17 +347,17 @@
       "tps": 20,
       "tpsPaper": 20,
       "mspt": {
-        "p50": 2.2,
-        "p95": 3.1,
-        "p99": 3.46,
-        "max": 3.78,
+        "p50": 2.59,
+        "p95": 3.66,
+        "p99": 5.69,
+        "max": 7.77,
         "n": 400
       },
       "bridgeMs": {
-        "p50": 0.484,
-        "p95": 1.087,
-        "p99": 1.408,
-        "max": 1.66
+        "p50": 0.567,
+        "p95": 0.929,
+        "p99": 1.292,
+        "max": 2.008
       },
       "alive": {
         "min": 24,
@@ -369,7 +368,7 @@
       "botSees": {
         "min": 24,
         "median": 24,
-        "max": 24,
+        "max": 25,
         "n": 20
       },
       "hostAlive": {
@@ -379,26 +378,22 @@
         "n": 20
       },
       "hostCpu": {
-        "busyMs": 4010,
-        "stolenMs": 140
+        "busyMs": 4340,
+        "stolenMs": 50
       },
       "director": {
-        "warmup": {
-          "steps": 2000,
-          "ms": 298
-        },
         "stepMs": {
-          "p50": 0.267,
-          "p95": 0.416,
-          "p99": 0.511,
-          "max": 0.982,
+          "p50": 0.309,
+          "p95": 0.467,
+          "p99": 0.621,
+          "max": 1.068,
           "n": 400
         },
         "stepRunMs": {
-          "p50": 0.267,
-          "p95": 0.416,
-          "p99": 0.511,
-          "max": 0.982,
+          "p50": 0.309,
+          "p95": 0.467,
+          "p99": 0.621,
+          "max": 1.068,
           "n": 400
         },
         "cpuWait": {
@@ -408,109 +403,113 @@
         },
         "slowSteps": [
           {
-            "tick": 284,
-            "ms": 0.982,
-            "waitMs": 0,
-            "gcMs": 0,
-            "mobs": 24,
-            "fields": 0,
-            "cells": 0,
-            "macro": false
-          },
-          {
-            "tick": 228,
-            "ms": 0.63,
+            "tick": 238,
+            "ms": 1.068,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 1624,
+            "cells": 5146,
             "macro": false
           },
           {
-            "tick": 226,
-            "ms": 0.526,
+            "tick": 237,
+            "ms": 0.945,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 59,
+            "cells": 281,
             "macro": false
           },
           {
-            "tick": 227,
-            "ms": 0.526,
-            "waitMs": 0,
-            "gcMs": 0,
-            "mobs": 24,
-            "fields": 1,
-            "cells": 1244,
-            "macro": false
-          },
-          {
-            "tick": 340,
-            "ms": 0.511,
+            "tick": 460,
+            "ms": 0.758,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 0,
             "cells": 0,
             "macro": true
+          },
+          {
+            "tick": 229,
+            "ms": 0.709,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 6089,
+            "macro": false
+          },
+          {
+            "tick": 240,
+            "ms": 0.62,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 44,
+            "macro": true
           }
         ],
         "observeMs": {
-          "p50": 0.068,
-          "p95": 0.089,
-          "p99": 0.118,
-          "max": 0.231,
+          "p50": 0.079,
+          "p95": 0.111,
+          "p99": 0.135,
+          "max": 0.156,
           "n": 400
         },
         "loopMs": {
-          "p50": 0.436,
-          "p95": 0.687,
-          "p99": 0.776,
-          "max": 1.562,
+          "p50": 0.524,
+          "p95": 0.826,
+          "p99": 0.975,
+          "max": 1.494,
           "n": 400
+        },
+        "warmup": {
+          "steps": 2000,
+          "ms": 313
         },
         "lateMs": {
           "p50": 0,
           "p99": 2,
-          "max": 7,
+          "max": 4,
           "n": 639
         },
         "rttMs": {
-          "p50": 37,
-          "p99": 40,
-          "max": 44,
-          "n": 315
+          "p50": 33,
+          "p99": 37.8,
+          "max": 39,
+          "n": 317
         },
         "personaMs": {
-          "p50": 0.359,
-          "p99": 1.088,
-          "max": 3.239,
+          "p50": 0.389,
+          "p99": 0.767,
+          "max": 1.438,
           "n": 126
         },
         "counts": {
           "activations": 1,
-          "frames": 315,
-          "acked": 315,
+          "frames": 318,
+          "acked": 317,
           "failed": {},
           "skipped": 0,
           "terrain": 4,
           "terrainFailed": {},
-          "personas": 82,
-          "lines": 10,
-          "personasDropped": 25,
+          "personas": 95,
+          "lines": 15,
+          "personasDropped": 22,
           "errors": 0
         },
         "engine": {
           "entities": 24,
-          "lines": 10,
-          "fallback": 10,
+          "lines": 15,
+          "fallback": 15,
           "llmLines": 0,
-          "llmLate": 4,
+          "llmLate": 5,
           "llmRequests": 6,
-          "llmRejected": 4
+          "llmRejected": 9
         },
         "llm": {
           "requests": 4,
@@ -523,66 +522,68 @@
         },
         "state": {
           "phase": "relief",
-          "menace": 0.424,
-          "squads": 5,
+          "menace": 0.596,
+          "squads": 6,
           "adaptations": [],
           "terrain": {
             "x0": -55,
             "z0": -55,
             "w": 112,
             "d": 112,
-            "reached": 11099,
-            "ageMs": 165,
+            "reached": 11098,
+            "ageMs": 126,
             "refreshes": 3,
             "unchanged": 2
           },
           "tickMs": {
-            "p50": 0.221,
-            "p99": 1.072,
-            "max": 6.313
+            "p50": 0.26,
+            "p99": 1.024,
+            "max": 7.7
           }
         },
         "live": {
-          "ticks": 626,
-          "frames": 316,
-          "spawnRequested": 24,
-          "spawned": 24,
+          "ticks": 625,
+          "frames": 318,
+          "spawnRequested": 27,
+          "spawned": 27,
           "spawnFailed": {},
-          "dropped": {},
+          "dropped": {
+            "died": 3
+          },
           "despawned": 0,
-          "events": 32,
+          "events": 23,
           "reanchors": 0,
           "terrain": 4,
-          "ordersSent": 1942,
-          "engaged": 15,
-          "windups": 2,
+          "ordersSent": 1840,
+          "engaged": 16,
+          "windups": 1,
           "lunges": 0
         }
       },
-      "overlay": {
-        "persona": 82,
-        "lines": 10,
-        "fallbackLines": 10,
-        "llmLines": 0,
-        "state": 126
-      },
       "plugin": {
-        "frameP99Ms": 0.119,
-        "frameMaxMs": 0.223,
-        "tickP99Ms": 0.739,
-        "tickMaxMs": 0.785,
+        "frameP99Ms": 0.259,
+        "frameMaxMs": 2.327,
+        "tickP99Ms": 0.361,
+        "tickMaxMs": 0.389,
         "terrainJobs": 4,
-        "terrainMainMaxMs": 24.457,
-        "terrainAsyncLastMs": 1.549,
-        "spawned": 24,
+        "terrainMainMaxMs": 4.831,
+        "terrainAsyncLastMs": 2.044,
+        "spawned": 27,
         "failed": {},
-        "paths": 885,
+        "paths": 796,
         "transformsBlocked": 0,
         "errors": 0
       },
+      "overlay": {
+        "persona": 95,
+        "lines": 15,
+        "fallbackLines": 15,
+        "llmLines": 0,
+        "state": 126
+      },
       "bot": {
-        "attacks": 3,
-        "kills": 0,
+        "attacks": 6,
+        "kills": 3,
         "deaths": 0
       },
       "hungLlm": {
@@ -591,26 +592,26 @@
     }
   ],
   "plugin": "MaincraftBridge-0.6.1.jar",
-  "totalS": 116.2,
+  "totalS": 119.3,
   "pass": true,
   "checks": 23,
   "failed": [],
   "all": [
     {
-      "name": "сид 20261212: сервер с обычным миром запущен (20.4 с)",
+      "name": "сид 20261212: сервер с обычным миром запущен (21.4 с)",
       "ok": true
     },
     {
       "name": "сид 20261212 · forest: SHOW MODE через show-сервис",
       "ok": true,
       "detail": {
-        "requestId": "operator-my2bcdmj-1",
+        "requestId": "operator-my2q6g7b-1",
         "ok": true,
         "reason": null,
         "data": {
           "mode": "show",
           "label": "SHOW MODE",
-          "since": 1798162195227,
+          "since": 1798187112857,
           "source": "control",
           "changed": true
         }
@@ -620,25 +621,23 @@
       "name": "сид 20261212 · forest: Директор набрал 20+ мобов",
       "ok": true,
       "detail": {
-        "fillS": 1.3,
+        "fillS": 2,
         "alive": 24,
         "stats": {
-          "ticks": 609,
-          "frames": 308,
-          "spawnRequested": 25,
-          "spawned": 25,
+          "ticks": 624,
+          "frames": 315,
+          "spawnRequested": 24,
+          "spawned": 24,
           "spawnFailed": {},
-          "dropped": {
-            "died": 1
-          },
+          "dropped": {},
           "despawned": 0,
-          "events": 97,
+          "events": 61,
           "reanchors": 0,
-          "terrain": 3,
-          "ordersSent": 2014,
+          "terrain": 4,
+          "ordersSent": 1921,
           "engaged": 13,
-          "windups": 1,
-          "lunges": 1
+          "windups": 0,
+          "lunges": 0
         }
       }
     },
@@ -647,13 +646,13 @@
       "ok": true,
       "detail": {
         "back": {
-          "requestId": "operator-my2bd1rr-2",
+          "requestId": "operator-my2q74yi-2",
           "ok": true,
           "reason": null,
           "data": {
             "mode": "clean",
             "label": "CLEAN RUN",
-            "since": 1798162226526,
+            "since": 1798187144955,
             "source": "control",
             "changed": true
           }
@@ -674,10 +673,10 @@
       "name": "сид 20261212 · forest: P99 MSPT < 35 мс",
       "ok": true,
       "detail": {
-        "p50": 3.06,
-        "p95": 5.63,
-        "p99": 7.06,
-        "max": 7.66,
+        "p50": 3.13,
+        "p95": 6.74,
+        "p99": 7.78,
+        "max": 29.97,
         "n": 400
       }
     },
@@ -698,7 +697,7 @@
         "bot": {
           "min": 24,
           "median": 24,
-          "max": 25,
+          "max": 24,
           "n": 20
         },
         "plugin": {
@@ -714,92 +713,92 @@
       "ok": true,
       "detail": {
         "step": {
-          "p50": 0.419,
-          "p95": 0.76,
-          "p99": 1.143,
-          "max": 1.624,
+          "p50": 0.337,
+          "p95": 0.586,
+          "p99": 0.72,
+          "max": 0.993,
           "n": 400
         },
         "run": {
-          "p50": 0.417,
-          "p95": 0.76,
-          "p99": 1.143,
-          "max": 1.624,
+          "p50": 0.337,
+          "p95": 0.586,
+          "p99": 0.72,
+          "max": 0.993,
           "n": 400
         },
         "cpuWait": {
-          "steps": 1,
-          "maxMs": 0.126,
+          "steps": 0,
+          "maxMs": 0,
           "n": 400
         },
         "slowSteps": [
           {
-            "tick": 218,
-            "ms": 1.624,
+            "tick": 227,
+            "ms": 0.993,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 2538,
+            "cells": 778,
             "macro": false
           },
           {
-            "tick": 224,
-            "ms": 1.394,
+            "tick": 284,
+            "ms": 0.904,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
-            "fields": 1,
-            "cells": 2839,
-            "macro": false
-          },
-          {
-            "tick": 208,
-            "ms": 1.185,
-            "waitMs": 0,
-            "gcMs": 0,
-            "mobs": 24,
-            "fields": 1,
+            "fields": 0,
             "cells": 0,
             "macro": false
           },
           {
-            "tick": 220,
-            "ms": 1.16,
+            "tick": 223,
+            "ms": 0.896,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 1261,
-            "macro": true
+            "cells": 104,
+            "macro": false
           },
           {
-            "tick": 245,
-            "ms": 1.143,
+            "tick": 226,
+            "ms": 0.821,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 310,
+            "cells": 2912,
+            "macro": false
+          },
+          {
+            "tick": 225,
+            "ms": 0.719,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 473,
             "macro": false
           }
         ],
         "hostCpu": {
-          "busyMs": 7330,
-          "stolenMs": 50
+          "busyMs": 6920,
+          "stolenMs": 80
         },
         "observe": {
-          "p50": 0.083,
-          "p95": 0.128,
-          "p99": 0.158,
-          "max": 0.172,
+          "p50": 0.082,
+          "p95": 0.126,
+          "p99": 0.147,
+          "max": 0.249,
           "n": 400
         },
         "loop": {
-          "p50": 0.657,
-          "p95": 1.128,
-          "p99": 1.468,
-          "max": 2.114,
+          "p50": 0.572,
+          "p95": 0.984,
+          "p99": 1.107,
+          "max": 2.057,
           "n": 400
         }
       }
@@ -809,9 +808,9 @@
       "ok": true,
       "detail": {
         "p50": 0,
-        "p99": 2,
-        "max": 6,
-        "n": 627
+        "p99": 4,
+        "max": 5,
+        "n": 643
       }
     },
     {
@@ -820,14 +819,14 @@
       "detail": {
         "counts": {
           "activations": 1,
-          "frames": 307,
-          "acked": 307,
+          "frames": 314,
+          "acked": 314,
           "failed": {},
           "skipped": 0,
-          "terrain": 3,
+          "terrain": 4,
           "terrainFailed": {},
-          "personas": 86,
-          "lines": 18,
+          "personas": 102,
+          "lines": 16,
           "personasDropped": 23,
           "errors": 0
         },
@@ -839,13 +838,13 @@
       "name": "сид 20261212 · forest-hung-llm: SHOW MODE через show-сервис",
       "ok": true,
       "detail": {
-        "requestId": "operator-my2bd8wl-1",
+        "requestId": "operator-my2q7bxu-1",
         "ok": true,
         "reason": null,
         "data": {
           "mode": "show",
           "label": "SHOW MODE",
-          "since": 1798162235776,
+          "since": 1798187154005,
           "source": "control",
           "changed": true
         }
@@ -858,19 +857,21 @@
         "fillS": 1.9,
         "alive": 24,
         "stats": {
-          "ticks": 626,
-          "frames": 316,
-          "spawnRequested": 24,
-          "spawned": 24,
+          "ticks": 625,
+          "frames": 318,
+          "spawnRequested": 27,
+          "spawned": 27,
           "spawnFailed": {},
-          "dropped": {},
+          "dropped": {
+            "died": 3
+          },
           "despawned": 0,
-          "events": 32,
+          "events": 23,
           "reanchors": 0,
           "terrain": 4,
-          "ordersSent": 1942,
-          "engaged": 15,
-          "windups": 2,
+          "ordersSent": 1840,
+          "engaged": 16,
+          "windups": 1,
           "lunges": 0
         }
       }
@@ -880,13 +881,13 @@
       "ok": true,
       "detail": {
         "back": {
-          "requestId": "operator-my2bdxir-2",
+          "requestId": "operator-my2q80k3-2",
           "ok": true,
           "reason": null,
           "data": {
             "mode": "clean",
             "label": "CLEAN RUN",
-            "since": 1798162267676,
+            "since": 1798187185905,
             "source": "control",
             "changed": true
           }
@@ -907,10 +908,10 @@
       "name": "сид 20261212 · forest-hung-llm: P99 MSPT < 35 мс",
       "ok": true,
       "detail": {
-        "p50": 2.2,
-        "p95": 3.1,
-        "p99": 3.46,
-        "max": 3.78,
+        "p50": 2.59,
+        "p95": 3.66,
+        "p99": 5.69,
+        "max": 7.77,
         "n": 400
       }
     },
@@ -931,7 +932,7 @@
         "bot": {
           "min": 24,
           "median": 24,
-          "max": 24,
+          "max": 25,
           "n": 20
         },
         "plugin": {
@@ -947,17 +948,17 @@
       "ok": true,
       "detail": {
         "step": {
-          "p50": 0.267,
-          "p95": 0.416,
-          "p99": 0.511,
-          "max": 0.982,
+          "p50": 0.309,
+          "p95": 0.467,
+          "p99": 0.621,
+          "max": 1.068,
           "n": 400
         },
         "run": {
-          "p50": 0.267,
-          "p95": 0.416,
-          "p99": 0.511,
-          "max": 0.982,
+          "p50": 0.309,
+          "p95": 0.467,
+          "p99": 0.621,
+          "max": 1.068,
           "n": 400
         },
         "cpuWait": {
@@ -967,72 +968,72 @@
         },
         "slowSteps": [
           {
-            "tick": 284,
-            "ms": 0.982,
-            "waitMs": 0,
-            "gcMs": 0,
-            "mobs": 24,
-            "fields": 0,
-            "cells": 0,
-            "macro": false
-          },
-          {
-            "tick": 228,
-            "ms": 0.63,
+            "tick": 238,
+            "ms": 1.068,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 1624,
+            "cells": 5146,
             "macro": false
           },
           {
-            "tick": 226,
-            "ms": 0.526,
+            "tick": 237,
+            "ms": 0.945,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 1,
-            "cells": 59,
+            "cells": 281,
             "macro": false
           },
           {
-            "tick": 227,
-            "ms": 0.526,
-            "waitMs": 0,
-            "gcMs": 0,
-            "mobs": 24,
-            "fields": 1,
-            "cells": 1244,
-            "macro": false
-          },
-          {
-            "tick": 340,
-            "ms": 0.511,
+            "tick": 460,
+            "ms": 0.758,
             "waitMs": 0,
             "gcMs": 0,
             "mobs": 24,
             "fields": 0,
             "cells": 0,
             "macro": true
+          },
+          {
+            "tick": 229,
+            "ms": 0.709,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 6089,
+            "macro": false
+          },
+          {
+            "tick": 240,
+            "ms": 0.62,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 44,
+            "macro": true
           }
         ],
         "hostCpu": {
-          "busyMs": 4010,
-          "stolenMs": 140
+          "busyMs": 4340,
+          "stolenMs": 50
         },
         "observe": {
-          "p50": 0.068,
-          "p95": 0.089,
-          "p99": 0.118,
-          "max": 0.231,
+          "p50": 0.079,
+          "p95": 0.111,
+          "p99": 0.135,
+          "max": 0.156,
           "n": 400
         },
         "loop": {
-          "p50": 0.436,
-          "p95": 0.687,
-          "p99": 0.776,
-          "max": 1.562,
+          "p50": 0.524,
+          "p95": 0.826,
+          "p99": 0.975,
+          "max": 1.494,
           "n": 400
         }
       }
@@ -1043,7 +1044,7 @@
       "detail": {
         "p50": 0,
         "p99": 2,
-        "max": 7,
+        "max": 4,
         "n": 639
       }
     },
@@ -1053,15 +1054,15 @@
       "detail": {
         "counts": {
           "activations": 1,
-          "frames": 315,
-          "acked": 315,
+          "frames": 318,
+          "acked": 317,
           "failed": {},
           "skipped": 0,
           "terrain": 4,
           "terrainFailed": {},
-          "personas": 82,
-          "lines": 10,
-          "personasDropped": 25,
+          "personas": 95,
+          "lines": 15,
+          "personasDropped": 22,
           "errors": 0
         },
         "lastError": null,
@@ -1074,17 +1075,17 @@
       "detail": {
         "engine": {
           "entities": 24,
-          "lines": 10,
-          "fallback": 10,
+          "lines": 15,
+          "fallback": 15,
           "llmLines": 0,
-          "llmLate": 4,
+          "llmLate": 5,
           "llmRequests": 6,
-          "llmRejected": 4
+          "llmRejected": 9
         },
         "overlay": {
-          "persona": 82,
-          "lines": 10,
-          "fallbackLines": 10,
+          "persona": 95,
+          "lines": 15,
+          "fallbackLines": 15,
           "llmLines": 0,
           "state": 126
         },

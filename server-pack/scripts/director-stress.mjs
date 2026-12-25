@@ -4,7 +4,7 @@
  * control.director, Директор живёт в show-сервисе (modules/show-service, SHOW_DIRECTOR=1), стример — бот Mineflayer.
  *
  *   node server-pack/scripts/director-stress.mjs --accept-eula [--seeds 20261212,8675309] [--scenes forest,cave,water]
- *        [--mobs 24] [--warmup 10] [--measure 60] [--no-hung-llm] [--quick] [--json <файл>] [--keep]
+ *        [--mobs 24] [--warmup 10] [--measure 60] [--no-hung-llm] [--quick] [--soak <минут>] [--json <файл>] [--keep]
  *
  * --accept-eula обязателен: запуская сервер Minecraft, вы соглашаетесь с Minecraft EULA (https://aka.ms/MinecraftEULA).
  * Изоляция как в paper-it.mjs: временный каталог, только 127.0.0.1, случайные порты (25565 запрещён), offline-mode,
@@ -28,6 +28,9 @@
  *   времени всех ядер за окно забрал гипервизор: превышение порога сразу видно, чьё оно;
  *   весь тик (разбор мира, шаг, кадр наверх) и опоздание тика 20 Гц; RTT кадров, отказы появления, время плагина на
  *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM, прогрев 10 с, окно 20 с.
+ * --soak <минут> — долгий прогон: 1 сид, лес, окна по 60 с подряд; пороги — в каждом окне, а не в среднем за прогон.
+ *   Плюс утечки (soak.mjs): что остаётся в памяти после полной сборки мусора в начале и в конце — у этого процесса
+ *   (show-сервис и бот) куча, у Paper объекты плагина и мобы, которых в мире уже нет.
  * Сцена «LLM висит» (на первом сиде, лес; и в --quick): Система A ходит в «провайдера», который принимает запрос и
  * молчит (дедлайн реплики 1.5 с, тайм-аут клиента 4 с) — TPS, MSPT и тик Директора те же, реплики — фолбэком.
  * Пороги: TPS ≥ 19.5, P99 MSPT < 35 мс, медиана живых 20–30 (не больше 30), шаг Системы B p99 < 2 мс, опоздание
@@ -50,6 +53,7 @@ import { DIRECTOR_HOST } from "../../modules/show-service/src/director-host.js";
 import { percentile } from "../../modules/core/src/stats.js";
 import { printCheck } from "./checks.mjs";
 import { hostCpu } from "./proc-sampler.mjs";
+import { SOAK, checkLeaks, memoryNow } from "./soak.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 // vec3 — из agent/node_modules (только чтение), и только когда нужен бот: демо с --no-bot обходится без него
@@ -504,6 +508,112 @@ export function diffMap(a = {}, b = {}) {
   return out;
 }
 
+/** Сводка окна (from, to]: всё, что сверяется с порогами, — по данным только этого окна. */
+export function windowStats({ telemetry, journal, from, to, seenBot, hostAlive, cpu0 = null, cpu1 = null }) {
+  const tel = telemetry.filter((x) => x.at > from && x.at <= to);
+  const ms = tel.flatMap((x) => x.d.msptLast ?? []);
+  const windowS = r1((to - from) / 1000);
+  // части тика — последние windowS × 20 записей журнала (он помнит 60 с): ровно это окно
+  const n = Math.round(windowS * DIRECTOR_HOST.hz);
+  const ticks = journal.last(n);
+  const win = (f) => stat(ticks.map(f), 3);
+  return {
+    windowS,
+    ticks: { counted: ms.length, byCounter: tel.length > 1 ? tel.at(-1).tick - tel[0].tick : null },
+    tps: r2(tickRate(tel)),
+    tpsPaper: tel.at(-1)?.d.tps ?? null,
+    mspt: stat(ms),
+    bridgeMs: tel.at(-1)?.d.bridgeMs ?? null,
+    alive: spread(tel.map((x) => x.d.director ?? 0)),
+    botSees: spread(seenBot),
+    hostAlive: spread(hostAlive),
+    // процессоры машины за окно: занято всего и отдано гипервизором соседям (мс по всем ядрам вместе)
+    hostCpu: cpu0 && cpu1 ? { busyMs: Math.round(cpu1.busyMs - cpu0.busyMs), stolenMs: Math.round(cpu1.stolenMs - cpu0.stolenMs) } : null,
+    director: {
+      stepMs: win((t) => t.stepMs),
+      stepRunMs: ticks.some((t) => t.waitMs != null) ? win((t) => t.stepMs - t.waitMs) : null,
+      cpuWait: journal.waits(n),
+      slowSteps: journal.slowest(5, n),
+      observeMs: win((t) => t.observeMs),
+      loopMs: win((t) => t.loopMs),
+    },
+  };
+}
+
+/** Пороги окна: TPS, MSPT, живые — по плагину и глазами бота, — шаг Системы B. */
+export function checkWindow(label, w, check) {
+  check(`${label}: TPS окна ≥ ${THRESH.tps}`, w.tps >= THRESH.tps, { tps: w.tps, paper: w.tpsPaper });
+  check(`${label}: P99 MSPT < ${THRESH.msptP99} мс`, w.mspt && w.mspt.p99 < THRESH.msptP99, w.mspt);
+  check(`${label}: живых мобов Директора ${THRESH.aliveMin}–${THRESH.aliveMax} (медиана окна, не больше ${THRESH.aliveMax})`, w.alive && w.alive.median >= THRESH.aliveMin && w.alive.max <= THRESH.aliveMax, w.alive);
+  check(`${label}: бот видит столько же мобов Директора (медиана, ±3)`, w.botSees && w.alive && Math.abs(w.botSees.median - w.alive.median) <= 3, { bot: w.botSees, plugin: w.alive });
+  const { stepMs: step, ...rest } = w.director;
+  check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= w.windowS * 10 && step.p99 < THRESH.stepP99, { step, run: rest.stepRunMs, cpuWait: rest.cpuWait, slowSteps: rest.slowSteps, hostCpu: w.hostCpu, observe: rest.observeMs, loop: rest.loopMs });
+}
+
+/** Окно замера: seconds секунд, раз в секунду — сколько мобов видит бот и сколько ведёт Директор. */
+async function measureWindow(ctx, host, seconds) {
+  const cpu0 = hostCpu();
+  const from = Date.now();
+  const seenBot = [];
+  const hostAlive = [];
+  while (Date.now() - from < seconds * 1000) {
+    await sleep(1000);
+    seenBot.push(botSees(ctx.bot));
+    hostAlive.push(host.live.alive());
+  }
+  return windowStats({ telemetry: ctx.telemetry, journal: host.ticks, from, to: Date.now(), seenBot, hostAlive, cpu0, cpu1: hostCpu() });
+}
+
+/** Окна замера сцены: одно, а в --soak — по минуте подряд, с памятью до первого и после последнего. */
+async function measureScene(ctx, service, opts, log) {
+  if (!opts.soak) return { windows: [await measureWindow(ctx, service.director, opts.measure)] };
+  const windows = [];
+  const before = await memoryNow(ctx.server.proc.pid, service);
+  for (let minute = 1; minute <= opts.soak; minute++) {
+    ctx.telemetry.splice(0, ctx.telemetry.length - 1); // телеметрию прошлого окна копил бы сам замер, а не сервис
+    // мобы гибнут быстрее, чем их бьёт бот: Директор всё время приводит новых
+    ctx.server.command(`execute at ${ctx.bot.username} run kill @e[type=!player,type=!item,type=!experience_orb,type=!arrow,sort=nearest,limit=${SOAK.lossPerWindow}]`);
+    const w = await measureWindow(ctx, service.director, SOAK.windowS);
+    windows.push({ minute, ...w });
+    log(`  мин ${minute}: TPS ${w.tps}, MSPT p99 ${w.mspt?.p99} мс, живых ${w.alive?.min}–${w.alive?.max}, шаг Системы B p99 ${w.director.stepMs?.p99} мс, всего появилось ${service.director.live.stats.spawned}`);
+  }
+  return { windows, memory: { before, after: await memoryNow(ctx.server.proc.pid, service) } };
+}
+
+/** Статистика Директора и плагина за сцену: чего нет в окне (счётчики с начала сцены, итог прогрева). */
+function sceneTotals(st, live, p0, p1) {
+  const d0 = p0?.director ?? {};
+  const d1 = p1?.director ?? {};
+  const grew = (k) => (d1[k] ?? 0) - (d0[k] ?? 0);
+  return {
+    director: {
+      warmup: st.warmup,
+      lateMs: st.lateMs,
+      rttMs: st.rttMs,
+      personaMs: st.personaMs,
+      counts: st.counts,
+      engine: st.engine,
+      llm: st.llm ? { requests: st.llm.requests, timeouts: st.llm.timeouts, failed: st.llm.failed, breaker: st.llm.breaker, rejected: st.llm.rejected } : null,
+      state: st.director ? { phase: st.director.phase, menace: st.director.menace, squads: st.director.squads, adaptations: st.director.adaptations, terrain: st.director.terrain, tickMs: st.director.tickMs } : null,
+      live,
+    },
+    plugin: {
+      frameP99Ms: d1.frameP99Ms,
+      frameMaxMs: d1.frameMaxMs,
+      tickP99Ms: d1.tickP99Ms,
+      tickMaxMs: d1.tickMaxMs,
+      terrainJobs: grew("terrainJobs"),
+      terrainMainMaxMs: d1.terrainMainMaxMs,
+      terrainAsyncLastMs: d1.terrainAsyncLastMs,
+      spawned: grew("spawned"),
+      failed: diffMap(d0.failed, d1.failed),
+      paths: grew("paths"),
+      transformsBlocked: grew("transformsBlocked"), // ванильные превращения мобов (зомби → утопленник), отменённые плагином
+      errors: grew("errors"),
+    },
+  };
+}
+
 /** Одна сцена: место, стабильный тик, SHOW MODE, набор, прогрев, окно замера, CLEAN RUN. */
 export async function runScene(ctx, scene, opts, check, log = console.log) {
   const label = `сид ${ctx.seed} · ${scene.name}`;
@@ -516,6 +626,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
 
   const hung = scene.hungLlm ? await hangingLlm() : null;
   const svc = await startDirectorService(ctx, { seedLabel: `stress-${ctx.seed}-${scene.name}`, mobs: opts.mobs, llmUrl: hung?.url ?? null });
+  const host = svc.service.director;
   const p0 = await pluginStats(ctx.server);
   const obs0 = { kills: ctx.obs.kills, deaths: ctx.obs.deaths };
   const fight = { attacks: 0, attackErrors: 0 };
@@ -527,75 +638,16 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     stopFight = streamerFights(ctx.bot, fight);
     const filled = await until(() => (lastTel(ctx)?.d.director ?? 0) >= THRESH.aliveMin, 45_000, 200);
     out.fillS = r1((Date.now() - t0) / 1000);
-    check(`${label}: Директор набрал ${THRESH.aliveMin}+ мобов`, !!filled, { fillS: out.fillS, alive: lastTel(ctx)?.d.director, stats: svc.service.director.live.stats });
+    check(`${label}: Директор набрал ${THRESH.aliveMin}+ мобов`, !!filled, { fillS: out.fillS, alive: lastTel(ctx)?.d.director, stats: host.live.stats });
     await sleep(opts.warmup * 1000);
 
-    const w0 = Date.now();
-    const cpu0 = hostCpu();
-    const seenBot = [];
-    const hostAlive = [];
-    while (Date.now() - w0 < opts.measure * 1000) {
-      await sleep(1000);
-      seenBot.push(botSees(ctx.bot));
-      hostAlive.push(svc.service.director.live.alive());
-    }
-    const w1 = Date.now();
-    const cpu1 = hostCpu();
-    const tel = ctx.telemetry.filter((x) => x.at > w0 && x.at <= w1);
-    const ms = tel.flatMap((x) => x.d.msptLast ?? []);
-    out.windowS = r1((w1 - w0) / 1000);
-    out.ticks = { counted: ms.length, byCounter: tel.length > 1 ? tel.at(-1).tick - tel[0].tick : null };
-    out.tps = r2(tickRate(tel));
-    out.tpsPaper = tel.at(-1)?.d.tps ?? null;
-    out.mspt = stat(ms);
-    out.bridgeMs = tel.at(-1)?.d.bridgeMs ?? null;
-    out.alive = spread(tel.map((x) => x.d.director ?? 0));
-    out.botSees = spread(seenBot);
-    out.hostAlive = spread(hostAlive);
-    // процессоры машины за окно: занято всего и отдано гипервизором соседям (мс по всем ядрам вместе)
-    out.hostCpu = cpu0 && cpu1 ? { busyMs: Math.round(cpu1.busyMs - cpu0.busyMs), stolenMs: Math.round(cpu1.stolenMs - cpu0.stolenMs) } : null;
-    const st = svc.service.director.status();
-    // части тика — ровно за окно замера: последние windowS × 20 записей журнала (он помнит 60 с)
-    const journal = svc.service.director.ticks;
-    const n = Math.round(out.windowS * DIRECTOR_HOST.hz);
-    const ticks = journal.last(n);
-    const win = (f) => stat(ticks.map(f), 3);
-    out.director = {
-      warmup: st.warmup,
-      stepMs: win((t) => t.stepMs),
-      stepRunMs: ticks.some((t) => t.waitMs != null) ? win((t) => t.stepMs - t.waitMs) : null,
-      cpuWait: journal.waits(n),
-      slowSteps: journal.slowest(5, n),
-      observeMs: win((t) => t.observeMs),
-      loopMs: win((t) => t.loopMs),
-      lateMs: st.lateMs,
-      rttMs: st.rttMs,
-      personaMs: st.personaMs,
-      counts: st.counts,
-      engine: st.engine,
-      llm: st.llm ? { requests: st.llm.requests, timeouts: st.llm.timeouts, failed: st.llm.failed, breaker: st.llm.breaker, rejected: st.llm.rejected } : null,
-      state: st.director ? { phase: st.director.phase, menace: st.director.menace, squads: st.director.squads, adaptations: st.director.adaptations, terrain: st.director.terrain, tickMs: st.director.tickMs } : null,
-      live: svc.service.director.live.stats,
-    };
+    const { windows, memory } = await measureScene(ctx, svc.service, opts, log);
+    const w = windows.at(-1);
+    const st = host.status();
+    const totals = sceneTotals(st, host.live.stats, p0, await pluginStats(ctx.server));
+    Object.assign(out, w, totals, { director: { ...w.director, ...totals.director } });
+    if (memory) Object.assign(out, { windows, memory }); // выше — последнее окно, все — здесь
     out.overlay = { persona: svc.seen.persona, lines: svc.seen.lines, fallbackLines: svc.seen.fallbackLines, llmLines: svc.seen.llmLines, state: svc.seen.state };
-    const p1 = await pluginStats(ctx.server);
-    const d0 = p0?.director ?? {};
-    const d1 = p1?.director ?? {};
-    out.plugin = {
-      frameP99Ms: d1.frameP99Ms,
-      frameMaxMs: d1.frameMaxMs,
-      tickP99Ms: d1.tickP99Ms,
-      tickMaxMs: d1.tickMaxMs,
-      terrainJobs: (d1.terrainJobs ?? 0) - (d0.terrainJobs ?? 0),
-      terrainMainMaxMs: d1.terrainMainMaxMs,
-      terrainAsyncLastMs: d1.terrainAsyncLastMs,
-      spawned: (d1.spawned ?? 0) - (d0.spawned ?? 0),
-      failed: diffMap(d0.failed, d1.failed),
-      paths: (d1.paths ?? 0) - (d0.paths ?? 0),
-      // ванильные превращения мобов Директора (зомби → утопленник в воде), отменённые плагином (0.6.1)
-      transformsBlocked: (d1.transformsBlocked ?? 0) - (d0.transformsBlocked ?? 0),
-      errors: (d1.errors ?? 0) - (d0.errors ?? 0),
-    };
     out.bot = { attacks: fight.attacks, kills: ctx.obs.kills - obs0.kills, deaths: ctx.obs.deaths - obs0.deaths };
     if (hung) out.hungLlm = { requests: hung.requests };
 
@@ -604,12 +656,8 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     const gone = await until(() => lastTel(ctx)?.d.mode === "clean" && lastTel(ctx)?.d.director === 0 && botSees(ctx.bot) === 0, 10_000, 200);
     check(`${label}: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)`, back.ok === true && !!gone, { back, director: lastTel(ctx)?.d.director, botSees: botSees(ctx.bot) });
 
-    check(`${label}: TPS окна ≥ ${THRESH.tps}`, out.tps >= THRESH.tps, { tps: out.tps, paper: out.tpsPaper });
-    check(`${label}: P99 MSPT < ${THRESH.msptP99} мс`, out.mspt && out.mspt.p99 < THRESH.msptP99, out.mspt);
-    check(`${label}: живых мобов Директора ${THRESH.aliveMin}–${THRESH.aliveMax} (медиана окна, не больше ${THRESH.aliveMax})`, out.alive && out.alive.median >= THRESH.aliveMin && out.alive.max <= THRESH.aliveMax, out.alive);
-    check(`${label}: бот видит столько же мобов Директора (медиана, ±3)`, out.botSees && Math.abs(out.botSees.median - out.alive.median) <= 3, { bot: out.botSees, plugin: out.alive });
-    const step = out.director.stepMs;
-    check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= opts.measure * 10 && step.p99 < THRESH.stepP99, { step, run: out.director.stepRunMs, cpuWait: out.director.cpuWait, slowSteps: out.director.slowSteps, hostCpu: out.hostCpu, observe: out.director.observeMs, loop: out.director.loopMs });
+    for (const x of windows) checkWindow(memory ? `${label}, мин ${x.minute}` : label, x, check);
+    if (memory) checkLeaks(label, { ...memory, alive: w.alive }, check);
     check(`${label}: тик Директора 20 Гц без опозданий (p99 < ${THRESH.lateP99} мс)`, st.lateMs && st.lateMs.p99 < THRESH.lateP99, st.lateMs);
     const failedFrames = Object.values(st.counts.failed).reduce((a, b) => a + b, 0);
     check(`${label}: кадры Директора подтверждены, ошибок нет`, st.counts.errors === 0 && st.counts.acked >= st.counts.frames - failedFrames - 3 && (out.plugin.errors ?? 0) === 0, { counts: st.counts, lastError: st.lastError, pluginErrors: out.plugin.errors });
@@ -617,6 +665,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
       const e = st.engine;
       check(`${label}: LLM висит — запросы ушли, реплики фолбэком к дедлайну, ни одной реплики LLM`, e.llmRequests >= 1 && e.llmLate >= 1 && e.llmLines === 0 && svc.seen.fallbackLines >= 1, { engine: e, overlay: out.overlay, llm: out.director.llm });
     }
+    const step = out.director.stepMs;
     log(
       `  TPS ${out.tps} (Paper ${out.tpsPaper}), MSPT p50 ${out.mspt?.p50} p99 ${out.mspt?.p99} max ${out.mspt?.max} мс, живых ${out.alive?.min}–${out.alive?.max} (медиана ${out.alive?.median}), бот видит ${out.botSees?.median}, ` +
         `шаг Системы B p99 ${step?.p99} мс (max ${step?.max}; без ожидания процессора p99 ${out.director.stepRunMs?.p99} мс, ждал процессор в ${out.director.cpuWait?.steps ?? "?"} шагах, до ${out.director.cpuWait?.maxMs ?? "?"} мс; гипервизор забрал у машины ${out.hostCpu?.stolenMs ?? "?"} мс), весь тик p99 ${out.director.loopMs?.p99} мс, опоздание p99 ${st.lateMs?.p99} мс, RTT кадра p50 ${st.rttMs?.p50} мс, убито ботом ${out.bot.kills}, реплик ${out.overlay.lines}`,
@@ -644,6 +693,22 @@ function hostInfo() {
   return { cpus: c.length, cpu: c[0]?.model ?? null, memGb: Math.round(totalmem() / 2 ** 30), node: process.version, java };
 }
 
+const TABLE = [["сцена", 28], ["TPS", 6], ["MSPT p50/p99/max", 21], ["живых (мед.)", 13], ["бот", 4], ["шаг B p99", 10], ["без ожид.", 10], ["ждал", 5], ["тик p99", 8], ["опозд. p99", 11], ["реплик", 0]];
+
+/** Итоговая таблица: окно — строка. Опоздание и реплики считаются за всю сцену, поэтому стоят у последнего окна. */
+export function resultTable(scenes) {
+  const line = (cells) => TABLE.map(([, width], i) => String(cells[i] ?? "—").padEnd(width)).join(" ").trimEnd();
+  const rows = scenes.flatMap((s) =>
+    (s.windows ?? [s]).map((w, i, all) => {
+      const d = w.director;
+      const name = `${s.seed} ${s.scene}${w.minute ? `, мин ${w.minute}` : ""}`;
+      const cells = [name, w.tps, w.mspt && `${w.mspt.p50}/${w.mspt.p99}/${w.mspt.max}`, w.alive?.median, w.botSees?.median, d?.stepMs?.p99, d?.stepRunMs?.p99, d?.cpuWait?.steps, d?.loopMs?.p99];
+      return line(i === all.length - 1 ? [...cells, s.director?.lateMs?.p99, s.overlay?.lines] : cells);
+    }),
+  );
+  return [line(TABLE.map(([title]) => title)), ...rows];
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const opt = (n, d = null) => {
@@ -655,13 +720,20 @@ async function main() {
     process.exit(2);
   }
   const quick = args.includes("--quick");
+  const soak = args.includes("--soak") ? Number(opt("soak")) : 0;
+  if (args.includes("--soak") && !(Number.isInteger(soak) && soak >= SOAK.minMinutes && soak <= SOAK.maxMinutes)) {
+    console.error(`--soak <минут>: целое от ${SOAK.minMinutes} до ${SOAK.maxMinutes}`);
+    process.exit(2);
+  }
+  const one = quick || soak > 0; // один сид и лес
   const opts = {
-    seeds: (opt("seeds") ?? (quick ? String(DEFAULT_SEEDS[0]) : DEFAULT_SEEDS.join(","))).split(",").map((s) => Number(s.trim())),
-    scenes: (opt("scenes") ?? (quick ? "forest" : "forest,cave,water")).split(",").map((s) => s.trim()),
+    seeds: (opt("seeds") ?? (one ? String(DEFAULT_SEEDS[0]) : DEFAULT_SEEDS.join(","))).split(",").map((s) => Number(s.trim())),
+    scenes: (opt("scenes") ?? (one ? "forest" : "forest,cave,water")).split(",").map((s) => s.trim()),
     mobs: Number(opt("mobs", "24")),
-    warmup: Number(opt("warmup", "10")), // прогрев и в --quick: первая сцена иначе мерится на непрогретом JIT
+    warmup: Number(opt("warmup", "10")), // и в --quick: мобы набраны, сервер после появления толпы успокоился
     measure: Number(opt("measure", quick ? "20" : "60")),
-    hungLlm: !args.includes("--no-hung-llm"),
+    soak,
+    hungLlm: !soak && !args.includes("--no-hung-llm"),
     keep: args.includes("--keep"),
   };
   for (const s of opts.scenes) if (!SCENE_BIOMES[s]) throw new Error(`неизвестная сцена ${s} (forest, cave, water)`);
@@ -742,12 +814,7 @@ async function main() {
   report.checks = checks.length;
   report.failed = checks.filter((c) => !c.ok);
   if (jsonOut) writeFileSync(resolve(jsonOut), `${JSON.stringify({ ...report, all: checks }, null, 2)}\n`);
-  console.log("\nсцена                        TPS    MSPT p50/p99/max      живых (мед.)  бот  шаг B p99  без ожид.  ждал  тик p99  опозд. p99  реплик");
-  for (const s of report.scenes) {
-    console.log(
-      `${`${s.seed} ${s.scene}`.padEnd(28)} ${String(s.tps).padEnd(6)} ${`${s.mspt?.p50}/${s.mspt?.p99}/${s.mspt?.max}`.padEnd(21)} ${String(s.alive?.median).padEnd(13)} ${String(s.botSees?.median).padEnd(4)} ${String(s.director?.stepMs?.p99).padEnd(10)} ${String(s.director?.stepRunMs?.p99).padEnd(10)} ${String(s.director?.cpuWait?.steps).padEnd(5)} ${String(s.director?.loopMs?.p99).padEnd(8)} ${String(s.director?.lateMs?.p99).padEnd(11)} ${s.overlay?.lines}`,
-    );
-  }
+  console.log(`\n${resultTable(report.scenes).join("\n")}`);
   console.log(`${report.pass ? "PASS" : "FAIL"} ${checks.filter((c) => c.ok).length}/${checks.length} за ${report.totalS} с`);
   return report;
 }

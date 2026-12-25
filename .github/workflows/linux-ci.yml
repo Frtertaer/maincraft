@@ -15,12 +15,18 @@ on:
   pull_request:
     branches: ['main']
   workflow_dispatch:
+  # повторы на одном коммите (nightly.yml): tag разводит имена артефактов и группы concurrency повторов
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-ci-${{ github.ref }}
+  group: linux-ci-${{ github.ref }}${{ inputs.tag }}
   cancel-in-progress: true
 
 env:
@@ -190,7 +196,7 @@ jobs:
       - name: Upload plugin jar
         uses: actions/upload-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs/MaincraftBridge-*.jar
           if-no-files-found: error
           retention-days: 14
@@ -199,7 +205,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: plugin-junit-reports
+          name: plugin-junit-reports${{ inputs.tag }}
           path: server-pack/paper-plugin/build/reports/tests/
           retention-days: 14
 
@@ -229,7 +235,7 @@ jobs:
       - name: Plugin jar
         uses: actions/download-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs
 
       - name: Paper 1.21.1-133 cache
@@ -248,7 +254,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: paper-it-report
+          name: paper-it-report${{ inputs.tag }}
           path: |
             ${{ runner.temp }}/paper-it.json
             ${{ runner.temp }}/temp-blocks.json
@@ -295,7 +301,7 @@ jobs:
       - name: Plugin jar
         uses: actions/download-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs
 
       - name: Paper 1.21.1-133 cache
@@ -311,7 +317,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: app-paper-report
+          name: app-paper-report${{ inputs.tag }}
           path: |
             ${{ runner.temp }}/app-paper.json
             ${{ runner.temp }}/app-paper-shots/
@@ -350,7 +356,7 @@ jobs:
       - name: Plugin jar
         uses: actions/download-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs
 
       - name: Paper 1.21.1-133 cache
@@ -366,7 +372,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: donations-e2e-report
+          name: donations-e2e-report${{ inputs.tag }}
           path: ${{ runner.temp }}/donations-e2e.json
           if-no-files-found: ignore
           retention-days: 14
@@ -397,7 +403,7 @@ jobs:
       - name: Plugin jar
         uses: actions/download-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs
 
       - name: Paper 1.21.1-133 cache
@@ -413,7 +419,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: director-stress-report
+          name: director-stress-report${{ inputs.tag }}
           path: ${{ runner.temp }}/director-stress.json
           if-no-files-found: ignore
           retention-days: 14
@@ -444,7 +450,7 @@ jobs:
       - name: Plugin jar
         uses: actions/download-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs
 
       - name: Paper 1.21.1-133 cache
@@ -460,7 +466,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: director-alien-report
+          name: director-alien-report${{ inputs.tag }}
           path: ${{ runner.temp }}/director-alien.json
           if-no-files-found: ignore
           retention-days: 14
@@ -489,7 +495,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: linux-overlay-report
+          name: linux-overlay-report${{ inputs.tag }}
           path: ${{ runner.temp }}/linux-overlay.json
           if-no-files-found: ignore
           retention-days: 14
@@ -528,7 +534,7 @@ jobs:
       - name: Plugin jar
         uses: actions/download-artifact@v4
         with:
-          name: maincraft-bridge-jar
+          name: maincraft-bridge-jar${{ inputs.tag }}
           path: server-pack/paper-plugin/build/libs
 
       - name: Paper 1.21.1-133 cache
@@ -544,7 +550,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: overlay-colocated-report
+          name: overlay-colocated-report${{ inputs.tag }}
           path: ${{ runner.temp }}/overlay-colocated.json
           if-no-files-found: ignore
           retention-days: 14
@@ -711,7 +717,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: staging-logs
+          name: staging-logs${{ inputs.tag }}
           path: ${{ runner.temp }}/staging-logs/
           if-no-files-found: ignore
           retention-days: 14
@@ -888,7 +894,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: prod-install-logs
+          name: prod-install-logs${{ inputs.tag }}
           path: ${{ runner.temp }}/prod-logs/
           if-no-files-found: ignore
           retention-days: 14
