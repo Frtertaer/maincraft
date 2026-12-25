@@ -24,6 +24,13 @@ const run = (seed, lane) => new Promise((res) => {
     const row = { seed, ok: !!r.ok, stage: r.stage, reason: r.reason ?? "", minutes: +((r.ticks ?? 0) / 1200).toFixed(1), at, deaths, fails, error: r.error?.slice(0, 200) };
     rows.push(row);
     console.log(JSON.stringify(row));
+    if (process.env.GITHUB_ACTIONS) {
+      // a note on the check page: the result and the last events can be read through the API without the archive
+      let tail = "";
+      try { const L = readFileSync(`${root}/${until}-${seed}/bot.log`, "utf8").split("\n").filter((l) => /^\[ *\d+\] (?!stall|lib|chat)/.test(l)).map((l) => l.slice(0, 210)); const d = L.findIndex((l) => l.includes("] death ")); tail = L.slice(Math.max(0, (d < 0 ? L.length : d + 1) - (row.ok ? 12 : 45)), d < 0 ? undefined : d + 1).join("\n"); } catch { /* no log */ }
+      const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+      console.log(`::notice title=${until} ${seed} ${row.ok ? "ok" : "no"} ${String(row.reason).replace(/[:,]/g, " ")}::${esc(`${JSON.stringify(row)}\n${tail}`)}`);
+    }
     res();
   });
 });

@@ -1,4 +1,4 @@
 { "branch": "claude/bot-rods", "jobs": [
   { "name": "rods-hc", "from": 4601, "to": 4624, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true },
-  { "name": "rods", "from": 4651, "to": 4662, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "note": "r1" }
+  { "name": "rods", "from": 4651, "to": 4662, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "note": "r2" }
 ] }
