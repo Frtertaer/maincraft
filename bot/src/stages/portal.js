@@ -75,9 +75,9 @@ function rockAt(C, p, dig) {
 function pickSite(c, near, lake) {
   const C = c.cells.refresh();
   const cand = [];
-  for (let dx = -16; dx <= 16; dx++) for (let dz = -16; dz <= 16; dz++) for (let dy = -3; dy <= 10; dy++) {
-    const d = Math.hypot(dx, dz) + Math.abs(dy) * 1.5;
-    if (d < 4 || d > 20) continue;
+  for (let dx = -16; dx <= 16; dx++) for (let dz = -16; dz <= 16; dz++) for (let dy = -12; dy <= 10; dy++) {
+    const d = Math.hypot(dx, dz) + Math.abs(dy) * 1.5; // a pool on the surface has its rock below
+    if (d < 4 || d > 24) continue;
     cand.push([d, near.x + dx, near.y + dy, near.z + dz]);
   }
   cand.sort((a, b) => a[0] - b[0]);
@@ -254,9 +254,32 @@ export const lava = {
       c._lakeTries++;
       if (seen()) return;
     }
+    if (!c.memory.site && (await knownLake(c, seen))) return true;
     await delve(c, seen, "lava");
   },
 };
+
+/** To the nearest lava pool that was seen on the way, when that is shorter than a search in the deep. Returns false when there is none. */
+async function knownLake(c, seen) {
+  const f = c.nav.feet();
+  const search = 7000 + Math.max(0, f.y - lavaLevel(c.bot.registry)) * 20; // ticks, measured over a dozen worlds
+  const price = ([x, y, z]) => { const d = Math.hypot(x - f.x, z - f.z), up = y > 50; return d * (up ? 4.5 : 35) + Math.abs(y - f.y) * 20 + (up && f.y < 50 ? 600 : 0); };
+  const l = (c.memory.lakes ?? []).map((p) => ({ p, cost: price(p) })).sort((a, b) => a.cost - b.cost)[0];
+  if (!l || l.cost > search) return false;
+  const [x, y, z] = l.p;
+  c.journal.note(`lava: back to the lake at ${l.p}, about ${Math.round(l.cost)} ticks`);
+  const forget = () => c.remember({ lakes: c.memory.lakes.filter((q) => q !== l.p && q.join() !== l.p.join()) });
+  const surface = y > 50;
+  if (surface && !openSky(c)) {
+    if (c.hardcore && !daylight(c)) { if (!c.nav.sealed()) await c.nav.bunker(); while (!daylight(c)) await c.tick(20); }
+    if (!(await ascend(c))) { forget(); return true; }
+  }
+  const tries = ((c._knownTries ??= {})[l.p] = (c._knownTries[l.p] ?? 0) + 1);
+  if (tries >= 3) forget(); // whatever keeps the bot from it will do so again
+  await c.nav.go(goal.near(new Vec3(x, y + 1, z), 5), { mode: surface ? "walk" : "mole", timeout: 7000, until: seen, soft: true });
+  if (!seen() && c.nav.feet().distanceTo(new Vec3(x, y, z)) < 10) forget(); // it is not there any more
+  return true;
+}
 
 /**
  * One leg of a search underground, always on the way to the lava level. Below y=-54 every cave is filled with lava, and most
@@ -451,7 +474,7 @@ function giveUp(c, lake) {
   (c.badLakes ??= []).push([p.x, p.y, p.z]);
   c._lakeAt = -99;
   const begun = c.memory.site ? 10 - missing(c, new Frame(c.memory.site)).length : 0;
-  c.remember({ lake: null, ...(begun < 5 ? { site: null } : {}) });
+  c.remember({ lake: null, lakes: (c.memory.lakes ?? []).filter((q) => Math.hypot(q[0] - p.x, q[1] - p.y, q[2] - p.z) > 20), ...(begun < 5 ? { site: null } : {}) });
 }
 
 /** Out through the doorway on foot: in running water the navigator would swim and hit the lintel. */
