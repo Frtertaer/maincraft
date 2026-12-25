@@ -78,6 +78,19 @@ export async function scoop(c, cell) {
   return false;
 }
 
+/** Water sources that can be scooped from right here, swimming or diving included. */
+export function atHand(c) {
+  const C = c.cells.refresh();
+  const eye = eyeOf(c), e = eye.floored(), out = [];
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -3; dy <= 1; dy++) for (let dz = -2; dz <= 2; dz++) {
+    const p = e.offset(dx, dy, dz);
+    if (!(C.at(p.x, p.y, p.z) & F.WATER) || !isSource(C, p.x, p.y, p.z)) continue;
+    const hit = cast(C, eye, p.offset(0.5, 0.8, 0.5), { liquids: true });
+    if (hit?.source && !out.some((q) => q.equals(hit.cell)) && C.at(hit.cell.x, hit.cell.y, hit.cell.z) & F.WATER) out.push(hit.cell);
+  }
+  return out.sort((a, b) => a.distanceTo(e) - b.distanceTo(e));
+}
+
 export async function pour(c, cell, item) {
   const had = c.inv.count(item);
   await c.nav.settle();

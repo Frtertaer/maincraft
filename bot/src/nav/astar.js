@@ -86,6 +86,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.cave цена вскрыть стенку пещеры, opts.openAir цена клетки чужого воздуха, opts.wet цена копать у воды
  * @param opts.keep (x,y,z) => bool — клетки, которые нельзя копать (стенки будущего портала)
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
+ * @param opts.air воздух на старте в тактах (полный запас 300), opts.reserve сколько его должно остаться в самом глубоком месте пути: длинный нырок не путь
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
  * @param opts.waterCell надбавка за каждую клетку воды на пути
  * @param opts.extra (x,y,z,grid) => цена клетки по правилам этапа (Нижний мир: лава внизу, пол крепости)
@@ -119,7 +120,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
   // узлы
-  const X = [], Y = [], Z = [], G = [], H = [], P = [], T = [], B = [], C = [];
+  const X = [], Y = [], Z = [], G = [], H = [], P = [], T = [], B = [], C = [], O = []; // O — сколько воздуха осталось бы здесь
   const at = new Map();
   const ox = start.x - 1024;
   const oz = start.z - 1024;
@@ -178,12 +179,22 @@ export async function findPath(bot, start, goal, opts = {}) {
   // Полублок и слой снега поднимают ноги, а с ними и голову: такому шагу нужна третья клетка над обоими местами.
   const raised = (x, y, z) => !!(g.f(x, y, z) & F.LOW) && g.top(x, y, z) > 0.2;
 
+  // Против течения пловец почти стоит. Уровень 0 — источник, 1–7 — дальше от него, 8 и больше — падающая вода.
+  const water0 = bot.registry.blocksByName.water?.minStateId ?? -1e9;
+  const level = (x, y, z) => { const v = g.state(x, y, z) - water0; return v >= 0 && v < 8 ? v : 0; };
+  const FULL = 300;
+  const air0 = opts.air ?? FULL;
+  // с полной грудью тратим не больше половины; в середине нырка путь должен найтись и с тем, что осталось
+  const reserve = Math.min(opts.reserve ?? (air0 >= 280 ? 150 : Math.max(40, air0 - 150)), air0 - 60);
+
   let best = 0;
   let far = 0; // просто ближайший к цели: берём его, когда по цене любой шаг кажется хуже места
   let bestScore = Infinity;
   const add = (x, y, z, cost, t, from, placed) => {
     if (!(cost < 1e6) || y < minY || y > maxY || Math.abs(x - start.x) > 1000 || Math.abs(z - start.z) > 1000) return;
     const k = key(x, y, z);
+    const air = g.f(x, y + 1, z) & F.WATER ? O[from] - Math.max(7, t === M.SWIM || t === M.SWIM_DOWN ? cost - under - wade : cost) : FULL;
+    if (air < reserve) return;
     const ng = G[from] + cost;
     let i = at.get(k);
     if (i !== undefined) {
@@ -192,15 +203,16 @@ export async function findPath(bot, start, goal, opts = {}) {
       P[i] = from;
       T[i] = t;
       B[i] = B[from] + placed;
+      O[i] = air;
     } else {
       i = X.length;
       at.set(k, i);
-      X.push(x); Y.push(y); Z.push(z); G.push(ng); H.push(goal.h(x, y, z)); P.push(from); T.push(t); B.push(B[from] + placed); C.push(0);
+      X.push(x); Y.push(y); Z.push(z); G.push(ng); H.push(goal.h(x, y, z)); P.push(from); T.push(t); B.push(B[from] + placed); C.push(0); O.push(air);
     }
     open.push(ng + H[i] * weight, i);
   };
 
-  X.push(start.x); Y.push(start.y); Z.push(start.z); G.push(0); H.push(goal.h(start.x, start.y, start.z)); P.push(-1); T.push(M.START); B.push(0); C.push(0);
+  X.push(start.x); Y.push(start.y); Z.push(start.z); G.push(0); H.push(goal.h(start.x, start.y, start.z)); P.push(-1); T.push(M.START); B.push(0); C.push(0); O.push(air0);
   at.set(key(start.x, start.y, start.z), 0);
   open.push(H[0] * weight, 0);
 
@@ -268,7 +280,8 @@ export async function findPath(bot, start, goal, opts = {}) {
       const c = cl(nx, y, nz) + cl(nx, y + 1, nz);
       if (c < Infinity) {
         if (feet & F.WATER) {
-          add(nx, y, nz, SWIM + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
+          const stream = wet && level(nx, y, nz) < level(x, y, z) ? 20 : 0;
+          add(nx, y, nz, SWIM + stream + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
         } else if ((belowF & F.STAND && !(belowF & F.HURT)) || feet & F.LOW) {
           if (!(high || raised(nx, y, nz)) || (roof && g.f(nx, y + 2, nz) & F.PASS)) add(nx, y, nz, (wet ? SWIM : RUN * slow) + c + hazard(nx, y, nz), M.WALK, i, 0);
         } else if (!(belowF & (F.LAVA | F.HURT | F.VOID)) && !(high && !(g.f(nx, y + 2, nz) & F.PASS))) {

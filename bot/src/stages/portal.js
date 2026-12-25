@@ -18,7 +18,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
-import { isSource, pour, scoop, scoopGoal, sources } from "../core/bucket.js";
+import { atHand, isSource, pour, scoop, scoopGoal, sources } from "../core/bucket.js";
 import { Explorer } from "../core/explore.js";
 import { Brace } from "../core/brace.js";
 import { lavaLevel } from "../core/versions.js";
@@ -186,17 +186,20 @@ export const water = {
       if (c.ticks - at >= 20) { at = c.ticks; last = waterSeen(c); }
       return last;
     };
+    // in the water already: the bucket goes full right here, on the bottom of a lake as well as on its shore
+    const dip = () => !!(c.cells.at(...c.nav.feet().toArray()) & F.WATER) && atHand(c).length > 0;
+    if (dip()) for (const p of atHand(c).slice(0, 3)) if (await scoop(c, p)) return;
     const src = known();
     if (!src.length) {
       // the pond above is a sure thing, the cave below a lottery: up again while the way is not too long
       const w = c.memory.water, f = c.nav.feet();
       if (w && (c._pondTries ??= 0) < 3 && f.y > -25 && Math.hypot(w[0] - f.x, w[2] - f.z) < 180) {
         c.journal.note(`water: back to the one seen at ${w}`);
-        await c.nav.go(goal.near(new Vec3(...w), 3), { timeout: 6000, soft: true, until: () => known().length > 0 });
+        await c.nav.go(goal.near(new Vec3(...w), 3), { timeout: 6000, soft: true, until: () => dip() || known().length > 0 });
         c._pondTries++; // a fight on the way does not count
         return;
       }
-      return delve(c, () => known().length > 0, "water");
+      return delve(c, () => dip() || known().length > 0, "water");
     }
     const goalCells = src.slice(0, 40);
     try { await c.nav.go(scoopGoal(c, goalCells), { timeout: 1600 }); } catch (e) { if (e instanceof Fail) for (const p of goalCells) (c.badWater ??= new Set()).add(`${p.x >> 2},${p.z >> 2}`); throw e; }

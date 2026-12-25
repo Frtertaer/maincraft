@@ -10,7 +10,7 @@
 import vec3 from "vec3";
 import { Traveller } from "../nav/travel.js";
 import { startCell, stopMoving } from "../nav/walk.js";
-import { goalXZ, goalNear, goalBlock, goalAway } from "../nav/astar.js";
+import { findPath, goalXZ, goalNear, goalBlock, goalAway } from "../nav/astar.js";
 import { Alarm, Dead, Fail } from "./errors.js";
 import { F } from "./cells.js";
 
@@ -125,6 +125,13 @@ export class Nav {
     if (r.reason === "budget") throw new Fail("budget");
     if (soft) return false;
     throw new Fail(`nav_${r.reason}`, `at ${this.feet()}`);
+  }
+
+  /** Is there a way at all? Plans only, nobody moves. */
+  async way(target, plan = {}) {
+    const c = this.ctx;
+    const r = await findPath(this.bot, this.feet(), onFloor(c.cells.refresh(), target), { maxMs: 1500, air: Math.min(20, this.bot.oxygenLevel ?? 20) * 15, ...plan });
+    return r.ok ? r : null;
   }
 
   isTunnel(x, y, z) { return this.tunnel.has(key(x, y, z)); }

@@ -7,6 +7,7 @@ import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
 import { isNight, nightCamp, openSky } from "./camp.js";
+import { isSource, scoop } from "./bucket.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -73,7 +74,7 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
-    if (!muted("drown") && (b.oxygenLevel ?? 20) < 9 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < 17 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER && (b.oxygenLevel ?? 20) < this.airNeeded(f)) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
@@ -90,6 +91,21 @@ export class Survive {
   buried(f) { const h = this.ctx.cells.at(f.x, f.y + 1, f.z); return !!(h & F.DIG) && !(h & (F.PASS | F.LOW | F.WATER | F.LAVA)); }
   /** Under water nobody rests or walls himself in: that is how one drowns. */
   headWet() { const e = this.ctx.act.eye(); return !!(this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)) & F.WATER); }
+
+  /** Blocks of water straight above the head up to the air, or null when something is in the way. */
+  shaft(f = this.ctx.nav.feet()) {
+    const C = this.ctx.cells;
+    for (let y = f.y + 1; y < f.y + 80; y++) {
+      const w = C.at(f.x, y, f.z);
+      if (!(w & F.WATER)) return w & F.PASS ? y - f.y - 1 : null;
+    }
+    return null;
+  }
+  /** Air to turn back with (20 = full, one unit is 15 ticks): a swimmer rises about 7 blocks in 50 ticks, a way around takes longer. */
+  airNeeded(f) {
+    const up = this.shaft(f);
+    return up === null ? 12 : Math.max(9, Math.min(17, (up * 7 + 50) / 15));
+  }
 
   mute(kind, ticks) { this.cool.set(kind, this.ctx.ticks + ticks); }
 
@@ -299,8 +315,8 @@ export class Survive {
     const c = this.ctx, { bot } = c;
     const ok = () => (bot.oxygenLevel ?? 20) >= 16;
     // straight up only when the water above ends in air, and only while it brings the head higher
-    const shaft = () => { const f = c.nav.feet(), C = c.cells.refresh(); for (let y = f.y + 1; y < f.y + 24; y++) { const w = C.at(f.x, y, f.z); if (w & F.WATER) continue; return !!(w & F.PASS); } return false; };
-    for (let t = 0, best = -1e9, at = 0; t < 160 && !ok() && shaft(); t++) {
+    for (let t = 0, best = -1e9, at = 0; t < 700 && !ok() && this.shaft() !== null; t++) {
+      c.cells.refresh();
       const y = bot.entity.position.y;
       if (y > best + 0.1) { best = y; at = t; }
       if (t - at > 15 && this.headWet()) break;
@@ -308,10 +324,29 @@ export class Survive {
       await c.tick();
     }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0 } }); // every tick counts now, not the danger of diving
+    if (!ok()) {
+      const plan = { maxNodes: 12000, swim: 6, dive: 0 }; // every tick counts now, not the danger of diving
+      const go = (reserve) => c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { ...plan, reserve } });
+      // a way the breath is enough for, else air made on the spot, else the way with the health that is left
+      if (await c.nav.way(goal.air(c), { ...plan, reserve: 45 })) await go(45);
+      else if (!(await this.pocket())) await go(Math.min(45, (6 - bot.health) * 10));
+    }
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
+  }
+  /** Air on the bottom of a lake: walls all around the body, then the water above the shoulders goes into the bucket or dries up. */
+  async pocket() {
+    const c = this.ctx, { nav, inv, cells: C } = c;
+    if (!nav.sealed() && inv.countBlocks() < 6) return false;
+    if (!nav.sealed()) await nav.bunker();
+    if (!nav.sealed()) return false;
+    for (let k = 0; k < 8 && this.headWet(); k++) {
+      const f = nav.feet(), head = new Vec3(f.x, f.y + 1, f.z);
+      if (isSource(C.refresh(), head.x, head.y, head.z)) { if (!inv.has("bucket") || !(await scoop(c, head))) break; } else await c.tick(8);
+    }
+    c.journal.log("survive", { what: "pocket", ok: !this.headWet(), hp: c.bot.health, air: c.bot.oxygenLevel });
+    return !this.headWet();
   }
   async outOfLava() {
     const c = this.ctx;

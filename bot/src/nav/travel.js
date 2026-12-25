@@ -62,7 +62,7 @@ export class Traveller {
         bestT = Date.now();
         fails = 0;
       } else if (Date.now() - bestT > stall) return { ok: false, reason: "stall" };
-      const p = await this.plan(bot, s, goal, { avoid: this._avoid(), guard: this.guard, ...plan });
+      const p = await this.plan(bot, s, goal, { avoid: this._avoid(), guard: this.guard, air: Math.min(20, bot.oxygenLevel ?? 20) * 15, ...plan });
       if (p.stopped) continue; // причину разберёт начало цикла
       this.stats.plans += 1;
       this.stats.planMs += p.ms;
