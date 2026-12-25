@@ -48,6 +48,15 @@ describe('agent config built by the app', () => {
     })
   }
 
+  it('asks the official API only for what current Claude models accept', () => {
+    const c = characterFromTemplate('companion')
+    c.traits.humor = 0
+    const cfg = buildAgentConfig({ settings: settings(), character: c, commands: [], viewerPort: 3007 }) as Record<string, any>
+    const validated = validateConfig(structuredClone(cfg)) as Record<string, any>
+    expect(validated.api.baseUrl).toContain('api.anthropic.com')
+    expect(validated.api).toMatchObject({ temperature: 1, maxTokens: 4096 })
+  })
+
   it('supports a local model server without a key', () => {
     const s = settings()
     s.ai = { provider: 'local', baseUrl: 'http://127.0.0.1:11434', model: 'qwen3:8b' }
@@ -62,7 +71,8 @@ describe('agent config built by the app', () => {
     const s = settings()
     s.ai = { provider: 'compatible', baseUrl: 'https://api.cheat-ai.shop', model: 'claude-opus-5' }
     const cfg = buildAgentConfig({ settings: s, character: characterFromTemplate('speedrun'), commands: [], viewerPort: 3007 }) as Record<string, any>
-    expect(cfg.api).toMatchObject({ preflight: 'whoami', requireExactModel: true, allowCustomHost: false })
+    expect(cfg.api).toMatchObject({ preflight: 'whoami', requireExactModel: true, allowCustomHost: false, maxTokens: 1024 })
+    expect(cfg.api.temperature).toBeLessThan(1)
     expect(() => validateConfig(structuredClone(cfg))).not.toThrow()
   })
 

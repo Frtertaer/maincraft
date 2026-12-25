@@ -16,6 +16,7 @@ export function buildAgentConfig({ settings, character: c, commands, viewerPort 
   const url = new URL(settings.ai.baseUrl)
   const host = url.hostname.toLowerCase()
   const legacyProxy = host === 'api.cheat-ai.shop'
+  const official = host === 'api.anthropic.com'
   const loopback = LOOPBACK.includes(host)
   const player = settings.playerName.trim()
   const me = player ? [player] : ['*']
@@ -32,9 +33,11 @@ export function buildAgentConfig({ settings, character: c, commands, viewerPort 
       model: settings.ai.model,
       // The original proxy promises an exact model id; the official API may answer with a dated id.
       requireExactModel: legacyProxy,
-      preflight: legacyProxy ? 'whoami' : host === 'api.anthropic.com' ? 'models' : 'none',
-      maxTokens: 1024,
-      temperature: Math.min(1, 0.45 + c.traits.humor / 250),
+      preflight: legacyProxy ? 'whoami' : official ? 'models' : 'none',
+      // Current Claude models answer 400 to any temperature but 1 (the agent always sends one), and count their
+      // thinking in max_tokens: with a cap sized for the reply alone the bot would stop before saying anything.
+      maxTokens: official ? 4096 : 1024,
+      temperature: official ? 1 : Math.min(1, 0.45 + c.traits.humor / 250),
       requestTimeoutMs: loopback ? 240000 : 90000,
       maxRetries: 2,
       maxRequestsPerSession: settings.budget.maxRequestsPerSession,
