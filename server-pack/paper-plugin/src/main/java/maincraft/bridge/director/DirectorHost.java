@@ -32,7 +32,7 @@ import java.util.function.Supplier;
  * Директору надо знать о мире:
  *
  *   op "terrain" {x0, z0, w, d} — срез рельефа вокруг стримера (TerrainJobs); ack приходит, когда срез готов;
- *   op "frame" {spawn: [{did, kind, x, y, z}], orders: [{id, mode, x, y, z, speed, look, ability, label}],
+ *   op "frame" {spawn: [{did, kind, x, y, z, hpMul?, armorBonus?}], orders: [{id, mode, x, y, z, speed, look, ability, label}],
  *       despawn: [id], labels} — появление мобов Директора (MobSpawner), приказы и подписи; в ack — {spawned: [{did, id}],
  *       failed: [{did, reason}], missing: [id], alive, events: […], dirty, streamer};
  *   op "clear" — убрать всех мобов Директора.

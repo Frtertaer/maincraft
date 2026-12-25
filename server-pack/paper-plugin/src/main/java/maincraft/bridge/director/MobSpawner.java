@@ -14,6 +14,8 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Ageable;
 import org.bukkit.entity.Creature;
@@ -33,6 +35,10 @@ import java.util.Locale;
 final class MobSpawner {
     /** Виды, которые Директор может вызвать (MOBS в modules/ai-director/src/mobs.js). */
     static final List<String> KINDS = List.of("zombie", "husk", "drowned", "skeleton", "spider", "creeper", "vindicator", "pillager", "witch", "enderman");
+
+    /** Предел усиления вернувшейся немезиды: Директор просит до +75% здоровья и +6 брони (уровень 3). */
+    private static final double MAX_HP_MUL = 2;
+    private static final double MAX_ARMOR_BONUS = 8;
 
     /** Появившийся моб или причина отказа (одно из двух — null). */
     record Result(DirectorMob mob, String reason) {}
@@ -70,7 +76,10 @@ final class MobSpawner {
         Location at = spot(w, x, z, yHint, height(kind), kind.equals("drowned"));
         if (at == null) return refuse("no_spot");
         at.setYaw((float) Math.toDegrees(Math.atan2(-(pl.getX() - at.getX()), pl.getZ() - at.getZ())));
-        Entity e = w.spawn(at, type.getEntityClass(), ent -> prepare((Mob) ent, did));
+        Entity e = w.spawn(at, type.getEntityClass(), ent -> {
+            prepare((Mob) ent, did);
+            strengthen((Mob) ent, s);
+        });
         if (!(e instanceof Mob mob) || !mob.isValid() || mob.isDead()) return refuse("spawn_blocked");
         Entity vehicle = mob.getVehicle(); // куриный жокей: курица не наша
         if (vehicle != null) {
@@ -93,6 +102,19 @@ final class MobSpawner {
             goals.removeGoal(c, VanillaGoal.RANDOM_STROLL);
             goals.removeGoal(c, VanillaGoal.WATER_AVOIDING_RANDOM_STROLL);
         }
+    }
+
+    /** Немезида крепче своего вида: здоровье × hpMul, броня + armorBonus. */
+    private static void strengthen(Mob m, JsonObject s) {
+        double hpMul = Math.max(1, Math.min(MAX_HP_MUL, Json.number(s.get("hpMul"), 1)));
+        double armorBonus = Math.max(0, Math.min(MAX_ARMOR_BONUS, Json.number(s.get("armorBonus"), 0)));
+        AttributeInstance hp = m.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+        if (hp != null && hpMul > 1) {
+            hp.setBaseValue(hp.getBaseValue() * hpMul);
+            m.setHealth(hp.getValue());
+        }
+        AttributeInstance armor = m.getAttribute(Attribute.GENERIC_ARMOR);
+        if (armor != null && armorBonus > 0) armor.setBaseValue(armor.getBaseValue() + armorBonus);
     }
 
     /** Рост вида, блоков: сколько свободного места нужно над ногами. */

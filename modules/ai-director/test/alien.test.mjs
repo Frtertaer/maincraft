@@ -11,7 +11,9 @@ import { HabitTracker, HABIT, HABITS } from "../src/habits.js";
 import { parseProfileResponse, clampProfile, ruleProfile, profilePrompt, DEFAULT_PROFILE, BRANCHES, COUNTER_BRANCH } from "../src/profile.js";
 import { ALIEN } from "../src/alien.js";
 import { SensoryMemory, MemoryMap } from "../src/memory.js";
-import { TELEGRAPH } from "../sim/world.js";
+import { NemesisMemory } from "../src/nemesis.js";
+import { TELEGRAPH, World } from "../sim/world.js";
+import { makeArena } from "../sim/arenas.js";
 import { HunterSession, runSession, runScenario } from "../sim/hunter.js";
 import { Grid } from "../src/grid.js";
 import { Rng } from "../../core/src/rng.js";
@@ -130,6 +132,45 @@ test("Уход в тень: на пике охотник уходит вне в�
   assert.ok(backstage >= 1, `уходов в тень ${backstage}`);
   assert.ok(vanished >= 1, `исчезновений ${vanished}`);
   assert.ok(returned >= 1, `возвращений ${returned}`);
+});
+
+test("Уход в тень: немезида возвращается немезидой — та же личность, крепче; второй копии нет", () => {
+  const arena = makeArena("field", "shade");
+  const world = new World({ grid: arena.grid, seed: "shade", botStart: arena.botStart });
+  const spawn = (kind, x, z, o) => Object.assign(world.spawn(kind, x, z, o), { personaKey: o.personaKey });
+  const dir = new AIDirector({ seed: "shade", grid: arena.grid, style: "alien", spawn, despawn: (id) => world.remove(id) });
+  const truth = { x: 40, y: 0, z: 40, alive: true, facing: 0 };
+  const hunter = dir.doSpawn("zombie", { personaKey: "Гриша" }, { squad: dir.squads.create(0), now: 0, hunter: true }, { x: 10.5, z: 10.5 });
+  dir.nemesis.onDamage(hunter.id, 5);
+  const [{ record }] = dir.nemesis.maybePromote(1000);
+  assert.equal(dir.nemesis.nemesisOf(hunter.id), record.id);
+  const vanish = () => {
+    for (const b of dir.brainList) b.task = { type: "backstage", x: 0, z: 0, at: 0, arrived: true, hiddenFor: ALIEN.vanishSec };
+    dir.alien.vanishHunters(1000, truth);
+  };
+  vanish();
+  assert.equal(dir.brainList.length, 0, "ушёл со сцены");
+  assert.deepEqual(dir.alien.backstage.map((r) => [r.nemesisId, r.personaKey]), [[record.id, "Гриша"]]);
+  assert.equal(record.level, 2, "ушла непобеждённой — уровень вырос");
+  // пока она в тени, возврат немезид её не дублирует
+  dir.menace.phase = "pressure";
+  for (let k = 0; k < 200; k++) assert.equal(dir.alien.returnNemesis(1000 + k), false);
+  dir.alien.time = dir.alien.backstage[0].until + 1;
+  for (let k = 0; k < 50 && !dir.brainList.length; k++) dir.alien.returnHunters(2000, truth);
+  assert.equal(dir.brainList.length, 1, "вернулась");
+  const back = dir.mobs.get(dir.brainList[0].id);
+  assert.equal(dir.nemesis.nemesisOf(back.id), record.id);
+  assert.equal(back.personaKey, "Гриша");
+  assert.equal(back.maxHp, 20 * NemesisMemory.boost(2).hpMul, "здоровье по уровню");
+  assert.equal(record.encounters, 2);
+  // забытая в тени (память вытеснила слабейшую) возвращается обычным охотником с той же личностью
+  vanish();
+  dir.nemesis.records.delete(record.id);
+  dir.alien.time = dir.alien.backstage[0].until + 1;
+  for (let k = 0; k < 50 && !dir.brainList.length; k++) dir.alien.returnHunters(3000, truth);
+  const plain = dir.mobs.get(dir.brainList[0].id);
+  assert.equal(dir.nemesis.nemesisOf(plain.id), null);
+  assert.deepEqual([plain.personaKey, plain.maxHp], ["Гриша", 20]);
 });
 
 /** Мир-заглушка для поиска: открытое поле, мозг идёт по прямой 0.5 блока за тик. */

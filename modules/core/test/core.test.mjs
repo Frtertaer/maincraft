@@ -5,6 +5,7 @@ import {
   rngFor,
   RingBuffer,
   NumberRing,
+  pushCapped,
   ObjectPool,
   percentile,
   summarize,
@@ -16,6 +17,9 @@ import {
   EventBus,
   FixedStepClock,
   vec3,
+  head,
+  clip,
+  sanitizeName,
 } from "../src/index.js";
 
 test("Rng: один seed — одна последовательность, разные seed — разные", () => {
@@ -61,6 +65,31 @@ test("Rng: gaussian имеет нужные среднее и σ, weighted ув�
   for (let i = 0; i < 30000; i++) hits[r.weighted([1, 0, 3])]++;
   assert.equal(hits[1], 0);
   assert.ok(Math.abs(hits[2] / hits[0] - 3) < 0.2);
+});
+
+test("pushCapped: в журнале остаются последние записи", () => {
+  const log = [];
+  for (let i = 1; i <= 5; i++) pushCapped(log, i, 3);
+  assert.deepEqual(log, [3, 4, 5]);
+  const long = [1, 2, 3, 4, 5, 6]; // журнал из файла длиннее, чем помним теперь
+  pushCapped(long, 7, 2);
+  assert.deepEqual(long, [6, 7]);
+});
+
+test("обрезка текста: эмодзи на границе не режется пополам", () => {
+  assert.equal(head("абв", 3), "абв");
+  assert.equal(head("абвг", 3), "абв");
+  assert.equal(head("аб😀", 3), "аб", "от эмодзи влезла бы половина");
+  assert.equal(head("аб😀!", 4), "аб😀");
+  const tail = "x".repeat(40);
+  for (let n = 0; n < 40; n++) {
+    const s = "a".repeat(n) + "😀".repeat(30) + tail;
+    for (const cut of [head(s, 40), clip(s, 40)]) {
+      assert.ok(cut.isWellFormed(), `половина символа при сдвиге ${n}: ${JSON.stringify(cut)}`);
+      assert.ok(cut.length <= 40);
+    }
+  }
+  assert.equal(sanitizeName("a".repeat(23) + "𝒜𝒜"), "a".repeat(23), "имя: буква вне BMP не режется пополам");
 });
 
 test("RingBuffer и NumberRing вытесняют старые значения", () => {

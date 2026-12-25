@@ -15,6 +15,8 @@
  * стягивает силы. Пик и передышку всплеск не переключает: дальше решают те же правила (высокая угроза в пике
  * сама включает передышку, в передышке бот отдыхает до её конца).
  */
+import { pushCapped } from "../../core/src/ring-buffer.js";
+
 export const PHASES = Object.freeze(["scout", "pressure", "peak", "relief"]);
 
 export const PHASE_TITLES = Object.freeze({ scout: "разведка", pressure: "давление", peak: "пик", relief: "передышка" });
@@ -42,6 +44,8 @@ export const MENACE = Object.freeze({
   reliefMax: 35,
   reliefExit: 0.3,
   reliefExitHp: 0.6,
+  /** Последних смен фазы в history: за часы стрима их набираются тысячи. */
+  historyKeep: 512,
 });
 
 export class MenaceGauge {
@@ -50,7 +54,7 @@ export class MenaceGauge {
     this.phase = "scout";
     this.phaseTime = 0;
     this.time = 0;
-    this.history = []; // [время, фаза]
+    this.history = []; // [время, фаза], последние historyKeep
     this.peakMenace = 0;
   }
 
@@ -86,7 +90,7 @@ export class MenaceGauge {
     if (next) {
       this.phase = next;
       this.phaseTime = 0;
-      this.history.push([+this.time.toFixed(2), next]);
+      pushCapped(this.history, [+this.time.toFixed(2), next], MENACE.historyKeep);
       return next;
     }
     return null;
@@ -103,7 +107,7 @@ export class MenaceGauge {
     if (this.phase !== "scout") return null;
     this.phase = "pressure";
     this.phaseTime = 0;
-    this.history.push([+this.time.toFixed(2), "pressure"]);
+    pushCapped(this.history, [+this.time.toFixed(2), "pressure"], MENACE.historyKeep);
     return "pressure";
   }
 

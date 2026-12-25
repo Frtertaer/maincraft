@@ -15,6 +15,7 @@
  * (ветка «проверять укрытия» ищет там первым делом; координаты — карты Директора, живой Директор хранит их в
  * координатах мира между сессиями).
  */
+import { pushCapped } from "../../core/src/ring-buffer.js";
 import { BRANCHES } from "./profile.js";
 
 export const HABITS = Object.freeze(["hide_spot", "water_escape", "block_walls", "fire", "pillar", "moat", "doorway", "kite", "shield"]);
@@ -44,6 +45,13 @@ export const HABIT = Object.freeze({
   spotsMax: 6,
 });
 
+/** Место эпизода «прятался» — в список: то же место (в hideRadius) освежается, старые забываются. */
+function putSpot(spots, { x, z }) {
+  const i = spots.findIndex((p) => Math.hypot(p.x - x, p.z - z) <= HABIT.hideRadius);
+  if (i >= 0) spots.splice(i, 1);
+  pushCapped(spots, { x: +x.toFixed(2), z: +z.toFixed(2) }, HABIT.spotsMax);
+}
+
 export class HabitTracker {
   constructor() {
     this.counts = Object.fromEntries(HABITS.map((h) => [h, 0]));
@@ -67,12 +75,8 @@ export class HabitTracker {
     if (this.hide?.counted) this.rememberSpot(this.hide.x, this.hide.z);
   }
 
-  /** Запомнить место эпизода «прятался»: то же место (в hideRadius) освежается, старые забываются. */
   rememberSpot(x, z) {
-    const i = this.spots.findIndex((p) => Math.hypot(p.x - x, p.z - z) <= HABIT.hideRadius);
-    if (i >= 0) this.spots.splice(i, 1);
-    this.spots.push({ x: +x.toFixed(2), z: +z.toFixed(2) });
-    if (this.spots.length > HABIT.spotsMax) this.spots.shift();
+    putSpot(this.spots, { x, z });
   }
 
   /**
@@ -90,8 +94,7 @@ export class HabitTracker {
         opened = b;
       }
     }
-    this.log.push({ t: +t.toFixed(1), habit, count: this.counts[habit], unlocked: opened });
-    if (this.log.length > 64) this.log.shift();
+    pushCapped(this.log, { t: +t.toFixed(1), habit, count: this.counts[habit], unlocked: opened }, 64);
     return opened;
   }
 
@@ -184,13 +187,7 @@ export class HabitTracker {
   /** Для следующей сессии: незакрытый засчитанный эпизод «прятался» тоже уходит в места (сессия кончилась). */
   toJSON() {
     const spots = this.spots.map((p) => ({ ...p }));
-    const h = this.hide;
-    if (h?.counted) {
-      const i = spots.findIndex((p) => Math.hypot(p.x - h.x, p.z - h.z) <= HABIT.hideRadius);
-      if (i >= 0) spots.splice(i, 1);
-      spots.push({ x: +h.x.toFixed(2), z: +h.z.toFixed(2) });
-      if (spots.length > HABIT.spotsMax) spots.shift();
-    }
+    if (this.hide?.counted) putSpot(spots, this.hide);
     return { counts: { ...this.counts }, unlocked: [...this.unlocked].sort(), spots };
   }
 

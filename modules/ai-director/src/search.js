@@ -10,6 +10,8 @@
  * На точке моб стоит 0.6–1.5 с и осматривается (поворот головы ±80°): конус зрения идёт за взглядом. Круг пройден —
  * радиус × 0.7 (не меньше 4 блоков), новый круг; после 4 кругов поиск начинается заново от новой зацепки или района.
  * Точка, до которой моб не дошёл за 6 с (застрял, нет пути), пропускается — ветка на случай ошибок навигации.
+ * Мелькнуло снова на том же месте — моб сразу идёт проверить, но не дважды подряд: между проверками — хотя бы одна
+ * точка плана (returnToClue); мелькнуло в другом — новый план.
  * Широкий моб (паук), упёршийся в проём рядом с точкой (arriveRadius), через 1 с без продвижения считается дошедшим.
  *
  * Ветка «проверять укрытия» (открывается привычкой игрока прятаться): места, где игрок уже прятался (эпизоды
@@ -48,7 +50,7 @@ export const SEARCH = Object.freeze({
   /** Широкий моб упёрся (столько тиков ни на progress ближе) в радиусе arriveRadius — дошёл, а не застрял. */
   blockedTicks: 20,
   poiMaxTicks: 600,
-  /** Перезапуск плана той же зацепкой: зацепка сдвинулась дальше, блоков, или постарела, тиков. */
+  /** Своя зацепка сдвинулась дальше moved блоков — новый план; там же, но свежее на stale тиков — вернуться к ней. */
   moved: 3,
   stale: 40,
 });
@@ -97,7 +99,7 @@ export function enclosure(g, j) {
 
 /** Новый план вокруг (x, z) радиуса r. */
 export function newPlan(c, x, z, r, source, clueTick) {
-  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, poiFrom: c.now, poiBest: Infinity, done: false, visits: 0, backtracks: 0, spotsDone: [] };
+  const p = { cx: x, cz: z, r, source, clueTick, round: 0, pois: [], i: 0, dwellFrom: 0, dwellUntil: 0, scanBase: 0, poiSince: c.now, poiFrom: c.now, poiBest: Infinity, done: false, lastKind: null, backtracks: 0, spotsDone: [] };
   // по свежей своей зацепке сначала — сама точка: вдруг он ещё там
   if (source === "memory") p.pois.push({ x, z, kind: "clue" });
   planRound(c, p, p.pois.length > 0);
@@ -207,10 +209,12 @@ export function searchStep(c) {
   let p = b.bb.plan;
   const k = mem.confidence(now);
   if (k >= SENSE.knownMin && mem.tick > (p?.clueTick ?? -1e9)) {
-    const stale = !p || p.source !== "memory" || p.done || Math.hypot(mem.x - p.cx, mem.z - p.cz) > SEARCH.moved || mem.tick - p.clueTick > SEARCH.stale;
-    if (stale) {
+    if (!p || p.source !== "memory" || p.done || Math.hypot(mem.x - p.cx, mem.z - p.cz) > SEARCH.moved) {
       p = b.bb.plan = newPlan(c, mem.x, mem.z, radiusFor(k), "memory", mem.tick);
       b.stats.searchPlans = (b.stats.searchPlans ?? 0) + 1;
+    } else if (mem.tick - p.clueTick > SEARCH.stale) {
+      p.clueTick = mem.tick;
+      returnToClue(c, p);
     }
   } else if (!p || p.done) {
     const area = c.d.searchArea(b);
@@ -224,6 +228,34 @@ export function searchStep(c) {
   return followPlan(c, p);
 }
 
+/**
+ * Мелькнуло там же, где в прошлый раз: моб бросает текущую точку и идёт проверить, а потом возвращается к плану. Только
+ * что оттуда — сначала текущая точка. Без этого игрок, которого моб видит краем глаза с одного места каждый тик, не
+ * пускал бы его дальше зацепки: новый план каждый раз разворачивал моба на полпути, и до места из памяти он не доходил
+ * (вживую — 112 планов за 100 с).
+ */
+function returnToClue(c, p) {
+  if (p.pois[p.i]?.kind === "clue" || p.pois[p.i + 1]?.kind === "clue") return;
+  const b = c.b;
+  const clue = { x: b.mem.x, z: b.mem.z, kind: "clue" };
+  b.stats.searchReturns = (b.stats.searchReturns ?? 0) + 1;
+  if (p.lastKind === "clue") {
+    p.pois.splice(p.i + 1, 0, clue);
+    return;
+  }
+  if (p.dwellUntil) leavePoi(p, c.now); // на этой точке он уже стоит — осмотрена
+  p.pois.splice(p.i, 0, clue);
+  nextPoi(p, c.now);
+}
+
+/** Точка осмотрена или пропущена — следующая. */
+function leavePoi(p, now) {
+  p.dwellUntil = 0;
+  p.lastKind = p.pois[p.i]?.kind ?? null;
+  p.i++;
+  nextPoi(p, now);
+}
+
 function followPlan(c, p) {
   const b = c.b;
   const now = c.now;
@@ -233,12 +265,7 @@ function followPlan(c, p) {
     c.o.look = p.scanBase + Math.sin(t * Math.PI * 2) * 1.4;
     return RUNNING;
   }
-  if (p.dwellUntil) {
-    p.dwellUntil = 0;
-    p.i++;
-    p.visits++;
-    nextPoi(p, now);
-  }
+  if (p.dwellUntil) leavePoi(p, now);
   if (p.i >= p.pois.length) {
     if (p.round + 1 >= SEARCH.maxRounds) {
       p.done = true;
@@ -271,8 +298,7 @@ function followPlan(c, p) {
     p.poiSince = now;
   }
   if (now - p.poiSince > SEARCH.stuckTicks || now - p.poiFrom > SEARCH.poiMaxTicks) {
-    p.i++;
-    nextPoi(p, now);
+    leavePoi(p, now);
     b.stats.searchSkips = (b.stats.searchSkips ?? 0) + 1;
     return RUNNING;
   }

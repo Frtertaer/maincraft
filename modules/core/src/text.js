@@ -11,10 +11,17 @@
 /** Длина строки на экране по умолчанию: столько же, сколько у реплики моба (MAX_LINE в Character Engine). */
 export const MAX_TEXT = 90;
 
+/** Начало строки не длиннее max единиц UTF-16; символ вне BMP (эмодзи) пополам не режет. */
+export function head(s, max) {
+  if (s.length <= max) return s;
+  const last = s.charCodeAt(max - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
 /** Обрезает строку до max символов по границе слова (если она не слишком рано) и ставит «…». */
 export function clip(s, max) {
   if (s.length <= max) return s;
-  const cut = s.slice(0, max - 1);
+  const cut = head(s, max - 1);
   const sp = cut.lastIndexOf(" ");
   return (sp > max * 0.6 ? cut.slice(0, sp) : cut) + "…";
 }
@@ -31,6 +38,9 @@ const PROFANITY_RE =
   /(?<!\p{L})(?:(?:за|вы|на|у|по|от|до|про|раз|въ|съ|при)?[её]б[аеиоуыёл]|х[уy][йеёияю]|п[иi]зд|бл[яa]д|бля(?!\p{L})|сук[аи]|муда[кч]|мудил|пид[оа]р|шлюх|залуп|д[оа]лб[оа][её]б)|\b(?:fuck|shit|bitch|cunt|nigg|fag)/iu;
 const OUT_OF_ROLE_RE =
   /(?<!\p{L})ии(?!\p{L})|нейросет|языков\p{L}* модел|искусственн\p{L}* интеллект|\b(?:as an ai|language model|i am an ai|chatgpt|openai|claude|anthropic)\b/iu;
+
+/** Выражения isSafeText и sanitizeName: их же берёт порт на Rust (scripts/gen-rust-rules.mjs). */
+export const TEXT_RULES = Object.freeze({ url: URL_RE, mention: MENTION_RE, profanity: PROFANITY_RE, outOfRole: OUT_OF_ROLE_RE });
 
 /** Чистит текст для стрима; возвращает строку (может быть пустой). */
 export function sanitizeText(text, maxLen = MAX_TEXT) {
@@ -54,6 +64,7 @@ export function isSafeText(text) {
 export function sanitizeName(name, maxLen = 24) {
   if (typeof name !== "string") return null;
   if (URL_RE.test(name) || MENTION_RE.test(name)) return null;
-  const s = name.replace(INVISIBLE, "").replace(CONTROL, "").replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, " ").trim().slice(0, maxLen).trim();
+  const clean = name.replace(INVISIBLE, "").replace(CONTROL, "").replace(/[^\p{L}\p{N} _-]/gu, "").replace(/\s+/g, " ").trim();
+  const s = head(clean, maxLen).trim();
   return s && isSafeText(s) ? s : null;
 }

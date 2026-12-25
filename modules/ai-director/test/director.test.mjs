@@ -4,6 +4,7 @@ import { AIDirector, DIRECTOR } from "../src/director.js";
 import { BRAIN_ACTIONS, NEUTRAL_PERSONA } from "../src/brain.js";
 import { BRAIN_ACTIONS as ENGINE_ACTIONS } from "../../character-engine/src/modulate.js";
 import { AntiCheeseMatrix } from "../src/cheese.js";
+import { MENACE } from "../src/menace.js";
 import { World } from "../sim/world.js";
 import { makeArena } from "../sim/arenas.js";
 import { makePolicy, STRATEGIES } from "../sim/bot.js";
@@ -122,6 +123,31 @@ test("Появление вне бюджета: лимит живых мобов
   const out = dir.tick(world.view());
   assert.equal(out.events.filter((e) => e.type === "spawn").length, 5);
   assert.equal(out.orders.size, 5);
+});
+
+test("Журналы Директора не растут весь стрим: ушедшие мобы, испытания, фазы — последние записи, счётчики — полные", () => {
+  const { grid } = makeArena("field", "long");
+  const dir = new AIDirector({ seed: "long", grid, spawn: () => null });
+  const gone = DIRECTOR.logKeep + 200;
+  for (let id = 1; id <= gone; id++) {
+    dir.register({ id, kind: "zombie", x: 1, y: 0, z: 1, hp: 20, maxHp: 20 }).counts[0] = 1;
+    dir.syncMobs([]); // моб исчез из мира
+  }
+  assert.equal(dir.mobRecords().length, DIRECTOR.logKeep);
+  assert.equal(dir.mobRecords().at(-1).id, gone, "остались последние");
+  assert.equal(dir.stats.spawnedTotal, gone);
+  assert.equal(dir.actionCounts()[BRAIN_ACTIONS[0]], gone, "решения ушедших считаются все, а не только из журнала");
+  for (const left of [dir.brains, dir.brainList, dir.mobs, dir.squads.byMob, dir.nemesis.tracked]) assert.equal(left.size ?? left.length, 0);
+  // испытания без единого бойца: каждое кончается сразу («wiped»)
+  for (let k = 0; k < DIRECTOR.logKeep + 5; k++) {
+    dir.trial = { tactic: "pillar", counter: "ranged_focus", start: k, units: new Set(), need: null, emptySince: -1, offSince: -1, engagedAt: -1, active: 0, damage: 0, left: 0, fell: false };
+    dir.updateTrial(k);
+  }
+  assert.equal(dir.trials.length, DIRECTOR.logKeep);
+  assert.equal(dir.trials.at(-1).start, DIRECTOR.logKeep + 4);
+  // восемь часов смен фазы: игрок то при смерти, то здоров
+  for (let sec = 0; sec < 8 * 3600; sec++) dir.menace.update(1, { hpFrac: sec % 40 < 5 ? 0.1 : 1, found: true });
+  assert.equal(dir.menace.history.length, MENACE.historyKeep);
 });
 
 test("Тик Директора с 30 мобами укладывается в бюджет (проверка-дымок; точные замеры — в бенчмарке)", () => {

@@ -178,6 +178,12 @@ export class NemesisMemory {
     return { hpMul: 1 + 0.25 * l, armorBonus: 2 * l, costMul: 1 + 0.5 * l };
   }
 
+  /** С чем немезида возвращается на сцену: та же личность, здоровье и броня по уровню. */
+  static spawnOpts(r) {
+    const { hpMul, armorBonus } = NemesisMemory.boost(r.level);
+    return { hpMul, armorBonus, tag: r.id, personaKey: r.personaKey };
+  }
+
   nemesisOf(mobId) {
     return this.tracked.get(mobId)?.nemesisId ?? null;
   }

@@ -2,6 +2,12 @@
  * Кольцевые буферы фиксированной ёмкости: запись O(1) без аллокаций, старые элементы вытесняются.
  */
 
+/** Дописать в обычный массив-журнал и оставить последние keep записей: журнал не растёт весь стрим. */
+export function pushCapped(arr, v, keep) {
+  arr.push(v);
+  if (arr.length > keep) arr.splice(0, arr.length - keep);
+}
+
 export class RingBuffer {
   constructor(capacity) {
     if (!(capacity > 0)) throw new RangeError("capacity должна быть > 0");

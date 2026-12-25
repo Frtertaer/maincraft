@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import v8 from "node:v8";
 import vm from "node:vm";
-import { TickLog, summary, push } from "../src/tick-log.js";
+import { TickLog, summary } from "../src/tick-log.js";
 
 const rec = (k, o = {}) => ({ at: k * 50, observeMs: 0.1, stepMs: 0.5, waitMs: 0, loopMs: 0.8, tick: k, mobs: 24, fields: 1, cells: 100, macro: k % 20 === 0, ...o });
 
@@ -42,9 +42,9 @@ test("Самые долгие шаги: по убыванию, с ожидани
     log.add(rec(42, { at: 20_000, stepMs: 6, cells: 9644, fields: 3 }));
     log.add(rec(60, { at: 30_000, stepMs: 5 }));
     // пауза началась до шага 60 и закончилась внутри него; вторая — целиком внутри; третья — мимо
-    push(log.gc, { at: 29_999, ms: 2 });
-    push(log.gc, { at: 30_002, ms: 1.5 });
-    push(log.gc, { at: 31_000, ms: 50 });
+    log.gc.push({ at: 29_999, ms: 2 });
+    log.gc.push({ at: 30_002, ms: 1.5 });
+    log.gc.push({ at: 31_000, ms: 50 });
     assert.deepEqual(log.slowest(3), [
       { tick: 42, ms: 6, waitMs: 0, gcMs: 0, mobs: 24, fields: 3, cells: 9644, macro: false },
       { tick: 60, ms: 5, waitMs: 0, gcMs: 2.5, mobs: 24, fields: 1, cells: 100, macro: true },

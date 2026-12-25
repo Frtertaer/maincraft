@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-18T19:20:44.687Z",
+ "generatedAt": "2026-12-25T07:50:58.820Z",
  "pass": true,
  "problems": [],
  "thresholds": {
@@ -28,12 +28,12 @@
  "sessions": 10,
  "sessionSeconds": 180,
  "seconds": {
-  "scenarios": 49.6,
-  "tension": 7.3,
-  "branches": 1.3,
-  "total": 63.9
+  "scenarios": 67.7,
+  "tension": 10.2,
+  "branches": 1.7,
+  "total": 87.9
  },
- "hash": "dda1292c666dd40b",
+ "hash": "10f77772ce00253b",
  "reproducibility": {
   "rerun": 60,
   "equal": 60
@@ -41,9 +41,9 @@
  "crashes": [],
  "honesty": {
   "unarmedRefused": 0,
-  "worldRefusals": 14030,
-  "telegraphs": 48317,
-  "armedHits": 7907,
+  "worldRefusals": 14725,
+  "telegraphs": 48464,
+  "armedHits": 7151,
   "maxAlive": 3
  },
  "learning": {
@@ -55,42 +55,42 @@
       null,
       null,
       0,
-      0.6,
-      null,
-      0,
-      0,
-      null,
-      0,
-      0.621
+      0.72,
+      1,
+      0.5,
+      0.5,
+      0.45,
+      0.45,
+      0.667
      ],
      "trials": [
       0,
       0,
       1,
-      3,
-      0,
+      5,
       1,
-      3,
-      0,
       2,
-      4
+      2,
+      4,
+      4,
+      3
      ],
      "taken": [
-      18.92,
-      22.86,
-      24.8,
-      30.79,
-      28.67,
-      33.54,
-      30.89,
-      34.51,
-      31.47,
-      34.07
+      18.35,
+      22.75,
+      24.32,
+      24.54,
+      25.54,
+      27.56,
+      24.93,
+      24.29,
+      29.52,
+      32.59
      ],
      "hurtShare": [
       1,
       1,
-      0.967,
+      1,
       1,
       1,
       1,
@@ -99,16 +99,17 @@
       1,
       1
      ],
-     "lateHurtShare": 0.996,
+     "lateHurtShare": 1,
      "earlyReward": 0,
-     "lateReward": 0.33,
+     "lateReward": 0.581,
      "lateCounters": {
-      "swim": 1,
-      "bridge": 2,
-      "siege": 2,
-      "ranged_focus": 2,
+      "swim": 3,
+      "potion": 3,
       "teleport": 4,
-      "potion": 2
+      "siege": 2,
+      "fast_units": 7,
+      "bridge": 1,
+      "ranged_focus": 1
      }
     },
     "control": {
@@ -116,42 +117,42 @@
       null,
       null,
       0,
-      0.6,
-      null,
+      0.72,
+      1,
       0,
-      0,
-      null,
-      0,
-      0.821
+      0.45,
+      0.5,
+      0.32,
+      0.8
      ],
      "trials": [
       0,
       0,
       1,
-      3,
-      0,
+      5,
       1,
-      3,
-      0,
-      3,
-      4
+      1,
+      4,
+      2,
+      5,
+      2
      ],
      "taken": [
-      18.92,
-      22.86,
-      24.8,
-      30.79,
-      28.67,
-      33.54,
-      30.89,
-      34.51,
-      31.73,
-      33.4
+      18.35,
+      22.75,
+      24.32,
+      24.54,
+      25.54,
+      27.27,
+      25.12,
+      25.05,
+      28.14,
+      31.3
      ],
      "hurtShare": [
       1,
       1,
-      0.967,
+      1,
       1,
       1,
       1,
@@ -160,16 +161,17 @@
       1,
       1
      ],
-     "lateHurtShare": 0.996,
+     "lateHurtShare": 1,
      "earlyReward": 0,
-     "lateReward": 0.363,
+     "lateReward": 0.53,
      "lateCounters": {
-      "swim": 2,
-      "bridge": 3,
-      "ranged_focus": 3,
-      "siege": 2,
-      "teleport": 3,
-      "potion": 1
+      "swim": 5,
+      "potion": 1,
+      "teleport": 5,
+      "siege": 1,
+      "fast_units": 3,
+      "bridge": 2,
+      "ranged_focus": 3
      }
     },
     "lateReward": {
@@ -183,135 +185,135 @@
     "seeds": 30,
     "learn": {
      "reward": [
-      0.065,
-      0.129,
-      0.128,
-      0.123,
-      0.187,
-      0.273,
-      0.294,
-      0.288,
-      0.363,
-      0.378
+      0.076,
+      0.124,
+      0.134,
+      0.118,
+      0.184,
+      0.266,
+      0.277,
+      0.277,
+      0.34,
+      0.379
      ],
      "trials": [
-      99,
+      97,
       150,
-      153,
+      155,
       149,
-      152,
-      148,
+      151,
+      154,
+      157,
       155,
       157,
-      163,
-      155
+      156
      ],
      "taken": [
-      3.62,
-      9.78,
-      12.57,
-      11.88,
-      13.77,
-      17.81,
-      15.94,
-      19.07,
-      23.13,
-      18.04
+      3.84,
+      9.81,
+      13.33,
+      11.49,
+      11.51,
+      15.32,
+      15.47,
+      18.21,
+      21.14,
+      18.02
      ],
      "hurtShare": [
-      0.433,
+      0.467,
       0.7,
+      0.833,
       0.867,
-      0.867,
-      0.967,
+      0.933,
       0.933,
       0.967,
-      0.967,
       1,
+      0.967,
       1
      ],
-     "lateHurtShare": 0.946,
-     "earlyReward": 0.113,
-     "lateReward": 0.274,
+     "lateHurtShare": 0.938,
+     "earlyReward": 0.116,
+     "lateReward": 0.264,
      "lateCounters": {
-      "breach_blocks": 88,
-      "potion": 93,
-      "tower": 69,
-      "teleport": 69,
-      "ranged_focus": 547,
-      "creeper_breach": 75,
-      "siege": 78,
-      "spider_climb": 60
+      "breach_blocks": 92,
+      "potion": 89,
+      "tower": 73,
+      "teleport": 70,
+      "ranged_focus": 533,
+      "creeper_breach": 85,
+      "siege": 75,
+      "spider_climb": 62
      }
     },
     "control": {
      "reward": [
-      0.078,
+      0.089,
       0.073,
       0.097,
-      0.077,
-      0.094,
+      0.076,
+      0.097,
+      0.108,
+      0.069,
       0.092,
-      0.074,
-      0.082,
-      0.077,
-      0.052
+      0.089,
+      0.065
      ],
      "trials": [
-      99,
+      97,
       161,
       152,
-      155,
-      159,
-      155,
-      152,
+      151,
       157,
-      149,
-      158
+      153,
+      154,
+      157,
+      150,
+      157
      ],
      "taken": [
-      4.96,
-      9.7,
-      11.49,
-      10.1,
-      6.39,
-      9.23,
-      8.23,
-      10.16,
-      8.54,
-      6.04
+      5.18,
+      9.63,
+      11.44,
+      10.4,
+      7.73,
+      9.48,
+      7.69,
+      10.94,
+      7.25,
+      5.62
      ],
      "hurtShare": [
-      0.433,
+      0.467,
       0.667,
       0.833,
       0.767,
       0.733,
-      0.767,
-      0.667,
       0.8,
-      0.667,
+      0.7,
+      0.8,
+      0.7,
       0.6
      ],
-     "lateHurtShare": 0.729,
-     "earlyReward": 0.083,
-     "lateReward": 0.078,
+     "lateHurtShare": 0.742,
+     "earlyReward": 0.086,
+     "lateReward": 0.085,
      "lateCounters": {
-      "tower": 155,
-      "creeper_breach": 133,
-      "potion": 125,
-      "ranged_focus": 150,
-      "spider_climb": 115,
-      "teleport": 131,
-      "breach_blocks": 156,
-      "siege": 120
+      "tower": 147,
+      "creeper_breach": 130,
+      "potion": 124,
+      "ranged_focus": 154,
+      "spider_climb": 116,
+      "teleport": 127,
+      "breach_blocks": 158,
+      "siege": 123
      }
     },
     "lateReward": {
-     "better": 30,
-     "worse": 0,
+     "better": 28,
+     "worse": 2,
      "ties": 0,
-     "p": 1.86e-9
+     "p": 8.68e-7
     }
    },
    "moat_water": {
@@ -319,125 +321,389 @@
     "learn": {
      "reward": [
       0.163,
-      0.245,
-      0.301,
-      0.327,
-      0.362,
-      0.392,
-      0.345,
-      0.343,
-      0.306,
-      0.392
+      0.236,
+      0.296,
+      0.32,
+      0.356,
+      0.359,
+      0.419,
+      0.312,
+      0.377,
+      0.331
      ],
      "trials": [
       97,
-      129,
-      120,
-      123,
-      108,
-      93,
-      93,
-      98,
-      91,
-      98
+      132,
+      121,
+      119,
+      119,
+      102,
+      90,
+      99,
+      89,
+      88
      ],
      "taken": [
       7.94,
-      11.23,
-      12.72,
-      11.25,
-      11.4,
-      8.8,
-      8.01,
-      7.76,
-      6.94,
-      9.55
+      11.45,
+      11.19,
+      11.36,
+      13.14,
+      9.32,
+      10.91,
+      7.99,
+      7.54,
+      7.26
      ],
      "hurtShare": [
       0.8,
       1,
-      0.967,
-      0.933,
-      0.967,
-      0.9,
       1,
-      0.933,
-      0.933,
+      0.967,
+      1,
+      1,
+      0.967,
+      0.967,
+      0.967,
       0.933
      ],
-     "lateHurtShare": 0.946,
-     "earlyReward": 0.242,
+     "lateHurtShare": 0.975,
+     "earlyReward": 0.237,
      "lateReward": 0.352,
      "lateCounters": {
-      "teleport": 419,
-      "fast_units": 36,
-      "siege": 43,
-      "ranged_focus": 87,
-      "bridge": 39,
-      "potion": 35,
-      "swim": 45
+      "teleport": 405,
+      "fast_units": 38,
+      "siege": 39,
+      "ranged_focus": 102,
+      "bridge": 37,
+      "swim": 48,
+      "potion": 37
      }
     },
     "control": {
      "reward": [
       0.161,
-      0.203,
-      0.193,
-      0.215,
-      0.231,
-      0.14,
-      0.214,
-      0.22,
-      0.227,
-      0.262
+      0.197,
+      0.174,
+      0.171,
+      0.195,
+      0.138,
+      0.171,
+      0.158,
+      0.204,
+      0.246
      ],
      "trials": [
       100,
-      130,
+      132,
+      134,
       125,
-      118,
-      120,
-      114,
-      105,
-      99,
-      88,
-      110
+      123,
+      121,
+      117,
+      117,
+      108,
+      118
      ],
      "taken": [
       7.11,
-      13.43,
-      13.03,
-      10.98,
-      6.85,
-      5.75,
-      7.7,
-      6.11,
-      4.96,
-      6.86
+      13.59,
+      12.98,
+      14.01,
+      11.94,
+      10.11,
+      8.57,
+      8.08,
+      6.54,
+      7.88
      ],
      "hurtShare": [
       0.733,
       0.967,
-      0.8,
-      0.933,
+      0.867,
+      0.867,
       0.9,
-      0.733,
+      0.833,
+      0.867,
+      0.8,
+      0.9,
+      0.967
+     ],
+     "lateHurtShare": 0.875,
+     "earlyReward": 0.179,
+     "lateReward": 0.183,
+     "lateCounters": {
+      "teleport": 174,
+      "bridge": 118,
+      "swim": 107,
+      "potion": 120,
+      "ranged_focus": 115,
+      "siege": 125,
+      "fast_units": 70
+     }
+    },
+    "lateReward": {
+     "better": 29,
+     "worse": 1,
+     "ties": 0,
+     "p": 5.77e-8
+    }
+   },
+   "moat_lava": {
+    "seeds": 30,
+    "learn": {
+     "reward": [
+      0.25,
+      0.244,
+      0.319,
+      0.298,
+      0.312,
+      0.323,
+      0.431,
+      0.372,
+      0.305,
+      0.446
+     ],
+     "trials": [
+      95,
+      129,
+      128,
+      112,
+      118,
+      106,
+      97,
+      102,
+      105,
+      97
+     ],
+     "taken": [
+      10.12,
+      13.13,
+      11.4,
+      8.37,
+      8.97,
+      9.62,
+      11.53,
+      9.81,
+      8.04,
+      11.07
+     ],
+     "hurtShare": [
+      0.867,
+      1,
+      1,
+      0.867,
+      1,
+      0.967,
+      0.967,
+      0.933,
+      1,
+      1
+     ],
+     "lateHurtShare": 0.967,
+     "earlyReward": 0.273,
+     "lateReward": 0.352,
+     "lateCounters": {
+      "teleport": 400,
+      "ranged_focus": 145,
+      "siege": 53,
+      "potion": 49,
+      "bridge": 48,
+      "creeper_breach": 42
+     }
+    },
+    "control": {
+     "reward": [
+      0.188,
+      0.15,
+      0.224,
+      0.195,
+      0.238,
+      0.248,
+      0.226,
+      0.21,
+      0.24,
+      0.222
+     ],
+     "trials": [
+      96,
+      136,
+      126,
+      127,
+      119,
+      118,
+      109,
+      109,
+      99,
+      106
+     ],
+     "taken": [
+      8.11,
+      11.66,
+      15.2,
+      15.67,
+      10.33,
+      10.76,
+      7.21,
+      8,
+      7.59,
+      9.63
+     ],
+     "hurtShare": [
+      0.767,
+      0.867,
+      0.967,
+      0.867,
+      0.933,
+      0.867,
+      0.8,
       0.867,
       0.833,
-      0.733,
-      0.933
+      0.9
      ],
-     "lateHurtShare": 0.842,
-     "earlyReward": 0.188,
-     "lateReward": 0.215,
+     "lateHurtShare": 0.879,
+     "earlyReward": 0.186,
+     "lateReward": 0.225,
      "lateCounters": {
-      "teleport": 216,
-      "ranged_focus": 89,
-      "bridge": 97,
-      "fast_units": 58,
-      "siege": 106,
-      "potion": 92,
-      "swim": 96
+      "potion": 106,
+      "teleport": 239,
+      "creeper_breach": 99,
+      "bridge": 139,
+      "siege": 94,
+      "ranged_focus": 110
+     }
+    },
+    "lateReward": {
+     "better": 25,
+     "worse": 5,
+     "ties": 0,
+     "p": 0.000325
+    }
+   },
+   "doorway": {
+    "seeds": 30,
+    "learn": {
+     "reward": [
+      0.267,
+      0.253,
+      0.257,
+      0.387,
+      0.287,
+      0.387,
+      0.395,
+      0.317,
+      0.4,
+      0.432
+     ],
+     "trials": [
+      51,
+      84,
+      84,
+      80,
+      82,
+      79,
+      69,
+      73,
+      81,
+      78
+     ],
+     "taken": [
+      15.54,
+      38.64,
+      39.73,
+      53.6,
+      52.28,
+      57.38,
+      64.57,
+      61.9,
+      63.91,
+      66.79
+     ],
+     "hurtShare": [
+      0.967,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "lateHurtShare": 1,
+     "earlyReward": 0.258,
+     "lateReward": 0.372,
+     "lateCounters": {
+      "ranged_focus": 122,
+      "potion": 162,
+      "breach_blocks": 34,
+      "siege": 33,
+      "sync_strike": 39,
+      "teleport": 78,
+      "creeper_breach": 74
+     }
+    },
+    "control": {
+     "reward": [
+      0.283,
+      0.206,
+      0.239,
+      0.292,
+      0.246,
+      0.241,
+      0.306,
+      0.218,
+      0.35,
+      0.205
+     ],
+     "trials": [
+      51,
+      91,
+      88,
+      86,
+      71,
+      78,
+      74,
+      68,
+      69,
+      69
+     ],
+     "taken": [
+      15.77,
+      34.89,
+      38.95,
+      47.41,
+      63.56,
+      50.79,
+      58.05,
+      59.11,
+      64.82,
+      61.4
+     ],
+     "hurtShare": [
+      0.967,
+      1,
+      1,
+      0.967,
+      1,
+      1,
+      0.967,
+      0.967,
+      1,
+      1
+     ],
+     "lateHurtShare": 0.988,
+     "earlyReward": 0.236,
+     "lateReward": 0.266,
+     "lateCounters": {
+      "potion": 87,
+      "ranged_focus": 70,
+      "breach_blocks": 81,
+      "sync_strike": 64,
+      "teleport": 87,
+      "creeper_breach": 67,
+      "siege": 59
      }
     },
     "lateReward": {
@@ -447,270 +713,6 @@
      "p": 0.00522
     }
    },
-   "moat_lava": {
-    "seeds": 30,
-    "learn": {
-     "reward": [
-      0.249,
-      0.247,
-      0.325,
-      0.373,
-      0.334,
-      0.372,
-      0.356,
-      0.455,
-      0.352,
-      0.417
-     ],
-     "trials": [
-      94,
-      133,
-      112,
-      99,
-      107,
-      92,
-      85,
-      97,
-      81,
-      93
-     ],
-     "taken": [
-      10.26,
-      13.22,
-      11.51,
-      10.54,
-      8.49,
-      8.31,
-      8.31,
-      12.17,
-      8.04,
-      9.96
-     ],
-     "hurtShare": [
-      0.867,
-      0.967,
-      1,
-      0.933,
-      0.967,
-      0.933,
-      0.833,
-      0.967,
-      0.967,
-      0.967
-     ],
-     "lateHurtShare": 0.946,
-     "earlyReward": 0.273,
-     "lateReward": 0.38,
-     "lateCounters": {
-      "teleport": 391,
-      "siege": 43,
-      "ranged_focus": 113,
-      "creeper_breach": 25,
-      "potion": 39,
-      "bridge": 43
-     }
-    },
-    "control": {
-     "reward": [
-      0.184,
-      0.155,
-      0.258,
-      0.207,
-      0.29,
-      0.276,
-      0.239,
-      0.261,
-      0.243,
-      0.231
-     ],
-     "trials": [
-      96,
-      134,
-      123,
-      119,
-      108,
-      104,
-      89,
-      95,
-      94,
-      98
-     ],
-     "taken": [
-      8,
-      11.06,
-      14.3,
-      11.21,
-      11.58,
-      8.09,
-      5.62,
-      9.25,
-      5.17,
-      9.44
-     ],
-     "hurtShare": [
-      0.767,
-      0.867,
-      1,
-      0.867,
-      0.967,
-      0.9,
-      0.8,
-      0.9,
-      0.8,
-      0.833
-     ],
-     "lateHurtShare": 0.883,
-     "earlyReward": 0.199,
-     "lateReward": 0.249,
-     "lateCounters": {
-      "potion": 84,
-      "bridge": 108,
-      "teleport": 270,
-      "creeper_breach": 76,
-      "siege": 86,
-      "ranged_focus": 83
-     }
-    },
-    "lateReward": {
-     "better": 24,
-     "worse": 6,
-     "ties": 0,
-     "p": 0.00143
-    }
-   },
-   "doorway": {
-    "seeds": 30,
-    "learn": {
-     "reward": [
-      0.262,
-      0.235,
-      0.242,
-      0.339,
-      0.274,
-      0.28,
-      0.408,
-      0.273,
-      0.318,
-      0.311
-     ],
-     "trials": [
-      52,
-      87,
-      80,
-      76,
-      85,
-      78,
-      59,
-      63,
-      67,
-      65
-     ],
-     "taken": [
-      16.1,
-      36.12,
-      39.83,
-      49.76,
-      59.54,
-      57.84,
-      63.38,
-      69.86,
-      73.15,
-      67.5
-     ],
-     "hurtShare": [
-      0.967,
-      1,
-      1,
-      1,
-      1,
-      1,
-      0.967,
-      1,
-      0.967,
-      1
-     ],
-     "lateHurtShare": 0.992,
-     "earlyReward": 0.244,
-     "lateReward": 0.312,
-     "lateCounters": {
-      "ranged_focus": 111,
-      "potion": 134,
-      "siege": 34,
-      "sync_strike": 43,
-      "teleport": 61,
-      "creeper_breach": 74,
-      "breach_blocks": 36
-     }
-    },
-    "control": {
-     "reward": [
-      0.278,
-      0.216,
-      0.26,
-      0.253,
-      0.292,
-      0.247,
-      0.341,
-      0.254,
-      0.284,
-      0.203
-     ],
-     "trials": [
-      52,
-      95,
-      86,
-      83,
-      69,
-      74,
-      61,
-      68,
-      68,
-      65
-     ],
-     "taken": [
-      16.33,
-      32.1,
-      34.51,
-      38.9,
-      53.15,
-      44.82,
-      54.28,
-      59.84,
-      55.66,
-      58.82
-     ],
-     "hurtShare": [
-      0.967,
-      1,
-      1,
-      0.967,
-      1,
-      0.967,
-      1,
-      0.967,
-      1,
-      1
-     ],
-     "lateHurtShare": 0.988,
-     "earlyReward": 0.246,
-     "lateReward": 0.266,
-     "lateCounters": {
-      "potion": 72,
-      "ranged_focus": 65,
-      "breach_blocks": 79,
-      "sync_strike": 62,
-      "teleport": 95,
-      "creeper_breach": 62,
-      "siege": 53
-     }
-    },
-    "lateReward": {
-     "better": 18,
-     "worse": 12,
-     "ties": 0,
-     "p": 0.362
-    }
-   },
    "kite": {
     "seeds": 30,
     "learn": {
@@ -718,60 +720,60 @@
       0,
       0.073,
       0.132,
-      0.086,
-      0.075,
-      0.12,
-      0.168,
-      0.168,
-      0.188,
-      0.189
+      0.103,
+      0.059,
+      0.118,
+      0.144,
+      0.152,
+      0.149,
+      0.185
      ],
      "trials": [
       11,
       44,
       61,
       60,
-      53,
-      51,
+      54,
       52,
-      57,
-      59,
-      56
+      54,
+      58,
+      53,
+      54
      ],
      "taken": [
       1.45,
       3.34,
       4.33,
-      1.87,
-      2.56,
-      2.36,
-      3.12,
-      2.66,
-      2.38,
-      5.93
+      1.25,
+      2.63,
+      2.42,
+      3.38,
+      2.37,
+      2.19,
+      4.05
      ],
      "hurtShare": [
       0.1,
       0.3,
       0.333,
       0.367,
-      0.367,
-      0.367,
-      0.533,
-      0.5,
+      0.333,
       0.4,
-      0.467
+      0.5,
+      0.467,
+      0.3,
+      0.433
      ],
-     "lateHurtShare": 0.417,
+     "lateHurtShare": 0.392,
      "earlyReward": 0.097,
-     "lateReward": 0.143,
+     "lateReward": 0.13,
      "lateCounters": {
-      "sync_strike": 52,
-      "surround": 45,
-      "teleport": 43,
-      "ranged_focus": 108,
-      "fast_units": 42,
-      "potion": 49,
+      "sync_strike": 53,
+      "surround": 46,
+      "teleport": 42,
+      "ranged_focus": 104,
+      "fast_units": 44,
+      "potion": 47,
       "zigzag": 49
      }
     },
@@ -780,70 +782,68 @@
       0,
       0.056,
       0.112,
-      0.071,
-      0.095,
-      0.072,
-      0.138,
-      0.1,
-      0.058,
-      0.067
+      0.073,
+      0.097,
+      0.088,
+      0.153,
+      0.123,
+      0.062,
+      0.042
      ],
      "trials": [
       11,
       43,
       58,
-      56,
-      59,
+      55,
+      58,
       50,
+      47,
       52,
-      48,
-      67,
-      59
+      62,
+      57
      ],
      "taken": [
       0.88,
       2.8,
       3.19,
-      4.12,
+      3.59,
       3.2,
-      2.11,
-      3.95,
-      1.96,
-      3.01,
-      1.74
+      3.41,
+      3.35,
+      1.6,
+      2.78,
+      1.46
      ],
      "hurtShare": [
       0.067,
       0.267,
       0.333,
-      0.333,
+      0.3,
       0.333,
       0.267,
-      0.433,
       0.4,
-      0.367,
-      0.2
+      0.4,
+      0.3,
+      0.133
      ],
-     "lateHurtShare": 0.333,
+     "lateHurtShare": 0.308,
      "earlyReward": 0.079,
-     "lateReward": 0.084,
+     "lateReward": 0.089,
      "lateCounters": {
-      "ranged_focus": 52,
-      "surround": 60,
-      "zigzag": 69,
-      "potion": 63,
-      "fast_units": 39,
-      "teleport": 56,
-      "sync_strike": 49,
-      "siege": 2,
-      "swim": 1
+      "ranged_focus": 51,
+      "surround": 59,
+      "zigzag": 70,
+      "potion": 59,
+      "fast_units": 40,
+      "teleport": 54,
+      "sync_strike": 48
      }
     },
     "lateReward": {
-     "better": 20,
+     "better": 19,
      "worse": 9,
-     "ties": 1,
-     "p": 0.0614
+     "ties": 2,
+     "p": 0.0872
     }
    },
    "shield": {
@@ -857,8 +857,8 @@
       0.5,
       null,
       null,
-      null,
-      0.333,
+      0,
+      0,
       0
      ],
      "trials": [
@@ -869,45 +869,46 @@
       2,
       0,
       0,
-      0,
-      3,
+      1,
+      2,
       2
      ],
      "taken": [
       0.61,
-      1,
-      1.42,
+      1.05,
+      1.23,
+      2.04,
       1.93,
-      2.5,
-      6.06,
-      6.72,
-      7.18,
-      11.31,
-      9.42
+      3.92,
+      3.51,
+      4.54,
+      3.79,
+      3.63
      ],
      "hurtShare": [
       0.233,
-      0.4,
+      0.433,
       0.267,
       0.367,
-      0.333,
+      0.267,
       0.3,
-      0.333,
-      0.4,
-      0.467,
-      0.467
+      0.267,
+      0.433,
+      0.367,
+      0.367
      ],
-     "lateHurtShare": 0.367,
+     "lateHurtShare": 0.329,
      "earlyReward": null,
-     "lateReward": 0.2,
+     "lateReward": 0.1,
      "lateCounters": {
-      "creeper_breach": 2,
+      "creeper_breach": 1,
+      "sync_strike": 2,
       "siege": 1,
       "teleport": 1,
       "fast_units": 1,
       "bridge": 1,
-      "potion": 2,
-      "surround": 2
+      "surround": 2,
+      "potion": 1
      }
     },
     "control": {
@@ -919,8 +920,8 @@
       0.5,
       null,
       null,
-      null,
-      0.333,
+      0,
+      0,
       0
      ],
      "trials": [
@@ -931,45 +932,46 @@
       2,
       0,
       0,
-      0,
-      3,
+      1,
+      2,
       2
      ],
      "taken": [
       0.61,
-      1,
-      1.42,
+      1.05,
+      1.23,
+      2.04,
       1.93,
-      2.5,
-      6.06,
-      6.72,
-      7.18,
-      11.31,
-      9.42
+      3.92,
+      3.51,
+      4.54,
+      3.79,
+      3.63
      ],
      "hurtShare": [
       0.233,
-      0.4,
+      0.433,
       0.267,
       0.367,
-      0.333,
+      0.267,
       0.3,
-      0.333,
-      0.4,
-      0.467,
-      0.467
+      0.267,
+      0.433,
+      0.367,
+      0.367
      ],
-     "lateHurtShare": 0.367,
+     "lateHurtShare": 0.329,
      "earlyReward": null,
-     "lateReward": 0.2,
+     "lateReward": 0.1,
      "lateCounters": {
-      "creeper_breach": 2,
+      "creeper_breach": 1,
+      "sync_strike": 2,
       "siege": 1,
       "teleport": 1,
       "fast_units": 1,
       "bridge": 1,
-      "potion": 2,
-      "surround": 2
+      "surround": 2,
+      "potion": 1
      }
     },
     "lateReward": {
@@ -983,229 +985,231 @@
     "seeds": 30,
     "learn": {
      "reward": [
-      0.08,
-      0.285,
-      0.086,
-      0.142,
-      0.261,
-      0.28,
-      0.236,
-      0.3,
-      0.355,
-      0.242
+      0,
+      0.271,
+      0.124,
+      0.15,
+      0.175,
+      0.239,
+      0.196,
+      0.314,
+      0.272,
+      0.168
      ],
      "trials": [
-      10,
-      26,
-      44,
+      7,
+      31,
+      42,
+      46,
+      53,
       48,
-      49,
-      51,
-      50,
-      44,
-      44,
-      48
+      53,
+      42,
+      47,
+      50
      ],
      "taken": [
-      2.42,
-      8.96,
-      11.95,
-      10.13,
-      21.18,
-      13.79,
-      14.3,
-      14.29,
-      26.84,
-      13.52
+      2.39,
+      9.86,
+      12.38,
+      10.45,
+      19.75,
+      15.79,
+      16.49,
+      15.53,
+      19.29,
+      12.54
      ],
      "hurtShare": [
       0.833,
-      0.867,
-      0.867,
-      0.8,
-      0.933,
-      0.867,
+      0.833,
+      0.9,
       0.867,
       0.967,
-      0.933,
-      0.933
+      0.867,
+      0.9,
+      0.967,
+      0.967,
+      0.967
      ],
-     "lateHurtShare": 0.896,
-     "earlyReward": 0.15,
-     "lateReward": 0.258,
+     "lateHurtShare": 0.925,
+     "earlyReward": 0.17,
+     "lateReward": 0.214,
      "lateCounters": {
-      "breach_blocks": 15,
-      "ranged_focus": 65,
-      "surround": 21,
-      "tower": 17,
-      "potion": 58,
-      "fast_units": 28,
+      "ranged_focus": 57,
+      "sync_strike": 28,
+      "potion": 62,
+      "spider_climb": 10,
+      "teleport": 42,
+      "breach_blocks": 18,
       "zigzag": 28,
-      "teleport": 50,
-      "sync_strike": 21,
-      "siege": 12,
-      "spider_climb": 8,
-      "creeper_breach": 10,
+      "surround": 21,
+      "fast_units": 24,
+      "creeper_breach": 17,
+      "siege": 10,
+      "tower": 20,
+      "swim": 1,
       "bridge": 1
      }
     },
     "control": {
      "reward": [
-      0.08,
-      0.285,
-      0.091,
-      0.116,
-      0.253,
-      0.225,
-      0.17,
-      0.213,
-      0.127,
-      0.207
+      0,
+      0.271,
+      0.102,
+      0.109,
+      0.221,
+      0.202,
+      0.128,
+      0.192,
+      0.15,
+      0.163
      ],
      "trials": [
-      10,
-      26,
-      46,
-      50,
+      7,
+      31,
       43,
-      44,
+      46,
       47,
-      47,
-      39,
-      56
+      48,
+      50,
+      48,
+      40,
+      62
      ],
      "taken": [
-      2.42,
-      8.96,
-      12.91,
-      11.35,
-      24.81,
-      14.23,
-      13.11,
-      9.48,
-      13.17,
-      12.54
+      2.39,
+      9.86,
+      13.22,
+      11.26,
+      21.76,
+      13.89,
+      14.85,
+      7.69,
+      10.51,
+      12.22
      ],
      "hurtShare": [
       0.833,
-      0.867,
-      0.9,
-      0.8,
-      0.967,
-      0.867,
+      0.833,
       0.933,
-      1,
       0.867,
-      0.933
+      0.967,
+      0.833,
+      0.833,
+      0.967,
+      0.9,
+      0.967
      ],
      "lateHurtShare": 0.908,
-     "earlyReward": 0.151,
-     "lateReward": 0.187,
+     "earlyReward": 0.158,
+     "lateReward": 0.166,
      "lateCounters": {
       "tower": 24,
-      "creeper_breach": 16,
-      "zigzag": 33,
-      "siege": 11,
-      "teleport": 50,
-      "potion": 45,
-      "surround": 25,
-      "fast_units": 21,
+      "creeper_breach": 14,
+      "teleport": 43,
+      "potion": 50,
       "ranged_focus": 38,
+      "fast_units": 25,
       "sync_strike": 29,
       "spider_climb": 15,
-      "breach_blocks": 19
+      "breach_blocks": 25,
+      "siege": 15,
+      "zigzag": 34,
+      "surround": 28,
+      "swim": 1
      }
     },
     "lateReward": {
-     "better": 21,
-     "worse": 7,
-     "ties": 2,
-     "p": 0.0125
+     "better": 18,
+     "worse": 9,
+     "ties": 3,
+     "p": 0.122
     }
    }
   },
   "pooled": {
-   "better": 136,
-   "worse": 41,
-   "p": 4.24e-13
+   "better": 142,
+   "worse": 33,
+   "p": 2.6e-17
   }
  },
  "predictability": {
-  "entropy": 0.594,
-  "routeJaccard": 0.332,
-  "routeJaccardP90": 0.473,
-  "contactR": 0.388,
+  "entropy": 0.596,
+  "routeJaccard": 0.336,
+  "routeJaccardP90": 0.477,
+  "contactR": 0.387,
   "perStrategy": {
    "fight": {
-    "entropy": 0.601,
-    "routeJaccard": 0.232,
-    "contactR": 0.35
+    "entropy": 0.592,
+    "routeJaccard": 0.234,
+    "contactR": 0.355
    },
    "pillar": {
     "entropy": 0.695,
-    "routeJaccard": 0.437,
-    "contactR": 0.352
+    "routeJaccard": 0.435,
+    "contactR": 0.35
    },
    "moat_water": {
-    "entropy": 0.579,
-    "routeJaccard": 0.296,
-    "contactR": 0.366
+    "entropy": 0.587,
+    "routeJaccard": 0.297,
+    "contactR": 0.362
    },
    "moat_lava": {
-    "entropy": 0.627,
-    "routeJaccard": 0.286,
+    "entropy": 0.64,
+    "routeJaccard": 0.302,
     "contactR": 0.37
    },
    "doorway": {
-    "entropy": 0.569,
+    "entropy": 0.574,
     "routeJaccard": 0.431,
-    "contactR": 0.571
+    "contactR": 0.565
    },
    "kite": {
-    "entropy": 0.55,
-    "routeJaccard": 0.328,
-    "contactR": 0.351
+    "entropy": 0.552,
+    "routeJaccard": 0.331,
+    "contactR": 0.35
    },
    "shield": {
     "entropy": 0.564,
-    "routeJaccard": 0.309,
-    "contactR": 0.382
+    "routeJaccard": 0.311,
+    "contactR": 0.387
    },
    "mixed": {
-    "entropy": 0.57,
-    "routeJaccard": 0.338,
-    "contactR": 0.363
+    "entropy": 0.567,
+    "routeJaccard": 0.346,
+    "contactR": 0.356
    }
   }
  },
  "tension": {
   "all": {
    "runs": 240,
-   "full": 239,
+   "full": 237,
    "peaks": 8,
    "reliefs": 8,
    "noReliefS": 79,
-   "noReliefP90": 92,
+   "noReliefP90": 93,
    "share": {
-    "scout": 0.11,
-    "pressure": 0.372,
-    "peak": 0.22,
-    "relief": 0.298
+    "scout": 0.108,
+    "pressure": 0.373,
+    "peak": 0.224,
+    "relief": 0.294
    }
   },
   "perStrategy": {
    "fight": {
     "runs": 30,
-    "full": 30,
-    "peaks": 8.5,
+    "full": 29,
+    "peaks": 8,
     "reliefs": 8,
-    "noReliefS": 76,
-    "noReliefP90": 86,
+    "noReliefS": 79,
+    "noReliefP90": 92,
     "share": {
-     "scout": 0.078,
-     "pressure": 0.393,
-     "peak": 0.237,
-     "relief": 0.293
+     "scout": 0.075,
+     "pressure": 0.405,
+     "peak": 0.259,
+     "relief": 0.261
     }
    },
    "pillar": {
@@ -1214,12 +1218,12 @@
     "peaks": 8,
     "reliefs": 8,
     "noReliefS": 75,
-    "noReliefP90": 88,
+    "noReliefP90": 95,
     "share": {
      "scout": 0.095,
-     "pressure": 0.398,
-     "peak": 0.196,
-     "relief": 0.312
+     "pressure": 0.4,
+     "peak": 0.199,
+     "relief": 0.306
     }
    },
    "moat_water": {
@@ -1228,40 +1232,40 @@
     "peaks": 9,
     "reliefs": 9,
     "noReliefS": 73,
-    "noReliefP90": 79,
+    "noReliefP90": 80,
     "share": {
-     "scout": 0.148,
+     "scout": 0.146,
      "pressure": 0.257,
-     "peak": 0.17,
-     "relief": 0.426
+     "peak": 0.173,
+     "relief": 0.424
     }
    },
    "moat_lava": {
     "runs": 30,
     "full": 30,
-    "peaks": 9,
+    "peaks": 8.5,
     "reliefs": 8,
     "noReliefS": 74,
     "noReliefP90": 84,
     "share": {
-     "scout": 0.135,
-     "pressure": 0.308,
-     "peak": 0.202,
-     "relief": 0.354
+     "scout": 0.13,
+     "pressure": 0.319,
+     "peak": 0.209,
+     "relief": 0.342
     }
    },
    "doorway": {
     "runs": 30,
-    "full": 29,
+    "full": 28,
     "peaks": 7,
     "reliefs": 7,
-    "noReliefS": 90.5,
+    "noReliefS": 90,
     "noReliefP90": 95,
     "share": {
-     "scout": 0.163,
-     "pressure": 0.389,
-     "peak": 0.2,
-     "relief": 0.249
+     "scout": 0.161,
+     "pressure": 0.367,
+     "peak": 0.191,
+     "relief": 0.282
     }
    },
    "kite": {
@@ -1272,10 +1276,10 @@
     "noReliefS": 83,
     "noReliefP90": 90,
     "share": {
-     "scout": 0.101,
-     "pressure": 0.438,
-     "peak": 0.246,
-     "relief": 0.215
+     "scout": 0.103,
+     "pressure": 0.437,
+     "peak": 0.247,
+     "relief": 0.213
     }
    },
    "shield": {
@@ -1283,13 +1287,13 @@
     "full": 30,
     "peaks": 6,
     "reliefs": 6,
-    "noReliefS": 85.5,
+    "noReliefS": 86,
     "noReliefP90": 92,
     "share": {
-     "scout": 0.068,
-     "pressure": 0.455,
-     "peak": 0.249,
-     "relief": 0.228
+     "scout": 0.07,
+     "pressure": 0.456,
+     "peak": 0.248,
+     "relief": 0.226
     }
    },
    "mixed": {
@@ -1297,13 +1301,13 @@
     "full": 30,
     "peaks": 8,
     "reliefs": 8,
-    "noReliefS": 77.5,
-    "noReliefP90": 87,
+    "noReliefS": 76.5,
+    "noReliefP90": 83,
     "share": {
-     "scout": 0.091,
-     "pressure": 0.342,
-     "peak": 0.264,
-     "relief": 0.304
+     "scout": 0.088,
+     "pressure": 0.344,
+     "peak": 0.27,
+     "relief": 0.298
     }
    }
   }
@@ -1391,7 +1395,7 @@
     "gapMedian": 9,
     "within3s": 0.333,
     "damage10s": 4.21,
-    "hunterSwimTicks": 36244
+    "hunterSwimTicks": 36246
    }
   }
  }

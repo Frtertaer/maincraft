@@ -37,6 +37,7 @@ import { MOBS } from "../src/mobs.js";
 import { profileOf } from "../src/brain.js";
 import { moveCost, PROFILES } from "../src/grid.js";
 import { percentile } from "../../core/src/stats.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 import { clamp } from "../../core/src/math.js";
 import { LiveTerrain, decodeSlice } from "./terrain.js";
 
@@ -390,10 +391,7 @@ export class LiveDirector {
   drop(did, reason, { despawn = false, director = this.dir } = {}) {
     const p = this.proxies.get(did);
     if (!p) return;
-    if (director && director.brains.has(did)) {
-      director.nemesis.onMobLeft(did);
-      director.unregister(did);
-    }
+    if (director && director.brains.has(did)) director.left(did);
     if (despawn && p.entityId != null) {
       this.despawnQueue.push(p.entityId);
       this.stats.despawned++;
@@ -432,6 +430,8 @@ export class LiveDirector {
     if (fy == null) return null;
     const did = this.nextDid++;
     const now = this.now();
+    const { hpMul = 1, armorBonus = 0 } = opts; // вернувшаяся немезида крепче своего вида
+    const hp = MOBS[kind].hp * hpMul;
     const p = {
       id: did,
       did,
@@ -439,8 +439,8 @@ export class LiveDirector {
       x,
       z,
       y: 0,
-      hp: MOBS[kind].hp,
-      maxHp: MOBS[kind].hp,
+      hp,
+      maxHp: hp,
       ignited: false,
       personaKey: opts.personaKey ?? `live:${did}`,
       entityId: null,
@@ -451,7 +451,7 @@ export class LiveDirector {
       seenAt: now,
     };
     this.proxies.set(did, p);
-    this.spawnQueue.push({ did, kind, x: round2(p.wx), y: fy, z: round2(p.wz) });
+    this.spawnQueue.push({ did, kind, x: round2(p.wx), y: fy, z: round2(p.wz), ...(hpMul > 1 || armorBonus > 0 ? { hpMul, armorBonus } : {}) });
     this.stats.spawnRequested++;
     if (this.engine) {
       const saved = opts.personaKey ? this.savedPersonas.get(opts.personaKey) : null;
@@ -521,8 +521,7 @@ export class LiveDirector {
     const out = dir.tick(view);
     const ms = performance.now() - t0;
     const work = { tick, mobs: view.mobs.length, fields: dir.fieldBuilds, cells: t.grid.fieldWork - cells, macro: tick % DIRECTOR.macroEvery === 0 };
-    this.tickMs.push(ms);
-    if (this.tickMs.length > 1200) this.tickMs.splice(0, this.tickMs.length - 1200);
+    pushCapped(this.tickMs, ms, 1200);
     this.stats.ticks++;
     for (const e of out.events) this.directorEvent(e);
     for (const [did, o] of out.orders) {
@@ -551,8 +550,7 @@ export class LiveDirector {
       if (p && this.engine && this.engine.has(p.personaKey)) this.engine.observe(p.personaKey, e.event, e.data);
       return;
     }
-    this.recent.push({ ...e, tick: this.tickNo });
-    if (this.recent.length > LIVE.eventsKeep) this.recent.splice(0, this.recent.length - LIVE.eventsKeep);
+    pushCapped(this.recent, { ...e, tick: this.tickNo }, LIVE.eventsKeep);
   }
 
   /**

@@ -98,7 +98,8 @@ export class StandInPaper {
         continue;
       }
       const id = this.nextId++;
-      this.mobs.set(id, { id, did: s.did, kind: s.kind, x: s.x, y: s.y, z: s.z, hp: 20, maxHp: 20, mode: "engage", goal: null, look: null, speed: 1, cd: 0, windupAt: null, armedAt: Infinity, struck: false });
+      const hp = 20 * (s.hpMul ?? 1);
+      this.mobs.set(id, { id, did: s.did, kind: s.kind, x: s.x, y: s.y, z: s.z, hp, maxHp: hp, mode: "engage", goal: null, look: null, speed: 1, cd: 0, windupAt: null, armedAt: Infinity, struck: false });
       this.spawnedKinds[s.kind] = (this.spawnedKinds[s.kind] ?? 0) + 1;
       spawned.push({ did: s.did, id });
     }

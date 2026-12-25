@@ -281,8 +281,7 @@ export class AlienLayer {
     const list = d.nemesis.returnable().filter((r) => !this.backstage.some((x) => x.nemesisId === r.id));
     if (!list.length || !this.rng.chance(ALIEN.nemesisChance)) return false;
     const r = list[0];
-    const boost = NemesisMemory.boost(r.level);
-    const brain = d.doSpawn(r.kind, { hpMul: boost.hpMul, armorBonus: boost.armorBonus, tag: r.id, personaKey: r.personaKey }, { squad: d.squads.create(now), nemesisId: r.id, now, hunter: true });
+    const brain = d.doSpawn(r.kind, NemesisMemory.spawnOpts(r), { squad: d.squads.create(now), nemesisId: r.id, now, hunter: true });
     if (!brain) return false;
     this.lastHunterSpawn = this.time;
     this.stats.nemesisReturned++;
@@ -477,9 +476,9 @@ export class AlienLayer {
       const seen = this.playerSees(truth, m.x, m.y + 1.2, m.z);
       t.hiddenFor = (t.arrived || far) && !seen ? t.hiddenFor + 1 : 0;
       if (t.hiddenFor < ALIEN.vanishSec) continue;
+      const nemesisId = d.nemesis.nemesisOf(b.id); // до ухода: vanish снимает моба с учёта
       if (!d.vanish(b)) continue;
-      const rec = d.nemesis.tracked.get(b.id);
-      this.backstage.push({ kind: b.kind, personaKey: m.personaKey ?? null, nemesisId: rec?.nemesisId ?? null, until: this.time + this.profile.cooldownSec });
+      this.backstage.push({ kind: b.kind, personaKey: m.personaKey ?? null, nemesisId, until: this.time + this.profile.cooldownSec });
       this.stats.vanished++;
       d.emit({ type: "vanish", id: b.id, kind: b.kind, until: +(this.time + this.profile.cooldownSec).toFixed(1) });
     }
@@ -514,13 +513,16 @@ export class AlienLayer {
       if (this.time < r.until || hunters >= this.huntersWanted()) continue;
       const at = this.returnPoint(truth);
       if (!at) return;
-      const brain = d.doSpawn(r.kind, { personaKey: r.personaKey }, { squad: d.squads.create(now), nemesisId: r.nemesisId, now, hunter: true }, at);
+      // немезида возвращается немезидой; забытая за это время (память вытесняет слабейших) — обычным охотником
+      const rec = r.nemesisId ? d.nemesis.record(r.nemesisId) : null;
+      const opts = rec ? NemesisMemory.spawnOpts(rec) : { personaKey: r.personaKey };
+      const brain = d.doSpawn(r.kind, opts, { squad: d.squads.create(now), nemesisId: rec?.id ?? null, now, hunter: true }, at);
       if (!brain) return;
       this.backstage.splice(i, 1);
       i--;
       hunters++;
       this.stats.returned++;
-      d.emit({ type: "return", id: brain.id, kind: r.kind });
+      d.emit({ type: "return", id: brain.id, kind: r.kind, nemesisId: rec?.id ?? null });
     }
   }
 

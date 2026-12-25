@@ -31,8 +31,9 @@ import { LiveDirector } from "../../ai-director/live/live-director.js";
 import { WarmUp, WARMUP } from "../../ai-director/live/warmup.js";
 import { CharacterEngine } from "../../character-engine/src/engine.js";
 import { ProfileTuner } from "../../character-engine/src/profile-tuner.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 import { cpuWaitReader } from "./cpu-wait.js";
-import { TickLog, push, summary } from "./tick-log.js";
+import { TickLog, TICK_LOG, summary } from "./tick-log.js";
 
 export const DIRECTOR_HOST = Object.freeze({
   hz: 20,
@@ -201,7 +202,7 @@ export class DirectorHost {
 
   /** Тик цикла (20 Гц). */
   loop() {
-    push(this.lateMs, Math.max(0, this.now() - this.expected));
+    pushCapped(this.lateMs, Math.max(0, this.now() - this.expected), TICK_LOG.keep);
     if (!this.ready()) {
       if (this.active) this.deactivate(!this.upstream.open ? "нет связи с плагином" : this.mode() !== "show" ? "CLEAN RUN" : "нет мира");
       return;
@@ -261,7 +262,7 @@ export class DirectorHost {
       .control("control.director", frame, { timeoutMs: DIRECTOR_HOST.frameTimeoutMs })
       .then((ack) => {
         if (live !== this.live) return;
-        push(this.rttMs, this.now() - t0);
+        pushCapped(this.rttMs, this.now() - t0, TICK_LOG.keep);
         if (ack?.ok) {
           this.counts.acked++;
           live.applyAck(ack.data);
@@ -291,7 +292,7 @@ export class DirectorHost {
       this.fail(e);
       return;
     }
-    push(this.personaMs, performance.now() - t0);
+    pushCapped(this.personaMs, performance.now() - t0, TICK_LOG.keep);
     const now = this.now();
     this.personaBudget = Math.min(DIRECTOR_HOST.personaPerSec, this.personaBudget + ((now - this.personaAt) / 1000) * DIRECTOR_HOST.personaPerSec);
     this.personaAt = now;

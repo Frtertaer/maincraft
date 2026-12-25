@@ -49,6 +49,7 @@ import { isPaid } from "../../chaos-director/src/events.js";
 import { parseCommand, hasFreeText, EFFECT_WORDS, TRAIT_WORDS, MUTATION_WORDS, CURSE_WORDS } from "../../chaos-director/src/commands.js";
 import { AntiSpam } from "../../donations/src/antispam.js";
 import { DonationAlertsLive } from "../../donations/src/da-live.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 import { isSafeText } from "../../core/src/text.js";
 import { Moderator } from "../../moderation/src/moderator.js";
 import { MASK } from "../../moderation/src/render.js";
@@ -632,8 +633,8 @@ export class DonationHost {
 
   publishDonation(d) {
     this.stats.published.donation++;
-    this.recent.push({ id: d.id, viewer: d.viewer, amount: d.amount, currency: d.currency, value: d.value, status: d.status, effect: d.effect, reason: d.reason ?? null, source: d.source, at: this.now() });
-    if (this.recent.length > DONATION_HOST.recent) this.recent.splice(0, this.recent.length - DONATION_HOST.recent);
+    const { id, viewer, amount, currency, value, status, effect, reason, source } = d;
+    pushCapped(this.recent, { id, viewer, amount, currency, value, status, effect, reason: reason ?? null, source, at: this.now() }, DONATION_HOST.recent);
     this.publish("donation.event", d);
   }
 

@@ -15,6 +15,7 @@
  */
 import { Rng, hashSeed } from "../../core/src/rng.js";
 import { percentile } from "../../core/src/stats.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 import { makePersona, mutateTraits, withTraits, cleanTraits, MUTATION_PRESETS, ARCHETYPE_TITLES, toAppCharacterFields } from "./persona.js";
 import { EmotionState, EMOTION_TITLES } from "./emotion.js";
 import { GrudgeMemory } from "./memory.js";
@@ -268,10 +269,7 @@ export class CharacterEngine {
       ent.memory.record(ev.type, ev.e, this.t);
       this.applyContext(ent, ev);
       const text = EVENT_TEXT[ev.type];
-      if (text) {
-        ent.recent.push(text);
-        if (ent.recent.length > 3) ent.recent.shift();
-      }
+      if (text) pushCapped(ent.recent, text, 3);
       const situation = this.situationOf(ent, ev);
       if (situation && this.wantsToSpeak(ent, situation)) speak = this.better(speak, { situation, tactic: ev.e?.tactic ?? null, at: this.t });
     }

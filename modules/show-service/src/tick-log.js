@@ -10,6 +10,7 @@
  */
 import { PerformanceObserver } from "node:perf_hooks";
 import { percentile } from "../../core/src/stats.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 
 export const TICK_LOG = Object.freeze({ keep: 1200, keepGc: 256 });
 
@@ -21,12 +22,6 @@ export function summary(xs, digits = 3) {
   return { p50: +percentile(xs, 50).toFixed(digits), p99: +percentile(xs, 99).toFixed(digits), max: +Math.max(...xs).toFixed(digits), n: xs.length };
 }
 
-/** Добавить в кольцо: старое сверх keep уходит. */
-export function push(arr, v, keep = TICK_LOG.keep) {
-  arr.push(v);
-  if (arr.length > keep) arr.splice(0, arr.length - keep);
-}
-
 export class TickLog {
   /** @param {{keep?: number}} [o] сколько тиков помнить (1200 — минута) */
   constructor({ keep = TICK_LOG.keep } = {}) {
@@ -35,7 +30,7 @@ export class TickLog {
     this.ticks = [];
     this.gc = []; // {at, ms} — паузы сборщика по часам performance.now
     this.observer = new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) push(this.gc, { at: e.startTime, ms: e.duration }, TICK_LOG.keepGc);
+      for (const e of list.getEntries()) pushCapped(this.gc, { at: e.startTime, ms: e.duration }, TICK_LOG.keepGc);
     });
     this.observer.observe({ entryTypes: ["gc"] });
   }
@@ -46,7 +41,7 @@ export class TickLog {
 
   /** @param {object} rec запись тика (at — начало шага по performance.now) */
   add(rec) {
-    push(this.ticks, rec, this.keep);
+    pushCapped(this.ticks, rec, this.keep);
   }
 
   /** Последние last записей (по умолчанию все). */

@@ -27,7 +27,7 @@ function hutGrid() {
 }
 
 /** Мини-Директор для поиска: карта, память жара, зоны без взгляда, места пряток. */
-function searchRig({ g = new Grid(64, 64), area = { x: 32, z: 32, r: 12, source: "hint" }, seed = "branch", branches = null, spots = [] } = {}) {
+function searchRig({ g = new Grid(64, 64), area = { x: 32, z: 32, r: 12, source: "hint" }, seed = "branch", branches = null, spots = [], pace = 0.5 } = {}) {
   const d = {
     grid: g,
     map: new MemoryMap(g.w, g.d),
@@ -55,8 +55,8 @@ function searchRig({ g = new Grid(64, 64), area = { x: 32, z: 32, r: 12, source:
     c.o.look = null;
     searchStep(c);
     if (c.o.dir) {
-      m.x += c.o.dir.x * 0.5 * c.o.speedMul;
-      m.z += c.o.dir.z * 0.5 * c.o.speedMul;
+      m.x += c.o.dir.x * pace * c.o.speedMul;
+      m.z += c.o.dir.z * pace * c.o.speedMul;
     }
   };
   return c;
@@ -133,6 +133,52 @@ test("Поиск с веткой «проверять укрытия»: изве
   }
   assert.ok(on.d.noted.planned >= 1 && on.d.noted.visited >= 1, `с веткой: ${JSON.stringify(on.d.noted)}`);
   assert.deepEqual(off.d.noted, { planned: 0, visited: 0 }, "без ветки места из памяти не планируются");
+});
+
+test("Поиск: игрок мелькает на одном месте — моб сразу идёт проверить, но не дважды подряд; в другом — новый план", () => {
+  // Невидимый игрок у хижины: зрение без подтверждения освежает зацепку в одной точке каждый тик. Шаг 0.12 блока
+  // за тик — как у живого зомби в поиске: до места из памяти от зацепки ~7.5 блока, дольше SEARCH.stale
+  const spots = [{ x: 40.5, z: 30.5 }];
+  const glimpse = (c, tick, x = 34) => Object.assign(c.b.mem, { level: 0.2, tick, tau: 40, x, z: 34, source: "sight" });
+  for (let k = 0; k < 20; k++) {
+    const c = searchRig({ seed: `glimpse-${k}`, branches: new Set(["check_hideouts"]), spots, pace: 0.12 });
+    const path = []; // точки, к которым моб шёл, подряд без повторов
+    for (let t = 0; t < 1200; t++) {
+      glimpse(c, c.now + 1);
+      c.step();
+      const poi = c.b.bb.plan.pois[c.b.bb.plan.i];
+      if (poi && poi !== path.at(-1)) path.push(poi);
+    }
+    assert.equal(c.d.noted.visited, 1, `сид ${k}: место из памяти осмотрено, раз за поиск`);
+    assert.equal(c.b.stats.searchPlans, 1, `сид ${k}: план один`);
+    const clues = path.filter((q) => q.kind === "clue").length;
+    assert.ok(clues >= 4 && path.length - clues >= 4, `сид ${k}: ходит и к зацепке (${clues}), и к другим точкам (${path.length - clues})`);
+    assert.ok(path.every((q, i) => i === 0 || q.kind !== "clue" || path[i - 1].kind !== "clue"), `сид ${k}: к зацепке — через другую точку`);
+  }
+  // проблеск один раз, когда моб уже уходит дальше: сразу к зацепке, а не к точке, до которой ещё идти
+  for (let k = 0; k < 20; k++) {
+    const c = searchRig({ seed: `glimpse-once-${k}`, branches: null, spots: [], pace: 0.12 });
+    glimpse(c, 1);
+    c.step();
+    const plan = c.b.bb.plan;
+    const at = () => plan.pois[plan.i];
+    while (plan.i < 2 || plan.dwellUntil) c.step(); // зацепка и ещё одна точка осмотрены, моб идёт к третьей
+    const next = at();
+    glimpse(c, c.now + 1);
+    c.step();
+    assert.equal(c.b.bb.plan, plan, `сид ${k}: план тот же`);
+    assert.equal(at().kind, "clue", `сид ${k}: к зацепке — сразу`);
+    assert.ok(c.o.dir || plan.dwellUntil, `сид ${k}: уже идёт туда или уже там`);
+    while (at()?.kind === "clue") c.step();
+    assert.equal(at(), next, `сид ${k}: потом — к точке, от которой его отвлекли`);
+  }
+  const c = searchRig({ seed: "glimpse-moved", branches: new Set(["check_hideouts"]), spots, pace: 0.12 });
+  glimpse(c, 1);
+  c.step();
+  const plan = c.b.bb.plan;
+  glimpse(c, 2, 34 + SEARCH.moved + 1);
+  c.step();
+  assert.notEqual(c.b.bb.plan, plan, "мелькнул дальше SEARCH.moved — план новый");
 });
 
 test("Поиск: точку пропускает застрявший (нет продвижения stuckTicks), а не медленный; на одну точку — не дольше poiMaxTicks", () => {

@@ -23,6 +23,7 @@
  * пороги). Наружу Директор отдаёт события для Системы A и оверлея (persona-события по EVENT_TYPES).
  */
 import { Rng } from "../../core/src/rng.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 import { MOBS } from "./mobs.js";
 import { LazyField, MAX_EDGE, stepAlong, PROFILES, UNREACHABLE, moveCost, WATER } from "./grid.js";
 import { MemoryMap, SensoryMemory, sense, SENSE } from "./memory.js";
@@ -66,6 +67,8 @@ export const DIRECTOR = Object.freeze({
   rayBudget: 64,
   /** Шумы помнятся столько тиков (моб, проверяющий чувства реже, услышит и прошедший шум). */
   noiseKeep: 10,
+  /** Записей в журналах ушедших мобов и испытаний: сессии симулятора — десятки, а стрим идёт часами. */
+  logKeep: 1024,
 });
 
 /** Базовый состав волн по фазе (веса видов). */
@@ -129,7 +132,7 @@ export class AIDirector {
     this.detector = new CheeseDetector(grid);
     this.menace = new MenaceGauge();
     this.brains = new Map(); // id → MobBrain
-    this.mobLog = []; // итоги ушедших мобов (mobRecord)
+    this.mobLog = []; // итоги ушедших мобов (mobRecord), последние logKeep
     this.mobs = new Map(); // id → моб мира
     this.intel = new SensoryMemory(); // свежайшее, что знают мобы (для макро-уровня)
     this.fields = new Map();
@@ -142,7 +145,7 @@ export class AIDirector {
     this.trial = null;
     this.plan = null; // выбранная контрмера, на которую копится бюджет
     this.trialCooldownUntil = 0;
-    this.trials = [];
+    this.trials = []; // итоги испытаний контрмер, последние logKeep
     this.lowHpNotified = -1e9;
     this.waveSquad = null;
     this.nextOffset = 0;
@@ -597,7 +600,7 @@ export class AIDirector {
     const b = this.brains.get(id);
     if (!b) return;
     for (let i = 0; i < BRAIN_ACTIONS.length; i++) this.stats.actions[i] += b.counts[i];
-    this.mobLog.push(this.mobRecord(b));
+    pushCapped(this.mobLog, this.mobRecord(b), DIRECTOR.logKeep);
     this.stats.senses += b.stats.senses;
     this.stats.thinks += b.stats.thinks;
     this.brains.delete(id);
@@ -609,12 +612,18 @@ export class AIDirector {
     if (this.trial?.units.delete(id) && this.trial.need) this.trial.need.push(b.kind);
   }
 
+  /** Моб ушёл со сцены живым (исчез из мира, убран хостом): немезида помнит, что осталась непобеждённой. */
+  left(id) {
+    this.nemesis.onMobLeft(id);
+    this.unregister(id);
+  }
+
   mobRecord(b) {
     const m = this.mobs.get(b.id);
     return { id: b.id, kind: b.kind, personaKey: m?.personaKey ?? null, counts: Array.from(b.counts) };
   }
 
-  /** Решения каждого моба сессии (погибшие и живые): вид, ключ личности, счётчики действий по BRAIN_ACTIONS. */
+  /** Решения мобов сессии (последние logKeep ушедших и живые): вид, ключ личности, счётчики действий по BRAIN_ACTIONS. */
   mobRecords() {
     return [...this.mobLog, ...[...this.brains.values()].map((b) => this.mobRecord(b))];
   }
@@ -710,12 +719,7 @@ export class AIDirector {
     if (list.length === this.mobs.size) return;
     const live = new Set();
     for (const m of list) live.add(m.id);
-    for (const id of [...this.brains.keys()]) {
-      if (!live.has(id)) {
-        this.nemesis.onMobLeft(id);
-        this.unregister(id);
-      }
-    }
+    for (const id of [...this.brains.keys()]) if (!live.has(id)) this.left(id);
   }
 
   handleEvents(events, now, bot = null) {
@@ -1061,9 +1065,8 @@ export class AIDirector {
     const m = this.mobs.get(b.id);
     if (!m || !this.despawnFn(b.id)) return false;
     this.stats.vanished++;
-    this.nemesis.onMobLeft(b.id);
     if (this.trial?.units.has(b.id)) this.trial.left++;
-    this.unregister(b.id);
+    this.left(b.id);
     return true;
   }
 
@@ -1110,11 +1113,10 @@ export class AIDirector {
     const list = this.nemesis.returnable();
     if (!list.length) return;
     const r = list[0];
-    const boost = NemesisMemory.boost(r.level);
-    const cost = MOBS[r.kind].cost * boost.costMul;
+    const cost = MOBS[r.kind].cost * NemesisMemory.boost(r.level).costMul;
     if (this.budget < cost || this.aliveCost() + cost > b.maxCost) return;
     const sq = this.squads.create(now);
-    const brain = this.doSpawn(r.kind, { hpMul: boost.hpMul, armorBonus: boost.armorBonus, tag: r.id, personaKey: r.personaKey }, { squad: sq, nemesisId: r.id, now });
+    const brain = this.doSpawn(r.kind, NemesisMemory.spawnOpts(r), { squad: sq, nemesisId: r.id, now });
     if (!brain) return;
     this.budget -= cost;
     this.stats.nemesisReturned++;
@@ -1279,7 +1281,7 @@ export class AIDirector {
     // охотник ушёл в тень (лимит наездов, передышка) — не гибель отряда
     const outcome = abandoned ? "abandoned" : wiped ? (t.left > 0 ? "left" : "wiped") : "timeout";
     const rec = { tactic: t.tactic, counter: t.counter, start: t.start, end: now, damage: +t.damage.toFixed(3), reward: +reward.toFixed(3), fell: t.fell, outcome };
-    this.trials.push(rec);
+    pushCapped(this.trials, rec, DIRECTOR.logKeep);
     for (const id of t.units) {
       const b = this.brains.get(id);
       if (!b) continue;

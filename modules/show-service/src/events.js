@@ -2,6 +2,8 @@
  * Последние события сервиса для REST (/api/v1/events): кольцо фиксированного размера с растущим id. Сайт опрашивает
  * с after=<последний id> и получает только новое; если after старше кольца, oldest показывает, что часть потеряна.
  */
+import { pushCapped } from "../../core/src/ring-buffer.js";
+
 export class EventLog {
   constructor(keep = 500, now = () => Date.now()) {
     this.keep = keep;
@@ -12,8 +14,7 @@ export class EventLog {
 
   push(t, d) {
     const e = { id: this.nextId++, at: this.now(), t, d };
-    this.items.push(e);
-    if (this.items.length > this.keep) this.items.shift();
+    pushCapped(this.items, e, this.keep);
     return e;
   }
 

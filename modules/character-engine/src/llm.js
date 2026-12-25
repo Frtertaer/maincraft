@@ -15,6 +15,7 @@
  */
 import { hashSeed } from "../../core/src/rng.js";
 import { percentile } from "../../core/src/stats.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
 
 export const PROVIDERS = Object.freeze(["none", "anthropic", "openai", "ollama"]);
 
@@ -205,8 +206,7 @@ export class LlmClient {
     if (r.ok) {
       this.onSuccess();
       this.counters.ok++;
-      this.latencies.push(ms);
-      if (this.latencies.length > 512) this.latencies.splice(0, this.latencies.length - 512);
+      pushCapped(this.latencies, ms, 512);
       this.cacheSet(key, r.text);
       return { ok: true, text: r.text, cached: false, ms };
     }
