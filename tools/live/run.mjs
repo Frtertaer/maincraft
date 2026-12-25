@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Paper } from "./lib/paper.mjs";
 import { LADDER, STAGES, STAGE_REV, setupStage } from "./lib/stages.mjs";
-import { renderSummary, whyStuck } from "./lib/report.mjs";
+import { annotate, renderSummary, whyStuck } from "./lib/report.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = Object.fromEntries(
@@ -242,4 +242,5 @@ fs.writeFileSync(path.join(opt.out, "summary.json"), JSON.stringify({ opt: { ...
 const md = renderSummary({ opt: { ...opt, goal }, results, LADDER, stageSpec });
 fs.writeFileSync(path.join(opt.out, "summary.md"), md);
 console.log(`\n${md}`);
+if (process.env.GITHUB_ACTIONS) annotate(results, (r) => path.join(opt.out, r.id, "bot.log"), args.skip ? new RegExp(String(args.skip)) : null);
 process.exit(0);

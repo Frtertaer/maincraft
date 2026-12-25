@@ -19,7 +19,7 @@
  },
  "jobs": [
   {
-   "name": "end-hardcore-r1",
+   "name": "end-hardcore-r2",
    "seeds": [
     3101,
     3102,
@@ -51,11 +51,12 @@
     "stage": "end",
     "cmd": "node bot/src/end.js",
     "minutes": 16,
+    "skip": "стрела.в.дракона|выстрел.по|·.путь",
     "hardcore": true
    }
   },
   {
-   "name": "end-normal-r1",
+   "name": "end-normal-r2",
    "seeds": [
     3001,
     3002,
@@ -75,6 +76,7 @@
     "stage": "end",
     "cmd": "node bot/src/end.js",
     "minutes": 16,
+    "skip": "стрела.в.дракона|выстрел.по|·.путь",
     "one-life": true
    }
   }
