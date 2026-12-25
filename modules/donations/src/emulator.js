@@ -6,7 +6,8 @@
  * (/connection/websocket: подключение по socket_connection_token, подписка на `$alerts:donation_<id>` по токену
  * канала, донаты — {result: {channel, data: {seq, data: <донат>}}}, несколько сразу — одним кадром, по JSON в строке;
  * ping). Живой клиент (DonationAlertsLive) подключается к нему так же, как к настоящему. Поломки: dropAll() рвёт сокеты,
- * freeze() — соединения открыты, но мертвы, unsubscribeAll() снимает подписки, refuseSubscribe() отказывает в следующей.
+ * freeze() — соединения открыты, но мертвы, unsubscribeAll() снимает подписки, refuseSubscribe() отказывает в следующей,
+ * donateAround() — донаты в одном кадре с ответом на подписку.
  * Настоящий сервер DonationAlerts этим не проверяется: из облачного контейнера он недоступен.
  *
  * sendWebhook — подписанный вебхук (как его шлёт посредник Boosty или любой сервис): тело + X-Maincraft-Signature.
@@ -65,6 +66,7 @@ export class FakeDonationAlerts {
     this.subscribed = new Set(); // соединения с подпиской
     this.frozen = new Set(); // соединения, которые больше не отвечают
     this.refusal = 0; // код ошибки для следующей подписки
+    this.around = [[], []]; // донаты до и после ответа на следующую подписку, в том же кадре
     this.failures = new Map(); // путь → HTTP-код (одна ошибка на следующий запрос)
     this.seq = 0;
     this.nextId = 90_000_000;
@@ -156,7 +158,9 @@ export class FakeDonationAlerts {
         if (code) return conn.send(JSON.stringify({ id: msg.id, error: { code, message: "permission denied" } }));
         this.subscribed.add(conn);
         this.stats.subscriptions++;
-        conn.send(JSON.stringify({ id: msg.id, result: {} }));
+        const [before, after] = this.around;
+        this.around = [[], []];
+        conn.send([...this.publications(before), JSON.stringify({ id: msg.id, result: {} }), ...this.publications(after)].join("\n"));
       } else if (msg.method === 7 && client) {
         this.stats.pings++;
         conn.send(JSON.stringify({ id: msg.id, result: {} }));
@@ -164,10 +168,24 @@ export class FakeDonationAlerts {
     };
   }
 
-  /** Сообщения канала всем подписанным, одним кадром: по JSON в строке, как Centrifugo. */
-  push(results) {
-    const frame = results.map((r) => JSON.stringify({ result: { channel: this.channel, ...r } })).join("\n");
+  /** Кадр всем подписанным как есть. */
+  send(frame) {
     for (const conn of this.subscribed) if (!this.frozen.has(conn)) conn.send(frame);
+  }
+
+  message(result) {
+    return JSON.stringify({ result: { channel: this.channel, ...result } });
+  }
+
+  /** Донаты сообщениями канала. */
+  publications(donations) {
+    this.stats.donations += donations.length;
+    return donations.map((data) => this.message({ data: { seq: ++this.seq, data } }));
+  }
+
+  /** Донат с полями как у DonationAlerts. */
+  donation({ id = ++this.nextId, username = "Зритель", amount, currency = "RUB", message = "", at = Date.now() }) {
+    return { id, name: "donation", username, message_type: "text", message, amount, currency, is_shown: 0, created_at: daTime(at), shown_at: null };
   }
 
   /**
@@ -179,17 +197,21 @@ export class FakeDonationAlerts {
     return this.donateAll([d])[0];
   }
 
-  /** Несколько донатов одним кадром. */
+  /** Несколько донатов одним кадром: по JSON в строке, как Centrifugo. */
   donateAll(list) {
-    const donations = list.map(({ id = ++this.nextId, username = "Зритель", amount, currency = "RUB", message = "", at = Date.now() }) => ({ id, name: "donation", username, message_type: "text", message, amount, currency, is_shown: 0, created_at: daTime(at), shown_at: null }));
-    this.push(donations.map((data) => ({ data: { seq: ++this.seq, data } })));
-    this.stats.donations += donations.length;
+    const donations = list.map((d) => this.donation(d));
+    this.send(this.publications(donations).join("\n"));
     return donations;
+  }
+
+  /** Донаты в одном кадре с ответом на следующую подписку: до него и после. */
+  donateAround(before, after) {
+    this.around = [before, after].map((list) => list.map((d) => this.donation(d)));
   }
 
   /** Снять подписки со стороны сервера; соединения остаются. */
   unsubscribeAll() {
-    this.push([{ type: 3, data: {} }]);
+    this.send(this.message({ type: 3, data: {} }));
     this.subscribed.clear();
   }
 

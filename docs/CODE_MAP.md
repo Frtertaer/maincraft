@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 373 · функций: 3777 · рёбер вызова: 4242
+Файлов: 377 · функций: 3835 · рёбер вызова: 4281
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -456,7 +456,7 @@ _нет функций_
 | `send` | 34–36 | 1 |  |
 | `createWindow` | 38–75 |  |  |
 | `bootstrap` | 77–339 |  | `aiTest.ts:testAi`, `bridge.ts:normalizeBridgeUrl`, `ensureServerRunning`, `paths.ts:agentDir`, `paths.ts:appPaths`, `sanitize.ts:applySettingsPatch`, `sanitize.ts:normalizeCharacter`, `sanitize.ts:normalizeCommand`, `sanitize.ts:normalizeSettings`, `send` +2 |
-| `settings` | 92–92 | 3 |  |
+| `settings` | 92–92 | 2 |  |
 | `settingsView` | 119–123 | 1 | `settings` |
 | `ensureServerRunning` | 162–186 | 1 | `cleanup`, `onStatus` |
 | `onStatus` | 170–178 | 1 | `cleanup`, `proc-sampler.mjs:ProcSampler.resolve` |
@@ -614,7 +614,7 @@ _нет функций_
 | `mergeProperties` | 36–48 | 1 |  |
 | `portInUse` | 50–61 | 1 | `done` |
 | `done` | 53–56 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
-| `ServerManager.constructor` | 84–92 |  | `index.ts:settings` |
+| `ServerManager.constructor` | 84–92 |  |  |
 | `ServerManager.status` | 94–96 | 3 |  |
 | `ServerManager.recentLogs` | 98–100 |  |  |
 | `ServerManager.running` | 102–104 |  |  |
@@ -751,7 +751,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `useFrameBatchedLog` | 13–41 | 2 |  |
+| `useFrameBatchedLog` | 13–41 | 2 | `service-donations.test.mjs:off` |
 
 ## app/src/renderer/src/lib/store.ts · 244 строк
 
@@ -1134,18 +1134,18 @@ _нет функций_
 | `LiveTerrain.relY` | 159–161 |  | `LiveTerrain.groundAt` |
 | `LiveTerrain.absY` | 164–166 |  | `LiveTerrain.groundAt` |
 
-## modules/ai-director/live/warmup.js · 91 строк
+## modules/ai-director/live/warmup.js · 92 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `Scene.constructor` | 26–41 |  | `at`, `pond`, `wall` |
+| `Scene.constructor` | 26–42 |  | `at`, `pond`, `wall` |
 | `at` | 28–28 | 1 |  |
 | `wall` | 31–31 | 1 |  |
 | `pond` | 32–32 | 1 |  |
 | `now` | 37–37 |  |  |
-| `Scene.step` | 43–62 | 1 | `stand-in.js:encodeSlice` |
-| `WarmUp.constructor` | 71–77 |  |  |
-| `WarmUp.slice` | 80–89 |  | `Scene.step` |
+| `Scene.step` | 44–63 | 1 | `stand-in.js:encodeSlice` |
+| `WarmUp.constructor` | 72–78 |  |  |
+| `WarmUp.slice` | 81–90 |  | `Scene.step` |
 
 ## modules/ai-director/sim/arenas.js · 125 строк
 
@@ -1727,13 +1727,13 @@ _нет функций_
 | `b64` | 123–123 |  |  |
 | `wall` | 197–197 | 1 |  |
 
-## modules/ai-director/test/warmup.test.mjs · 64 строк
+## modules/ai-director/test/warmup.test.mjs · 69 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `stats` | 36–40 |  |  |
-| `measure` | 46–46 |  |  |
-| `mid` | 59–59 |  |  |
+| `measure` | 51–51 |  |  |
+| `mid` | 64–64 |  |  |
 
 ## modules/ai-director/test/world.test.mjs · 313 строк
 
@@ -2186,7 +2186,7 @@ _нет функций_
 | `cleanMessage` | 50–57 | 1 | `text.js:head` |
 | `parseTime` | 65–75 | 2 |  |
 | `valueOf` | 78–83 | 1 |  |
-| `normalize` | 91–107 | 11 | `cleanMessage`, `cleanName`, `valueOf` |
+| `normalize` | 91–107 | 12 | `cleanMessage`, `cleanName`, `valueOf` |
 | `isPaid` | 109–109 | 3 |  |
 
 ## modules/chaos-director/src/index.js · 18 строк
@@ -2254,7 +2254,7 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 129–132 |  |  |
 | `ytItem` | 196–196 |  |  |
-| `fetch` | 227–231 | 16 |  |
+| `fetch` | 227–231 | 15 |  |
 
 ## modules/chaos-director/test/director.test.mjs · 496 строк
 
@@ -2644,42 +2644,47 @@ _нет функций_
 | `AntiSpam.gameplay` | 48–66 |  | `AntiSpam.no`, `fold` |
 | `AntiSpam.message` | 72–88 |  | `fold` |
 
-## modules/donations/src/da-live.js · 142 строк
+## modules/donations/src/da-live.js · 144 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `DonationAlertsLive.constructor` | 32–50 |  |  |
 | `DonationAlertsLive.start` | 52–56 |  | `DonationAlertsLive.connect` |
 | `DonationAlertsLive.stop` | 58–66 |  | `DonationAlertsLive.setState` |
-| `DonationAlertsLive.setState` | 68–72 | 3 |  |
-| `DonationAlertsLive.connect` | 74–113 | 2 | `DonationAlertsLive.lost`, `DonationAlertsLive.setState` |
-| `DonationAlertsLive.lost` | 116–129 | 1 | `DonationAlertsLive.connect`, `DonationAlertsLive.setState` |
-| `DonationAlertsLive.status` | 131–140 |  |  |
+| `DonationAlertsLive.setState` | 68–72 | 4 |  |
+| `DonationAlertsLive.connect` | 74–107 | 2 | `DonationAlertsLive.lost`, `DonationAlertsLive.setState`, `DonationAlertsLive.subscribed` |
+| `DonationAlertsLive.subscribed` | 109–115 | 1 | `DonationAlertsLive.setState` |
+| `DonationAlertsLive.lost` | 118–131 | 1 | `DonationAlertsLive.connect`, `DonationAlertsLive.setState` |
+| `DonationAlertsLive.status` | 133–142 |  |  |
 
-## modules/donations/src/emulator.js · 240 строк
+## modules/donations/src/emulator.js · 262 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `json` | 18–22 | 1 |  |
-| `readJson` | 24–41 | 1 | `FakeDonationAlerts.push`, `proc-sampler.mjs:ProcSampler.resolve` |
-| `pad` | 43–43 | 1 |  |
-| `daTime` | 45–48 | 1 | `pad` |
-| `FakeDonationAlerts.constructor` | 58–79 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
-| `FakeDonationAlerts.start` | 81–87 |  |  |
-| `FakeDonationAlerts.close` | 89–91 | 1 |  |
-| `FakeDonationAlerts.failNext` | 94–96 |  |  |
-| `FakeDonationAlerts.request` | 98–129 | 1 | `json`, `readJson` |
-| `FakeDonationAlerts.connection` | 131–165 | 1 | `FakeDonationAlerts.close` |
-| `FakeDonationAlerts.push` | 168–171 | 3 |  |
-| `FakeDonationAlerts.donate` | 178–180 |  | `FakeDonationAlerts.donateAll` |
-| `FakeDonationAlerts.donateAll` | 183–188 | 1 | `FakeDonationAlerts.push`, `daTime` |
-| `FakeDonationAlerts.unsubscribeAll` | 191–194 |  | `FakeDonationAlerts.push` |
-| `FakeDonationAlerts.refuseSubscribe` | 197–199 |  |  |
-| `FakeDonationAlerts.freeze` | 202–204 |  |  |
-| `FakeDonationAlerts.dropAll` | 207–210 |  |  |
-| `FakeDonationAlerts.subscribers` | 212–214 |  |  |
-| `sendWebhook` | 225–234 |  | `adapters.test.mjs:fetch`, `webhook.js:signWebhook` |
-| `emulatedId` | 237–239 | 1 |  |
+| `json` | 19–23 | 1 |  |
+| `readJson` | 25–42 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
+| `pad` | 44–44 | 1 |  |
+| `daTime` | 46–49 | 1 | `pad` |
+| `FakeDonationAlerts.constructor` | 59–81 |  | `FakeDonationAlerts.connection`, `FakeDonationAlerts.request` |
+| `FakeDonationAlerts.start` | 83–89 |  |  |
+| `FakeDonationAlerts.close` | 91–93 | 1 |  |
+| `FakeDonationAlerts.failNext` | 96–98 |  |  |
+| `FakeDonationAlerts.request` | 100–131 | 1 | `json`, `readJson` |
+| `FakeDonationAlerts.connection` | 133–169 | 1 | `FakeDonationAlerts.close`, `FakeDonationAlerts.publications`, `FakeDonationAlerts.send` |
+| `FakeDonationAlerts.send` | 172–174 | 3 |  |
+| `FakeDonationAlerts.message` | 176–178 | 2 |  |
+| `FakeDonationAlerts.publications` | 181–184 | 2 | `FakeDonationAlerts.message` |
+| `FakeDonationAlerts.donation` | 187–189 | 2 | `daTime` |
+| `FakeDonationAlerts.donate` | 196–198 |  | `FakeDonationAlerts.donateAll` |
+| `FakeDonationAlerts.donateAll` | 201–205 | 1 | `FakeDonationAlerts.donation`, `FakeDonationAlerts.publications`, `FakeDonationAlerts.send` |
+| `FakeDonationAlerts.donateAround` | 208–210 |  | `FakeDonationAlerts.donation` |
+| `FakeDonationAlerts.unsubscribeAll` | 213–216 |  | `FakeDonationAlerts.message`, `FakeDonationAlerts.send` |
+| `FakeDonationAlerts.refuseSubscribe` | 219–221 |  |  |
+| `FakeDonationAlerts.freeze` | 224–226 |  |  |
+| `FakeDonationAlerts.dropAll` | 229–232 |  |  |
+| `FakeDonationAlerts.subscribers` | 234–236 |  |  |
+| `sendWebhook` | 247–256 |  | `adapters.test.mjs:fetch`, `webhook.js:signWebhook` |
+| `emulatedId` | 259–261 | 1 |  |
 
 ## modules/donations/src/index.js · 13 строк
 
@@ -3245,7 +3250,7 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/harness/start.mjs · 101 строк
+## modules/show-service/harness/start.mjs · 105 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3255,9 +3260,10 @@ _нет функций_
 | `RunningService.mode` | 38–40 |  |  |
 | `RunningService.state` | 42–44 | 1 |  |
 | `RunningService.ready` | 47–49 |  | `RunningService.link`, `RunningService.state` |
-| `startBinary` | 53–88 | 1 | `persona.js:r`, `proc-sampler.mjs:ProcSampler.resolve` |
-| `close` | 80–86 |  |  |
-| `startService` | 95–100 | 2 | `startBinary` |
+| `startBinary` | 53–92 | 1 | `persona.js:r`, `proc-sampler.mjs:ProcSampler.resolve` |
+| `orphan` | 58–58 |  |  |
+| `close` | 84–90 |  |  |
+| `startService` | 99–104 | 2 | `startBinary` |
 
 ## modules/show-service/src/api.js · 415 строк
 
@@ -3576,31 +3582,22 @@ _нет функций_
 | `flush` | 392–392 |  |  |
 | `bareHost` | 461–473 |  |  |
 
-## modules/show-service/test/donation-host.test.mjs · 925 строк
+## modules/show-service/test/donation-host.test.mjs · 641 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `don` | 19–19 |  | `events.js:normalize` |
-| `fakeUpstream` | 21–36 | 1 | `control`, `setReply` |
-| `reply` | 23–23 | 1 |  |
-| `setReply` | 28–30 | 1 |  |
-| `control` | 31–34 | 1 | `reply` |
-| `makeHost` | 40–68 |  | `fakeUpstream`, `ledger` |
-| `step` | 58–63 | 1 |  |
-| `run` | 64–66 |  | `step` |
-| `fakeClassifier` | 71–82 |  | `answer` |
-| `answer` | 77–80 | 1 |  |
-| `ledger` | 475–475 | 1 |  |
-| `ledger` | 537–537 | 1 |  |
-| `sleep` | 651–651 | 1 |  |
-| `until` | 652–660 |  | `sleep` |
-| `fakePlugin` | 662–696 |  | `close`, `server.js:startBridgeServer` |
-| `close` | 691–694 | 1 |  |
-| `post` | 723–723 |  | `adapters.test.mjs:fetch` |
-| `get` | 724–724 |  | `adapters.test.mjs:fetch` |
-| `byVasya` | 748–748 |  |  |
-| `byGena` | 781–781 |  |  |
-| `state` | 867–867 |  | `adapters.test.mjs:fetch` |
+| `don` | 15–15 |  | `events.js:normalize` |
+| `fakeUpstream` | 17–32 | 1 | `control`, `setReply` |
+| `reply` | 19–19 | 1 |  |
+| `setReply` | 24–26 | 1 |  |
+| `control` | 27–30 | 1 | `reply` |
+| `makeHost` | 36–64 |  | `fakeUpstream`, `ledger` |
+| `step` | 54–59 | 1 |  |
+| `run` | 60–62 |  | `step` |
+| `fakeClassifier` | 67–78 |  | `answer` |
+| `answer` | 73–76 | 1 |  |
+| `ledger` | 471–471 | 1 |  |
+| `ledger` | 533–533 | 1 |  |
 
 ## modules/show-service/test/donation-ledger.test.mjs · 190 строк
 
@@ -3619,6 +3616,39 @@ _нет функций_
 | `remove` | 19–21 | 1 |  |
 | `statSync` | 22–26 | 1 |  |
 | `readFileSync` | 27–31 | 1 |  |
+
+## modules/show-service/test/service-donations.test.mjs · 518 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `sleep` | 20–20 | 2 |  |
+| `until` | 21–29 | 3 | `sleep` |
+| `fakePlugin` | 31–65 |  | `close`, `server.js:startBridgeServer` |
+| `close` | 60–63 | 1 |  |
+| `settings` | 68–75 |  |  |
+| `tokens` | 80–84 |  | `token` |
+| `token` | 82–82 | 1 |  |
+| `rest` | 87–94 |  | `call` |
+| `call` | 88–92 | 1 | `adapters.test.mjs:fetch` |
+| `watcher` | 97–103 |  |  |
+| `of` | 101–101 |  |  |
+| `byVasya` | 142–142 |  |  |
+| `executed` | 148–148 |  |  |
+| `byGena` | 173–173 |  |  |
+| `donations` | 248–248 |  |  |
+| `off` | 291–291 | 1 |  |
+| `raw` | 306–306 |  | `adapters.test.mjs:fetch` |
+| `rejected` | 315–315 |  |  |
+| `da` | 335–335 | 1 |  |
+| `subscribed` | 336–336 |  | `da`, `until` |
+| `arrived` | 337–337 |  | `until` |
+| `lost` | 361–361 |  |  |
+| `da` | 393–393 | 1 |  |
+| `fakeLlm` | 409–427 |  |  |
+| `close` | 422–425 | 1 |  |
+| `verdict` | 430–430 |  |  |
+| `donate` | 456–465 |  | `sleep`, `until` |
+| `moderation` | 500–500 |  |  |
 
 ## modules/show-service/test/service-wire.test.mjs · 227 строк
 
@@ -4966,13 +4996,15 @@ _нет функций_
 | `main` | 164–184 |  | `opt`, `pack` |
 | `opt` | 166–169 | 1 |  |
 
-## scripts/rust-parity/binary.mjs · 39 строк
+## scripts/rust-parity/binary.mjs · 52 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `missing` | 21–21 |  |  |
-| `rust` | 27–35 | 1 |  |
-| `rustJson` | 38–38 |  | `rust` |
+| `run` | 27–32 | 2 |  |
+| `rust` | 35–39 | 1 | `run` |
+| `rustJson` | 42–42 |  | `rust` |
+| `rustLogged` | 45–51 | 1 | `run` |
 
 ## scripts/rust-parity/config-driver.mjs · 163 строк
 
@@ -5006,6 +5038,24 @@ _нет функций_
 | `pick` | 153–153 | 1 |  |
 | `view` | 156–168 |  |  |
 | `runDirectorJs` | 170–189 |  | `commands.js:parseCommand`, `pick` |
+
+## scripts/rust-parity/files-driver.mjs · 147 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `genFilesTrace` | 52–89 | 1 |  |
+| `donation` | 57–63 | 1 | `events.js:normalize` |
+| `recent` | 64–64 | 2 |  |
+| `blocked` | 65–65 |  |  |
+| `entry` | 66–66 | 1 | `recent` |
+| `write` | 67–75 |  | `donation`, `entry`, `recent` |
+| `writes` | 76–76 |  |  |
+| `breakage` | 77–77 | 1 |  |
+| `run` | 78–87 |  | `breakage` |
+| `runFilesJs` | 92–146 | 1 | `path` |
+| `path` | 94–94 | 3 |  |
+| `open` | 98–111 |  | `path` |
+| `content` | 134–140 |  | `path` |
 
 ## scripts/rust-parity/host-driver.mjs · 206 строк
 
@@ -5276,14 +5326,15 @@ _нет функций_
 |---|---|---|---|
 | `run` | 53–53 |  |  |
 
-## scripts/test/rust-parity-cli.test.mjs · 148 строк
+## scripts/test/rust-parity-cli.test.mjs · 159 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `run` | 19–23 | 1 |  |
 | `common` | 26–26 | 1 |  |
 | `NOW` | 29–29 |  |  |
-| `both` | 109–116 |  | `common`, `run` |
+| `both` | 109–116 | 1 | `common`, `run` |
+| `donations` | 133–133 |  | `both` |
 
 ## scripts/test/rust-parity-donations.test.mjs · 60 строк
 
@@ -5291,9 +5342,36 @@ _нет функций_
 |---|---|---|---|
 | `plain` | 16–16 |  |  |
 
+## scripts/test/rust-parity-files.test.mjs · 59 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `anywhere` | 24–24 | 1 |  |
+| `place` | 28–32 | 1 |  |
+| `compare` | 34–48 |  | `anywhere`, `binary.mjs:rustLogged`, `files-driver.mjs:genFilesTrace`, `files-driver.mjs:runFilesJs`, `place` |
+
 ## scripts/test/rust-parity-host.test.mjs · 62 строк
 
 _нет функций_
+
+## scripts/test/rust-parity-live.test.mjs · 199 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `until` | 24–31 | 4 |  |
+| `js` | 35–41 |  |  |
+| `log` | 36–36 |  |  |
+| `rust` | 42–50 |  |  |
+| `withClient` | 54–63 | 2 |  |
+| `subscribed` | 74–74 |  | `until` |
+| `donated` | 75–75 |  | `until` |
+| `at` | 129–129 |  |  |
+| `failed` | 131–131 | 1 | `until`, `withClient` |
+| `why` | 132–136 |  | `failed` |
+| `issueCertificate` | 161–165 |  | `make` |
+| `make` | 162–162 | 1 |  |
+| `settings` | 179–179 |  |  |
+| `first` | 181–181 |  | `until`, `withClient` |
 
 ## scripts/test/rust-parity-moderation.test.mjs · 113 строк
 

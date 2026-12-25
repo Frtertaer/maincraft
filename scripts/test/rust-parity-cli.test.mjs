@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,7 +95,7 @@ test("токены: те же роли, сроки, номера и отказы
   }
 });
 
-test("запуск сервиса: ошибки параметров, настроек, файла и порта — код 2 и та же причина", { skip }, async () => {
+test("запуск сервиса: ошибки параметров, настроек, файлов и порта — код 2 и та же причина", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "show-cli-"));
   const busy = createServer().listen(0, "127.0.0.1");
   await once(busy, "listening");
@@ -126,6 +126,17 @@ test("запуск сервиса: ошибки параметров, настр
     both(["--env", good], { SHOW_BRIDGE_URL: "http://127.0.0.1/bridge" }); // окружение сильнее файла
     assert.match(both(["--env", good, "--port", port]), new RegExp(`EADDRINUSE: address already in use 127\\.0\\.0\\.1:${port}`));
     if (process.getuid?.() !== 0) assert.match(both(["--env", good, "--port", "1"]), /EACCES: permission denied 127\.0\.0\.1:1/);
+    // состояние донатов, которое нельзя прочитать: шоу с забытым стоп-листом или журналом не начинается
+    const list = join(dir, "blocklist.json");
+    const folder = join(dir, "каталог");
+    mkdirSync(folder);
+    const donations = (env) => both(["--env", good, "--port", "0"], { SHOW_DONATIONS: "1", ...env });
+    writeFileSync(list, "[");
+    assert.match(donations({ SHOW_MODERATION_BLOCKLIST_FILE: list }), /стоп-лист \S+: не JSON/);
+    writeFileSync(list, "{}");
+    assert.match(donations({ SHOW_MODERATION_BLOCKLIST_FILE: list }), /стоп-лист \S+: нужен JSON-массив/);
+    assert.match(donations({ SHOW_MODERATION_BLOCKLIST_FILE: folder }), /стоп-лист \S+: EISDIR/);
+    assert.match(donations({ SHOW_DONATIONS_LEDGER_FILE: folder }), /журнал донатов \S+: EISDIR/);
   } finally {
     busy.close();
     rmSync(dir, { recursive: true, force: true });

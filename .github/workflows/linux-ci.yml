@@ -116,7 +116,7 @@ jobs:
         working-directory: rust
         run: cargo test --workspace --locked
 
-      - name: Parity with the JS modules (bridge, donations, moderation, settings, command line; 200 random scenarios each)
+      - name: Parity with the JS modules (bridge, donations, moderation, files, DonationAlerts, settings, command line; 200 random scenarios each)
         env:
           REQUIRE_RUST_PARITY: '1'
           RUST_PARITY_TRACES: '200'
@@ -125,11 +125,10 @@ jobs:
           cargo build --manifest-path rust/Cargo.toml -p maincraft-parity -p maincraft-show --locked
           node --test scripts/test/rust-parity*.test.mjs
 
-      - name: Show service tests and bridge conformance against the Rust binary
+      - name: Show service tests, bridge conformance and the donation emulator against the Rust binary
         env:
           SHOW_SERVICE_BIN: ${{ github.workspace }}/rust/target/debug/maincraft-show
-        working-directory: modules
-        run: node --test "show-service/test/service*.test.mjs"
+        run: node --test "modules/show-service/test/service*.test.mjs" scripts/test/donation-emulator.test.mjs
 
   app:
     name: App — typecheck, unit tests, build

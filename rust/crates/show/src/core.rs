@@ -5,13 +5,15 @@
 //!   плагин не ответил, режим — CLEAN RUN: наверх ничего не уходит;
 //! - control.chaos и control.director в CLEAN RUN отсекаются ещё здесь (clean_mode), наверху — второй раз.
 //!
-//! Мир сверху отдаётся вниз как есть: keyframe и delta строит хаб.
+//! Мир сверху отдаётся вниз как есть: keyframe и delta строит хаб. chaos.event плагина на команды очереди донатов вниз не
+//! идут: вместо них идут события самой очереди, с id заказа.
 
 use crate::auth::Auth;
 use crate::buckets::Buckets;
 use crate::chaos_source;
 use crate::clock::now_ms;
 use crate::config::{Config, SERVICE_NAME, SERVICE_VERSION};
+use crate::donations::{Donations, Question};
 use crate::events::EventLog;
 use crate::log;
 use crate::upstream::{Command, Happened, LinkState, Upstream, COMMAND_TIMEOUT_MS};
@@ -20,6 +22,9 @@ use maincraft_bridge::hub::{
 };
 use maincraft_bridge::json::num;
 use maincraft_bridge::protocol::{is_mode, PROTO};
+use maincraft_donations::director::OrderId;
+use maincraft_donations::host::Task;
+use maincraft_donations::Moment;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,6 +41,10 @@ const FORWARD: [&str; 6] = [
 ];
 /// Что из них попадает в журнал событий для REST.
 const LOGGED: [&str; 2] = ["chaos.event", "persona.update"];
+/// Сколько ждать ответа плагина на заказ доната.
+const ORDER_TIMEOUT_MS: i64 = 8000;
+/// Признак сущности мира: её призвали зрители.
+const CHAOS_FLAG: i64 = 2;
 
 /// Кому ответ плагина на команду.
 #[derive(Debug)]
@@ -44,6 +53,8 @@ pub enum ReplyTo {
     Rest(oneshot::Sender<Value>),
     /// Клиент хаба: его сессия и requestId.
     Hub { session: String, request: String },
+    /// Очередь донатов: её заказ.
+    Donation(OrderId),
 }
 
 pub type Link = Upstream<ReplyTo>;
@@ -112,10 +123,12 @@ pub struct Core {
     world_dirty: bool,
     pub buckets: Buckets,
     started_at: i64,
+    /// None — донаты выключены.
+    donations: Option<Donations>,
 }
 
 impl Core {
-    pub fn new(cfg: &Config, auth: Arc<Auth>) -> Self {
+    pub fn new(cfg: &Config, auth: Arc<Auth>, donations: Option<Donations>) -> Self {
         let now = now_ms();
         let mut options = HubOptions::new(
             Box::new(move |token| match auth.verify(token) {
@@ -146,6 +159,7 @@ impl Core {
             world_dirty: false,
             buckets: Buckets::default(),
             started_at: now,
+            donations,
         }
     }
 
@@ -165,15 +179,42 @@ impl Core {
         rx
     }
 
+    /// Очередь донатов и то, что она должна знать о сервере; None — донаты выключены.
+    pub fn donations<T>(&mut self, f: impl FnOnce(&mut Donations, &Moment) -> T) -> Option<T> {
+        let donations = self.donations.as_mut()?;
+        let world = &self.plugin.link.world;
+        let summoned = |e: &&Map<String, Value>| {
+            let flags = e.get("flags").and_then(Value::as_i64);
+            flags.is_some_and(|flags| flags & CHAOS_FLAG != 0)
+        };
+        let alive = world.entities.values().filter(summoned).count();
+        let last = |t: &str| self.last.get(t).unwrap_or(&Value::Null);
+        let at = Moment {
+            now: now_ms(),
+            show: self.hub.is_show(),
+            link: self.plugin.link.is_open(),
+            telemetry: last("telemetry.server"),
+            bot: last("bot.status"),
+            warden: last("warden.state"),
+            chaos_alive: if world.ready { alive as u32 } else { 0 },
+        };
+        Some(f(donations, &at))
+    }
+
     /// Раз в 100 мс: затихшие клиенты, команды без ответа.
     pub fn tick(&mut self) {
         self.hub.sweep();
         self.plugin.link.tick(now_ms());
     }
 
-    /// После любого изменения: разобрать, что пришло от плагина, и отдать накопленное клиентам.
+    /// После любого изменения: сделать, что просит очередь донатов, разобрать, что пришло от плагина, и отдать накопленное
+    /// клиентам.
     pub fn settle(&mut self) {
-        while let Some(happened) = self.plugin.link.pop() {
+        loop {
+            self.donation_tasks();
+            let Some(happened) = self.plugin.link.pop() else {
+                break;
+            };
             match happened {
                 Happened::State(state, code) => self.link_state(state, code),
                 Happened::Message(msg) => self.plugin_message(&msg),
@@ -193,6 +234,48 @@ impl Core {
             // запрос могли бросить, не дождавшись
             ReplyTo::Rest(tx) => drop(tx.send(ack)),
             ReplyTo::Hub { session, request } => self.hub.complete(&session, &request, Ok(ack)),
+            ReplyTo::Donation(order) => {
+                self.donations(|d, at| d.host.answered(order, &ack, at));
+            }
+        }
+    }
+
+    fn donation_tasks(&mut self) {
+        let now = now_ms();
+        let tasks = self.donations.as_mut().map(|d| d.host.take_tasks());
+        for task in tasks.unwrap_or_default() {
+            let Some(donations) = &mut self.donations else {
+                return;
+            };
+            match task {
+                Task::Publish { t, d } => self.publish(t, &d, true),
+                Task::Command {
+                    order,
+                    request_id,
+                    d,
+                } => {
+                    let command = Command {
+                        t: "control.chaos",
+                        d,
+                        to: ReplyTo::Donation(order),
+                        request_id: Some(request_id),
+                        timeout_ms: ORDER_TIMEOUT_MS,
+                    };
+                    self.plugin.link.control(command, now);
+                }
+                // сервис останавливается — спрашивать уже некого
+                Task::Classify { ticket, text } => {
+                    let _ = donations.questions.send(Question { ticket, text });
+                }
+                Task::Ledger(record) => {
+                    if let Some(ledger) = &mut donations.ledger {
+                        ledger.write(record, now);
+                    }
+                }
+                Task::Journal(entry) => donations.store.journal(&entry),
+                Task::Blocklist(list) => donations.store.save_blocked(&list),
+                Task::Log(line) => log::line(&line),
+            }
         }
     }
 
@@ -206,6 +289,9 @@ impl Core {
 
     fn plugin_message(&mut self, msg: &Value) {
         let (t, d) = (msg["t"].as_str().unwrap_or_default(), &msg["d"]);
+        if t == "chaos.event" && self.donations(|q, _| q.host.owns(d)) == Some(true) {
+            return;
+        }
         match t {
             "welcome" => self.mirror_mode(&d["mode"], "welcome"),
             "mode.state" => {
@@ -228,6 +314,7 @@ impl Core {
         self.event("mode.state", &state);
         let label = state["label"].as_str().unwrap_or_default();
         log::line(&format!("режим плагина: {label} ({source})"));
+        self.donations(|d, at| d.host.mode_changed(at));
     }
 
     /// Сообщение всем подписанным клиентам и, если logged, в журнал событий.
@@ -312,7 +399,6 @@ impl Core {
         put("world", shown);
         put("events", json!({"last": self.events.last_id()}));
         put("clients", self.hub.clients.len().into());
-        put("donations", json!({"enabled": false}));
         out
     }
 

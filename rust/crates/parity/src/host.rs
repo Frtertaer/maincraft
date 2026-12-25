@@ -8,7 +8,7 @@ use maincraft_donations::host::{
     Before, DonationHost, Nearby, Options, Pending, Record, Task, Via,
 };
 use maincraft_donations::{Moment, ViewerEvent};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 struct Trace {
     host: DonationHost,
@@ -169,8 +169,7 @@ impl Trace {
                     donationalerts: None,
                     classifier: Some(json!({"requests": 5})),
                     store: json!({"files": 0}),
-                    ledger: (op["ledger"] == true)
-                        .then(|| Map::from_iter([("file".to_string(), json!(true))])),
+                    ledger: (op["ledger"] == true).then(|| json!({"file": true})),
                 };
                 let view = host.moderation_view(20, Some(json!({"requests": 5})), at.now);
                 json!({"status": host.status(&at, near), "view": view})

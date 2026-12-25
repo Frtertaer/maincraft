@@ -3,7 +3,7 @@
 
 use maincraft_bridge::json::{self, num, utf16_len};
 use maincraft_moderation::check::{fold_names, name_key, scan as check, Banwords};
-use maincraft_moderation::classifier::{parse_classification, prompt, Classification};
+use maincraft_moderation::classifier::{self, parse_classification, Classification};
 use maincraft_moderation::moderator::{
     Answer, Blocked, Event, Millis, OnError, Origin, Params, Refusal, State, Submission, Target,
     Why,
@@ -88,10 +88,7 @@ fn one_text(op: &[Value]) -> Value {
             }
             None => Value::Null,
         },
-        "prompt" => {
-            let (system, user) = prompt(s);
-            json!([system, user])
-        }
+        "prompt" => json!([classifier::system(), classifier::question(s)]),
         "action" => Spec::parse(s).map(spec_json).into(),
         "overrides" => match parse_overrides(s) {
             Ok(list) => list
@@ -228,14 +225,8 @@ fn params(v: &Value) -> Params {
 }
 
 fn blocked(v: &Value) -> Vec<Blocked> {
-    let row = |b: &Value| Blocked {
-        key: text_of(&b["key"]).to_string(),
-        name: b["name"].as_str().map(String::from),
-        at: b["at"].as_i64().unwrap_or(0),
-        by: b["by"].as_str().unwrap_or("file").to_string(),
-        reason: b["reason"].as_str().map(String::from),
-    };
-    v.as_array().into_iter().flatten().map(row).collect()
+    let list = v.as_array().into_iter().flatten();
+    list.filter_map(Blocked::read).collect()
 }
 
 pub fn options(o: &Value) -> ModeratorOptions {

@@ -85,7 +85,8 @@ export class DonationAlertsLive {
         this.onEvent(e);
       },
       onStatus: (s, info) => {
-        if (s === "closed") this.lost(c, info.reason);
+        if (s === "subscribed") this.subscribed();
+        else if (s === "closed") this.lost(c, info.reason);
         else if (s === "error") this.log(`DonationAlerts: донат не обработан: ${info.message}`);
       },
     });
@@ -98,18 +99,19 @@ export class DonationAlertsLive {
           timeout = this.timers.setTimeout(() => reject(new Error("DonationAlerts: таймаут подключения")), this.p.connectTimeoutMs);
         }),
       ]);
-      if (c !== this.client) return; // остановлен или заменён, пока шло подключение
-      this.attempt = 0;
-      this.stats.subscribed++;
-      this.lastError = null;
-      this.setState("subscribed");
-      this.log("DonationAlerts: подписка на донаты есть");
     } catch (e) {
-      if (c !== this.client) return;
       this.lost(c, String(e?.message ?? e));
     } finally {
       if (timeout) this.timers.clearTimeout(timeout);
     }
+  }
+
+  subscribed() {
+    this.attempt = 0;
+    this.stats.subscribed++;
+    this.lastError = null;
+    this.setState("subscribed");
+    this.log("DonationAlerts: подписка на донаты есть");
   }
 
   /** Связь потеряна или не установлена: закрыть и назначить повтор. */

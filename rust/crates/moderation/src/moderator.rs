@@ -28,7 +28,7 @@ use crate::rules::rules;
 use crate::text::{head, sanitize_name};
 use crate::uni;
 use indexmap::IndexMap;
-use maincraft_bridge::json::num;
+use maincraft_bridge::json::{num, to_number};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashSet, VecDeque};
@@ -211,6 +211,21 @@ pub struct Blocked {
     pub at: Millis,
     pub by: String,
     pub reason: Option<String>,
+}
+
+impl Blocked {
+    /// Запись из файла стоп-листа: у правленой руками обязателен только ключ.
+    pub fn read(v: &Value) -> Option<Self> {
+        let text = |name: &str| v[name].as_str().map(str::to_string);
+        let at = to_number(&v["at"]);
+        Some(Self {
+            key: text("key").filter(|key| !key.is_empty())?,
+            name: text("name"),
+            at: if at.is_finite() { at as Millis } else { 0 },
+            by: text("by").unwrap_or_else(|| "file".into()),
+            reason: text("reason"),
+        })
+    }
 }
 
 /// Откуда текст: общее у всех событий о нём.

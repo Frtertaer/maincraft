@@ -6,6 +6,7 @@
 //! плагин Paper ──ws, одна сессия──▶ link ▶ upstream ─▶ core (хаб) ──ws /api/v1/bridge──▶ оверлеи, сайт
 //!                                                        │   └─ REST /api/v1/… , статика /overlay и /m/…
 //!                                                        └─ команды наверх: control.mode, control.chaos, …
+//! вебхук, эмулятор, DonationAlerts ──▶ donations (очередь, фильтр текстов) ──▶ core: события оверлея, control.chaos
 //! ```
 //!
 //! Состояние — в [`core::Core`], синхронно и под одним замком ([`service::Service::with`]); сокеты, таймеры и файлы —
@@ -19,8 +20,11 @@ pub mod chaos_source;
 pub mod clock;
 pub mod config;
 pub mod core;
+pub mod donations;
 pub mod env;
 pub mod events;
+pub mod fetch;
+pub mod files;
 pub mod http;
 pub mod io_error;
 pub mod link;

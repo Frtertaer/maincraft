@@ -54,6 +54,10 @@ async function startBinary(bin, env, log) {
   const given = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined));
   const child = spawn(bin, [], { env: { PATH: process.env.PATH, ...given }, stdio: ["ignore", "pipe", "pipe"] });
   const exited = new Promise((r) => child.once("exit", (code, signal) => r({ code, signal })));
+  // прогон упал, не остановив сервис, — процесс не остаётся сиротой
+  const orphan = () => child.kill("SIGKILL");
+  process.once("exit", orphan);
+  child.once("exit", () => process.off("exit", orphan));
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (s) => (stderr += s));
   const address = new Promise((resolve) => {

@@ -13,10 +13,14 @@
 //! - `rng`, `intake`, `antispam`, `director` — генератор случайных чисел и донаты (см. donations)
 //! - `host` — сценарий очереди донатов целиком (см. host)
 //! - `dotenv`, `config` — файл .env и настройки show-сервиса (см. show)
+//! - `files` — журнал донатов, стоп-лист и журнал модерации на диске (см. files)
+//! - `live` — живое соединение DonationAlerts: одна строка на вход, событие на строку, пока не остановят (см. live)
 
 mod donations;
+mod files;
 mod host;
 mod hub_trace;
+mod live;
 mod moderation;
 mod show;
 
@@ -51,6 +55,8 @@ fn main() {
             "host" => host::run(&line),
             "dotenv" => show::dotenv(&line),
             "config" => show::config(&line),
+            "files" => files::run(&line),
+            "live" => live::run(&line),
             other => {
                 eprintln!("неизвестный режим {other:?}, список — в начале main.rs");
                 std::process::exit(2);

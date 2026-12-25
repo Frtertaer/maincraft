@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
+import { startService } from "../../modules/show-service/harness/start.mjs";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../donation-emulator.mjs");
 
@@ -28,7 +28,7 @@ test("donation-emulator: подписанный вебхук, Boosty, повто
     SHOW_DONATIONS_EMULATOR: "1",
     SHOW_DONATIONS_WEBHOOK_SECRET: randomBytes(32).toString("base64url"),
   };
-  const service = await startShowService(configFromEnv(env), { log: () => {} });
+  const service = await startService(env);
   const dir = mkdtempSync(join(tmpdir(), "donation-emulator-"));
   const envFile = join(dir, "show.env");
   writeFileSync(envFile, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n"));
@@ -62,7 +62,7 @@ test("donation-emulator: подписанный вебхук, Boosty, повто
     for (const r of [hook, again, boosty, wrong, em, burst, sign]) {
       assert.ok(!r.out.includes(env.SHOW_DONATIONS_WEBHOOK_SECRET) && !r.out.includes(env.SHOW_API_SECRET), "секреты не печатаются");
     }
-    const st = service.donations.status();
+    const st = (await service.state()).donations;
     assert.equal(st.adapters.webhook.accepted, 1);
     assert.equal(st.adapters.webhook.duplicates, 1);
     assert.equal(st.adapters.boosty.accepted, 1);

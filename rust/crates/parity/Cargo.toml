@@ -18,3 +18,4 @@ maincraft-core = { path = "../core" }
 maincraft-donations = { path = "../donations" }
 maincraft-moderation = { path = "../moderation" }
 maincraft-show = { path = "../show" }
+tokio = { version = "1", features = ["rt", "net", "time"] }

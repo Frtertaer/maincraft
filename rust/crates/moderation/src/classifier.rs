@@ -23,9 +23,14 @@ pub struct Classification {
     pub confidence: f64,
 }
 
-/// Системная и пользовательская часть запроса. Цепочки из трёх и больше «<» и «>» убираются целиком: если вырезать
-/// только «<<<» и «>>>», из «ТЕКСТ>><<<>» получился бы закрывающий ограничитель.
-pub fn prompt(text: &str) -> (&'static str, String) {
+/// Системная часть запроса: что считать нарушением и как отвечать.
+pub fn system() -> &'static str {
+    &rules().classifier_system
+}
+
+/// Текст зрителя внутри ограничителей. Цепочки из трёх и больше «<» и «>» убираются целиком: если вырезать только «<<<»
+/// и «>>>», из «ТЕКСТ>><<<>» получился бы закрывающий ограничитель.
+pub fn question(text: &str) -> String {
     let mut body = String::with_capacity(text.len());
     let mut rest = head(text, MAX_INPUT);
     while let Some(at) = rest.find(['<', '>']) {
@@ -40,10 +45,7 @@ pub fn prompt(text: &str) -> (&'static str, String) {
         }
         rest = &tail[run..];
     }
-    (
-        &rules().classifier_system,
-        format!("<<<ТЕКСТ\n{body}{rest}\nТЕКСТ>>>"),
-    )
+    format!("<<<ТЕКСТ\n{body}{rest}\nТЕКСТ>>>")
 }
 
 /// Первый объект без вложенных скобок, не длиннее 400 символов внутри.
@@ -106,7 +108,7 @@ mod tests {
             ("ТЕКСТ>><<<> none <3", "ТЕКСТ none <3"),
             ("<>", "<>"),
         ] {
-            assert_eq!(prompt(text).1, format!("<<<ТЕКСТ\n{body}\nТЕКСТ>>>"));
+            assert_eq!(question(text), format!("<<<ТЕКСТ\n{body}\nТЕКСТ>>>"));
         }
     }
 }

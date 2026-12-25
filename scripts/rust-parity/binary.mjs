@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const BIN = process.env.MAINCRAFT_PARITY_BIN || join(ROOT, "rust/target/debug/maincraft-parity");
+export const BIN = process.env.MAINCRAFT_PARITY_BIN || join(ROOT, "rust/target/debug/maincraft-parity");
 /** Сам show-сервис на Rust: для тестов командной строки и живых проверок. */
 export const SHOW_BIN = process.env.SHOW_SERVICE_BIN || join(ROOT, "rust/target/debug/maincraft-show");
 const REQUIRED = process.env.REQUIRE_RUST_PARITY === "1";
@@ -23,16 +23,29 @@ const missing = (bin, crate) => (!existsSync(bin) && !REQUIRED ? `нет ${bin}:
 export const skip = missing(BIN, "maincraft-parity");
 export const skipShow = missing(SHOW_BIN, "maincraft-show");
 
-/** Строки на вход бинарнику в режиме mode → строки ответа. */
-export function rust(mode, lines) {
+/** Всё, что бинарник напечатал, построчно. */
+function run(mode, lines) {
   const r = spawnSync(BIN, [mode], { input: lines.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`maincraft-parity ${mode}: код ${r.status}\n${r.stderr}`);
-  const out = r.stdout.split("\n");
-  if (out.at(-1) === "") out.pop();
+  return r.stdout.replace(/\n$/, "").split("\n");
+}
+
+/** Строки на вход бинарнику в режиме mode → строки ответа. */
+export function rust(mode, lines) {
+  const out = run(mode, lines);
   assert.equal(out.length, lines.length, `${mode}: ответов столько же, сколько входов`);
   return out;
 }
 
 /** То же для JSON: значения на вход, значения на выходе. */
 export const rustJson = (mode, inputs) => rust(mode, inputs.map((x) => JSON.stringify(x))).map((x) => JSON.parse(x));
+
+/** То же для режима, который пишет и лог сервиса (строки со временем впереди): {out: значения, log: строки без времени}. */
+export function rustLogged(mode, inputs) {
+  const lines = run(mode, inputs.map((x) => JSON.stringify(x)));
+  const stamp = /^\d{4}-\d\d-\d\dT\S+ /;
+  const out = lines.filter((line) => !stamp.test(line)).map((line) => JSON.parse(line));
+  assert.equal(out.length, inputs.length, `${mode}: ответов столько же, сколько входов`);
+  return { out, log: lines.filter((line) => stamp.test(line)).map((line) => line.replace(stamp, "")) };
+}

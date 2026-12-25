@@ -1,6 +1,7 @@
-//! Исходящие соединения: TCP и TLS (rustls, корневые сертификаты Mozilla; свои — в файле SSL_CERT_FILE).
+//! Исходящие соединения: TCP и TLS (rustls, корневые сертификаты Mozilla; свои — в файле SSL_CERT_FILE), WebSocket.
 
 use crate::io_error;
+use hyper::header::{HeaderValue, USER_AGENT};
 use hyper::Uri;
 use std::sync::{Arc, LazyLock};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -9,9 +10,19 @@ use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{crypto::aws_lc_rs, ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{client_async_with_config, WebSocketStream};
+
+/// Как сервис называет себя чужим серверам.
+pub const AGENT: &str = concat!("maincraft-show/", env!("CARGO_PKG_VERSION"));
+/// Кадры моста — до 64 КиБ; остальное — запас на чужие серверы.
+const MAX_MESSAGE: usize = 1 << 20;
 
 pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+pub type Socket = WebSocketStream<Box<dyn Stream>>;
 
 static TLS: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -46,4 +57,22 @@ pub async fn connect(uri: &Uri) -> Result<Box<dyn Stream>, String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(Box::new(stream))
+}
+
+/// Открыть WebSocket по адресу ws(s)://. Ошибка — без адреса.
+pub async fn websocket(url: &str) -> Result<Socket, String> {
+    let uri: Uri = url.parse().map_err(|_| "неверный адрес".to_string())?;
+    let io = connect(&uri).await?;
+    let mut request = uri.into_client_request().map_err(|e| e.to_string())?;
+    let agent = HeaderValue::from_static(AGENT);
+    request.headers_mut().insert(USER_AGENT, agent);
+    let config = WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .write_buffer_size(0)
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let (socket, _) = client_async_with_config(request, io, Some(config))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(socket)
 }

@@ -5,30 +5,33 @@
 //! используются, поэтому CORS открыт по умолчанию. Тело — JSON до 16 КБ.
 //!
 //! Порядок проверок у всех маршрутов один ([`ROUTES`]): функция выключена → 404 с причиной; токен и роль → 401 или 403;
-//! тело; обработчик (паника в нём — 500 service_error, сервис работает дальше).
+//! тело; обработчик (паника в нём — 500 service_error, сервис работает дальше). У вебхука донатов вместо токена —
+//! подпись тела.
 
 use crate::clock::now_ms;
-use crate::config::{Config, API_PREFIX, REST_CONTROL_PER_SEC};
+use crate::config::{Config, Donations, API_PREFIX, REST_CONTROL_PER_SEC};
 use crate::core::{refusal, Core};
 use crate::http::{self, Response};
 use crate::service::Service;
-use crate::{chaos_source, log};
+use crate::{chaos_source, random};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use maincraft_bridge::json::{self, string_to_number, to_js_string};
 use maincraft_bridge::protocol::is_mode;
+use maincraft_donations::host::Via;
+use maincraft_donations::webhook::{self, Preset, Rejected, SIGNATURE_HEADER};
+use maincraft_donations::ViewerEvent;
 use maincraft_moderation::uni::is_space;
 use serde_json::{json, Map, Value};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use tokio::sync::oneshot;
 
 const MAX_BODY: usize = 16 * 1024;
-
-/// Кто меняет режим: только консоль владельца.
-const MODE_ROLES: &[&str] = &["operator"];
-/// Кто управляет шоу: сайт и консоль владельца.
-const CONTROL_ROLES: &[&str] = &["app", "operator"];
+/// Вебхуки донатов — одно ведро на всех: сервис за прокси, адрес отправителя у всех один.
+const WEBHOOK_PER_SEC: f64 = 20.0;
+const WEBHOOK_BURST: f64 = 40.0;
+/// Действий модератора в секунду на токен. Отдельно от управления игрой: во время рейда тексты снимают пачкой.
+const MODERATION_PER_SEC: f64 = 10.0;
 
 /// Токен маршрута.
 enum Access {
@@ -37,6 +40,35 @@ enum Access {
     /// Любая роль с верной подписью.
     Token,
     Roles(&'static [&'static str]),
+}
+
+/// Режим меняет только консоль владельца.
+const OWNER: Access = Access::Roles(&["operator"]);
+/// Шоу управляют сайт и консоль владельца.
+const CONTROL: Access = Access::Roles(&["app", "operator"]);
+/// Тексты зрителей видят и решают по ним консоль владельца и модератор — не сайт и не оверлей.
+const MODERATION: Access = Access::Roles(&["operator", "moderator"]);
+
+/// Что должно быть включено, чтобы маршрут был.
+#[derive(Clone, Copy)]
+enum Needs {
+    Nothing,
+    Webhook,
+    Emulator,
+    Donations,
+}
+
+impl Needs {
+    /// Чего не хватает.
+    fn missing(self, cfg: &Donations) -> Option<&'static str> {
+        let (there, reason) = match self {
+            Needs::Nothing => return None,
+            Needs::Webhook => (cfg.webhook_secret.is_some(), "webhook_off"),
+            Needs::Emulator => (cfg.emulator, "emulator_off"),
+            Needs::Donations => (true, "moderation_off"),
+        };
+        (!cfg.enabled || !there).then_some(reason)
+    }
 }
 
 /// Ответ обработчика.
@@ -79,47 +111,76 @@ impl Call<'_> {
     }
 }
 
+type Handler = fn(&mut Core, &Call) -> Answer;
+
+enum Run {
+    /// Тело — объект JSON.
+    Json(Handler),
+    /// Тело — подписанные донаты.
+    Webhook(Preset),
+}
+
 pub struct Route {
     pub method: &'static str,
     pub path: &'static str,
+    needs: Needs,
     access: Access,
-    run: fn(&mut Core, &Call) -> Answer,
+    run: Run,
 }
 
-pub static ROUTES: [Route; 5] = [
-    Route {
-        method: "GET",
-        path: "/health",
-        access: Access::Open,
-        run: |core, _| Answer::Now(200, core.health()),
-    },
-    Route {
-        method: "GET",
-        path: "/state",
-        access: Access::Token,
-        run: |core, call| {
-            let with_world = call.query("world") == Some("1");
-            Answer::Now(200, call.service.state(core, with_world))
-        },
-    },
-    Route {
-        method: "GET",
-        path: "/events",
-        access: Access::Token,
-        run: events,
-    },
-    Route {
-        method: "POST",
-        path: "/mode",
-        access: Access::Roles(MODE_ROLES),
-        run: mode,
-    },
-    Route {
-        method: "POST",
-        path: "/chaos",
-        access: Access::Roles(CONTROL_ROLES),
-        run: chaos,
-    },
+impl Route {
+    const fn new(method: &'static str, path: &'static str, access: Access, run: Run) -> Self {
+        Self {
+            method,
+            path,
+            needs: Needs::Nothing,
+            access,
+            run,
+        }
+    }
+
+    const fn get(path: &'static str, access: Access, run: Handler) -> Self {
+        Self::new("GET", path, access, Run::Json(run))
+    }
+
+    const fn post(path: &'static str, access: Access, run: Handler) -> Self {
+        Self::new("POST", path, access, Run::Json(run))
+    }
+
+    const fn webhook(path: &'static str, preset: Preset) -> Self {
+        Self::new("POST", path, Access::Open, Run::Webhook(preset)).needs(Needs::Webhook)
+    }
+
+    /// Действие модератора.
+    const fn moderation(path: &'static str, run: Handler) -> Self {
+        Self::post(path, MODERATION, run).needs(Needs::Donations)
+    }
+
+    const fn needs(self, needs: Needs) -> Self {
+        Self { needs, ..self }
+    }
+}
+
+pub static ROUTES: [Route; 13] = [
+    Route::get("/health", Access::Open, |core, _| {
+        Answer::Now(200, core.health())
+    }),
+    Route::get("/state", Access::Token, state),
+    Route::get("/events", Access::Token, events),
+    Route::post("/mode", OWNER, mode),
+    Route::post("/chaos", CONTROL, chaos),
+    Route::webhook("/donations/webhook", Preset::Generic),
+    Route::webhook("/donations/webhook/boosty", Preset::Boosty),
+    Route::post("/donations/emulate", CONTROL, emulate).needs(Needs::Emulator),
+    Route::get("/moderation", MODERATION, moderation).needs(Needs::Donations),
+    Route::moderation("/moderation/approve", |c, call| {
+        moderate(c, call, "approve")
+    }),
+    Route::moderation("/moderation/remove", |c, call| moderate(c, call, "remove")),
+    Route::moderation("/moderation/block", |c, call| moderate(c, call, "block")),
+    Route::moderation("/moderation/unblock", |c, call| {
+        moderate(c, call, "unblock")
+    }),
 ];
 
 fn refuse(status: u16, reason: &str) -> Answer {
@@ -141,6 +202,11 @@ fn status_for(ack: &Value) -> u16 {
         // сервер разобрал команду и отказал: нет места, нет Вардена, неизвестное воздействие…
         _ => 422,
     }
+}
+
+fn state(core: &mut Core, call: &Call) -> Answer {
+    let with_world = call.query("world") == Some("1");
+    Answer::Now(200, call.service.state(core, with_world))
 }
 
 fn events(core: &mut Core, call: &Call) -> Answer {
@@ -191,6 +257,74 @@ fn chaos(core: &mut Core, call: &Call) -> Answer {
     Answer::Ack(core.command("control.chaos", d))
 }
 
+/// Верные донаты — в очередь; ответ — сколько принято.
+fn accept(core: &mut Core, via: Via, events: Vec<ViewerEvent>, errors: &[Rejected]) -> Answer {
+    if events.is_empty() {
+        let body = json!({"ok": false, "reason": "bad_request", "errors": errors});
+        return Answer::Now(400, body);
+    }
+    let took = core.donations(|d, at| d.host.accept(events, via, at));
+    let took = took.unwrap_or_default();
+    let body = json!({
+        "ok": true,
+        "accepted": took.accepted,
+        "duplicates": took.duplicates,
+        // негодные отсеял разбор: они в errors
+        "invalid": 0,
+        "errors": errors,
+    });
+    Answer::Now(200, body)
+}
+
+/// Донат без денег; id можно не давать.
+fn emulate(core: &mut Core, call: &Call) -> Answer {
+    if !control_allowed(core, call) {
+        return refuse(429, "rate_limited");
+    }
+    let with_id = |e: &Value| {
+        let mut e = e.clone();
+        if e.is_object() && e["id"].is_null() {
+            e["id"] = format!("emu-{}", random::hex(16)).into();
+        }
+        e
+    };
+    let payload = match call.field("events") {
+        Value::Array(list) => json!({"events": list.iter().map(with_id).collect::<Vec<_>>()}),
+        _ => with_id(&call.body.clone().into()),
+    };
+    let rates = &call.service.cfg.donations.rates;
+    let (events, errors) = webhook::parse(&payload, Preset::Emulator, now_ms() as f64, rates);
+    let ids: Vec<String> = events.iter().map(ViewerEvent::key).collect();
+    let mut answer = accept(core, Via::Emulator, events, &errors);
+    if let Answer::Now(200, body) = &mut answer {
+        body["ids"] = ids.into();
+    }
+    answer
+}
+
+/// Очередь текстов, журнал решений и стоп-лист.
+fn moderation(core: &mut Core, call: &Call) -> Answer {
+    let journal = call.limit("journal", 50.0, 500.0) as usize;
+    let stats = call.service.classifier_stats();
+    let view = core.donations(|d, at| d.host.moderation_view(journal, stats, at.now));
+    Answer::Now(200, view.unwrap_or_default())
+}
+
+fn moderate(core: &mut Core, call: &Call, action: &str) -> Answer {
+    let (bucket, rate) = (format!("moderation:{}", call.caller), MODERATION_PER_SEC);
+    if !core.buckets.take(&bucket, rate, rate, now_ms()) {
+        return refuse(429, "rate_limited");
+    }
+    let done = core.donations(|d, at| d.host.moderate(action, &call.body, &call.caller, at));
+    let done = done.unwrap_or_default();
+    let status = match done["reason"].as_str() {
+        None => 200,
+        Some("not_found") => 404,
+        Some(_) => 400,
+    };
+    Answer::Now(status, done)
+}
+
 // -------------------------------------------------------------------------------------------------- запрос и ответ
 
 /// Токен из `Authorization: Bearer …`.
@@ -225,11 +359,14 @@ fn authorize(service: &Service, access: &Access, headers: &HeaderMap) -> Result<
     Ok(format!("{}:{sub}", auth.role))
 }
 
+async fn raw_body(req: &mut Request<Incoming>) -> Result<Vec<u8>, Answer> {
+    let raw = http::read_body(req.body_mut(), MAX_BODY).await;
+    raw.map_err(|(status, reason)| refuse(status, reason))
+}
+
 /// Тело JSON-объектом; пустое — пустой объект.
-async fn body_of(body: &mut Incoming) -> Result<Map<String, Value>, Answer> {
-    let raw = http::read_body(body, MAX_BODY)
-        .await
-        .map_err(|(status, reason)| refuse(status, reason))?;
+async fn body_of(req: &mut Request<Incoming>) -> Result<Map<String, Value>, Answer> {
+    let raw = raw_body(req).await?;
     let text = String::from_utf8_lossy(&raw);
     if text.is_empty() {
         return Ok(Map::new());
@@ -240,17 +377,84 @@ async fn body_of(body: &mut Incoming) -> Result<Map<String, Value>, Answer> {
     }
 }
 
+/// Донаты площадки или посредника. Подписаны байты тела, поэтому подпись проверяется до разбора.
+async fn receive_donations(
+    service: &Service,
+    mut req: Request<Incoming>,
+    preset: Preset,
+) -> Result<Answer, Answer> {
+    let cfg = &service.cfg.donations;
+    let secret = cfg.webhook_secret.as_ref();
+    let secret = secret.ok_or_else(|| refuse(404, "webhook_off"))?;
+    let via = match preset {
+        Preset::Boosty => Via::Boosty,
+        Preset::Generic | Preset::Emulator => Via::Webhook,
+    };
+    let reject = |core: &mut Core, reason: &str| {
+        core.donations(|d, _| d.host.rejected(via, reason));
+    };
+    let allowed = service.with(|core| {
+        let (rate, burst) = (WEBHOOK_PER_SEC, WEBHOOK_BURST);
+        let allowed = core.buckets.take("webhook", rate, burst, now_ms());
+        if !allowed {
+            reject(core, "rate_limited");
+        }
+        allowed
+    });
+    if !allowed {
+        return Err(refuse(429, "rate_limited"));
+    }
+    let body = raw_body(&mut req).await?;
+    let headers = req.headers().get_all(SIGNATURE_HEADER).iter();
+    let signature: Vec<String> = headers
+        .map(|h| h.as_bytes().iter().map(|b| char::from(*b)).collect())
+        .collect();
+    let now = now_ms();
+    let payload = webhook::verify(
+        secret.reveal(),
+        Some(&signature.join(", ")),
+        &body,
+        now / 1000,
+    )
+    .map_err(|why| (401, why))
+    .and_then(|()| json::parse(&String::from_utf8_lossy(&body)).map_err(|_| (400, "bad_json")));
+    let run = |core: &mut Core| {
+        let payload = match payload {
+            Ok(payload) => payload,
+            Err((status, why)) => {
+                reject(core, why);
+                return refuse(status, why);
+            }
+        };
+        let (events, errors) = webhook::parse(&payload, preset, now as f64, &cfg.rates);
+        if events.is_empty() {
+            reject(core, errors.first().map_or("empty", |e| e.reason));
+        }
+        accept(core, via, events, &errors)
+    };
+    service
+        .guarded("вебхук донатов", run)
+        .ok_or_else(|| refuse(500, "service_error"))
+}
+
 async fn answer(
     service: &Service,
     mut req: Request<Incoming>,
     route: &Route,
 ) -> Result<Answer, Answer> {
+    if let Some(reason) = route.needs.missing(&service.cfg.donations) {
+        return Err(refuse(404, reason));
+    }
     let caller = authorize(service, &route.access, req.headers())?;
+    let run = match route.run {
+        Run::Json(run) => run,
+        Run::Webhook(preset) => return receive_donations(service, req, preset).await,
+    };
     let query = req.uri().query().unwrap_or_default().as_bytes();
     let query = form_urlencoded::parse(query).into_owned().collect();
     let body = match route.method {
         "GET" => Map::new(),
-        _ => body_of(req.body_mut()).await?,
+        _ => body_of(&mut req).await?,
     };
     let call = Call {
         service,
@@ -258,14 +462,9 @@ async fn answer(
         caller,
         body,
     };
-    let run = AssertUnwindSafe(|| service.with(|core| (route.run)(core, &call)));
-    catch_unwind(run).map_err(|_| {
-        log::line(&format!(
-            "ошибка в обработчике {} {}",
-            route.method, route.path
-        ));
-        refuse(500, "service_error")
-    })
+    service
+        .guarded(route.path, |core| run(core, &call))
+        .ok_or_else(|| refuse(500, "service_error"))
 }
 
 fn cors(cfg: &Config, headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
@@ -333,4 +532,35 @@ pub async fn respond(service: &Service, req: Request<Incoming>) -> Response {
     };
     res.headers_mut().extend(cors);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Маршруты, названные в документации: метод, пробелы, адрес.
+    fn documented() -> BTreeSet<String> {
+        let text = include_str!("../../../../docs/WEB_API.md");
+        let mut out = BTreeSet::new();
+        for (at, _) in text.match_indices(API_PREFIX) {
+            let method = text[..at].trim_end_matches([' ', '`']);
+            let method = ["GET", "POST"].into_iter().find(|m| method.ends_with(m));
+            let path = &text[at + API_PREFIX.len()..];
+            let end = path.find(|c: char| !matches!(c, 'a'..='z' | '/' | '-' | '_'));
+            let path = &path[..end.unwrap_or(path.len())];
+            if let Some(method) = method {
+                out.insert(format!("{method} {path}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn routes_are_those_in_the_documentation() {
+        let documented = documented();
+        let routes = ROUTES.iter().map(|r| format!("{} {}", r.method, r.path));
+        assert_eq!(routes.collect::<BTreeSet<_>>(), documented);
+        assert_eq!(documented.len(), ROUTES.len(), "маршрут повторяется");
+    }
 }

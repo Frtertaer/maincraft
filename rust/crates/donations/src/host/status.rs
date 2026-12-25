@@ -15,19 +15,27 @@ pub struct Nearby {
     pub webhook: bool,
     pub emulator: bool,
     /// Соединение DonationAlerts; None — выключено.
-    pub donationalerts: Option<Map<String, Value>>,
+    pub donationalerts: Option<Value>,
     /// Счётчики классификатора.
     pub classifier: Option<Value>,
     /// Файлы стоп-листа и журнала модерации.
     pub store: Value,
-    /// Файл журнала донатов.
-    pub ledger: Option<Map<String, Value>>,
+    /// Файл журнала донатов; None — журнала нет.
+    pub ledger: Option<Value>,
 }
 
 pub(super) type Counts = IndexMap<String, u64>;
 
 pub(super) fn bump(counts: &mut Counts, key: &str) {
     *counts.entry(key.to_string()).or_default() += 1;
+}
+
+/// Объект, дополненный полями другого.
+fn with(mut head: Value, rest: Value) -> Value {
+    if let (Value::Object(head), Value::Object(rest)) = (&mut head, rest) {
+        head.extend(rest);
+    }
+    head
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -119,11 +127,7 @@ impl DonationHost {
     }
 
     pub fn status(&self, at: &Moment, near: Nearby) -> Value {
-        let with = |mut head: Map<String, Value>, rest: Value| {
-            head.extend(rest.as_object().cloned().unwrap_or_default());
-            Value::Object(head)
-        };
-        let enabled = |on: bool| Map::from_iter([("enabled".to_string(), Value::from(on))]);
+        let enabled = |on: bool| json!({ "enabled": on });
         let intake = |via: Via| json!(self.intake[via as usize]);
         let queue: Vec<_> = self
             .director
@@ -138,15 +142,13 @@ impl DonationHost {
             let pool = json!({"value": num(value), "price": num(price), "contributors": n});
             (e.id().to_string(), pool)
         };
-        let moderation = json!({"waitingForClassifier": self.waiting.len(), "store": near.store});
-        let moderation = match self.moderator.status(near.classifier) {
-            Value::Object(status) => with(status, moderation),
-            other => other,
-        };
-        let recovery = with(Map::new(), json!(self.recovery));
+        let moderation = with(
+            self.moderator.status(near.classifier),
+            json!({"waitingForClassifier": self.waiting.len(), "store": near.store}),
+        );
         let ledger = near.ledger.map(|status| {
-            let mut recovery = recovery;
-            recovery["waiting"] = self.recovering.len().into();
+            let waiting = json!({"waiting": self.recovering.len()});
+            let recovery = with(json!(self.recovery), waiting);
             with(status, json!({ "recovery": recovery }))
         });
         json!({
@@ -161,7 +163,7 @@ impl DonationHost {
                 "emulator": with(enabled(near.emulator), intake(Via::Emulator)),
                 "donationalerts": match near.donationalerts {
                     Some(live) => with(live, intake(Via::DonationAlerts)),
-                    None => enabled(false).into(),
+                    None => enabled(false),
                 },
             },
             "queue": queue,

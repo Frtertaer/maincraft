@@ -2,10 +2,9 @@
 //! (пауза, повтор команд, конец по 4401) — в `upstream.rs`.
 
 use crate::clock::now_ms;
-use crate::net;
+use crate::net::{self, Socket};
 use crate::service::Service;
 use futures_util::{SinkExt, StreamExt};
-use hyper::Uri;
 use maincraft_bridge::protocol::{close, LIMITS};
 use std::future::pending;
 use std::sync::Arc;
@@ -13,16 +12,11 @@ use std::time::Duration;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
 use tokio::time::{interval_at, sleep, timeout, Instant};
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{client_async_with_config, WebSocketStream};
-
-type Socket = WebSocketStream<Box<dyn net::Stream>>;
 
 /// Соединение оборвалось без кадра закрытия.
 const ABNORMAL: u16 = 1006;
-/// Кадры плагина — до 64 КиБ; запас на чужую реализацию моста.
-const MAX_MESSAGE: usize = 1 << 20;
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 const fn ms(x: f64) -> Duration {
@@ -57,27 +51,13 @@ pub async fn run(service: Arc<Service>) {
 async fn connection(service: &Service, stop: &mut watch::Receiver<bool>) -> u16 {
     service.with(|core| core.link().connecting(now_ms()));
     let opened = tokio::select! {
-        opened = timeout(ms(LIMITS.connect_timeout_ms), open(&service.cfg.upstream.url)) => opened,
+        opened = timeout(ms(LIMITS.connect_timeout_ms), net::websocket(&service.cfg.upstream.url)) => opened,
         () = Service::stopped(stop) => return close::NORMAL,
     };
     match opened {
         Ok(Ok(socket)) => talk(service, socket, stop).await,
         _ => ABNORMAL,
     }
-}
-
-async fn open(url: &str) -> Result<Socket, String> {
-    let uri: Uri = url.parse().map_err(|_| "адрес".to_string())?;
-    let io = net::connect(&uri).await?;
-    let config = WebSocketConfig::default()
-        .read_buffer_size(16 * 1024)
-        .write_buffer_size(0)
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
-    let (socket, _) = client_async_with_config(uri, io, Some(config))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(socket)
 }
 
 async fn talk(service: &Service, mut socket: Socket, stop: &mut watch::Receiver<bool>) -> u16 {

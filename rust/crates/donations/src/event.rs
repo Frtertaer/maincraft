@@ -37,8 +37,8 @@ pub enum Kind {
 /// Донат или подписка зрителя. Порядок полей — как в журнале донатов на диске.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewerEvent {
-    pub id: String,
     pub source: Source,
+    pub id: String,
     #[serde(rename = "type")]
     pub kind: Kind,
     /// Имя, очищенное от управляющих символов и разметки; пустое — «Аноним».

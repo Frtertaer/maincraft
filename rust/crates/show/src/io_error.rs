@@ -2,24 +2,41 @@
 
 use std::io;
 
+/// Ошибки Linux, которые бывают у файлов и сокетов.
+const NAMES: [(i32, &str); 24] = [
+    (1, "EPERM"),
+    (2, "ENOENT"),
+    (5, "EIO"),
+    (12, "ENOMEM"),
+    (13, "EACCES"),
+    (16, "EBUSY"),
+    (17, "EEXIST"),
+    (20, "ENOTDIR"),
+    (21, "EISDIR"),
+    (23, "ENFILE"),
+    (24, "EMFILE"),
+    (27, "EFBIG"),
+    (28, "ENOSPC"),
+    (30, "EROFS"),
+    (36, "ENAMETOOLONG"),
+    (39, "ENOTEMPTY"),
+    (98, "EADDRINUSE"),
+    (99, "EADDRNOTAVAIL"),
+    (101, "ENETUNREACH"),
+    (104, "ECONNRESET"),
+    (110, "ETIMEDOUT"),
+    (111, "ECONNREFUSED"),
+    (113, "EHOSTUNREACH"),
+    (122, "EDQUOT"),
+];
+
 /// Код ошибки, как `e.code` в Node.
 pub fn code(e: &io::Error) -> String {
-    let name = match e.raw_os_error() {
-        Some(1) => "EPERM",
-        Some(2) => "ENOENT",
-        Some(5) => "EIO",
-        Some(13) => "EACCES",
-        Some(20) => "ENOTDIR",
-        Some(21) => "EISDIR",
-        Some(24) => "EMFILE",
-        Some(28) => "ENOSPC",
-        Some(30) => "EROFS",
-        Some(98) => "EADDRINUSE",
-        Some(99) => "EADDRNOTAVAIL",
-        Some(n) => return format!("errno {n}"),
-        None => return e.to_string(),
+    let Some(errno) = e.raw_os_error() else {
+        return e.to_string();
     };
-    name.to_string()
+    let known = NAMES.iter().find(|(n, _)| *n == errno);
+    known.map_or_else(|| format!("errno {errno}"), |(_, name)| name.to_string())
 }
 
 /// Причина отказа открыть файл.

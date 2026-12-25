@@ -431,6 +431,7 @@ dependencies = [
  "maincraft-moderation",
  "maincraft-show",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

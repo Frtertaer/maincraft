@@ -962,7 +962,10 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
 ### 9.7 Проверка
 
 - Модульные тесты: `modules/donations/test`, `modules/moderation/test`, `modules/show-service/test/donation-host.test.mjs`,
-  `scripts/test/donation-emulator.test.mjs`, JUnit `DonationPolicyTest`.
+  JUnit `DonationPolicyTest`.
+- Донаты сквозь сервис — вебхук, перезапуск, DonationAlerts, классификатор, эмулятор:
+  `modules/show-service/test/service-donations.test.mjs`, `scripts/test/donation-emulator.test.mjs`. Одни и те же тесты
+  проходят на обеих реализациях сервиса: Node и, с `SHOW_SERVICE_BIN=…/maincraft-show`, Rust.
 - Сквозной тест на настоящем Paper 1.21.1: `node server-pack/scripts/donations-e2e.mjs --accept-eula`.
   - Цепочка: вебхук, Boosty, DonationAlerts (двойник) и эмулятор → очередь → плагин в SHOW MODE → бот видит
     насмешку, немезиду с именем из доната и всплеск угрозы → оверлей в Chromium.
