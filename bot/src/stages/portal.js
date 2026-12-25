@@ -123,7 +123,8 @@ export const lighter = {
     if (!c.inv.has("iron_ingot")) return ingot(c);
     if (c.inv.has("flint")) { if (!(await c.act.make("flint_and_steel"))) throw new Fail(c.act.why ?? "craft", "flint_and_steel"); return; }
     if (c.inv.has("gravel")) return knock(c);
-    const known = () => c.sight.known(["gravel"], { limit: 1, radius: 60, filter: (p) => !(c.badGravel?.has(`${p.x},${p.y},${p.z}`)) })[0];
+    const wet = (p) => [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some(([x, y, z]) => c.cells.at(p.x + x, p.y + y, p.z + z) & F.WATER);
+    const known = () => c.sight.known(["gravel"], { limit: 1, radius: 60, filter: (p) => !c.badGravel?.has(`${p.x},${p.y},${p.z}`) && !wet(p) })[0];
     const g = known();
     if (!g) return delve(c, () => !!known(), "gravel");
     const p = new Vec3(g.x, g.y, g.z);
@@ -186,7 +187,17 @@ export const water = {
       return last;
     };
     const src = known();
-    if (!src.length) return delve(c, () => known().length > 0, "water");
+    if (!src.length) {
+      // the pond above is a sure thing, the cave below a lottery: up again while the way is not too long
+      const w = c.memory.water, f = c.nav.feet();
+      if (w && (c._pondTries ??= 0) < 3 && f.y > -25 && Math.hypot(w[0] - f.x, w[2] - f.z) < 180) {
+        c.journal.note(`water: back to the one seen at ${w}`);
+        await c.nav.go(goal.near(new Vec3(...w), 3), { timeout: 6000, soft: true, until: () => known().length > 0 });
+        c._pondTries++; // a fight on the way does not count
+        return;
+      }
+      return delve(c, () => known().length > 0, "water");
+    }
     const goalCells = src.slice(0, 40);
     try { await c.nav.go(scoopGoal(c, goalCells), { timeout: 1600 }); } catch (e) { if (e instanceof Fail) for (const p of goalCells) (c.badWater ??= new Set()).add(`${p.x >> 2},${p.z >> 2}`); throw e; }
     for (const p of near(c, src, 5)) if (await scoop(c, p)) return;
@@ -210,8 +221,8 @@ export const lava = {
     const seen = () => !!lakeNow(c);
     const l = c.memory.lake; // a lake known from before: go and look at it again
     if (l && (c._lakeTries ??= 0) < 4) {
-      c._lakeTries++;
       await c.nav.go(goal.near(new Vec3(...l).offset(0, 2, 0), 4), { mode: "mole", timeout: 4000, until: seen, soft: true, plan: c.memory.site ? { keep: new Frame(c.memory.site).keep } : {} });
+      c._lakeTries++;
       if (seen()) return;
     }
     await delve(c, seen, "lava");
@@ -347,7 +358,7 @@ function nearPortal(c, x, y, z) {
   return false;
 }
 
-export const TO_NETHER = [picks, lighter, water, lava, portal, nether, foothold];
+export const TO_NETHER = [picks, water, lighter, lava, portal, nether, foothold];
 
 // ---- lava ----------------------------------------------------------------------------------------------------------
 /** Ten still sources close together, all of them seen by the bot. */

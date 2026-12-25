@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import mineflayer from "mineflayer";
+import { watchLandmarks } from "./landmarks.js";
 import { followServer, watchStalls, getSpeed, wall } from "./warp.js";
 import { Journal } from "./journal.js";
 import { Alarm, Dead, Fail } from "./errors.js";
@@ -39,6 +40,7 @@ export async function connect({ host = "127.0.0.1", port = 25565, username = "Mo
     bot.once("end", (r) => rej(new Error(`end: ${r}`)));
   });
   c.init();
+  watchLandmarks(c);
   c.survive.enabled = false; // nobody to handle an alarm yet, even when the bot joins under water
   try { await c.chunksLoaded(); } finally { c.survive.enabled = true; }
   return c;

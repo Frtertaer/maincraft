@@ -298,14 +298,17 @@ export class Survive {
   async surface() {
     const c = this.ctx, { bot } = c;
     const ok = () => (bot.oxygenLevel ?? 20) >= 16;
-    // straight up only when the air is really there, else every tick goes into the way out
-    const C = c.cells.refresh();
-    const f = c.nav.feet();
-    let up = 0;
-    while (up < 24 && C.at(f.x, f.y + 1 + up, f.z) & F.WATER) up++;
-    if (up < 24 && C.at(f.x, f.y + 1 + up, f.z) & F.PASS) for (let t = 0; t < 30 + up * 12 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    // straight up only when the water above ends in air, and only while it brings the head higher
+    const shaft = () => { const f = c.nav.feet(), C = c.cells.refresh(); for (let y = f.y + 1; y < f.y + 24; y++) { const w = C.at(f.x, y, f.z); if (w & F.WATER) continue; return !!(w & F.PASS); } return false; };
+    for (let t = 0, best = -1e9, at = 0; t < 160 && !ok() && shaft(); t++) {
+      const y = bot.entity.position.y;
+      if (y > best + 0.1) { best = y; at = t; }
+      if (t - at > 15 && this.headWet()) break;
+      bot.setControlState("jump", true);
+      await c.tick();
+    }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, digCost: 25, swim: 6, dive: 0 } }); // with wet feet every dig takes 25 times longer
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
