@@ -74,6 +74,7 @@ export class Runner {
   async attempt(s) {
     const c = this.ctx;
     const deadline = c.ticks + (s.budget ?? 24000);
+    const seen = {};
     for (;;) {
       try {
         c.deadline = deadline;
@@ -82,6 +83,8 @@ export class Runner {
         c.nav.halt();
         if (e instanceof Alarm) {
           c.journal.log("alarm", { ...e.threat, stage: s.name, hp: c.bot.health });
+          // the same trouble again and again: the step itself leads into it, let the stage choose another way
+          if ((seen[e.threat.kind] = (seen[e.threat.kind] ?? 0) + 1) > 15) return { fail: `alarms_${e.threat.kind}`, detail: `${seen[e.threat.kind]} times` };
           try { await c.survive.handle(e.threat); } catch (x) { if (x instanceof Dead) return { dead: true }; if (!(x instanceof Fail)) throw x; }
           continue;
         }

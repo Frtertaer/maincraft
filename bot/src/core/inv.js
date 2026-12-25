@@ -36,7 +36,11 @@ export class Inv {
   toolFor(state, { mustHarvest = false } = {}) {
     const C = this.ctx.cells;
     let best = null, bestT = C.digTicks(state, null), bestH = C.harvests(state, null);
+    // the last good pickaxe is not worn down on plain rock while a stone one is there
+    const spare = this.items.find((i) => i.name === "stone_pickaxe" && this.usesLeft(i) > 1);
+    const thrifty = spare && C.harvests(state, spare);
     for (const it of this.items) {
+      if (thrifty && /^(iron|diamond)_pickaxe$/.test(it.name) && this.usesLeft(it) < 130) continue;
       if (!/_(pickaxe|axe|shovel|sword|hoe)$|^shears$/.test(it.name)) continue;
       if (this.usesLeft(it) <= 1) continue;
       const t = C.digTicks(state, it), h = C.harvests(state, it);

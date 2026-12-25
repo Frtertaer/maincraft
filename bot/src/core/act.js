@@ -213,6 +213,16 @@ export class Act {
 
   /** A crafting table / furnace within reach, or one placed next to the bot from the inventory. */
   async station(name, busy = []) {
+    let spot = await this._station(name, busy);
+    if (!spot && this.ctx.inv.has(name)) {
+      // standing in a river or on a ledge: find a proper place first
+      await this.ctx.nav.go(goal.workplace(this.ctx), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
+      spot = await this._station(name, busy);
+    }
+    if (!spot) this.why = `no_place:${name}`;
+    return spot;
+  }
+  async _station(name, busy) {
     const { ctx, bot } = this;
     const C = ctx.cells;
     const near = C.find(name, { radius: 5, limit: 5, minY: Math.floor(bot.entity.position.y) - 3, maxY: Math.floor(bot.entity.position.y) + 4 }).find((p) => this.visibleFace(p) && !busy.some((b) => b.x === p.x && b.y === p.y && b.z === p.z));
@@ -224,6 +234,8 @@ export class Act {
     const spots = [];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1]) spots.push(new Vec3(f.x + dx, f.y + dy, f.z + dz));
     C.refresh();
+    // never dig out a neighbour station: a second furnace in its niche would throw the first one's load on the floor
+    spots.splice(0, spots.length, ...spots.filter((s) => !busy.some((b) => b.x === s.x && b.y === s.y && b.z === s.z) && !/^(crafting_table|furnace|chest|.*_furnace)$/.test(C.name(s.x, s.y, s.z) ?? "")));
     // free cell with something to lean on, else a niche in the wall
     for (const s of spots) if (C.at(s.x, s.y, s.z) & F.REPL && !(C.at(s.x, s.y, s.z) & (F.WATER | F.LAVA)) && C.at(s.x, s.y - 1, s.z) & F.STAND && (await this.place(s, { item: name }))) return s;
     for (const s of spots) {
@@ -273,7 +285,8 @@ export class Act {
     if (table && !(await this.make("crafting_table"))) return false;
     if (part.stick && inv.count("stick") < part.stick * lack && !(await this.make("stick", part.stick * lack))) return false;
     const planks = (part.planks ?? 0) * (name === "stick" ? Math.ceil(lack / 4) : lack) + wooden * lack;
-    if (planks && !(await this.planks(planks))) return false;
+    if (planks && !(await this.planks(planks))) { this.why = "no_wood"; return false; }
+    this.why = "no_materials";
     return this.craft(name, want, opt);
   }
 
@@ -330,16 +343,14 @@ export class Act {
     const fuelItem = ctx.inv.find(fuel);
     if (!fuelItem || !jobs.length) return false;
     const per = /coal$/.test(fuelItem.name) ? 8 : /planks|_log|_wood|_stem/.test(fuelItem.name) ? 1.5 : 0.5;
-    // the longest job is halved while there is a furnace left for it
-    const parts = jobs.map(([name, n]) => ({ name, n: Math.min(n, 64) }));
-    while (parts.length < furnaces) {
-      const big = parts.reduce((x, y) => (y.n > x.n ? y : x));
-      if (big.n < 4) break;
-      const half = big.n >> 1;
-      big.n -= half;
-      parts.push({ name: big.name, n: half });
+    // one furnace per kind, the spare ones go to the kind that would take the longest; loads of one kind are even
+    const kinds = jobs.map(([name, n]) => ({ name, n, k: 1 })).sort((x, y) => y.n - x.n).slice(0, furnaces);
+    for (let left = furnaces - kinds.length; left > 0; left--) {
+      const big = kinds.reduce((x, y) => (y.n / y.k > x.n / x.k ? y : x));
+      if (big.n / big.k < 3) break;
+      big.k++;
     }
-    parts.sort((x, y) => y.n - x.n).splice(furnaces);
+    const parts = kinds.flatMap(({ name, n, k }) => Array.from({ length: k }, (_, i) => ({ name, n: Math.min(64, Math.floor((n + i) / k)) }))).sort((x, y) => y.n - x.n);
     const load = [];
     try {
       for (const { name, n } of parts) {

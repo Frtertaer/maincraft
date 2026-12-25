@@ -2,7 +2,7 @@
  * Mining without X-ray: take ore that was seen, else drive a straight 1x2 tunnel at the best height and watch the walls.
  */
 import vec3 from "vec3";
-import { Fail } from "./errors.js";
+import { Alarm, Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
 import { oreLevels, oreBlocks, oreDrop } from "./versions.js";
@@ -52,6 +52,8 @@ export class Mine {
       await c.nav.go(goal.reach(p), { mode: "mole", timeout: 1500, stall: 500 });
       if (!(await c.act.dig(p, { mustHarvest: true }))) throw new Fail("ore_dig");
     } catch (e) {
+      // ore that drowns or burns the miner is not worth a second trip
+      if (e instanceof Alarm && /drown|lava/.test(e.threat.kind)) this.bad.set(k(o), c.ticks + 24000);
       if (!(e instanceof Fail) || e.reason === "budget" || e.reason === "no_tool") throw e;
       this.bad.set(k(o), c.ticks + 24000);
       return false;

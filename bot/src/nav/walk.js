@@ -242,7 +242,8 @@ export class Walker {
       bot.setControlState("forward", true);
       const slow = edge && along < 1.0;
       bot.setControlState("sneak", !!(edge === "lava" && along < 0.6 && !inWater && e.onGround && b.t === M.WALK));
-      bot.setControlState("sprint", !!(sprint && !slow && !deepDrop && (bot.food ?? 20) > 6));
+      // бег в воде сервер считает плаванием лёжа: глаза опускаются под поверхность, и бот тонет, хотя физика держит его стоя
+      bot.setControlState("sprint", !!(sprint && !slow && !deepDrop && !inWater && !wetB && (bot.food ?? 20) > 6));
       let jump = false;
       if (b.t === M.UP || b.t === M.STEP_PLACE) {
         const rise = feetB - p.y;

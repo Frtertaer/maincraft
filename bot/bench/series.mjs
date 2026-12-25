@@ -1,5 +1,6 @@
 /**
- * Debug series on accelerated worlds: node bench/series.mjs --seeds 1001-1008 --until iron [--lanes 2] [--minutes 60]
+ * Debug series on accelerated worlds: node bench/series.mjs --seeds 1001-1008 --until iron [--lanes 2] [--minutes 60] [--hardcore 1] [--show 1]
+ * --show prints the end of the journal of every world that did not make it (for GitHub Actions, where only logs are kept).
  * Prints one line per world and the reasons of the failures. Official numbers come from tools/live/run.mjs.
  */
 import { spawn } from "node:child_process";
@@ -10,7 +11,7 @@ const until = a.until ?? "iron", lanes = Number(a.lanes ?? 2), minutes = a.minut
 const here = new URL(".", import.meta.url).pathname;
 const rows = [];
 const run = (seed, lane) => new Promise((res) => {
-  const p = spawn(`${here}try.sh`, [String(seed), String(25650 + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true });
+  const p = spawn(`${here}try.sh`, [String(seed), String(25650 + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
   p.on("exit", () => {
     let r = {}, deaths = [];
     try {
@@ -27,6 +28,14 @@ const run = (seed, lane) => new Promise((res) => {
   });
 });
 await Promise.all(Array.from({ length: lanes }, async (_, lane) => { while (seeds.length) await run(seeds.shift(), lane); }));
+if (a.show) for (const r of rows.filter((x) => !x.ok || x.deaths.length)) {
+  console.log(`\n===== ${r.seed} ${r.reason}`);
+  try {
+    const lines = readFileSync(`${root}/${until}-${r.seed}/journal.jsonl`, "utf8").trim().split("\n");
+    const cut = r.deaths.length ? lines.findIndex((l) => l.includes('"type":"death"')) + 1 : lines.length;
+    for (const l of lines.slice(Math.max(0, cut - 45), cut)) console.log(l.slice(0, 700));
+  } catch (e) { console.log(String(e.message)); try { console.log(readFileSync(`${root}/${until}-${r.seed}/bot.log`, "utf8").slice(-3000)); } catch { console.log("no bot.log"); } }
+}
 const ok = rows.filter((r) => r.ok).length;
 console.log(`TOTAL ${ok}/${rows.length} reached ${until}, deaths ${rows.reduce((s, r) => s + r.deaths.length, 0)}`);
 writeFileSync(`${root}/series-${until}-${Date.now()}.json`, JSON.stringify(rows, null, 1));

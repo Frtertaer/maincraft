@@ -18,11 +18,16 @@ const { Vec3 } = vec3;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const RUN = 3.6;
+/** Work needs a floor: swimming on the spot sinks, and a dig there takes 25 times longer. */
+const onFloor = (C, g) => (g.list ? goal.any(g.list.map((x) => onFloor(C, x))) : !g.floor ? g : {
+  h: g.h,
+  done: (x, y, z) => !(C.at(x, y + 1, z) & F.WATER) && (!(C.at(x, y, z) & F.WATER) || !!(C.at(x, y - 1, z) & F.STAND)) && g.done(x, y, z),
+});
 const flat = (dx, dz) => (Math.abs(dx) + Math.abs(dz)) * RUN;
 
 export const MODES = {
   walk: {},
-  mole: { cave: 16, openAir: 12, wet: 5000, maxDrop: 2, weight: 5, maxNodes: 80000 },
+  mole: { cave: 16, openAir: 12, wet: 5000, waterCell: 120, maxDrop: 2, weight: 5, maxNodes: 80000 },
 };
 
 export const goal = {
@@ -33,6 +38,7 @@ export const goal = {
   y: (level) => ({ done: (x, y) => y === level, h: (x, y) => Math.abs(y - level) * 5 }),
   /** Beside the block with the arm in reach, or under / above it. */
   reach: (p) => ({
+    floor: true,
     done: (x, y, z) => {
       const d = Math.abs(x - p.x) + Math.abs(z - p.z), dy = p.y - y;
       return (d === 1 && dy >= -1 && dy <= 2) || (d === 0 && dy >= 2 && dy <= 3) || (d === 0 && dy === -1);
@@ -43,6 +49,7 @@ export const goal = {
   sight: (c, p) => {
     const C = c.cells.refresh();
     return {
+      floor: true,
       done: (x, y, z) => {
         const eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
         if (eye.distanceTo(new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5)) > 4.2) return false;
@@ -55,7 +62,24 @@ export const goal = {
       h: (x, y, z) => Math.max(0, Math.abs(x - p.x) + Math.abs(z - p.z) - 4) * RUN + Math.max(0, Math.abs(y - p.y) - 5) * 3,
     };
   },
-  any: (list) => ({ done: (x, y, z) => list.some((g) => g.done(x, y, z)), h: (x, y, z) => Math.min(...list.map((g) => g.h(x, y, z))) }),
+  /** The head is in the air. */
+  air: (c) => {
+    const C = c.cells.refresh();
+    return { h: () => 0, done: (x, y, z) => { const f = C.at(x, y + 1, z); return !!(f & F.PASS) && !(f & F.WATER) && !!((C.at(x, y - 1, z) | C.at(x, y, z)) & (F.STAND | F.WATER)); } };
+  },
+  /** Dry ground with a neighbour cell where a table or a furnace can stand (free, or solid rock for a niche). */
+  workplace: (c) => {
+    const C = c.cells.refresh();
+    const dry = (x, y, z) => !SIX.some(([dx, dy, dz]) => C.at(x + dx, y + dy, z + dz) & (F.WATER | F.LAVA));
+    return {
+      h: () => 0,
+      done: (x, y, z) => !((C.at(x, y, z) | C.at(x, y + 1, z)) & (F.WATER | F.LAVA)) && !!(C.at(x, y - 1, z) & F.STAND) && DIRS.some(([dx, dz]) => {
+        const f = C.at(x + dx, y, z + dz);
+        return (f & F.REPL && !(f & (F.WATER | F.LAVA)) && C.at(x + dx, y - 1, z + dz) & F.STAND) || (f & F.DIG && !(f & F.PASS) && dry(x + dx, y, z + dz));
+      }),
+    };
+  },
+  any: (list) => ({ list, done: (x, y, z) => list.some((g) => g.done(x, y, z)), h: (x, y, z) => Math.min(...list.map((g) => g.h(x, y, z))) }),
 };
 
 export class Nav {
@@ -63,7 +87,7 @@ export class Nav {
     this.ctx = ctx;
     this.tunnel = new Set();
     this.threat = null;
-    this.trip = new Traveller(ctx.bot, { guard: () => this.guard(), log: (t) => ctx.journal.log("nav", { text: t }) });
+    this.trip = new Traveller(ctx.bot, { guard: () => this.guard(), avoid: () => ctx.survive.zones(), log: (t) => ctx.journal.log("nav", { text: t }) });
     // the walker digs and places through the same hands as the stages: one implementation, one set of checks
     const h = this.trip.walker.hands;
     h.equip = (item) => ctx.act.hold(item);
@@ -88,7 +112,7 @@ export class Nav {
   go(target, opt) { return this.ctx.spend(`go.${opt?.mode ?? "walk"}`, () => this._go(target, opt)); }
   async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false } = {}) {
     const c = this.ctx;
-    const r = await this.trip.go(target, {
+    const r = await this.trip.go(onFloor(c.cells.refresh(), target), {
       timeoutMs: timeout * 50, stall: stall * 50, until, sprint: sprint && mode === "walk",
       plan: { maxMs: 3000 * c.speed(), ...MODES[mode], own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
     });
@@ -123,13 +147,16 @@ export class Nav {
     return ok;
   }
   /** Wall in the current cell: sides, floor, roof. */
-  async bunker() {
+  async bunker(from = null) {
     const { cells: C, act } = this.ctx;
     await this.settle();
-    await this.center();
     const f = this.feet();
+    const p = this.bot.entity.position;
+    if (Math.max(Math.abs(p.x - f.x - 0.5), Math.abs(p.z - f.z - 0.5)) > 0.19) await this.center();
     let ok = true;
-    for (const [dx, dz] of DIRS) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
+    // the side the danger comes from goes up first
+    const side = from ? [...DIRS].sort((a, b) => b[0] * (from.x - p.x) + b[1] * (from.z - p.z) - a[0] * (from.x - p.x) - a[1] * (from.z - p.z)) : DIRS;
+    for (const [dx, dz] of side) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
     for (const y of [f.y - 1, f.y + 2]) if (C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW)) ok = (await act.place(new Vec3(f.x, y, f.z))) && ok;
     return ok;
   }

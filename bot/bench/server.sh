@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start a throwaway Paper world outside the repository.
 # usage: server.sh <dir> <port> <seed> [tick-rate]
+# HARDCORE=1 makes it a real hardcore world: hard, one life.
 # Above 20 ticks per second the server runs with the class patched by fast-paper.py (see there why).
 # Console: write to <dir>/console (fifo). Base server files: $PAPER_BASE.
 set -u
@@ -18,10 +19,10 @@ level-seed=$SEED
 level-name=world
 online-mode=false
 enforce-secure-profile=false
-difficulty=normal
+difficulty=$([ -n "${HARDCORE:-}" ] && echo hard || echo normal)
 gamemode=survival
 force-gamemode=true
-hardcore=false
+hardcore=$([ -n "${HARDCORE:-}" ] && echo true || echo false)
 spawn-protection=0
 view-distance=${VIEW:-5}
 simulation-distance=${SIM:-4}
@@ -36,7 +37,7 @@ P
 [ "$RATE" = 20 ] || (sleep 1; echo "tick rate $RATE" > console) &
 # hold the fifo open so the server never sees EOF
 exec 3<>console
-JAVA=(java "-Xms${HEAP:-1800M}" "-Xmx${HEAP:-1800M}" -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -Dpaper.playerconnection.keepalive=300)
+JAVA=(java -Xms700M "-Xmx${HEAP:-1400M}" -XX:+UseG1GC -XX:MaxGCPauseMillis=100 -Dpaper.playerconnection.keepalive=300)
 if [ "$RATE" = 20 ]; then exec "${JAVA[@]}" -jar paper.jar --nogui <&3 > server.log 2>&1; fi
 [ -d "$BASE/fast-$RATE" ] || python3 -I "$HERE/fast-paper.py" "$BASE" "$RATE" > /dev/null
 CP="$BASE/fast-$RATE:$(ls "$BASE"/versions/*/*.jar | head -1):$(find "$BASE/libraries" -name '*.jar' | tr '\n' ':')"

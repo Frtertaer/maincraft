@@ -1,0 +1,1 @@
+{ "branch": "claude/bot-fresh", "jobs": [{ "name": "iron", "from": 4001, "to": 4030, "perMachine": 4, "lanes": 2, "until": "iron", "minutes": 60 }] }
