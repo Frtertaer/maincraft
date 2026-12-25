@@ -736,8 +736,9 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
           const spilled = await waitCoolSpread(bot, nb, beforeObs, ctx);
           if (spilled.newObs > 0) { spread = spilled; pick = cand; target = nb; break; }
           let refilled = false;
-          if (itemCount(bot, "bucket") > 0 && (await equipItem(bot, "bucket")) && heldName(bot) === "bucket") { const sc2 = await scoopTry(bot, nb, ctx); if (sc2?.nostall) return sc2; if (isLavaHazardNow(bot)) return lavaAbort(); refilled = itemCount(bot, "water_bucket") >= 1; }
+          if (itemCount(bot, "bucket") > 0 && (await equipItem(bot, "bucket")) && heldName(bot) === "bucket") { const sc2 = await scoopTry(bot, nb, ctx); if (sc2?.nostall) return sc2; if (isLavaHazardNow(bot)) return lavaAbort(); refilled = itemCount(bot, "water_bucket") >= 1; if (!refilled && isWaterSource(blockAt(bot, nb.x, nb.y, nb.z))) { const sc3 = await scoopTry(bot, nb, ctx); if (sc3?.nostall) return sc3; if (isLavaHazardNow(bot)) return lavaAbort(); refilled = itemCount(bot, "water_bucket") >= 1; } }
           if (refilled && i + 1 < 2) continue;
+          if (refilled) break;
           spread = spilled; pick = cand; target = nb; break;
         }
       }
