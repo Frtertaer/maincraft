@@ -6,6 +6,7 @@
 import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
+import { isNight, nightCamp, openSky } from "./camp.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -67,7 +68,7 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
-    if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
@@ -75,7 +76,9 @@ export class Survive {
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
     const bite = (b.food <= 14 || (b.food <= 17 && b.health <= 14)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
-    if (b.health <= 8 && b.food >= 17 && !muted("rest") && !this.headWet()) return { kind: "rest" };
+    if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
+    // without iron the surface at night is where hardcore runs end: under the ground until the morning
+    if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
     return null;
   }
 
@@ -96,6 +99,7 @@ export class Survive {
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
       if (threat.kind === "rest") return await this.rest();
+      if (threat.kind === "night") { if (!(await nightCamp(c))) this.mute("night", 600); return; }
       if (threat.kind === "mob") return await this.mob(threat);
     } finally { this.enabled = was; c.nav.halt(); }
   }
@@ -121,11 +125,25 @@ export class Survive {
     // a shooter that is not in reach only gets free shots at a shield: break the line of sight. In iron he is walked down.
     // a creeper waits outside for as long as it takes: with a sword and a shield it is hit first, the shield eats the blast
     const hide = k.flee || pack > brave || (k.blast && !shield) || (k.shoots && (!brave || (this.gap(e) > 4 && !(shield && c.inv.armorPoints() >= 10))));
+    if (hide && openSky(c) && !isNight(c) && c.bot.food > 6 && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
     }
     if ((await this.fight(e, k)) === "unreached") await this.screen(e);
   }
+
+  /** By day in the open everything that hunts on foot is slower than a sprint: leave, and stay away from that place. */
+  async flee(e, k) {
+    const c = this.ctx;
+    const at = e.position.clone();
+    const t0 = c.ticks;
+    this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: k.shoots ? 36 : 16, cost: 60, until: c.ticks + 4000 }];
+    const ok = await c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, plan: { maxNodes: 12000 } });
+    c.journal.log("survive", { what: "flee", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
+    return ok;
+  }
+  /** A place where trouble was met a while ago. */
+  unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8); }
 
   /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
   async screen(e) {

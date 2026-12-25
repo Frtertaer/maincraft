@@ -323,7 +323,8 @@ export async function findPath(bot, start, goal, opts = {}) {
           }
           const lx = x + dx * (gap + 1), lz = z + dz * (gap + 1);
           if (!safe) break;
-          if (g.standable(lx, y, lz) && !(g.f(lx, y, lz) & F.WATER) && g.f(lx, y + 2, lz) & F.PASS) {
+          // a jump that runs too far or slips off the edge must not end in lava
+          if (!(gap && [[dx, dz], [dz, dx], [-dz, -dx]].some(([ax, az]) => [-1, -2, -3].some((dy) => (g.f(lx + ax, y + dy, lz + az) | g.f(x + dx + (ax === dx ? 0 : ax), y + dy, z + dz + (az === dz ? 0 : az))) & F.LAVA))) && g.standable(lx, y, lz) && !(g.f(lx, y, lz) & F.WATER) && g.f(lx, y + 2, lz) & F.PASS) {
             add(lx, y, lz, 6 + gap * 4 + hazard(lx, y, lz), M.JUMP, i, 0);
             break;
           }
