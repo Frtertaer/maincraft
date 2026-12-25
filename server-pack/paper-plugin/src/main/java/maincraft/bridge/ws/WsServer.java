@@ -225,15 +225,6 @@ public final class WsServer implements AutoCloseable {
                 refuse(sock, 403, "Forbidden", null);
                 return;
             }
-            if (closing || connections.size() >= o.maxConnections()) {
-                refuse(sock, 503, "Service Unavailable", null);
-                return;
-            }
-            OutputStream out = sock.getOutputStream();
-            out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
-                    + Frames.acceptKey(key) + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-            out.flush();
-            sock.setSoTimeout(0); // дальше живость проверяет протокол моста (ping/pong, 15 с тишины)
             WsConnection c = new WsConnection(sock, new WsConnection.Listener() {
                 @Override
                 public void onText(WsConnection x, String text) {
@@ -246,20 +237,36 @@ public final class WsServer implements AutoCloseable {
                     handler.onClose(x, code, reason, wasClean);
                 }
             }, timers, o.maxMessage(), o.closeTimeoutMs(), o.maxBuffered());
+            if (!admit(c)) {
+                refuse(sock, 503, "Service Unavailable", null);
+                return;
+            }
             conn = c;
-            connections.add(c);
+            OutputStream out = sock.getOutputStream();
+            out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+                    + Frames.acceptKey(key) + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            sock.setSoTimeout(0); // дальше живость проверяет протокол моста (ping/pong, 15 с тишины)
             handler.onOpen(c);
             c.startWriter(Thread.ofVirtual().name("maincraft-bridge-writer-" + seq.get()));
             c.readLoop(rest);
         } catch (IOException | RuntimeException e) {
-            if (conn == null) {
-                try {
-                    sock.close();
-                } catch (IOException ignored) {
-                    // уже закрыт
-                }
+            if (conn != null) connections.remove(conn); // место занято до ответа 101: сорвалось до чтения — вернуть
+            try {
+                sock.close();
+            } catch (IOException ignored) {
+                // уже закрыт
             }
         }
+    }
+
+    /**
+     * Занять место до ответа 101. Проверка предела и учёт — под одним замком, иначе одновременные рукопожатия проходят
+     * сверх maxConnections. Под тем же замком close() поднимает closing: принятое до остановки соединение он видит и
+     * закрывает, остальным — 503.
+     */
+    private synchronized boolean admit(WsConnection c) {
+        return !closing && connections.size() < o.maxConnections() && connections.add(c);
     }
 
     private static int indexOfBlankLine(byte[] b, int n) {
@@ -295,7 +302,9 @@ public final class WsServer implements AutoCloseable {
     /** Закрыть все соединения кодом 1001 и перестать слушать; через closeTimeoutMs — разорвать оставшиеся. */
     @Override
     public void close() {
-        closing = true;
+        synchronized (this) {
+            closing = true;
+        }
         ServerSocket s = server;
         if (s != null) {
             try {

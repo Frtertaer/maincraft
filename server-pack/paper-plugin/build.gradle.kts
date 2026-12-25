@@ -45,9 +45,11 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
-    testLogging {
-        events("failed")
-        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    // упавший тест — с именем и причиной и в тихом режиме (-q, так собирает scripts/build-plugin.sh): без этого там
+    // видно только «72 tests completed, 1 failed»
+    for (log in listOf(testLogging, testLogging.quiet)) {
+        log.events("failed")
+        log.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
 

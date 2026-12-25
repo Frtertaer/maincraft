@@ -11,10 +11,12 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -128,6 +130,75 @@ class WsServerTest {
             }
         } finally {
             guarded.close();
+        }
+    }
+
+    /**
+     * Соединённые сокеты, которые шлют рукопожатие разом; ответ — первая строка каждого. untilClosed — ждать ещё и
+     * конца потока: сервер должен закрыть соединение сам.
+     */
+    static List<String> burst(int port, int n, boolean untilClosed, Runnable onStart) throws Exception {
+        CountDownLatch go = new CountDownLatch(1);
+        List<CompletableFuture<String>> answers = new ArrayList<>();
+        List<Socket> sockets = new CopyOnWriteArrayList<>();
+        try {
+            for (int i = 0; i < n; i++) {
+                Socket s = new Socket("127.0.0.1", port);
+                s.setSoTimeout(5000);
+                sockets.add(s);
+                CompletableFuture<String> f = new CompletableFuture<>();
+                answers.add(f);
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        go.await();
+                        s.getOutputStream().write(upgrade("/bridge", "Sec-WebSocket-Version: 13\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                        byte[] b = new byte[256];
+                        int k = s.getInputStream().read(b);
+                        while (untilClosed && s.getInputStream().read() >= 0) Thread.onSpinWait();
+                        f.complete(k < 0 ? "" : new String(b, 0, k, StandardCharsets.ISO_8859_1).split("\r\n", 2)[0]);
+                    } catch (IOException | InterruptedException e) {
+                        f.complete("разрыв: " + e.getMessage());
+                    }
+                });
+            }
+            go.countDown();
+            onStart.run();
+            List<String> out = new ArrayList<>();
+            for (CompletableFuture<String> f : answers) out.add(f.get(10, TimeUnit.SECONDS));
+            return out;
+        } finally {
+            for (Socket s : sockets) s.close();
+        }
+    }
+
+    @Test
+    void connectionLimitHoldsForSimultaneousHandshakes() throws Exception {
+        for (int round = 0; round < 10; round++) {
+            List<String> answers = burst(port, 40, false, () -> {});
+            assertEquals(3, answers.stream().filter(a -> a.startsWith("HTTP/1.1 101")).count(), "раунд " + round + ": принято ровно maxConnections " + answers);
+            assertEquals(37, answers.stream().filter(a -> a.startsWith("HTTP/1.1 503")).count(), "раунд " + round + ": остальным — 503 " + answers);
+            waitFor(() -> server.connectionCount() == 0);
+        }
+    }
+
+    @Test
+    void stopDuringHandshakesLeavesNoOpenConnection() throws Exception {
+        for (int round = 0; round < 10; round++) {
+            WsServer s = new WsServer(new WsServer.Options("127.0.0.1", 0, "/bridge", 1 << 20, List.of(), () -> "{}", 100, 200, 1 << 20, 5000),
+                    new WsServer.Handler() {
+                        @Override
+                        public void onOpen(WsConnection c) {}
+
+                        @Override
+                        public void onText(WsConnection c, String text) {}
+
+                        @Override
+                        public void onClose(WsConnection c, int code, String reason, boolean wasClean) {}
+                    });
+            // клиенты не отвечают на кадр закрытия: сервер рвёт их сам через closeTimeoutMs, но ни одного не забывает
+            List<String> answers = burst(s.start().getPort(), 40, true, s::close);
+            assertTrue(answers.stream().noneMatch(a -> a.contains("timed out")), "раунд " + round + ": все соединения закрыты сервером " + answers);
+            assertEquals(0, s.connectionCount());
         }
     }
 
