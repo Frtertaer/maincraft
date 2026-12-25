@@ -728,6 +728,19 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
     if (!pending && invWater < preWater && invWater >= 1) pending = true;
     if (pending) { if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { pick = cand; target = tgt; break; } invWater = itemCount(bot, "water_bucket"); }
     if (!pick) { const act = blockAt(bot, tgt.x, tgt.y, tgt.z), actDesc = act ? `${bname(act)}[${fluidLevel(act)}]` : "null"; say?.(`[speedrun] cool miss border=${cand.border.key} target=${tKey} actual=${actDesc} invWater=${invWater} stand=${cand.stand.key}`);
+      const consumedPending = invWater < preWater && invWater === 0 && !pending && !WATER_RE.test(bname(act));
+      if (consumedPending) {
+        if (await waitWaterSource(bot, tgt, ctx, 2400, 120)) { spread = await waitCoolSpread(bot, tgt, beforeObs, ctx); pick = cand; target = tgt; break; }
+        let nb = null; for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) { const c = { x: tgt.x + dx, y: tgt.y, z: tgt.z + dz }; if (isWaterSource(blockAt(bot, c.x, c.y, c.z))) { nb = c; break; } }
+        if (nb) {
+          const spilled = await waitCoolSpread(bot, nb, beforeObs, ctx);
+          if (spilled.newObs > 0) { spread = spilled; pick = cand; target = nb; break; }
+          let refilled = false;
+          if (itemCount(bot, "bucket") > 0 && (await equipItem(bot, "bucket")) && heldName(bot) === "bucket") { const sc2 = await scoopTry(bot, nb, ctx); if (sc2?.nostall) return sc2; if (isLavaHazardNow(bot)) return lavaAbort(); refilled = itemCount(bot, "water_bucket") >= 1; }
+          if (refilled && i + 1 < 2) continue;
+          spread = spilled; pick = cand; target = nb; break;
+        }
+      }
       if (invWater < preWater && invWater >= 1) break;
       if (invWater >= preWater && invWater >= 1) { await pause(ctx, 240); if (isWaterSource(blockAt(bot, tgt.x, tgt.y, tgt.z))) { pick = cand; target = tgt; break; } invWater = itemCount(bot, "water_bucket"); if (invWater < preWater) { if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { pick = cand; target = tgt; break; } return fail("speedrun-cast: cool water did not land"); } }
       if (invWater >= 1 && i + 1 < picks.length) continue;
