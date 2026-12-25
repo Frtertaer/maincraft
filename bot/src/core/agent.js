@@ -46,6 +46,18 @@ export async function connect({ host = "127.0.0.1", port = 25565, username = "Mo
   return c;
 }
 
+/**
+ * The server moves only the vehicle, the library leaves its rider where it mounted. A baby zombie on a chicken killed a bot
+ * in full iron that saw nothing but the chicken: riders go where their mount is.
+ */
+export function carryRiders(bot) {
+  for (const id in bot.entities) {
+    const e = bot.entities[id], v = e.vehicle;
+    if (!v?.position || e === bot.entity || bot.entities[v.id] !== v) continue;
+    e.position.set(v.position.x, v.position.y + (v.height ?? 1) * 0.75, v.position.z);
+  }
+}
+
 export class Agent {
   constructor(bot, { journal, memoryFile, fair, hardcore }) {
     this.bot = bot;
@@ -77,6 +89,7 @@ export class Agent {
     this.mine = new Mine(this);
     bot.on("physicsTick", () => {
       this.ticks++;
+      carryRiders(bot);
       this.watchFall();
       this.watchBlows();
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });

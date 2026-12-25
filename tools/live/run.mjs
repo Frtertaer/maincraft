@@ -87,9 +87,9 @@ function botCopy(dir) {
   return dst;
 }
 
-function botCommand(dir, port) {
+function botCommand(dir, port, player) {
   // Договор с любым ботом: адрес, имя и каталог для своих журналов. Ни сид, ни каталог сервера боту не сообщаются.
-  const env = { ...process.env, MC_HOST: "127.0.0.1", MC_PORT: String(port), MC_USERNAME: "OpusBot", LIVE_GOAL: opt.goal, LIVE_OUT: dir, ...(opt.hardcore ? { MC_HARDCORE: "1" } : {}) };
+  const env = { ...process.env, MC_HOST: "127.0.0.1", MC_PORT: String(port), MC_USERNAME: player, LIVE_GOAL: opt.goal, LIVE_OUT: dir, ...(opt.hardcore ? { MC_HARDCORE: "1" } : {}) };
   delete env.JAVA_TOOL_OPTIONS;
   if (!legacy) return { cmd: "bash", argv: ["-c", `exec ${opt.cmd}`], env, cwd: ROOT };
   const big = String(6 * 3600 * 1000);
@@ -128,7 +128,8 @@ async function oneRun({ seed, save }, idx) {
   for (const f of ["server", "save", "memory.json", "journal.jsonl", "bot.log", "trace.jsonl", "result.json", "console.log"]) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const port = opt.port + idx;
-  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore });
+  const player = save?.player || "OpusBot"; // вещи и место в мире записаны на имя, с которым бот играл
+  const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore, player });
   const link = save ? { id: save.id, stage: save.stage, commit: save.bot.commit, honest: save.honest, seconds: save.seconds, deaths: save.deaths } : null;
   const res = {
     id, seed, start: save ? save.id : "пустые руки", startStage: save?.stage || null, chain: save ? [...(save.chain || []), link] : [], continuous: !save,
@@ -180,7 +181,7 @@ async function oneRun({ seed, save }, idx) {
     await paper.waitFor(/^Saved the game/, 60000);
     res.rules = readRules({ dir: paper.dir, difficulty: opt.difficulty, hardcore: opt.hardcore, nbtFrom: path.join(ROOT, "agent") });
     if (res.rules.diff.length) say(`${id} НЕЗАЧЁТ, настройки не как в обычной игре: ${res.rules.diff.join("; ")}`);
-    const { cmd, argv, env, cwd } = botCommand(dir, port);
+    const { cmd, argv, env, cwd } = botCommand(dir, port, player);
     const logFile = path.join(dir, "bot.log");
     const out = fs.openSync(logFile, "w");
     if (opt.rate !== 20) paper.speed(opt.rate);
@@ -196,7 +197,7 @@ async function oneRun({ seed, save }, idx) {
     const keep = async (stage) => {
       if (!opt.saves || !res.honest || res.rules.diff.length || !(last?.hp > 0) || res.saves.some((s) => s.stage === stage)) return;
       const meta = {
-        stage, seed, server: "Paper 1.21.1", mode: opt.mode, difficulty: opt.difficulty, hardcore: opt.hardcore, honest: true, rate: opt.rate, rules: res.rules.seen, parent: save?.id || null, chain: res.chain,
+        stage, seed, player, server: "Paper 1.21.1", mode: opt.mode, difficulty: opt.difficulty, hardcore: opt.hardcore, honest: true, rate: opt.rate, rules: res.rules.seen, parent: save?.id || null, chain: res.chain,
         seconds: at(), total: at() + (save ? save.total || save.seconds : 0), deaths: res.deaths.length, milestones: res.milestones, bot: { ...version, cmd: res.bot }, now: { pos: last.pos, dim: last.dim, hp: last.hp, items: res.last?.items },
       };
       try {
@@ -259,10 +260,10 @@ async function oneRun({ seed, save }, idx) {
   // Честность проверяет сам стенд: права оператора, команды стенда и следы вмешательства в консоли сервера.
   try {
     const con = fs.readFileSync(path.join(dir, "server", "console.log"), "utf8");
-    res.commands = [...new Set([...con.matchAll(/OpusBot issued server command: (\S+)/g)].map((m) => m[1]))];
+    res.commands = [...new Set([...con.matchAll(/ issued server command: (\S+)/g)].map((m) => m[1]))];
     if (JSON.parse(fs.readFileSync(path.join(dir, "server", "ops.json"), "utf8") || "[]").length) foul("игрок получил права оператора");
     for (const c of paper.meddling) foul(`команда стенда: ${c}`);
-    for (const c of tracesOf(con, "OpusBot")) foul(c);
+    for (const c of tracesOf(con, player)) foul(c);
     fs.renameSync(path.join(dir, "server", "console.log"), path.join(dir, "console.log"));
   } catch (e) { foul(`консоль сервера не прочитана: ${e.message}`); }
   if (!res.honest && opt.saves) for (const s of res.saves) fs.rmSync(path.join(opt.saves, s.id), { recursive: true, force: true }); // нечестное в библиотеке не остаётся
