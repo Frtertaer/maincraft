@@ -39,11 +39,11 @@ async function dig(c, n) {
 }
 
 /** Cook everything raw behind closed walls, up to three kinds at once. Fuel: coal, else planks. */
-export async function cook(c) {
+export async function cook(c, opt) {
   for (let guard = 0; raw(c) && guard < 6; guard++) {
     const jobs = Object.keys(RAW).filter((n) => c.inv.has(n)).map((n) => [n, c.inv.count(n)]);
     const total = jobs.reduce((x, [, n]) => x + n, 0);
-    const fuel = await fuelFor(c, total);
+    const fuel = await fuelFor(c, total, opt);
     if (!c.nav.sealed()) await c.nav.bunker();
     await furnaces(c, Math.ceil(total / 3));
     if (!(await c.act.smeltAll(jobs, { fuel }))) throw new Fail("cook");

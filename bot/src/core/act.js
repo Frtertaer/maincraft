@@ -87,8 +87,7 @@ export class Act {
         const eye = this.eye();
         if (C.at(Math.floor(eye.x), Math.floor(eye.y), Math.floor(eye.z)) & F.WATER) ticks *= 5;
       }
-      // Paper times digging by the wall clock (20 per second), so in a world sped up with /tick rate it takes more ticks
-      if (getSpeed() > 1.2) ticks = Math.ceil(ticks * getSpeed());
+      if (this.wallClock) ticks = Math.ceil(ticks * getSpeed());
       const dir = dirOf(face.face);
       const seq = () => bot._nextSequence();
       bot._client.write("block_dig", { status: 0, location: pos, face: dir, sequence: seq() });
@@ -114,7 +113,10 @@ export class Act {
         const now = C.state(pos.x, pos.y, pos.z);
         if (now !== s && now >= 0 && C.at(pos.x, pos.y, pos.z) & (F.PASS | F.LAVA)) { gone = true; break; }
       }
+      if (gone) this.late = 0;
       if (!gone) {
+        // An accelerated Paper without bench/fast-paper.py times digging by the clock on the wall, 20 per second: found out by blocks that do not break
+        if (getSpeed() > 1.2 && process.env.DIG_CLOCK !== "ticks" && (this.late = (this.late ?? 0) + 1) >= 2) this.wallClock = true;
         ctx.journal.log("dig.miss", { block: C.name(pos.x, pos.y, pos.z), at: [pos.x, pos.y, pos.z], ticks, held: bot.heldItem?.name ?? null, water: !!bot.entity.isInWater, ground: !!bot.entity.onGround });
         if (round >= 3) return false;
         continue;

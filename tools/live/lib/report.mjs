@@ -24,6 +24,30 @@ export function whyStuck(file, windowMs = 5 * 60000) {
   return [...seen].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([line, n]) => ({ n, line }));
 }
 
+// Итог и конец журнала каждого прогона — заметкой к машине GitHub: читается на странице проверки
+// и через API, без скачивания артефакта. Раннер режет заметку на 4096 знаках и берёт 10 на шаг.
+export function annotate(results, file, skip = null) {
+  const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+  for (const r of results.filter(Boolean)) {
+    let tail = [];
+    try {
+      tail = fs.readFileSync(file(r), "utf8").trim().split("\n");
+    } catch {
+      // прогон мог не начаться
+    }
+    if (skip) tail = tail.filter((l) => !skip.test(l));
+    const head = `${r.id} ${r.mode} ${r.pass ? "ПРОШЁЛ" : r.stop} ${Math.round(r.seconds || 0)}с смерти: ${(r.deaths || []).map((d) => `${d.t}с ${d.text}`).join("; ") || "нет"}`;
+    const body = [];
+    let left = (r.pass ? 1500 : 3900) - head.length;
+    for (const l of tail.reverse()) {
+      const line = l.slice(0, 420);
+      if ((left -= line.length + 1) < 0) break;
+      body.unshift(line);
+    }
+    console.log(`::notice title=${r.id}::${esc([head, ...body].join("\n"))}`);
+  }
+}
+
 const mmss = (s) => (s == null ? "—" : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
 const median = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)] : null);
 

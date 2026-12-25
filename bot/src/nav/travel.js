@@ -117,9 +117,18 @@ export class Traveller {
     const inside = g.f(c.x, c.y, c.z);
     if (!(inside & (F.PASS | F.LOW)) && inside & F.DIG) await this.walker.hands.dig(c.x, c.y, c.z);
     if (!(g.f(c.x, c.y + 1, c.z) & F.PASS)) await this.walker.hands.dig(c.x, c.y + 1, c.z);
-    const yaw = Math.random() * Math.PI * 2;
-    bot.look(yaw, 0, true);
-    bot.setControlState("forward", true);
+    // never towards a drop or lava: a blind jump is how a life ends in the Nether
+    const q = bot.entity.position;
+    let yaw = null;
+    for (let n = 0; n < 12 && yaw === null; n += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const safe = [0.8, 1.6, 2.4].every((r) => !this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r)));
+      if (safe) yaw = a;
+    }
+    if (yaw !== null) {
+      bot.look(yaw, 0, true);
+      bot.setControlState("forward", true);
+    }
     bot.setControlState("jump", true);
     await tick(bot, 8);
     stopMoving(bot);

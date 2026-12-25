@@ -26,6 +26,13 @@ export default {
   done: (c) => missing(c).length === 0,
 
   async run(c) {
+    try { return await this.step(c); } catch (e) {
+      // no wood for a handle or the fire: one trip up for a tree is cheaper than looking for coal in the dark
+      if (e instanceof Fail && /^no_(wood|fuel)$/.test(e.reason)) { c.journal.note(`${e.reason}: up for a tree`); c.remember({ short: true }); return true; }
+      throw e;
+    }
+  },
+  async step(c) {
     const next = missing(c)[0];
     const [name, , price] = next;
     // craft what the ingots allow

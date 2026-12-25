@@ -5,6 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { ascend } from "../core/camp.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
@@ -16,14 +17,17 @@ const logBlocks = (c) => c.bot.registry.blocksArray.filter((b) => LOG.test(b.nam
 export default {
   name: "wood",
   budget: 9000,
+  // iron ran out of wood: memory.short says so, a dozen logs settle it
   // after the first full bag the tools eat into it: come back only when it runs low before stone tools exist
   done: (c) => {
+    if (c.memory.short) { if (logs(c) < 12) return false; c.remember({ short: false }); }
     if (logs(c) >= NEED) c.memory.wood = true;
     if (logs(c) < 5) c.memory.wood = false; // everything was lost: the full bag again
     return logs(c) >= (c.memory.wood ? 5 : NEED) || c.inv.has(/^(stone|iron|diamond|netherite)_pickaxe$/);
   },
 
   async run(c) {
+    if (!(await ascend(c))) throw new Fail("no_way_up");
     const names = logBlocks(c);
     const me = c.nav.feet();
     const tree = seenTree(c, names);
@@ -54,7 +58,7 @@ export default {
 function seenTree(c, names) {
   const leaves = c.bot.registry.blocksArray.filter((b) => b.name.endsWith("_leaves")).map((b) => b.name);
   for (const s of c.sight.look([...names, ...leaves], { radius: 72, limit: 12, tries: 900 })) {
-    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p));
+    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p) && !c.survive.unsafe(p));
     if (log) return log;
   }
   return null;

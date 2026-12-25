@@ -6,10 +6,11 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Paper } from "./lib/paper.mjs";
-import { LADDER, STAGES, setupStage } from "./lib/stages.mjs";
-import { renderSummary, whyStuck } from "./lib/report.mjs";
+import { LADDER, STAGES, STAGE_REV, setupStage } from "./lib/stages.mjs";
+import { annotate, renderSummary, whyStuck } from "./lib/report.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = Object.fromEntries(
@@ -25,8 +26,8 @@ const opt = {
   entry: args.entry ? String(args.entry) : null, // любой другой бот: файл внутри agent/
   cmd: args.cmd ? String(args.cmd) : null, // или произвольная команда из корня репозитория
   difficulty: String(args.difficulty || "normal"),
-  hardcore: !!args.hardcore, // настоящий хардкор сервера: hardcore=true, сложность hard, одна жизнь
   oneLife: !!args["one-life"], // первая смерть = провал при любой сложности
+  hardcore: !!args.hardcore, // настоящий хардкор: hardcore=true в server.properties, сложность hard, одна жизнь
   control: !!args.control, // контрольные сиды из control-seeds.json: на них не отлаживают, по ним считают итог
   minutes: Number(args.minutes || 45),
   lanes: Number(args.lanes || Math.max(1, Math.floor(os.cpus().length / 2))),
@@ -43,9 +44,15 @@ const opt = {
   out: path.resolve(String(args.out || path.join(ROOT, "logs", "live", new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)))),
   label: String(args.label || ""),
   keepWorld: !!args["keep-world"],
+  rate: Number(args.rate || 20), // тактов в секунду: ускоренные серии только для отладки (боту нужны часы сервера, см. bot/src/core/warp.js)
+  cache: args.cache ? path.resolve(String(args.cache)) : null, // каталог готовых миров этапа: повторная серия стартует сразу с боя
 };
 const stageSpec = STAGES[opt.stage];
 if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
+// Другой набор для этапа: --kit "bow 1, arrow 32, iron_sword 1" --armor iron|diamond|leather|none [--no-shield]
+if (args.kit) stageSpec.kit = String(args.kit).split(",").map((x) => x.trim().split(/\s+/)).map(([id, n]) => [id, Number(n || 1)]);
+if (args.armor) stageSpec.armor = args.armor === "none" ? {} : Object.fromEntries(Object.entries({ head: "helmet", chest: "chestplate", legs: "leggings", feet: "boots" }).map(([k, v]) => [k, `${args.armor}_${v}`]).concat(args["no-shield"] ? [] : [["offhand", "shield"]]));
+if (args.kit || args.armor) stageSpec.note += `; набор: ${args.kit || "обычный"}; броня: ${args.armor || "железо"}${args["no-shield"] ? ", без щита" : ""}`;
 const goal = opt.goal || stageSpec.goal;
 if (opt.hardcore) Object.assign(opt, { difficulty: "hard", oneLife: true });
 if (opt.oneLife) opt.deaths = 1;
@@ -107,7 +114,7 @@ async function oneRun(seed, idx) {
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
   let live = false;
-  const at = () => Math.round((Date.now() - t0) / 1000);
+  const at = () => Math.round(((Date.now() - t0) / 1000) * (opt.rate / 20)); // секунды игры
   let finish;
   const finished = new Promise((r) => (finish = r));
   stops.add(finish);
@@ -138,17 +145,34 @@ async function oneRun(seed, idx) {
   let child = null;
   try {
     const worlds = opt.checkpoint ? ["", "_nether", "_the_end"].map((s) => [path.join(ROOT, "checkpoints", opt.checkpoint, `speedrun1${s}`), `world${s}`]) : null;
-    paper.prepare({ worlds });
-    await paper.start();
     const agentDir = botCopy(dir);
-    res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log: (m) => say(`${id} ${m}`) });
+    const log = (m) => say(`${id} ${m}`);
+    const slot = opt.cache && stageSpec.assisted && !worlds ? path.join(opt.cache, `${opt.stage}-${seed}-${createHash("sha1").update(JSON.stringify([stageSpec, opt.hardcore, STAGE_REV])).digest("hex").slice(0, 8)}`) : null;
+    if (slot && fs.existsSync(path.join(slot, "setup.json"))) {
+      res.setup = JSON.parse(fs.readFileSync(path.join(slot, "setup.json"), "utf8"));
+      paper.prepare({ worlds: ["world", "world_nether", "world_the_end"].filter((d) => fs.existsSync(path.join(slot, d))).map((d) => [path.join(slot, d), d]) });
+      await paper.start();
+    } else {
+      paper.prepare({ worlds });
+      await paper.start();
+      res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log });
+      if (slot) {
+        const file = await paper.freeze(); // мир остановлен и записан: снимаем копию и поднимаем его же снова
+        fs.rmSync(slot, { recursive: true, force: true });
+        fs.mkdirSync(slot, { recursive: true });
+        for (const d of ["world", "world_nether", "world_the_end"]) if (fs.existsSync(path.join(file, d))) fs.cpSync(path.join(file, d), path.join(slot, d), { recursive: true });
+        fs.writeFileSync(path.join(slot, "setup.json"), JSON.stringify(res.setup));
+        await paper.start();
+      }
+    }
     const { cmd, argv, env, cwd } = botCommand(agentDir, dir, port, path.join(dir, "server"));
     const out = fs.openSync(path.join(dir, "bot.log"), "w");
     child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
+    if (opt.rate !== 20) paper.cmd(`tick rate ${opt.rate}`);
     t0 = Date.now();
     live = true;
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
-    const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
+    const timer = setTimeout(() => finish("TIME"), (opt.minutes * 60000 * 20) / opt.rate);
     let n = 0;
     let netherSince = null;
     const poll = (async () => {
@@ -202,7 +226,15 @@ async function oneRun(seed, idx) {
   fs.rmSync(path.join(dir, "bot", "agent"), { recursive: true, force: true });
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify(res, null, 1));
   const best = [...LADDER].reverse().find((l) => res.milestones[l.id] != null);
-  say(`${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`);
+  const line = `${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`;
+  say(line);
+  // в Actions итог и хвост журнала видны через API проверок, без скачивания архива
+  if (process.env.GITHUB_ACTIONS) {
+    let tail = "";
+    try { tail = fs.readFileSync(path.join(dir, "bot.log"), "utf8").split("\n").filter((l) => /^(\[|RESULT|Error|\s+at )/.test(l)).map((l) => l.slice(0, 260)).slice(res.pass ? -12 : -70).join("\n"); } catch { /* журнала нет */ }
+    const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+    console.log(`::notice title=${esc(line).replace(/[:,]/g, " ")}::${esc(`${line}\n${tail}`)}`);
+  }
   return res;
 }
 
@@ -228,4 +260,5 @@ fs.writeFileSync(path.join(opt.out, "summary.json"), JSON.stringify({ opt: { ...
 const md = renderSummary({ opt: { ...opt, goal }, results, LADDER, stageSpec });
 fs.writeFileSync(path.join(opt.out, "summary.md"), md);
 console.log(`\n${md}`);
+if (process.env.GITHUB_ACTIONS) annotate(results, (r) => path.join(opt.out, r.id, "bot.log"), args.skip ? new RegExp(String(args.skip)) : null);
 process.exit(0);
