@@ -33,7 +33,8 @@ export class Act {
     if (pos.y !== Math.floor(p.y - 0.01) || Math.abs(p.x - pos.x - 0.5) > 0.8 || Math.abs(p.z - pos.z - 0.5) > 0.8 || this.bot.entity.isInWater) return false;
     const C = this.ctx.cells;
     let d = 1;
-    while (d <= 3 && C.at(pos.x, pos.y - d, pos.z) & F.PASS && !(C.at(pos.x, pos.y - d, pos.z) & F.WATER)) d++;
+    const hangs = (f) => f & F.FALL && !(f & F.STAND); // a stalactite is no floor, it comes down too
+    while (d <= 3 && (C.at(pos.x, pos.y - d, pos.z) & F.PASS || hangs(C.at(pos.x, pos.y - d, pos.z))) && !(C.at(pos.x, pos.y - d, pos.z) & F.WATER)) d++;
     const under = C.at(pos.x, pos.y - d, pos.z);
     return !!(under & F.LAVA) || (d > 3 && !(under & F.WATER));
   }

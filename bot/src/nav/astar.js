@@ -139,7 +139,9 @@ export async function findPath(bot, start, goal, opts = {}) {
     if (c !== undefined) return c;
     const a = g.f(x, y + 1, z);
     const sides = g.f(x + 1, y, z) | g.f(x - 1, y, z) | g.f(x, y, z + 1) | g.f(x, y, z - 1);
+    const u = g.f(x, y - 1, z);
     if ((a | sides) & F.LAVA) c = Infinity;
+    else if (u & F.FALL && !(u & F.STAND)) c = Infinity; // на блоке висит сталактит: упадёт вместе с тем, кто копает
     else {
       const b = tools.best(g.state(x, y, z));
       c = (b.ticks + 5) * digK;
