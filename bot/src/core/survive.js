@@ -37,6 +37,21 @@ export class Survive {
     }
     return out.sort((a, b) => a.d - b.d);
   }
+  buried() {
+    const e = this.ctx.act.eye();
+    const f = this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z));
+    return !(f & (F.PASS | F.LOW | F.WATER | F.LAVA | F.VOID));
+  }
+  async digOut() {
+    const c = this.ctx;
+    for (let k = 0; k < 6 && this.buried(); k++) {
+      await c.act.dig(c.act.eye().floored());
+      const f = c.bot.entity.position.floored();
+      if (!c.cells.is(f, F.PASS | F.LOW | F.WATER)) await c.act.dig(f);
+    }
+    if (this.buried()) this.mute("buried", 40);
+  }
+
   /** A melee mob on another floor of the cave is no business of ours until it finds the way. */
   matters({ e, k }) { return k.shoots || k.blast || k.flee || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3; }
   canSee(e) {
@@ -67,6 +82,8 @@ export class Survive {
     const C = c.cells;
     C.refresh();
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
+    // gravel came down on us: the eyes are inside a block and every half second costs health
+    if (!muted("buried") && this.buried()) return { kind: "buried" };
     if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && C.at(f.x, f.y + 1, f.z) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && ((this.ignore.get(x.e.id) ?? -1) < c.ticks || x.d < 4) && this.canSee(x.e));
@@ -91,6 +108,7 @@ export class Survive {
     this.enabled = false; // no alarms inside the handler
     try {
       if (threat.kind === "eat") { if (!(await c.act.eat({ safe: c.bot.food > 2 }))) this.mute("eat", 400); return; }
+      if (threat.kind === "buried") return await this.digOut();
       if (threat.kind === "lava") return await this.outOfLava();
       if (threat.kind === "drown") return await this.surface();
       if (threat.kind === "rest") return await this.rest();
