@@ -2,6 +2,7 @@
 import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
+import { leg } from "./outlook.js";
 const { Vec3 } = vec3;
 
 const time = (c) => c.bot.time?.timeOfDay ?? 6000;
@@ -77,7 +78,7 @@ export async function ascend(c) {
     if (!roof.has(k)) { let y = 200; while (y > 40 && C.at(x, y, z) & (F.PASS | F.VOID) && !(C.at(x, y, z) & F.WATER)) y--; roof.set(k, y); }
     return roof.get(k);
   };
-  await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y) => Math.max(0, 63 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
+  await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y, z) => Math.max(0, top(x, z) + 1 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
   await c.tick(10);
   return out() || c.nav.feet().y >= 56;
 }
@@ -94,9 +95,7 @@ export async function land(c) {
     if (here()) return true;
     const C = c.cells.refresh();
     if (await c.nav.go({ done: (x, y, z) => dryAt(C, x, y, z), h: () => 0 }, { timeout: 1200, stall: 500, soft: true, plan: { maxNodes: 40000 } }) && here()) return true;
-    const f = c.nav.feet();
-    const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-    if (!(await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 60), z: Math.round(f.z + Math.sin(a) * 60) }, 6), { timeout: 1500, stall: 500, soft: true, until: here }))) c.memory.heading = (c.memory.heading + 3) % 8;
+    await leg(c, "land", 60, { timeout: 1500, until: here });
   }
   return here();
 }

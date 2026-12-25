@@ -24,6 +24,7 @@ import { Brace } from "../core/brace.js";
 import { lavaLevel } from "../core/versions.js";
 import { ascend, openSky } from "../core/camp.js";
 import { daylight } from "./hunt.js";
+import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
 const LIGHTER = ["flint_and_steel", "fire_charge"];
@@ -218,8 +219,7 @@ export const water = {
         }
         if (!openSky(c) && !(await ascend(c))) return;
         c.journal.note("water: looking around on the surface");
-        const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-        if (!(await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 50), z: Math.round(f.z + Math.sin(a) * 50) }, 8), { timeout: 900, stall: 400, soft: true, until: () => known().length > 0 }))) c.memory.heading = (c.memory.heading + 3) % 8;
+        await leg(c, "water", 50, { timeout: 900, stall: 400, until: () => known().length > 0 });
         return true;
       }
       return delve(c, () => known().length > 0, "water");
@@ -605,12 +605,9 @@ function dryAt(C, x, y, z, r = 2) {
 }
 /** A puddle is stepped out of, a sea is crossed along one heading. */
 async function ashore(c) {
-  const f = c.nav.feet();
   const C = c.cells.refresh();
   c.journal.note("water around, looking for a dry place");
   if (await c.nav.go({ done: (x, y, z) => dryAt(C, x, y, z), h: () => 0 }, { timeout: 900, soft: true, plan: { maxNodes: 15000 } })) return;
-  const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
   const here = () => { const p = c.nav.feet(); return !(C.refresh().at(p.x, p.y, p.z) & F.WATER) && dryAt(C, p.x, p.y, p.z); };
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 48), z: Math.round(f.z + Math.sin(a) * 48) }, 6), { timeout: 1600, soft: true, until: here });
-  if (!ok) c.memory.heading = (c.memory.heading + 3) % 8;
+  await leg(c, "land", 48, { timeout: 1600, stall: 1800, until: here });
 }

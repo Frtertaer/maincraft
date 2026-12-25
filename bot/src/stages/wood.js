@@ -7,6 +7,7 @@ import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { ascend } from "../core/camp.js";
 import { F } from "../core/cells.js";
+import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
@@ -34,8 +35,7 @@ export default {
     const tree = seenTree(c, names);
     if (!tree) {
       // nothing in sight: walk on along one direction and look again
-      const a = (c.memory.heading ??= Math.floor(Math.random() * 4)) * (Math.PI / 2);
-      await c.nav.go(goal.xz({ x: Math.round(me.x + Math.cos(a) * 60), z: Math.round(me.z + Math.sin(a) * 60) }, 6), { timeout: 1200, soft: true, until: () => c.ticks % 40 === 0 && !!seenTree(c, names) });
+      await leg(c, "wood", 56, { until: () => c.ticks % 40 === 0 && !!seenTree(c, names) });
       return true;
     }
     const base = lowest(c, tree, names);

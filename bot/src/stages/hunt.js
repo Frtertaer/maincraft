@@ -2,6 +2,7 @@
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { ascend } from "../core/camp.js";
+import { leg } from "../core/outlook.js";
 
 const PREY = { cow: 3, mooshroom: 3, pig: 3, sheep: 2, chicken: 1, rabbit: 1 };
 const MEAT = ["beef", "porkchop", "mutton", "chicken", "rabbit", "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_chicken", "cooked_rabbit", "bread", "cooked_cod", "cooked_salmon", "baked_potato"];
@@ -69,9 +70,6 @@ export async function kill(c, prey) {
 export async function search(c) {
   const legs = (c.memory.preyLegs = (c.memory.preyLegs ?? 0) + 1);
   if (legs > 10) { c.memory.noPreyUntil = c.ticks + 24000; c.memory.preyLegs = 0; throw new Fail("no_prey"); }
-  const f = c.nav.feet();
-  const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 50), z: Math.round(f.z + Math.sin(a) * 50) }, 8), { timeout: 900, stall: 400, soft: true, until: () => !!nearest(c) });
-  if (!ok) c.memory.heading = (c.memory.heading + 3) % 8;
+  await leg(c, "prey", 50, { timeout: 900, stall: 400, until: () => !!nearest(c) });
   return true;
 }
