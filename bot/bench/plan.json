@@ -1,4 +1,1 @@
-{ "branch": "claude/bot-fresh", "jobs": [
-  { "name": "nether-hc", "from": 4401, "to": 4430, "perMachine": 3, "lanes": 2, "until": "nether", "minutes": 90, "hardcore": true },
-  { "name": "full", "from": 4501, "to": 4504, "perMachine": 1, "lanes": 1, "until": "dragon", "minutes": 300, "note": "v3: outlook, magma, down through the rock" }
-] }
+{ "branch": "claude/bot-fresh", "jobs": [] }
