@@ -151,10 +151,10 @@ async function knock(c) {
   await c.nav.center();
   const f = c.nav.feet();
   const C = c.cells.refresh();
-  const spots = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(f.x + dx, f.y, f.z + dz))
+  const sides = (x, y, z) => [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(x + dx, y, z + dz))
     .filter((p) => C.at(p.x, p.y - 1, p.z) & F.STAND && !(C.at(p.x, p.y, p.z) & (F.WATER | F.LAVA)) && C.at(p.x, p.y, p.z) & (F.REPL | F.DIG));
   let put = 0;
-  for (const spot of spots) {
+  for (const spot of sides(f.x, f.y, f.z)) {
     if (!(C.at(spot.x, spot.y, spot.z) & F.PASS) && !(await c.act.dig(spot))) continue;
     for (let k = 0; k < 90 && c.inv.has("gravel") && !c.inv.has("flint"); k++) {
       if (!(await c.act.place(spot, { item: "gravel" }))) break;
@@ -166,10 +166,12 @@ async function knock(c) {
     }
     if (put) return;
   }
-  // nowhere to put it here: another place, a little further each time
-  const n = (c.knocked = (c.knocked ?? 0) + 1);
-  const at = [[1, 0], [0, 1], [-1, 0], [0, -1]][n % 4];
-  if (!(await c.nav.go(goal.near(f.offset(at[0] * (3 + n), 0, at[1] * (3 + n)), 1), { mode: "mole", timeout: 400, soft: true }))) throw new Fail("no_room_for_gravel");
+  // nowhere to put it here (a pond, a ledge): the nearest dry place with room beside it, away from those already tried
+  const tried = (c._knocked ??= []);
+  tried.push(f);
+  const dry = (x, y, z) => !(C.at(x, y, z) & (F.WATER | F.LAVA)) && !(C.at(x, y - 1, z) & (F.WATER | F.LAVA)) && sides(x, y, z).length > 1 && tried.every((q) => Math.hypot(q.x - x, q.y - y, q.z - z) > 3);
+  c.journal.note(`no room for the gravel at ${f.x},${f.y},${f.z}: ${[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => c.cells.nameAt(f.offset(dx, 0, dz))).join(", ")}`);
+  if (!(await c.nav.go({ h: () => 0, done: dry }, { timeout: 600, soft: true, plan: { maxNodes: 12000 } }))) throw new Fail("no_room_for_gravel");
 }
 
 /** One ingot for the lighter, when none was left over from the armour. */
@@ -484,7 +486,8 @@ const inside = (c, fr) => { const f = c.nav.feet(); const [u, v, w] = fr.local(f
 
 /** A niche left open in the floor is a pit: close it for now, the cast opens it again. */
 async function floor(c, fr) {
-  for (const u of [1, 2]) { const p = fr.at(u, -1); if (c.cells.is(p, F.PASS)) await c.act.place(p); }
+  // the doorway too: braced against the current the bot sneaks, and sneaking it never steps over a hole
+  for (const [u, w] of [[1, 2], [1, 1], [1, 0], [2, 0]]) { const p = fr.at(u, -1, w); if (c.cells.refresh().at(p.x, p.y, p.z) & (F.PASS | F.LAVA)) await c.act.place(p); }
 }
 
 /** Tunnel to the doorway and stand inside the frame. */
@@ -500,9 +503,16 @@ async function enter(c, fr) {
     for (const w of [2, 1]) { await stepTo(c, fr.at(1, 0, w)); if (await scoop(c, fr.at(...WATER_AT[waterInside(c, fr)]))) break; }
     await drain(c, fr);
   }
+  await floor(c, fr);
   await stepTo(c, fr.at(1, 0, 1));
   await floor(c, fr);
-  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w)))) throw new Fail("door_step", `w=${w}`);
+  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w)))) {
+    const why = `w=${w} ${[2, 1, 0].map((q) => [1, 0, -1].map((v) => c.cells.nameAt(fr.at(1, v, q))).join("/")).join(" ")}, at ${c.bot.entity.position.x.toFixed(2)},${c.bot.entity.position.y.toFixed(2)},${c.bot.entity.position.z.toFixed(2)}`;
+    // the same threshold three times: this place will not let the bot in, and a frame just begun is cheap to leave
+    if ((c._door = (c._door ?? 0) + 1) >= 3 && missing(c, fr).length > 5) { c._door = 0; c.brace?.free(); c.remember({ site: null }); }
+    throw new Fail("door_step", why);
+  }
+  c._door = 0;
   c.journal.note("inside the frame");
 }
 

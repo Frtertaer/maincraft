@@ -13,8 +13,16 @@ const { Vec3 } = vec3;
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 24, tall: true }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
+
+/** Metadata "creepy" flag of an enderman: the angry face. Found by name, the index differs between versions. */
+export function screams(c, e) {
+  const keys = c.bot.registry.entitiesByName.enderman?.metadataKeys;
+  const i = keys ? keys.findIndex((k) => /creepy/.test(k)) : -1;
+  const v = e.metadata?.[i < 0 ? 17 : i];
+  return v === true || v === 1;
+}
 
 export class Survive {
   constructor(ctx) {
@@ -32,7 +40,7 @@ export class Survive {
     const out = [];
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
-      if (!k || e === bot.entity || !e.isValid) continue;
+      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension !== "overworld" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
     }
@@ -41,7 +49,7 @@ export class Survive {
   /** A melee mob on another floor of the cave is no business of ours until it finds the way. */
   matters({ e, k, d }) {
     if ((this.ignore.get(e.id) ?? -1) >= this.ctx.ticks && d >= 4) return false;
-    return k.shoots || k.blast || k.flee || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3;
+    return k.shoots || k.blast || k.flee || k.tall || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3;
   }
   canSee(e) {
     const { act } = this.ctx;
@@ -143,10 +151,10 @@ export class Survive {
     const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
     // one blow throws the bot two blocks back: never next to a drop
     const bows = this.hostiles(14).filter((x) => x.k.shoots && this.canSee(x.e)).length;
-    const hide = this.ledge() || k.flee || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
+    const hide = this.ledge() || k.flee || (k.tall && !iron) || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
     if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
-    if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
+    if (hide && !k.tall && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.siege(e)) return;
     }
