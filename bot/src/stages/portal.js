@@ -145,18 +145,28 @@ export const lighter = {
 /** Put the gravel down and take it up again until it gives a flint. */
 async function knock(c) {
   await c.nav.settle();
+  await c.nav.center();
   const f = c.nav.feet();
   const C = c.cells.refresh();
-  const spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(f.x + dx, f.y, f.z + dz)).find((p) => C.at(p.x, p.y - 1, p.z) & F.STAND && !(C.at(p.x, p.y, p.z) & (F.WATER | F.LAVA)) && C.at(p.x, p.y, p.z) & (F.REPL | F.DIG));
-  if (!spot) { await c.nav.go(goal.near(f.offset(3, 0, 0), 1), { timeout: 200, soft: true }); return; }
-  if (!(C.at(spot.x, spot.y, spot.z) & F.PASS)) await c.act.dig(spot);
-  for (let k = 0; k < 90 && c.inv.has("gravel") && !c.inv.has("flint"); k++) {
-    if (!(await c.act.place(spot, { item: "gravel" }))) break;
-    await c.act.dig(spot, { mustHarvest: true });
-    const had = c.inv.count("gravel");
-    for (let t = 0; t < 14 && c.inv.count("gravel") <= had && !c.inv.has("flint"); t++) await c.tick();
-    if (c.inv.count("gravel") <= had && !c.inv.has("flint")) await c.act.collect(spot, { radius: 3, names: ["gravel", "flint"], timeout: 40 });
+  const spots = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(f.x + dx, f.y, f.z + dz))
+    .filter((p) => C.at(p.x, p.y - 1, p.z) & F.STAND && !(C.at(p.x, p.y, p.z) & (F.WATER | F.LAVA)) && C.at(p.x, p.y, p.z) & (F.REPL | F.DIG));
+  let put = 0;
+  for (const spot of spots) {
+    if (!(C.at(spot.x, spot.y, spot.z) & F.PASS) && !(await c.act.dig(spot))) continue;
+    for (let k = 0; k < 90 && c.inv.has("gravel") && !c.inv.has("flint"); k++) {
+      if (!(await c.act.place(spot, { item: "gravel" }))) break;
+      put++;
+      await c.act.dig(spot, { mustHarvest: true });
+      const had = c.inv.count("gravel");
+      for (let t = 0; t < 14 && c.inv.count("gravel") <= had && !c.inv.has("flint"); t++) await c.tick();
+      if (c.inv.count("gravel") <= had && !c.inv.has("flint")) await c.act.collect(spot, { radius: 3, names: ["gravel", "flint"], timeout: 40 });
+    }
+    if (put) return;
   }
+  // nowhere to put it here: another place, a little further each time
+  const n = (c.knocked = (c.knocked ?? 0) + 1);
+  const at = [[1, 0], [0, 1], [-1, 0], [0, -1]][n % 4];
+  if (!(await c.nav.go(goal.near(f.offset(at[0] * (3 + n), 0, at[1] * (3 + n)), 1), { mode: "mole", timeout: 400, soft: true }))) throw new Fail("no_room_for_gravel");
 }
 
 /** One ingot for the lighter, when none was left over from the armour. */

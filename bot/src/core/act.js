@@ -179,6 +179,10 @@ export class Act {
   async _place(pos, { item = null, sneak = false, tries = 3 } = {}) {
     const { ctx, bot } = this;
     const C = ctx.cells;
+    // a body leaning over the edge of its cell keeps the server from putting a block there
+    const me = bot.entity.position;
+    const beside = Math.floor(me.x) !== pos.x || Math.floor(me.z) !== pos.z;
+    if (beside && bot.entity.onGround && Math.abs(me.x - pos.x - 0.5) < 0.81 && Math.abs(me.z - pos.z - 0.5) < 0.81 && me.y < pos.y + 1 && me.y + 1.8 > pos.y) await ctx.nav.center();
     for (let k = 0; k < tries; k++) {
       C.refresh();
       const f = C.at(pos.x, pos.y, pos.z);
