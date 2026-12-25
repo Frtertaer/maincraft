@@ -31,10 +31,11 @@ pub fn rng(line: &str) -> String {
     let mut r = Rng::new(text_of(&q["seed"]));
     let mut fork = r.fork("ветка");
     let list: Vec<Value> = (0..20)
-        .map(|n| match n % 4 {
+        .map(|n| match n % 5 {
             0 => json!(r.next_u32()),
             1 => num(r.range(-3.0, 7.5)),
             2 => json!(r.index(n * 7 + 1)),
+            3 => json!(r.int(-(n as i32), 4)),
             _ => json!(fork.chance(0.5)),
         })
         .collect();

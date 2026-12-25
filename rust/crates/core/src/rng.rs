@@ -71,6 +71,15 @@ impl Rng {
         lo + (hi - lo) * self.float()
     }
 
+    /// Целое из [lo, hi] включительно, без смещения по модулю.
+    ///
+    /// # Panics
+    /// При lo > hi: выбирать не из чего.
+    pub fn int(&mut self, lo: i32, hi: i32) -> i32 {
+        let span = usize::try_from(i64::from(hi) - i64::from(lo) + 1).unwrap_or(0);
+        (i64::from(lo) + self.index(span) as i64) as i32
+    }
+
     /// Номер из [0, n) без смещения по модулю.
     ///
     /// # Panics
@@ -117,5 +126,6 @@ mod tests {
         assert_eq!(a.next_u32(), b.next_u32());
         assert_ne!(Rng::new("1").state(), Rng::new("2").state());
         assert!((0..1000).all(|_| a.index(3) < 3 && (0.0..1.0).contains(&b.float())));
+        assert!((0..1000).all(|_| (-2..=5).contains(&a.int(-2, 5))));
     }
 }

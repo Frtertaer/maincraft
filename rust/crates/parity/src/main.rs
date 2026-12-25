@@ -5,6 +5,7 @@
 //!
 //! Режимы:
 //! - `numbers`   — ["<16 hex: биты f64>", …] → [String(x), …]
+//! - `math`      — ["<функция Math>", ["<16 hex>", …], …] → ["<16 hex>", …] (см. math)
 //! - `stringify` — любой JSON → JSON.stringify(JSON.parse(строка)) (или {"error":"bad_json"})
 //! - `token`     — {"verify": {secret, token, now, longTtlSec, revoked}} | {"issue": {secret, claims, now, maxTtlSec}}
 //! - `hub`       — {"ops": [...]} → {"out": [[событие, …] на каждую операцию]} (сценарий хаба, см. hub_trace)
@@ -26,6 +27,7 @@ mod show;
 
 use maincraft_bridge::json;
 use maincraft_bridge::token::{issue_token, verify_token, Claims, VerifyOptions};
+use maincraft_core::math;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -40,6 +42,7 @@ fn main() {
         }
         let reply = match mode.as_str() {
             "numbers" => numbers(&line),
+            "math" => math_calls(&line),
             "stringify" => stringify(&line),
             "token" => token(&line),
             "hub" => hub_trace::run(&line),
@@ -72,6 +75,39 @@ fn numbers(line: &str) -> String {
     let out: Vec<String> = v
         .iter()
         .map(|h| json::number(f64::from_bits(u64::from_str_radix(h, 16).expect("16 hex"))))
+        .collect();
+    json::to_string(&out)
+}
+
+/// Имя функции и списки аргументов → результаты битами; любой NaN — «NaN».
+fn math_calls(line: &str) -> String {
+    let (name, args): (String, Vec<Vec<String>>) =
+        serde_json::from_str(line).expect("[имя, аргументы]");
+    let f: fn(&[f64]) -> f64 = match name.as_str() {
+        "sin" => |x| math::sin(x[0]),
+        "cos" => |x| math::cos(x[0]),
+        "atan" => |x| math::atan(x[0]),
+        "atan2" => |x| math::atan2(x[0], x[1]),
+        "exp" => |x| math::exp(x[0]),
+        "square" => |x| x[0] * x[0],
+        "hypot2" => |x| math::hypot([x[0], x[1]]),
+        "hypot3" => |x| math::hypot([x[0], x[1], x[2]]),
+        "round" => |x| math::round(x[0]),
+        "min" => |x| math::min(x[0], x[1]),
+        "max" => |x| math::max(x[0], x[1]),
+        other => panic!("нет функции {other}"),
+    };
+    let float = |h: &String| f64::from_bits(u64::from_str_radix(h, 16).expect("16 hex"));
+    let out: Vec<String> = args
+        .iter()
+        .map(|x| f(&x.iter().map(float).collect::<Vec<_>>()))
+        .map(|y| {
+            if y.is_nan() {
+                "NaN".into()
+            } else {
+                format!("{:016x}", y.to_bits())
+            }
+        })
         .collect();
     json::to_string(&out)
 }

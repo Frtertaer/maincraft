@@ -20,9 +20,10 @@ export function rngJs({ seed, exp, fixed }) {
   const r = new Rng(seed);
   const fork = r.fork("ветка");
   const list = Array.from({ length: 20 }, (_, n) => {
-    if (n % 4 === 0) return r.nextU32();
-    if (n % 4 === 1) return r.range(-3, 7.5);
-    return n % 4 === 2 ? r.int(0, n * 7) : fork.chance(0.5);
+    if (n % 5 === 0) return r.nextU32();
+    if (n % 5 === 1) return r.range(-3, 7.5);
+    if (n % 5 === 2) return r.int(0, n * 7);
+    return n % 5 === 3 ? r.int(-n, 4) : fork.chance(0.5);
   });
   const buf = new DataView(new ArrayBuffer(8));
   const bits = (x) => {

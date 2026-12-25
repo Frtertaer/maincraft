@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 383 · функций: 3881 · рёбер вызова: 4338
+Файлов: 384 · функций: 3887 · рёбер вызова: 4339
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -2482,7 +2482,7 @@ _нет функций_
 |---|---|---|---|
 | `fakeTime` | 8–29 |  |  |
 | `flush` | 31–31 |  |  |
-| `input` | 32–32 | 1 |  |
+| `input` | 32–32 |  |  |
 
 ## modules/character-engine/test/state.test.mjs · 89 строк
 
@@ -4966,7 +4966,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `main` | 91–315 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `profile-tuner.test.mjs:input`, `stats.js:summarize` |
+| `main` | 91–315 |  | `electron-harness.mjs:connectLive`, `electron-harness.mjs:launchApp`, `electron-harness.mjs:r2`, `electron-harness.mjs:serverModeShown`, `electron-harness.mjs:shot`, `electron-harness.mjs:switchServerMode`, `electron-harness.mjs:ui`, `stats.js:summarize` |
 | `loop` | 127–137 |  |  |
 
 ## scripts/e2e/app-paper.mjs · 250 строк
@@ -5079,25 +5079,25 @@ _нет функций_
 | `dotenvs` | 148–153 |  |  |
 | `parsed` | 155–162 |  |  |
 
-## scripts/rust-parity/donations-driver.mjs · 190 строк
+## scripts/rust-parity/donations-driver.mjs · 191 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rngJs` | 19–33 |  | `bits` |
-| `bits` | 28–31 | 1 |  |
-| `genMessage` | 41–41 | 5 |  |
-| `genPayload` | 44–57 |  | `one` |
-| `one` | 45–53 | 1 | `genMessage` |
-| `genAlert` | 59–62 |  | `genMessage` |
-| `genSignature` | 65–73 |  | `genMessage`, `webhook.js:signWebhook` |
-| `attempt` | 75–81 |  |  |
-| `intakeJs` | 98–98 |  |  |
-| `genAntispam` | 102–112 |  |  |
-| `antispamJs` | 114–118 |  |  |
-| `genDirectorTrace` | 123–151 |  | `commands.js:hasFreeText`, `commands.js:parseCommand`, `genMessage` |
-| `pick` | 153–153 | 1 |  |
-| `view` | 156–168 |  |  |
-| `runDirectorJs` | 170–189 |  | `commands.js:parseCommand`, `pick` |
+| `rngJs` | 19–34 |  | `bits` |
+| `bits` | 29–32 | 1 |  |
+| `genMessage` | 42–42 | 5 |  |
+| `genPayload` | 45–58 |  | `one` |
+| `one` | 46–54 | 1 | `genMessage` |
+| `genAlert` | 60–63 |  | `genMessage` |
+| `genSignature` | 66–74 |  | `genMessage`, `webhook.js:signWebhook` |
+| `attempt` | 76–82 |  |  |
+| `intakeJs` | 99–99 |  |  |
+| `genAntispam` | 103–113 |  |  |
+| `antispamJs` | 115–119 |  |  |
+| `genDirectorTrace` | 124–152 |  | `commands.js:hasFreeText`, `commands.js:parseCommand`, `genMessage` |
+| `pick` | 154–154 | 1 |  |
+| `view` | 157–169 |  |  |
+| `runDirectorJs` | 171–190 |  | `commands.js:parseCommand`, `pick` |
 
 ## scripts/rust-parity/files-driver.mjs · 147 строк
 
@@ -5444,6 +5444,17 @@ _нет функций_
 | `make` | 162–162 | 1 |  |
 | `settings` | 179–179 |  |  |
 | `first` | 181–181 |  | `until`, `withClient` |
+
+## scripts/test/rust-parity-math.test.mjs · 93 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hex` | 19–23 | 1 |  |
+| `nudge` | 25–29 | 1 |  |
+| `angle` | 34–42 |  | `nudge` |
+| `length` | 44–51 |  |  |
+| `times` | 52–52 |  |  |
+| `input` | 82–82 |  | `hex` |
 
 ## scripts/test/rust-parity-moderation.test.mjs · 113 строк
 
