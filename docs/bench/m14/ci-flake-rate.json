@@ -1,0 +1,182 @@
+{
+  "repo": "Frtertaer/maincraft",
+  "runIds": [
+    51757329802
+  ],
+  "ok": true,
+  "runs": 39,
+  "failed": 0,
+  "unfinished": 0,
+  "rate": 0,
+  "jobs": [
+    {
+      "job": "App — typecheck, unit tests, build",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 25,
+        "max": 32
+      },
+      "failures": []
+    },
+    {
+      "job": "Live Paper 1.21.1 — app-paper (Electron app against the plugin)",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 58,
+        "max": 79
+      },
+      "failures": []
+    },
+    {
+      "job": "Live Paper 1.21.1 — Director stress (quick, SHOW MODE)",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 163,
+        "max": 164
+      },
+      "failures": []
+    },
+    {
+      "job": "Live Paper 1.21.1 — donations webhook → queue → plugin → overlay",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 116,
+        "max": 178
+      },
+      "failures": []
+    },
+    {
+      "job": "Live Paper 1.21.1 — hunters (alien style, honest strikes, habit branches)",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 442,
+        "max": 530
+      },
+      "failures": []
+    },
+    {
+      "job": "Live Paper 1.21.1 — overlay and x264 next to the server (CPU, memory, 60 FPS)",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 175,
+        "max": 199
+      },
+      "failures": []
+    },
+    {
+      "job": "Live Paper 1.21.1 — paper-it (both modes, Director, Warden fight)",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 295,
+        "max": 317
+      },
+      "failures": []
+    },
+    {
+      "job": "Modules, scripts, invariants",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 119,
+        "max": 140
+      },
+      "failures": []
+    },
+    {
+      "job": "Overlay 60 FPS in headless Chromium (OBS Browser Source size)",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 79,
+        "max": 83
+      },
+      "failures": []
+    },
+    {
+      "job": "Paper plugin — JUnit and jar",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 75,
+        "max": 102
+      },
+      "failures": []
+    },
+    {
+      "job": "Production install next to a real Paper under systemd (--prod-unit, owner restart, --check, updat...",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 113,
+        "max": 140
+      },
+      "failures": []
+    },
+    {
+      "job": "Rust — fmt, clippy, tests, parity with JS",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 42,
+        "max": 49
+      },
+      "failures": []
+    },
+    {
+      "job": "Staging install, update, rollback and uninstall (no systemd and systemd) next to a stand-in for p...",
+      "runs": 3,
+      "failed": 0,
+      "unfinished": 0,
+      "rate": 0,
+      "flaky": false,
+      "seconds": {
+        "min": 225,
+        "max": 283
+      },
+      "failures": []
+    }
+  ]
+}

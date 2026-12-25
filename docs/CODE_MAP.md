@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 357 · функций: 3644 · рёбер вызова: 4103
+Файлов: 364 · функций: 3700 · рёбер вызова: 4164
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -188,7 +188,7 @@ _нет функций_
 |---|---|---|---|
 | `normalizeTrigger` | 6–14 | 2 |  |
 | `matchCustomCommand` | 20–37 | 1 | `normalizeTrigger` |
-| `parseCommand` | 39–141 | 8 | `matchCustomCommand`, `normalizeMode` |
+| `parseCommand` | 39–141 | 10 | `matchCustomCommand`, `normalizeMode` |
 | `normalizeMode` | 143–150 | 1 |  |
 
 ## agent/src/config.js · 649 строк
@@ -764,7 +764,7 @@ _нет функций_
 | `updateSettings` | 154–158 | 6 |  |
 | `reloadCharacters` | 160–163 | 1 |  |
 | `reloadCommands` | 165–167 |  |  |
-| `attempt` | 171–180 | 24 | `toast` |
+| `attempt` | 171–180 | 23 | `toast` |
 | `SpeechQueue.enqueue` | 188–196 | 1 | `SpeechQueue.next` |
 | `SpeechQueue.next` | 198–216 | 1 | `proc-sampler.mjs:ProcSampler.resolve` |
 | `isBotActive` | 221–223 | 6 |  |
@@ -2082,12 +2082,11 @@ _нет функций_
 | `WardenBridge.emerge` | 333–359 | 1 |  |
 | `WardenBridge.snapshot` | 361–366 |  | `WardenBridge.active`, `WardenBridge.hunting` |
 
-## modules/chaos-director/src/adapters/donationalerts.js · 60 строк
+## modules/chaos-director/src/adapters/donationalerts.js · 53 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `parseDaTime` | 24–28 | 2 |  |
-| `parseDonationAlerts` | 38–59 | 1 | `events.js:normalize`, `parseDaTime` |
+| `parseDonationAlerts` | 31–52 | 1 | `events.js:normalize`, `events.js:parseTime` |
 
 ## modules/chaos-director/src/adapters/twitch.js · 70 строк
 
@@ -2120,15 +2119,15 @@ _нет функций_
 | `fillBeat` | 154–156 | 1 |  |
 | `validateCatalog` | 159–169 |  |  |
 
-## modules/chaos-director/src/commands.js · 122 строк
+## modules/chaos-director/src/commands.js · 124 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `norm` | 16–16 | 2 |  |
-| `bare` | 17–17 | 1 | `norm` |
-| `hasFreeText` | 49–52 | 1 |  |
-| `lookup` | 65–68 | 1 |  |
-| `parseCommand` | 76–121 | 8 | `bare`, `lookup`, `norm` |
+| `norm` | 18–18 | 2 |  |
+| `bare` | 19–19 | 1 | `norm` |
+| `hasFreeText` | 51–54 | 2 |  |
+| `lookup` | 67–70 | 1 |  |
+| `parseCommand` | 78–123 | 10 | `bare`, `lookup`, `norm`, `text.js:head` |
 
 ## modules/chaos-director/src/director.js · 651 строк
 
@@ -2165,15 +2164,16 @@ _нет функций_
 | `ChaosDirector.emitOrder` | 615–636 | 9 | `ChaosDirector.emit`, `catalog.js:fillBeat` |
 | `ChaosDirector.snapshot` | 638–649 | 3 |  |
 
-## modules/chaos-director/src/events.js · 91 строк
+## modules/chaos-director/src/events.js · 110 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `cleanName` | 39–46 | 1 |  |
-| `cleanMessage` | 49–56 | 1 |  |
-| `valueOf` | 59–64 | 1 |  |
-| `normalize` | 72–88 | 10 | `cleanMessage`, `cleanName`, `valueOf` |
-| `isPaid` | 90–90 | 3 |  |
+| `cleanName` | 40–47 | 1 | `text.js:head` |
+| `cleanMessage` | 50–57 | 1 | `text.js:head` |
+| `parseTime` | 65–75 | 2 |  |
+| `valueOf` | 78–83 | 1 |  |
+| `normalize` | 91–107 | 10 | `cleanMessage`, `cleanName`, `valueOf` |
+| `isPaid` | 109–109 | 3 |  |
 
 ## modules/chaos-director/src/index.js · 18 строк
 
@@ -2226,7 +2226,7 @@ _нет функций_
 | `Vote.milder` | 80–86 | 1 |  |
 | `Vote.snapshot` | 88–96 |  | `Vote.tally` |
 
-## modules/chaos-director/test/adapters.test.mjs · 248 строк
+## modules/chaos-director/test/adapters.test.mjs · 249 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2238,11 +2238,11 @@ _нет функций_
 | `FakeSocket.receive` | 30–32 | 1 |  |
 | `fakeFetch` | 38–49 |  |  |
 | `fn` | 40–47 |  |  |
-| `twitchMsg` | 128–131 |  |  |
-| `ytItem` | 195–195 |  |  |
-| `fetch` | 226–230 | 14 |  |
+| `twitchMsg` | 129–132 |  |  |
+| `ytItem` | 196–196 |  |  |
+| `fetch` | 227–231 | 14 |  |
 
-## modules/chaos-director/test/director.test.mjs · 478 строк
+## modules/chaos-director/test/director.test.mjs · 485 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -2251,7 +2251,7 @@ _нет функций_
 | `run` | 18–29 |  | `risk` |
 | `risky` | 147–147 |  |  |
 | `risk` | 162–162 | 1 |  |
-| `go` | 351–368 |  |  |
+| `go` | 358–375 |  |  |
 
 ## modules/chaos-director/test/sandbox.test.mjs · 500 строк
 
@@ -2264,12 +2264,12 @@ _нет функций_
 | `nemesisArgs` | 47–47 |  |  |
 | `mk` | 214–222 |  | `standing` |
 
-## modules/chaos-director/test/stream.test.mjs · 147 строк
+## modules/chaos-director/test/stream.test.mjs · 164 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `ev` | 8–8 |  |  |
-| `run` | 90–95 |  |  |
+| `run` | 107–112 |  |  |
 
 ## modules/character-engine/src/emotion.js · 230 строк
 
@@ -2559,7 +2559,7 @@ _нет функций_
 |---|---|---|---|
 | `percentile` | 7–16 | 19 | `isSorted` |
 | `isSorted` | 18–21 | 1 |  |
-| `summarize` | 23–42 | 4 | `percentile` |
+| `summarize` | 23–42 | 5 | `percentile` |
 | `RunningStats.constructor` | 46–52 |  |  |
 | `RunningStats.push` | 54–61 |  |  |
 | `RunningStats.variance` | 63–65 |  |  |
@@ -2578,7 +2578,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `head` | 15–19 | 5 |  |
+| `head` | 15–19 | 10 |  |
 | `clip` | 22–27 | 2 | `head` |
 | `cc` | 29–29 |  |  |
 | `sanitizeText` | 46–52 | 4 | `clip` |
@@ -2660,24 +2660,25 @@ _нет функций_
 
 _нет функций_
 
-## modules/donations/src/webhook.js · 137 строк
+## modules/donations/src/webhook.js · 132 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `mac` | 37–39 | 2 |  |
-| `signWebhook` | 47–49 | 1 | `mac` |
+| `signWebhook` | 47–49 | 2 | `mac` |
 | `verifyWebhook` | 55–72 | 1 | `mac` |
 | `userOf` | 74–77 | 1 |  |
-| `tsOf` | 79–89 | 1 | `donationalerts.js:parseDaTime` |
-| `parseWebhookEvent` | 95–115 | 2 | `events.js:normalize`, `tsOf`, `userOf` |
-| `parseWebhook` | 123–136 | 2 | `parseWebhookEvent` |
+| `tsOf` | 79–84 | 1 | `events.js:parseTime` |
+| `parseWebhookEvent` | 90–110 | 2 | `events.js:normalize`, `text.js:head`, `tsOf`, `userOf` |
+| `parseWebhook` | 118–131 | 3 | `parseWebhookEvent` |
 
-## modules/donations/test/donations.test.mjs · 267 строк
+## modules/donations/test/donations.test.mjs · 280 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `until` | 13–20 |  |  |
-| `bad` | 83–83 |  | `webhook.js:parseWebhookEvent` |
+| `ts` | 84–88 |  | `webhook.js:parseWebhook` |
+| `bad` | 96–96 |  | `webhook.js:parseWebhookEvent` |
 
 ## modules/hardcore-governor/adapter/mineflayer.js · 930 строк
 
@@ -3019,35 +3020,36 @@ _нет функций_
 
 _нет функций_
 
-## modules/moderation/src/check.js · 296 строк
+## modules/moderation/src/check.js · 309 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rules` | 16–16 | 1 | `rules.js:compileRules` |
-| `warmUp` | 34–40 | 1 | `scan` |
-| `foldName` | 43–43 | 2 | `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
-| `nearMatch` | 53–114 | 1 | `search`, `wordAt` |
-| `wordAt` | 69–78 | 1 |  |
-| `search` | 81–104 | 1 |  |
-| `hasTarget` | 117–124 | 1 |  |
-| `scan` | 132–251 | 1 | `confOf`, `hasTarget`, `nearMatch`, `normalize.js:candidates`, `normalize.js:latinTwin`, `normalize.js:phrase`, `normalize.js:phraseSpan`, `normalize.js:phraseVariants`, `normalize.js:skeleton`, `normalize.js:tokens` +4 |
-| `orig` | 140–140 | 1 |  |
-| `push` | 143–148 | 1 |  |
-| `confOf` | 149–149 | 1 |  |
-| `foldNames` | 254–263 | 1 | `foldName` |
-| `compileBanwords` | 273–290 | 2 | `esc`, `normalize.js:foldWord`, `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
-| `esc` | 275–275 | 1 |  |
-| `nameKey` | 293–293 | 5 | `foldName` |
+| `rules` | 16–16 | 2 | `rules.js:compileRules` |
+| `warmUp` | 35–48 | 1 | `rules`, `rules.js:expressions`, `scan` |
+| `foldName` | 51–51 | 2 | `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens` |
+| `nearMatch` | 61–122 | 1 | `search`, `wordAt` |
+| `wordAt` | 77–86 | 1 |  |
+| `search` | 89–112 | 1 |  |
+| `hasTarget` | 125–132 | 1 |  |
+| `scan` | 140–260 | 4 | `confOf`, `hasTarget`, `nearMatch`, `normalize.js:candidates`, `normalize.js:latinTwin`, `normalize.js:phrase`, `normalize.js:phraseSpan`, `normalize.js:phraseVariants`, `normalize.js:skeleton`, `normalize.js:tokens` +4 |
+| `orig` | 148–148 | 1 |  |
+| `push` | 151–156 | 1 |  |
+| `confOf` | 157–157 | 1 |  |
+| `foldNames` | 263–272 | 2 | `foldName` |
+| `compileBanwords` | 283–303 | 3 | `esc`, `normalize.js:foldWord`, `normalize.js:phrase`, `normalize.js:skeleton`, `normalize.js:tokens`, `normalize.js:wildSource` |
+| `esc` | 285–285 | 1 |  |
+| `nameKey` | 306–306 | 5 | `foldName` |
 
-## modules/moderation/src/classifier.js · 100 строк
+## modules/moderation/src/classifier.js · 105 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `parseClassification` | 38–53 | 1 |  |
-| `LlmClassifier.constructor` | 61–65 |  |  |
-| `LlmClassifier.enabled` | 67–69 |  |  |
-| `LlmClassifier.classify` | 75–94 |  | `parseClassification` |
-| `LlmClassifier.stats` | 96–98 |  |  |
+| `fenced` | 40–40 | 1 | `text.js:head` |
+| `parseClassification` | 46–61 | 1 |  |
+| `LlmClassifier.constructor` | 69–73 |  |  |
+| `LlmClassifier.enabled` | 75–77 |  |  |
+| `LlmClassifier.classify` | 83–99 |  | `fenced`, `parseClassification` |
+| `LlmClassifier.stats` | 101–103 |  |  |
 
 ## modules/moderation/src/index.js · 14 строк
 
@@ -3096,30 +3098,34 @@ _нет функций_
 | `Moderator.blocklist` | 545–547 | 2 |  |
 | `Moderator.status` | 550–567 |  |  |
 
-## modules/moderation/src/normalize.js · 352 строк
+## modules/moderation/src/normalize.js · 392 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `fold1` | 65–72 | 1 |  |
-| `skeleton` | 80–95 | 3 | `fold1` |
-| `altsCyr` | 118–123 |  |  |
-| `altsLat` | 125–130 |  |  |
-| `expand` | 133–146 | 2 |  |
-| `collapse` | 148–148 | 1 |  |
-| `unwild` | 151–166 | 1 |  |
-| `foldWord` | 172–192 | 3 | `expand`, `variants` |
-| `variants` | 183–187 | 1 | `collapse`, `expand`, `unwild` |
-| `isUnit` | 196–196 | 1 |  |
-| `tokens` | 203–229 | 3 | `isUnit` |
-| `candidates` | 236–282 | 1 | `add`, `from`, `to` |
-| `add` | 238–242 | 1 | `foldWord` |
-| `from` | 244–244 | 1 |  |
-| `to` | 245–245 | 1 |  |
-| `phrase` | 289–318 | 3 | `foldWord` |
-| `phraseVariants` | 321–323 | 1 |  |
-| `phraseSpan` | 326–335 | 1 |  |
-| `latinTwin` | 341–348 | 1 |  |
-| `foldPattern` | 351–351 | 1 |  |
+| `fold1` | 66–73 | 1 |  |
+| `skeleton` | 81–97 | 3 | `fold1` |
+| `altsCyr` | 120–125 | 1 |  |
+| `altsLat` | 127–132 | 1 |  |
+| `letter` | 136–143 | 2 | `altsCyr`, `altsLat` |
+| `expand` | 150–163 | 2 | `letter` |
+| `squeeze` | 166–176 | 2 |  |
+| `collapse` | 179–179 | 1 | `squeeze` |
+| `wildForms` | 185–193 | 1 | `without` |
+| `without` | 191–191 | 1 |  |
+| `wildSource` | 199–203 | 2 |  |
+| `foldWord` | 209–230 | 3 | `expand`, `letter`, `variants` |
+| `variants` | 221–225 | 1 | `collapse`, `expand`, `wildForms` |
+| `isUnit` | 234–234 | 1 |  |
+| `tokens` | 241–267 | 3 | `isUnit` |
+| `candidates` | 274–322 | 1 | `add`, `from`, `to` |
+| `add` | 277–282 | 1 | `foldWord` |
+| `from` | 284–284 | 1 |  |
+| `to` | 285–285 | 1 |  |
+| `phrase` | 329–358 | 3 | `foldWord` |
+| `phraseVariants` | 361–363 | 1 | `squeeze` |
+| `phraseSpan` | 366–375 | 1 |  |
+| `latinTwin` | 381–388 | 1 |  |
+| `foldPattern` | 391–391 | 1 |  |
 
 ## modules/moderation/src/numerals.js · 136 строк
 
@@ -3140,9 +3146,9 @@ _нет функций_
 | `parseAction` | 24–64 | 1 |  |
 | `stricter` | 67–78 | 3 |  |
 | `A` | 80–80 |  |  |
-| `parseOverrides` | 132–144 | 1 | `parseAction` |
-| `effectivePolicy` | 155–170 | 2 | `stricter` |
-| `decide` | 180–200 | 2 | `stricter` |
+| `parseOverrides` | 132–144 | 3 | `parseAction` |
+| `effectivePolicy` | 155–170 | 3 | `stricter` |
+| `decide` | 180–200 | 3 | `stricter` |
 
 ## modules/moderation/src/render.js · 91 строк
 
@@ -3151,11 +3157,11 @@ _нет функций_
 | `plain` | 14–14 | 2 |  |
 | `mergeSpans` | 17–29 | 2 |  |
 | `calm` | 32–41 | 1 |  |
-| `render` | 49–68 | 3 | `calm`, `mergeSpans`, `plain`, `text.js:sanitizeText` |
-| `redact` | 74–90 | 1 | `mark`, `mergeSpans`, `plain`, `text.js:sanitizeText` |
+| `render` | 49–68 | 5 | `calm`, `mergeSpans`, `plain`, `text.js:sanitizeText` |
+| `redact` | 74–90 | 2 | `mark`, `mergeSpans`, `plain`, `text.js:sanitizeText` |
 | `mark` | 80–80 | 1 |  |
 
-## modules/moderation/src/rules.js · 554 строк
+## modules/moderation/src/rules.js · 567 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3167,9 +3173,10 @@ _нет функций_
 | `luhn` | 256–267 | 1 |  |
 | `cardConf` | 269–269 |  | `luhn` |
 | `phoneConf` | 271–271 |  |  |
-| `compileRules` | 532–553 | 1 | `byLang` |
-| `any` | 545–545 | 1 |  |
-| `byLang` | 546–551 | 1 | `any` |
+| `compileRules` | 532–556 | 2 | `byLang`, `normalize.js:wildSource` |
+| `any` | 548–548 | 1 |  |
+| `byLang` | 549–554 | 1 | `any` |
+| `expressions` | 559–566 | 1 |  |
 
 ## modules/moderation/test/moderator.test.mjs · 304 строк
 
@@ -3181,23 +3188,24 @@ _нет функций_
 | `classify` | 39–41 | 1 |  |
 | `answer` | 123–126 |  | `flush` |
 
-## modules/moderation/test/perf.test.mjs · 80 строк
+## modules/moderation/test/perf.test.mjs · 133 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `budget` | 13–13 |  |  |
-| `p99` | 26–37 |  |  |
+| `fill` | 15–15 |  |  |
+| `p99` | 45–56 |  |  |
 
-## modules/moderation/test/policy.test.mjs · 183 строк
+## modules/moderation/test/policy.test.mjs · 192 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `atLeast` | 8–8 |  |  |
-| `t` | 59–59 |  |  |
-| `fake` | 164–171 |  | `complete` |
-| `complete` | 166–169 | 1 |  |
+| `atLeast` | 9–9 |  |  |
+| `t` | 60–60 |  |  |
+| `fake` | 165–172 |  | `complete` |
+| `complete` | 167–170 | 1 |  |
 
-## modules/moderation/test/rules.test.mjs · 410 строк
+## modules/moderation/test/rules.test.mjs · 415 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
@@ -3915,7 +3923,7 @@ _нет функций_
 | `ArenaBuilder.build` | 89–103 | 1 | `ArenaBuilder.botSpot`, `ArenaBuilder.carveCave`, `ArenaBuilder.chamber`, `ArenaBuilder.house`, `ArenaBuilder.plaza`, `ArenaBuilder.scatter`, `ArenaBuilder.sculkPatches`, `ArenaBuilder.tower`, `ArenaBuilder.walkway`, `spawnWarden` |
 | `ArenaBuilder.col` | 105–107 | 12 |  |
 | `ArenaBuilder.inside` | 110–112 | 5 | `ArenaBuilder.col` |
-| `ArenaBuilder.scatter` | 115–117 | 1 | `store.ts:attempt` |
+| `ArenaBuilder.scatter` | 115–117 | 1 |  |
 | `ArenaBuilder.free` | 120–123 | 3 | `ArenaBuilder.col`, `ArenaBuilder.inside` |
 | `ArenaBuilder.mark` | 125–127 | 3 | `ArenaBuilder.col` |
 | `ArenaBuilder.maxFloor` | 129–133 | 3 | `ArenaBuilder.col` |
@@ -4861,6 +4869,14 @@ _нет функций_
 | `renderMarkdown` | 458–488 | 1 |  |
 | `main` | 490–518 |  | `buildMap`, `renderMarkdown` |
 
+## scripts/gen-rust-rules.mjs · 77 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `re` | 25–25 | 2 |  |
+| `rulesJson` | 28–55 |  | `lang`, `re`, `rules.js:compileRules` |
+| `lang` | 30–34 | 1 | `re` |
+
 ## scripts/lib/cli.mjs · 51 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4881,6 +4897,33 @@ _нет функций_
 | `main` | 164–184 |  | `opt`, `pack` |
 | `opt` | 166–169 | 1 |  |
 
+## scripts/rust-parity/binary.mjs · 35 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `rust` | 23–31 | 1 |  |
+| `rustJson` | 34–34 |  | `rust` |
+
+## scripts/rust-parity/donations-driver.mjs · 190 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `rngJs` | 19–33 |  | `bits` |
+| `bits` | 28–31 | 1 |  |
+| `genMessage` | 41–41 | 4 |  |
+| `genPayload` | 44–57 |  | `one` |
+| `one` | 45–53 | 1 | `genMessage` |
+| `genAlert` | 59–62 |  | `genMessage` |
+| `genSignature` | 65–73 |  | `genMessage`, `webhook.js:signWebhook` |
+| `attempt` | 75–81 |  |  |
+| `intakeJs` | 98–98 |  |  |
+| `genAntispam` | 102–112 |  |  |
+| `antispamJs` | 114–118 |  |  |
+| `genDirectorTrace` | 123–151 |  | `commands.js:hasFreeText`, `commands.js:parseCommand`, `genMessage` |
+| `pick` | 153–153 | 1 |  |
+| `view` | 156–168 |  |  |
+| `runDirectorJs` | 170–189 |  | `commands.js:parseCommand`, `pick` |
+
 ## scripts/rust-parity/hub-driver.mjs · 336 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -4900,6 +4943,43 @@ _нет функций_
 | `hello` | 237–237 | 1 | `live` |
 | `push` | 238–241 | 1 | `HubHarness.apply` |
 | `env` | 242–242 | 1 |  |
+
+## scripts/rust-parity/moderation-driver.mjs · 384 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `corpus` | 27–40 | 1 |  |
+| `sampleRegex` | 46–110 |  | `alternatives` |
+| `from` | 49–53 | 1 |  |
+| `until` | 54–59 | 1 |  |
+| `atom` | 60–82 | 1 | `alternatives`, `from`, `until` |
+| `quantified` | 83–95 | 1 |  |
+| `sequence` | 96–100 | 1 | `atom`, `quantified` |
+| `alternatives` | 101–108 | 2 | `sequence` |
+| `firing` | 124–130 | 1 | `check.js:scan` |
+| `add` | 135–135 |  |  |
+| `mutate` | 144–173 | 1 | `at` |
+| `at` | 146–146 | 1 |  |
+| `genTexts` | 176–198 |  | `corpus`, `firing`, `mutate` |
+| `describe` | 202–202 |  |  |
+| `attempt` | 203–210 | 1 |  |
+| `policyOf` | 211–211 | 1 | `policy.js:effectivePolicy`, `policy.js:parseOverrides` |
+| `textsJs` | 239–239 |  |  |
+| `scanJs` | 241–265 |  | `attempt`, `check.js:compileBanwords`, `check.js:foldNames`, `check.js:scan`, `policy.js:decide`, `policyOf`, `render.js:redact`, `render.js:render` |
+| `spansJs` | 267–270 |  | `render.js:render` |
+| `genNumberWords` | 273–276 |  |  |
+| `genPolicy` | 278–284 | 1 | `some` |
+| `some` | 280–280 | 1 |  |
+| `genModeratorTrace` | 294–334 |  | `genPolicy` |
+| `op` | 315–332 |  |  |
+| `runModeratorJs` | 337–383 |  | `policy.js:parseOverrides` |
+
+## scripts/rust-parity/scan-bench.mjs · 37 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `time` | 21–25 |  | `check.js:scan` |
+| `summary` | 27–30 |  | `stats.js:summarize` |
 
 ## scripts/serve-overlay.mjs · 30 строк
 
@@ -5093,13 +5173,24 @@ _нет функций_
 |---|---|---|---|
 | `run` | 53–53 |  |  |
 
-## scripts/test/rust-parity.test.mjs · 200 строк
+## scripts/test/rust-parity-donations.test.mjs · 60 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `rust` | 28–36 |  |  |
-| `hex` | 38–42 |  |  |
-| `junk` | 76–86 |  |  |
+| `plain` | 16–16 |  |  |
+
+## scripts/test/rust-parity-moderation.test.mjs · 113 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `chunks` | 21–21 |  |  |
+
+## scripts/test/rust-parity.test.mjs · 182 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `hex` | 20–24 |  |  |
+| `junk` | 58–68 |  |  |
 
 ## server-pack/scripts/checks.mjs · 51 строк
 
