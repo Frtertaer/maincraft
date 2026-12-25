@@ -73,7 +73,7 @@ function way(c) {
 }
 
 /** Lava in any cell that the body touches: it burns, and no block can be put there while we stand in it. */
-function touched(c) {
+export function touched(c) {
   const C = c.cells, p = c.bot.entity.position;
   const y = Math.floor(p.y + 0.01);
   for (const dx of [-0.3, 0.3]) for (const dz of [-0.3, 0.3]) for (const dy of [0, 1]) if (C.at(Math.floor(p.x + dx), y + dy, Math.floor(p.z + dz)) & F.LAVA) return true;
@@ -85,6 +85,7 @@ export async function escape(c) {
   const { bot, nav, cells: C } = c;
   const t0 = c.ticks, hp = bot.health;
   let n = 0, fail = 0;
+  c.tube = false; // no walls around a cell that burns
   nav.halt();
   while (c.ticks - t0 < 160) {
     const p = bot.entity.position;

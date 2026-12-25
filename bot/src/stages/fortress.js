@@ -108,7 +108,7 @@ async function inspect(c, bricks) {
   const target = how === "high" ? vantage(c, goals, from, gap) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
   const ok = await leg(c, target, { timeout: 1500, until: found });
   const again = () => { lastLook = -99; return found(); };
-  if (!found() && how === "high") await balcony(c, again);
+  if (!found() && how === "high" && !(m.fort.blazes ?? []).length) await balcony(c, again); // not under fire
   if (!found()) await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: 3 }));
   if (how === "blaze") { goals[0].tries = (goals[0].tries ?? 0) + 1; goals[0].done = ok || goals[0].tries >= 2; }
   c.journal.log("fortress", { what: "look", from: c.where(), how, ok, bricks: bricks.length, gap, cage: found() });

@@ -38,6 +38,7 @@ export default {
         if (!ok && !farm.under()) throw new Fail("under_platform", `at ${c.nav.feet()} to ${x},${low},${z}`);
       }
       c.survive.enabled = false;
+      c.tube = false;
       end = await farm.work();
       c.journal.log("cell", { what: end, ...farm.f.stats, ...farm.stats });
     } finally {

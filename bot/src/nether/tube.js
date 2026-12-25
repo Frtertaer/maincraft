@@ -1,0 +1,107 @@
+/**
+ * A tunnel that goes on where the rock ends. Every cell the bot steps into over open ground, lava or the void gets its
+ * sides and its roof at once, so nothing sees the bot but through the front, and a hit from the front throws it back
+ * into the tunnel, not off a bridge. Works as two hooks of the walker (before and after a step).
+ */
+import vec3 from "vec3";
+import { F } from "../core/cells.js";
+import { M } from "../nav/astar.js";
+const { Vec3 } = vec3;
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const OPEN = F.PASS | F.LOW | F.LAVA;
+
+/** Ticks since a blaze lit up, 0 when it is dark. It burns for three seconds before it shoots. */
+export function burning(c, e) {
+  c.lit ??= new Map();
+  if (!(Number(e.metadata?.[16] ?? 0) & 1)) { c.lit.delete(e.id); return 0; }
+  if (!c.lit.has(e.id)) c.lit.set(e.id, c.ticks);
+  return c.ticks - c.lit.get(e.id) + 1;
+}
+const blazes = (c, r) => Object.values(c.bot.entities).filter((e) => e.name === "blaze" && e.isValid && e.position.distanceTo(c.bot.entity.position) < r);
+/** Somebody is about to shoot at us, or a shot is already in the air. */
+export function volley(c) {
+  if (blazes(c, 40).some((e) => burning(c, e) > 20 && c.survive.canSee(e))) return true;
+  const me = c.bot.entity.position;
+  return Object.values(c.bot.entities).some((e) => /fireball$/.test(e.name ?? "") && e.position.distanceTo(me) < 22 && (!e.velocity || (me.x - e.position.x) * e.velocity.x + (me.y - e.position.y) * e.velocity.y + (me.z - e.position.z) * e.velocity.z >= 0));
+}
+
+/** Open cells around the cell `f`: sides at both heights and the one over the head. */
+export function faces(c, f = c.nav.feet(), keep = []) {
+  const C = c.cells.refresh();
+  const skip = new Set(keep.map((k) => k.join()));
+  const out = [];
+  for (const [dx, dz] of SIDES) for (const y of [f.y, f.y + 1]) if (C.at(f.x + dx, y, f.z + dz) & OPEN && !skip.has(`${f.x + dx},${y},${f.z + dz}`)) out.push(new Vec3(f.x + dx, y, f.z + dz));
+  if (C.at(f.x, f.y + 2, f.z) & OPEN && !skip.has(`${f.x},${f.y + 2},${f.z}`)) out.push(new Vec3(f.x, f.y + 2, f.z));
+  return out;
+}
+
+/** Close them, the side of the nearest enemy first. True when nothing is left open. */
+export async function hull(c, keep = []) {
+  const { act, nav, bot, survive } = c;
+  const was = survive.enabled;
+  survive.enabled = false; // a half built wall is worse than a late answer
+  try {
+    nav.halt();
+    for (let t = 0; t < 8 && !bot.entity.onGround; t++) await c.tick();
+    const f = nav.feet();
+    let list = faces(c, f, keep);
+    if (!list.length) return true;
+    const p = bot.entity.position;
+    if (Math.max(Math.abs(p.x - f.x - 0.5), Math.abs(p.z - f.z - 0.5)) > 0.19) await nav.center();
+    const foe = Object.values(bot.entities).filter((e) => /^(blaze|ghast|skeleton|piglin|hoglin|wither_skeleton|piglin_brute|magma_cube)$/.test(e.name ?? "") && e.isValid).sort((a, b) => a.position.distanceTo(p) - b.position.distanceTo(p))[0]?.position;
+    // feet before head: the upper block leans on the lower one
+    const rank = (q) => (foe ? -((q.x - f.x) * Math.sign(foe.x - p.x) * Math.min(3, Math.abs(foe.x - p.x)) + (q.z - f.z) * Math.sign(foe.z - p.z) * Math.min(3, Math.abs(foe.z - p.z))) : 0) + (q.y - f.y) * 0.01 + (q.y === f.y + 2 ? 1 : 0);
+    list.sort((a, b) => rank(a) - rank(b));
+    for (const q of list) {
+      if (!(c.cells.refresh().at(q.x, q.y, q.z) & OPEN)) continue;
+      if (await act.place(q, { tries: 1 })) continue;
+      if (q.y === f.y) await nav.plug(q); // over a drop: lay its foot first
+    }
+    list = faces(c, f, keep);
+    for (const q of list) await act.place(q, { tries: 2 });
+    return faces(c, f, keep).length === 0;
+  } finally { survive.enabled = was; }
+}
+
+/** Shut the cell and sit out the volley. */
+export async function shut(c, max = 170) {
+  const ok = await hull(c);
+  if (!ok) return false;
+  for (let t = 0, calm = 0; t < max && calm < 8; t++) { calm = blazes(c, 24).some((e) => burning(c, e) > 0) ? 0 : calm + 1; await c.tick(); }
+  return true;
+}
+
+/** Put the hooks on the walker; they do nothing until c.tube is set. */
+export function install(c) {
+  const w = c.nav.trip.walker;
+  if (w.hooks) return;
+  w.hooks = {
+    async before(path, i) {
+      if (!c.tube || c.dimension !== "nether") return null;
+      const b = path[i];
+      const C = c.cells.refresh();
+      const bare = path[i].t === M.BRIDGE || (C.at(b.x, b.y, b.z) | C.at(b.x, b.y + 1, b.z)) & F.PASS;
+      if (!bare || !volley(c)) return null;
+      const a = path[i - 1];
+      await hull(c, [[a.x * 2 - b.x, b.y, a.z * 2 - b.z], [a.x * 2 - b.x, b.y + 1, a.z * 2 - b.z]]);
+      for (let t = 0; t < 130 && blazes(c, 24).some((e) => burning(c, e) > 0); t++) await c.tick();
+      return "shut";
+    },
+    async after(path, i) {
+      if (!c.tube || c.dimension !== "nether") return;
+      const a = path[i - 1], b = path[i], n = path[i + 1];
+      if (b.t === M.JUMP || b.t === M.DIAG) { await hull(c, n ? [[n.x, n.y, n.z], [n.x, n.y + 1, n.z]] : []); return; }
+      const keep = [];
+      if (a.x !== b.x || a.z !== b.z) {
+        if (a.y >= b.y) keep.push([a.x, b.y + 1, a.z]);
+        if (a.y <= b.y) keep.push([a.x, b.y, a.z]);
+      }
+      if (n) {
+        keep.push([n.x, n.y, n.z], [n.x, n.y + 1, n.z]);
+        if (n.y > b.y) keep.push([b.x, b.y + 2, b.z]);
+        if (n.y < b.y) keep.push([n.x, b.y, n.z], [n.x, b.y + 1, n.z]);
+      }
+      if (faces(c, b, keep).length) await hull(c, keep);
+    },
+  };
+}

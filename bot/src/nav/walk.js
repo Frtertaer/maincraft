@@ -177,7 +177,16 @@ export class Walker {
     this.bot.look(Math.atan2(-dx, -dz), pitch, true);
   }
 
-  async step(path, i, { guard, sprint }) {
+  /** Один шаг пути. this.hooks (по договору этапа): before(path, i) может остановить шаг причиной, after(path, i) убирает за ним. */
+  async step(path, i, opt) {
+    const why = await this.hooks?.before?.(path, i);
+    if (why) return { ok: false, reason: why };
+    const r = await this._step(path, i, opt);
+    if (r.ok && this.hooks?.after) await this.hooks.after(path, i);
+    return r;
+  }
+
+  async _step(path, i, { guard, sprint }) {
     const bot = this.bot;
     const a = path[i - 1];
     const b = path[i];

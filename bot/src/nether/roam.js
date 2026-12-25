@@ -10,7 +10,8 @@ import { goal } from "../core/nav.js";
 import { MOBS } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
-import { escape, flow, magma } from "./lava.js";
+import { escape, flow, magma, touched } from "./lava.js";
+import { burning, faces, hull, install as tube, shut } from "./tube.js";
 const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
@@ -20,6 +21,7 @@ const HOT = 700; // ticks underground after a threat
 export function install(c) {
   if (c.netherReady) return;
   c.netherReady = true;
+  tube(c);
   c.heat = -1e9;
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
@@ -41,12 +43,23 @@ export function install(c) {
     if (c.dimension !== "nether") return usual(threat);
     const e = c.bot.entities[threat.id];
     if (!e) return;
-    if (threat.name === "blaze" && s.gap(e) > 3) return parry(c);
+    if (threat.name === "blaze" && s.gap(e) > 3) {
+      // in the tunnel only the front is open: shut it. In the open the shield first, and walls in the quiet time after it
+      const again = c.ticks - (c.parriedAt ?? -1e9) < 400;
+      c.parriedAt = c.ticks;
+      if (faces(c).length <= 4 || again) {
+        const ok = await shut(c);
+        c.journal.log("survive", { what: "shut", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+        if (ok) return;
+      }
+      return parry(c);
+    }
     const visible = s.hostiles(16).filter((x) => x.e.name !== "ghast" && s.canSee(x.e));
     const brute = visible.some((x) => x.e.name === "piglin_brute");
     // one or two of the ordinary ones that are close anyway: a shield and an axe settle it, turning the back does not
     if (threat.name !== "ghast" && !brute && visible.length <= 2 && c.bot.health >= 9 && s.gap(e) <= 6.5) {
       const r = await duel(c, 260);
+      if (r === "lava") return escape(c);
       if (r === "clear" && threat.name === "blaze" && !c.bot.entities[e.id]) await c.act.collect(c.bot.entity.position.clone(), { radius: 7, names: ["blaze_rod"], timeout: 120 });
       if (r === "clear" && c.bot.health >= 14) return;
     }
@@ -72,7 +85,9 @@ export function install(c) {
     const t = check();
     const lost = hp - c.bot.health;
     hp = c.bot.health;
-    if (t || !s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
+    if (!s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
+    if (touched(c)) return { kind: "lava" }; // before everything else: the feet can be on dry stone while the body burns
+    if (t) return t;
     if ((s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c))) return { kind: "lava", what: "flow" };
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
@@ -108,13 +123,6 @@ export function heed(c, p, heard = false) {
   c.journal.log("fortress", { what: heard ? "heard" : "blaze", at: [at.x, at.y, at.z], from: c.where() });
 }
 
-/** A blaze burns for three seconds before it shoots: until then it is only scenery. Ticks since it lit up, 0 when dark. */
-function burning(c, e) {
-  c.lit ??= new Map();
-  if (!(Number(e.metadata?.[16] ?? 0) & 1)) { c.lit.delete(e.id); return 0; }
-  if (!c.lit.has(e.id)) c.lit.set(e.id, c.ticks);
-  return c.ticks - c.lit.get(e.id) + 1;
-}
 /** The mouth is open or its fireball is already on the way. */
 function aims(c, e) {
   if (e.metadata?.[16] === true || e.metadata?.[16] === 1) return true;
@@ -170,6 +178,7 @@ async function duel(c, limit = 300) {
       for (const x of near) names.add(x.e.name);
       unseen = near.length ? 0 : unseen + 1;
       far = near.length && !near.some((x) => c.survive.gap(x.e) < 5) ? far + 1 : 0;
+      if (touched(c)) { res = "lava"; break; }
       if (unseen > 25) { res = "clear"; break; }
       if (far > 50) { res = "far"; break; }
       const did = f.step();
@@ -374,6 +383,8 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   const m = mode ?? (hot(c) || WAY === "mole" ? "mole" : "walk");
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
   // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
+  c.tube = m === "mole" && (hot(c) || !!c.memory.fort || c.stage === "rods");
+  if (c.tube && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
   if (have < 14) await gather(c);
   const poor = have < 60 || hot(c); // and so does one who has just been hunted
