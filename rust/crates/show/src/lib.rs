@@ -7,6 +7,7 @@
 //!                                                        │   └─ REST /api/v1/… , статика /overlay и /m/…
 //!                                                        └─ команды наверх: control.mode, control.chaos, …
 //! вебхук, эмулятор, DonationAlerts ──▶ donations (очередь, фильтр текстов) ──▶ core: события оверлея, control.chaos
+//! ИИ-Директор — отдельный процесс Node (director), своя сессия с плагином ──строки JSON──▶ core: события оверлея
 //! ```
 //!
 //! Состояние — в [`core::Core`], синхронно и под одним замком ([`service::Service::with`]); сокеты, таймеры и файлы —
@@ -20,6 +21,7 @@ pub mod chaos_source;
 pub mod clock;
 pub mod config;
 pub mod core;
+pub mod director;
 pub mod donations;
 pub mod env;
 pub mod events;

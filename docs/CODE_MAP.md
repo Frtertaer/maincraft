@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 377 · функций: 3835 · рёбер вызова: 4281
+Файлов: 380 · функций: 3846 · рёбер вызова: 4292
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1869,7 +1869,7 @@ _нет функций_
 | `tokenRole` | 28–35 | 2 | `protocol.js:isRole` |
 | `checkSecret` | 37–41 | 2 |  |
 | `sign` | 43–45 | 2 |  |
-| `issueToken` | 53–69 | 15 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
+| `issueToken` | 53–69 | 16 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
 | `verifyToken` | 81–109 | 2 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 373 строк
@@ -2254,7 +2254,7 @@ _нет функций_
 | `fn` | 40–47 |  |  |
 | `twitchMsg` | 129–132 |  |  |
 | `ytItem` | 196–196 |  |  |
-| `fetch` | 227–231 | 15 |  |
+| `fetch` | 227–231 | 14 |  |
 
 ## modules/chaos-director/test/director.test.mjs · 496 строк
 
@@ -3250,20 +3250,20 @@ _нет функций_
 
 _нет функций_
 
-## modules/show-service/harness/start.mjs · 105 строк
+## modules/show-service/harness/start.mjs · 106 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `RunningService.constructor` | 19–25 |  | `token.js:issueToken` |
-| `RunningService.get` | 27–30 |  | `adapters.test.mjs:fetch` |
-| `RunningService.link` | 33–35 | 1 |  |
-| `RunningService.mode` | 38–40 |  |  |
-| `RunningService.state` | 42–44 | 1 |  |
-| `RunningService.ready` | 47–49 |  | `RunningService.link`, `RunningService.state` |
-| `startBinary` | 53–92 | 1 | `persona.js:r`, `proc-sampler.mjs:ProcSampler.resolve` |
-| `orphan` | 58–58 |  |  |
-| `close` | 84–90 |  |  |
-| `startService` | 99–104 | 2 | `startBinary` |
+| `RunningService.constructor` | 19–26 |  | `token.js:issueToken` |
+| `RunningService.get` | 28–31 |  | `adapters.test.mjs:fetch` |
+| `RunningService.link` | 34–36 | 1 |  |
+| `RunningService.mode` | 39–41 |  |  |
+| `RunningService.state` | 43–45 | 1 |  |
+| `RunningService.ready` | 48–50 |  | `RunningService.link`, `RunningService.state` |
+| `startBinary` | 54–93 | 1 | `persona.js:r`, `proc-sampler.mjs:ProcSampler.resolve` |
+| `orphan` | 59–59 |  |  |
+| `close` | 85–91 |  |  |
+| `startService` | 100–105 | 3 | `startBinary` |
 
 ## modules/show-service/src/api.js · 415 строк
 
@@ -3305,26 +3305,28 @@ _нет функций_
 | `isChaosSource` | 18–20 | 1 |  |
 | `chaosForUpstream` | 27–32 | 2 | `isChaosSource` |
 
-## modules/show-service/src/config.js · 347 строк
+## modules/show-service/src/config.js · 361 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `int` | 84–90 | 5 |  |
 | `flag` | 92–98 | 3 |  |
 | `list` | 100–107 | 3 |  |
-| `secretOk` | 109–111 | 2 |  |
-| `configFromEnv` | 117–144 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `platformsFromEnv`, `policy.js:effectivePolicy`, `secretOk`, `token.js:tokenRole`, `tokensFromEnv` |
-| `num` | 146–152 | 1 |  |
-| `filePath` | 154–158 | 2 |  |
-| `platformsFromEnv` | 160–167 | 2 | `text.js:head` |
-| `moderationFromEnv` | 173–214 | 1 | `filePath`, `flag`, `int`, `list`, `llm.js:clientFromEnv`, `num`, `platformsFromEnv`, `policy.js:parseOverrides`, `text.js:head` |
-| `tokensFromEnv` | 217–229 | 1 | `int`, `list`, `token.js:isTokenId` |
-| `ratesFromEnv` | 232–242 | 1 |  |
-| `donationsFromEnv` | 244–280 | 1 | `banwordsFromEnv`, `filePath`, `flag`, `int`, `moderationFromEnv`, `ratesFromEnv`, `secretOk`, `text.js:head` |
-| `banwordsFromEnv` | 283–294 | 1 | `check.js:compileBanwords` |
-| `directorFromEnv` | 296–323 | 1 | `directorStyle`, `flag`, `int`, `llm.js:clientFromEnv`, `noLookFromEnv` |
-| `directorStyle` | 325–329 | 1 |  |
-| `noLookFromEnv` | 332–346 | 1 |  |
+| `secretOk` | 109–111 | 3 |  |
+| `upstreamFromEnv` | 114–124 | 2 | `secretOk`, `token.js:tokenRole` |
+| `directorProcessFromEnv` | 130–132 |  | `directorFromEnv`, `upstreamFromEnv` |
+| `configFromEnv` | 138–158 |  | `directorFromEnv`, `donationsFromEnv`, `int`, `list`, `platformsFromEnv`, `policy.js:effectivePolicy`, `secretOk`, `tokensFromEnv`, `upstreamFromEnv` |
+| `num` | 160–166 | 1 |  |
+| `filePath` | 168–172 | 2 |  |
+| `platformsFromEnv` | 174–181 | 2 | `text.js:head` |
+| `moderationFromEnv` | 187–228 | 1 | `filePath`, `flag`, `int`, `list`, `llm.js:clientFromEnv`, `num`, `platformsFromEnv`, `policy.js:parseOverrides`, `text.js:head` |
+| `tokensFromEnv` | 231–243 | 1 | `int`, `list`, `token.js:isTokenId` |
+| `ratesFromEnv` | 246–256 | 1 |  |
+| `donationsFromEnv` | 258–294 | 1 | `banwordsFromEnv`, `filePath`, `flag`, `int`, `moderationFromEnv`, `ratesFromEnv`, `secretOk`, `text.js:head` |
+| `banwordsFromEnv` | 297–308 | 1 | `check.js:compileBanwords` |
+| `directorFromEnv` | 310–337 | 2 | `directorStyle`, `flag`, `int`, `llm.js:clientFromEnv`, `noLookFromEnv` |
+| `directorStyle` | 339–343 | 1 |  |
+| `noLookFromEnv` | 346–360 | 1 |  |
 
 ## modules/show-service/src/cpu-wait.js · 61 строк
 
@@ -3355,6 +3357,14 @@ _нет функций_
 | `DirectorHost.state` | 321–325 | 3 | `DirectorHost.tune` |
 | `DirectorHost.tune` | 331–344 | 1 | `DirectorHost.fail` |
 | `DirectorHost.status` | 347–377 |  | `DirectorHost.state`, `tick-log.js:summary` |
+
+## modules/show-service/src/director-process.js · 60 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `say` | 25–25 | 2 |  |
+| `start` | 27–49 |  | `report`, `say` |
+| `report` | 37–37 | 1 | `say` |
 
 ## modules/show-service/src/donation-host.js · 769 строк
 
@@ -3517,20 +3527,20 @@ _нет функций_
 | `TickLog.gcIn` | 69–73 | 1 |  |
 | `TickLog.slowest` | 76–90 |  | `TickLog.gcIn`, `TickLog.last`, `r3` |
 
-## modules/show-service/src/upstream.js · 127 строк
+## modules/show-service/src/upstream.js · 128 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `Upstream.constructor` | 27–59 |  | `Upstream.mint`, `token.js:tokenRole` |
-| `Upstream.mint` | 62–67 | 2 | `token.js:issueToken` |
-| `Upstream.start` | 69–80 |  |  |
-| `refresh` | 74–77 |  | `Upstream.mint` |
-| `Upstream.stop` | 82–86 |  |  |
-| `Upstream.state` | 88–90 |  |  |
-| `Upstream.world` | 92–94 |  |  |
-| `Upstream.open` | 96–98 |  |  |
-| `Upstream.control` | 105–110 |  |  |
-| `Upstream.status` | 113–125 |  |  |
+| `Upstream.constructor` | 28–60 |  | `Upstream.mint`, `token.js:tokenRole` |
+| `Upstream.mint` | 63–68 | 2 | `token.js:issueToken` |
+| `Upstream.start` | 70–81 |  |  |
+| `refresh` | 75–78 |  | `Upstream.mint` |
+| `Upstream.stop` | 83–87 |  |  |
+| `Upstream.state` | 89–91 |  |  |
+| `Upstream.world` | 93–95 |  |  |
+| `Upstream.open` | 97–99 |  |  |
+| `Upstream.control` | 106–111 |  |  |
+| `Upstream.status` | 114–126 |  |  |
 
 ## modules/show-service/test/api.test.mjs · 98 строк
 
@@ -3560,27 +3570,18 @@ _нет функций_
 | `median` | 88–91 |  |  |
 | `run` | 118–118 |  |  |
 
-## modules/show-service/test/director-host.test.mjs · 539 строк
+## modules/show-service/test/director-host.test.mjs · 203 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `budget` | 21–21 |  |  |
-| `sleep` | 25–25 | 1 |  |
-| `until` | 27–35 | 1 | `sleep` |
-| `b64` | 37–37 | 1 |  |
-| `slice` | 40–54 | 1 | `b64` |
-| `fakePaper` | 57–165 | 1 | `close`, `frame`, `server.js:startBridgeServer`, `slice` |
-| `frame` | 60–100 | 1 |  |
-| `close` | 160–163 | 2 |  |
-| `tokens` | 167–170 | 1 |  |
-| `startPair` | 172–212 |  | `adapters.test.mjs:fetch`, `close`, `fakePaper`, `tokens`, `until` |
-| `close` | 205–210 | 2 |  |
-| `manualTimers` | 359–372 |  | `fire` |
-| `fire` | 366–370 | 1 |  |
-| `now` | 376–376 |  |  |
-| `reply` | 379–379 |  |  |
-| `flush` | 392–392 |  |  |
-| `bareHost` | 461–473 |  |  |
+| `sleep` | 10–10 | 1 |  |
+| `until` | 12–20 |  | `sleep` |
+| `manualTimers` | 23–36 |  | `fire` |
+| `fire` | 30–34 | 1 |  |
+| `now` | 40–40 |  |  |
+| `reply` | 43–43 |  |  |
+| `flush` | 56–56 |  |  |
+| `bareHost` | 125–137 |  |  |
 
 ## modules/show-service/test/donation-host.test.mjs · 641 строк
 
@@ -3607,6 +3608,16 @@ _нет функций_
 | `lines` | 10–11 |  |  |
 | `withDir` | 17–24 |  |  |
 
+## modules/show-service/test/fixtures/fake-paper.mjs · 142 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `b64` | 9–9 | 1 |  |
+| `slice` | 12–26 | 1 | `b64` |
+| `fakePaper` | 33–141 | 1 | `close`, `frame`, `server.js:startBridgeServer`, `slice` |
+| `frame` | 36–76 | 1 |  |
+| `close` | 136–139 | 1 |  |
+
 ## modules/show-service/test/revocation.test.mjs · 70 строк
 
 | Функция | Строки | ← | Вызывает |
@@ -3616,6 +3627,21 @@ _нет функций_
 | `remove` | 19–21 | 1 |  |
 | `statSync` | 22–26 | 1 |  |
 | `readFileSync` | 27–31 | 1 |  |
+
+## modules/show-service/test/service-director.test.mjs · 301 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `budget` | 20–20 |  |  |
+| `sleep` | 25–25 | 1 |  |
+| `until` | 27–35 | 1 | `sleep` |
+| `settings` | 37–47 | 1 |  |
+| `startPair` | 50–93 |  | `close`, `director`, `fake-paper.mjs:fakePaper`, `settings`, `start.mjs:startService`, `token.js:issueToken`, `until` |
+| `director` | 66–66 | 2 |  |
+| `close` | 67–72 | 1 |  |
+| `ready` | 73–73 |  | `director` |
+| `alive` | 96–96 |  |  |
+| `cards` | 119–119 |  |  |
 
 ## modules/show-service/test/service-donations.test.mjs · 518 строк
 

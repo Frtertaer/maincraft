@@ -16,10 +16,11 @@ const STOP_MS = 8_000;
 
 /** Адрес и состояние — общие для обеих реализаций. */
 class RunningService {
-  constructor(httpUrl, apiSecret, close) {
+  constructor(httpUrl, apiSecret, close, pid = null) {
     this.httpUrl = httpUrl;
     this.url = `${httpUrl.replace(/^http/, "ws")}/api/v1/bridge`;
     this.close = close;
+    this.pid = pid; // процесс сервиса; null — сервис в этом же процессе
     const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
     this.reader = issueToken(apiSecret, { role: "tool", exp, sub: "harness" });
   }
@@ -88,7 +89,7 @@ async function startBinary(bin, env, log) {
     clearTimeout(kill);
     if (code !== 0) throw new Error(`сервис остановился с кодом ${code ?? signal}: ${stderr.trim()}`);
   };
-  return new RunningService(httpUrl, env.SHOW_API_SECRET, close);
+  return new RunningService(httpUrl, env.SHOW_API_SECRET, close, child.pid);
 }
 
 /**

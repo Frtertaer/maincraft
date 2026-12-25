@@ -46,6 +46,20 @@ sudo scripts/deploy-show-linux.sh --prod-dir /srv/minecraft
 Сервер скрипт не перезапускает: плагин и секрет моста тот подхватит при своём перезапуске, а
 `deploy-show-linux.sh --check` подтвердит цепочку сервер ↔ плагин ↔ сервис (`docs/SERVER_PACK.md`, раздел 4).
 
+### Сервис на Rust
+
+`rust/crates/show` — тот же сервис одной программой: те же настройки, адреса, ответы, события и файлы. Обе реализации
+проходят одни и те же тесты (раздел 9.7). Node ему нужен только для ИИ-Директора (раздел 4.1).
+
+```bash
+cargo build --release -p maincraft-show --manifest-path rust/Cargo.toml
+rust/target/release/maincraft-show --env /etc/maincraft/show.env
+```
+
+Для сборки нужны Rust 1.97 и компилятор C (криптография TLS). Две переменные есть только у него:
+- `SHOW_STATIC_ROOT` — каталог `modules/` с оверлеем; по умолчанию ищется рядом с запуском и с программой;
+- `SHOW_DIRECTOR_NODE` — программа Node 22 для процесса Директора; по умолчанию `node` из `PATH`.
+
 ### Настройки
 
 | Переменная | По умолчанию | Смысл |
@@ -272,6 +286,11 @@ SHOW_API_SECRET=… node scripts/bridge-token.mjs --secret-env SHOW_API_SECRET -
 }
 ```
 
+У сервиса на Rust Директор — отдельный процесс, и в `directorHost` есть ещё
+`"process": { "running": true, "restarts": 0, "link": "open" }`: идёт ли он, сколько раз пришлось запускать его заново,
+его связь с мостом плагина. Остальное процесс сообщает раз в секунду. Пока процесса нет, остаются `enabled`,
+`active: false` и `lastError` — почему его нет.
+
 `director` — то же, что `director.state` (раздел 4.1). Замеры — за последние 60 с, по `performance.now`, в долях
 миллисекунды (в примере `loopMs`, `stepMs`, `stepRunMs`, `cpuWait`, `observeMs` — из полного стресса, сид 8675309,
 лес: `docs/bench/m16/director-stress.json`; `slowSteps` — из `docs/bench/m14/director-stress-quick.json`, лес):
@@ -495,6 +514,15 @@ setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ v: 1, t: "ping
   чисел в границах и ветки поведения); ответ строго проверяется, при ошибке остаётся прежний профиль, мобами LLM не
   управляет. Привычки стримера и профиль переходят в следующий show, как матрица контрмер. Подробно —
   `docs/AI_DIRECTOR.md` §13.
+
+В сервисе на Rust Директор — отдельный процесс Node 22 (`modules/show-service/src/director-process.js`) со своей сессией
+моста. Сервис за ним присматривает:
+- процесс упал или молчит 15 с — новый через 1 с, при повторных падениях пауза растёт до 30 с. Оверлеи, сайт и донаты
+  этого не замечают; брошенных мобов убирает новый Директор, а без него — плагин (кадров нет дольше `orphan-seconds`);
+- матрица контрмер, немезиды и привычки живут в процессе и его перезапуска не переживают;
+- сервис остановлен или убит — процесс завершается сам;
+- Node не нашёлся — сервис не запускается и называет `SHOW_DIRECTOR_NODE`;
+- секреты API и донатов процесс не получает.
 
 Вниз:
 
@@ -965,7 +993,8 @@ reason, inSec?, text?, target?, kind?, spawned?}`. `id` одинаков на в
   JUnit `DonationPolicyTest`.
 - Донаты сквозь сервис — вебхук, перезапуск, DonationAlerts, классификатор, эмулятор:
   `modules/show-service/test/service-donations.test.mjs`, `scripts/test/donation-emulator.test.mjs`. Одни и те же тесты
-  проходят на обеих реализациях сервиса: Node и, с `SHOW_SERVICE_BIN=…/maincraft-show`, Rust.
+  проходят на обеих реализациях сервиса: Node и, с `SHOW_SERVICE_BIN=…/maincraft-show`, Rust. Так же проверяются
+  остальные маршруты (`service.test.mjs`), мост (`service-wire.test.mjs`) и ИИ-Директор (`service-director.test.mjs`).
 - Сквозной тест на настоящем Paper 1.21.1: `node server-pack/scripts/donations-e2e.mjs --accept-eula`.
   - Цепочка: вебхук, Boosty, DonationAlerts (двойник) и эмулятор → очередь → плагин в SHOW MODE → бот видит
     насмешку, немезиду с именем из доната и всплеск угрозы → оверлей в Chromium.

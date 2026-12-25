@@ -110,6 +110,27 @@ function secretOk(s) {
   return typeof s === "string" && Buffer.byteLength(s, "utf8") >= MIN_SECRET_BYTES;
 }
 
+/** Мост плагина: адрес и готовый токен или секрет, из которого сервис выпускает токены сам. */
+function upstreamFromEnv(env) {
+  const url = env.SHOW_BRIDGE_URL;
+  if (!url || !/^wss?:\/\/[^/\s]+\/\S*$/.test(url)) throw new ConfigError("SHOW_BRIDGE_URL: адрес моста плагина, например ws://127.0.0.1:8766/bridge");
+  const token = env.SHOW_BRIDGE_TOKEN || null;
+  const secret = env.MAINCRAFT_BRIDGE_SECRET || null;
+  if (!token && !secret) throw new ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли operator) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)");
+  if (secret && !secretOk(secret)) throw new ConfigError(`MAINCRAFT_BRIDGE_SECRET: секрет от ${MIN_SECRET_BYTES} байт`);
+  if (secret && secret === env.SHOW_API_SECRET) throw new ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина");
+  if (token && !tokenRole(token)) throw new ConfigError("SHOW_BRIDGE_TOKEN: токен испорчен или с незнакомой ролью");
+  return { url, token, secret, tokenTtlSec: 12 * 3600 };
+}
+
+/**
+ * Настройки Директора отдельным процессом (director-process.js) — из тех же переменных, что у сервиса. Секрет API ему
+ * не нужен, поэтому и не требуется.
+ */
+export function directorProcessFromEnv(env) {
+  return { upstream: upstreamFromEnv(env), director: directorFromEnv(env) };
+}
+
 /**
  * @param {Record<string, string|undefined>} env
  * @returns {object} конфиг; ошибки — ConfigError с названием переменной, без значений
@@ -117,19 +138,12 @@ function secretOk(s) {
 export function configFromEnv(env) {
   const apiSecret = env.SHOW_API_SECRET;
   if (!secretOk(apiSecret)) throw new ConfigError(`SHOW_API_SECRET: нужен секрет от ${MIN_SECRET_BYTES} байт (node scripts/bridge-token.mjs --gen-secret)`);
-  const url = env.SHOW_BRIDGE_URL;
-  if (!url || !/^wss?:\/\/[^/\s]+\/\S*$/.test(url)) throw new ConfigError("SHOW_BRIDGE_URL: адрес моста плагина, например ws://127.0.0.1:8766/bridge");
-  const token = env.SHOW_BRIDGE_TOKEN || null;
-  const bridgeSecret = env.MAINCRAFT_BRIDGE_SECRET || null;
-  if (!token && !bridgeSecret) throw new ConfigError("нужен SHOW_BRIDGE_TOKEN (токен роли operator) или MAINCRAFT_BRIDGE_SECRET (сервис выпустит токен сам)");
-  if (bridgeSecret && !secretOk(bridgeSecret)) throw new ConfigError(`MAINCRAFT_BRIDGE_SECRET: секрет от ${MIN_SECRET_BYTES} байт`);
-  if (bridgeSecret && bridgeSecret === apiSecret) throw new ConfigError("SHOW_API_SECRET и MAINCRAFT_BRIDGE_SECRET должны различаться: токен оверлея не должен открывать мост плагина");
-  if (token && !tokenRole(token)) throw new ConfigError("SHOW_BRIDGE_TOKEN: токен испорчен или с незнакомой ролью");
+  const upstream = upstreamFromEnv(env);
   return {
     http: { host: env.SHOW_HTTP_HOST || "127.0.0.1", port: int(env, "SHOW_HTTP_PORT", 8790, 0, 65535) },
     apiSecret,
     tokens: tokensFromEnv(env),
-    upstream: { url, token, secret: bridgeSecret, tokenTtlSec: 12 * 3600 },
+    upstream,
     cors: list(env.SHOW_CORS_ORIGINS) ?? ["*"],
     wsOrigins: list(env.SHOW_WS_ORIGINS),
     wsMax: int(env, "SHOW_WS_MAX", 256, 1, 10_000),
@@ -137,7 +151,7 @@ export function configFromEnv(env) {
     restControlPerSec: 2,
     staticRoot: MODULES_ROOT,
     director: directorFromEnv(env),
-    donations: donationsFromEnv(env, apiSecret, bridgeSecret),
+    donations: donationsFromEnv(env, apiSecret, upstream.secret),
     // пометки на оверлее по профилю площадки (Kick: «ИИ»); не зависят от того, включены ли донаты
     labels: effectivePolicy({ platforms: platformsFromEnv(env) }).labels,
   };

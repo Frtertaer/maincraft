@@ -13,6 +13,7 @@ use crate::buckets::Buckets;
 use crate::chaos_source;
 use crate::clock::now_ms;
 use crate::config::{Config, SERVICE_NAME, SERVICE_VERSION};
+use crate::director;
 use crate::donations::{Donations, Question};
 use crate::events::EventLog;
 use crate::log;
@@ -66,6 +67,8 @@ pub fn refusal(reason: &str) -> Value {
 /// Команды клиентов хаба: проверить и отправить плагину.
 struct Plugin {
     link: Link,
+    /// Со своим Директором сервис — единственный, кто командует его мобами.
+    own_director: bool,
 }
 
 impl Controls for Plugin {
@@ -84,6 +87,7 @@ impl Controls for Plugin {
                 Some(d) => ("control.chaos", d),
                 None => return refuse("bad_source"),
             },
+            _ if self.own_director => return refuse("service_director"),
             _ => {
                 let mut d = d.clone();
                 if let Some(d) = d.as_object_mut() {
@@ -125,6 +129,8 @@ pub struct Core {
     started_at: i64,
     /// None — донаты выключены.
     donations: Option<Donations>,
+    /// None — Директор выключен.
+    director: Option<director::View>,
 }
 
 impl Core {
@@ -153,6 +159,7 @@ impl Core {
             hub,
             plugin: Plugin {
                 link: Upstream::new(cfg.upstream.auth.clone(), now),
+                own_director: cfg.director.is_some(),
             },
             events: EventLog::new(cfg.events_keep),
             last: BTreeMap::new(),
@@ -160,6 +167,7 @@ impl Core {
             buckets: Buckets::default(),
             started_at: now,
             donations,
+            director: cfg.director.as_ref().map(|_| director::View::default()),
         }
     }
 
@@ -306,6 +314,28 @@ impl Core {
         }
     }
 
+    /// Что сообщил процесс Директора или что случилось с ним самим.
+    pub fn director(&mut self, event: director::Event) {
+        use director::Event;
+        let Some(view) = &mut self.director else {
+            return;
+        };
+        match event {
+            Event::Started { pid } => {
+                view.started();
+                log::line(&format!("Директор: процесс {pid} запущен"));
+            }
+            Event::Message { t, d, logged } => self.publish(&t, &d, logged),
+            Event::Line(line) => log::line(&line),
+            Event::Status { status, link } => view.status(status, link),
+            Event::Ended { why, pause } => {
+                view.ended(&why);
+                let pause = pause.as_secs();
+                log::line(&format!("Директор: {why}, новый запуск через {pause} с"));
+            }
+        }
+    }
+
     fn mirror_mode(&mut self, mode: &Value, source: &str) {
         if is_mode(mode).is_none() || self.hub.set_mode(mode, source)["data"]["changed"] != true {
             return;
@@ -399,6 +429,9 @@ impl Core {
         put("world", shown);
         put("events", json!({"last": self.events.last_id()}));
         put("clients", self.hub.clients.len().into());
+        if let Some(director) = &self.director {
+            put("directorHost", director.shown());
+        }
         out
     }
 

@@ -16,7 +16,7 @@ export const PERF_TESTS = Object.freeze([
   "ai-director/test/live.test.mjs",
   "ai-director/test/warmup.test.mjs",
   "hardcore-governor/test/governor.test.mjs",
-  "show-service/test/director-host.test.mjs",
+  "show-service/test/service-director.test.mjs",
   "show-service/test/cpu-wait.test.mjs",
   "moderation/test/perf.test.mjs",
 ]);

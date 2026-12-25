@@ -20,6 +20,8 @@ Show-сервис: оверлей для OBS Browser Source, REST и WebSocket �
   SHOW_BRIDGE_TOKEN          вместо секрета моста — готовый токен operator (не продлевается)
   SHOW_REVOKED_TOKENS_FILE   отзыв токенов: номер jti по строке; файл перечитывается сам
   SHOW_STATIC_ROOT           каталог modules/ с оверлеем; по умолчанию ищется рядом с запуском и с программой
+  SHOW_DIRECTOR=1            ИИ-Директор: отдельный процесс Node 22 рядом с сервисом (docs/WEB_API.md, раздел 4.1)
+  SHOW_DIRECTOR_NODE         где Node, если не в PATH
 
 Токен оверлея для OBS (адрес для Browser Source):
   SHOW_API_SECRET=… maincraft-show token --secret-env SHOW_API_SECRET --role overlay --ttl 90d \

@@ -18,13 +18,14 @@ export class Upstream {
    * @param {string|null} [o.token] готовый токен (роль operator; app — без смены режима)
    * @param {string|null} [o.secret] секрет моста: выпускать токен самим
    * @param {number} [o.tokenTtlSec]
+   * @param {string[]} [o.want] каналы; по умолчанию все, что нужны сервису
    * @param {(msg: object) => void} o.onMessage
    * @param {(state: string, info?: object) => void} [o.onState]
    * @param {() => number} [o.now]
    * @param {object} [o.timers]
    * @param {typeof WebSocket} [o.WebSocketImpl]
    */
-  constructor({ url, token = null, secret = null, tokenTtlSec = 12 * 3600, onMessage, onState, now = () => Date.now(), timers = globalThis, WebSocketImpl }) {
+  constructor({ url, token = null, secret = null, tokenTtlSec = 12 * 3600, want = WANT, onMessage, onState, now = () => Date.now(), timers = globalThis, WebSocketImpl }) {
     if (!token && !secret) throw new Error("Upstream: нужен token или secret");
     this.url = url;
     this.secret = secret;
@@ -42,7 +43,7 @@ export class Upstream {
       url,
       token: token ?? this.mint(),
       role: this.role,
-      want: WANT,
+      want,
       now,
       timers,
       ...(WebSocketImpl ? { WebSocketImpl } : {}),

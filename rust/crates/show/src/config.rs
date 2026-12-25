@@ -58,7 +58,8 @@ pub struct Config {
     /// Открытых WebSocket сразу; лишнему — 503.
     pub ws_max: usize,
     pub events_keep: usize,
-    pub director: Director,
+    /// None — без Директора.
+    pub director: Option<Director>,
     pub donations: Donations,
     /// Пометки на оверлее по профилю площадки (Kick: «ИИ»); не зависят от того, включены ли донаты.
     pub labels: Map<String, Value>,
@@ -90,11 +91,21 @@ pub enum BridgeAuth {
     Mint(Secret),
 }
 
-/// ИИ-Директор работает отдельным процессом на Node: здесь только проверка его настроек.
+/// ИИ-Директор: отдельный процесс на Node (director.rs). Его настройки здесь только проверяются.
 #[derive(Debug, Clone)]
 pub struct Director {
-    pub enabled: bool,
+    /// Программа Node.
+    pub node: String,
+    /// Окружение процесса: то же, что у сервиса, без секретов, которые Директору не нужны.
+    pub env: Vec<(String, Secret)>,
 }
+
+/// Секреты сервиса, которых процесс Директора не получает.
+const NOT_FOR_DIRECTOR: [&str; 3] = [
+    "SHOW_API_SECRET",
+    "SHOW_DONATIONS_WEBHOOK_SECRET",
+    "DONATIONALERTS_TOKEN",
+];
 
 #[derive(Debug, Clone)]
 pub struct Donations {
@@ -335,7 +346,7 @@ fn tokens(v: Vars) -> Result<Tokens> {
     })
 }
 
-fn director(v: Vars) -> Result<Director> {
+fn director(v: Vars) -> Result<Option<Director>> {
     let enabled = v.flag("SHOW_DIRECTOR")?;
     v.seed("SHOW_DIRECTOR_SEED", "show")?;
     let timeout = v.int("SHOW_LLM_TIMEOUT_MS", 4000_u64, 200..=60_000)?;
@@ -353,7 +364,15 @@ fn director(v: Vars) -> Result<Director> {
     no_look(v)?;
     v.int("SHOW_DIRECTOR_PROFILE_SEC", 120, 60..=300)?;
     v.int("SHOW_LLM_DEADLINE_MS", 1500, 100..=60_000)?;
-    Ok(Director { enabled })
+    let env = v.0.iter();
+    let env = env.filter(|(name, _)| !NOT_FOR_DIRECTOR.contains(&name.as_str()));
+    let director = Director {
+        node: v.get("SHOW_DIRECTOR_NODE").unwrap_or("node").to_string(),
+        env: env
+            .map(|(name, value)| (name.clone(), Secret::new(value)))
+            .collect(),
+    };
+    Ok(enabled.then_some(director))
 }
 
 /// Зоны без взгляда: JSON-массив {x, z, r} в координатах мира. Ошибка — отказ, а не молча пустой список.

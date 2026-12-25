@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::core::Core;
 use crate::donations::classifier::Classifier;
 use crate::donations::{live, Donations, Question};
-use crate::{http, link, log};
+use crate::{director, http, link, log};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io;
@@ -14,6 +14,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::process::Child;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
@@ -167,6 +168,24 @@ impl Service {
         }
     }
 
+    /// Новый процесс ИИ-Директора; None — Директор выключен.
+    fn spawn_director(&self) -> Option<Result<Child, String>> {
+        let cfg = self.cfg.director.as_ref()?;
+        Some(director::spawn(cfg, &self.cfg.static_root))
+    }
+
+    /// Процесс ИИ-Директора: его сообщения — клиентам, состояние — в GET /state.
+    async fn direct(self: Arc<Self>, first: Child) {
+        let again = || self.spawn_director().expect("Директор включён");
+        let on = |event| {
+            self.guarded("сообщение Директора", |core| {
+                core.director(event)
+            });
+        };
+        let timing = director::Timing::default();
+        director::run(first, again, timing, self.stopping(), on).await;
+    }
+
     /// Файл отзыва: дописанный jti закрывает соединения без перезапуска.
     async fn revocations(self: Arc<Self>) {
         let mut every = interval(self.cfg.tokens.revoked_poll);
@@ -222,11 +241,18 @@ pub async fn run(cfg: Config, stop: impl Future<Output = &'static str>) -> Resul
     let ws_max = u32::try_from(cfg.ws_max).unwrap_or(u32::MAX);
     let (ask, questions) = unbounded_channel();
     let service = Arc::new(Service::new(cfg, ask).map_err(Failed::Start)?);
+    let director = service.spawn_director().transpose();
+    let director = director.map_err(|why| Failed::Start(format!("Директор: {why}")))?;
     log::line(&format!(
         "show-сервис: {url} (оверлей: {url}/overlay?token=…, REST: {url}/api/v1/health)"
     ));
 
-    let mut link = tokio::spawn(link::run(service.clone()));
+    // при остановке прощаются сами: мост — кадром закрытия, Директор — со своим процессом
+    let mut leaving = JoinSet::new();
+    leaving.spawn(link::run(service.clone()));
+    if let Some(process) = director {
+        leaving.spawn(service.clone().direct(process));
+    }
     let mut tasks = JoinSet::new();
     tasks.spawn(http::accept(service.clone(), listener));
     tasks.spawn(service.clone().ticks());
@@ -246,7 +272,7 @@ pub async fn run(cfg: Config, stop: impl Future<Output = &'static str>) -> Resul
 
     let ended = tokio::select! {
         signal = stop => Ok(signal),
-        ended = &mut link => Err(ended.err()),
+        ended = leaving.join_next() => Err(ended.and_then(Result::err)),
         ended = tasks.join_next() => Err(ended.and_then(Result::err)),
     };
     let signal = ended.map_err(|why| {
@@ -260,11 +286,10 @@ pub async fn run(cfg: Config, stop: impl Future<Output = &'static str>) -> Resul
     // порт закрывается сразу: вебхук, пришедший во время остановки, посредник повторит, а не потеряет
     drop(tasks);
     service.stopping.send_replace(true);
-    // все места свободны — все соединения закрыты
     let closed = async {
-        tokio::join!(service.sockets.acquire_many(ws_max), link)
-            .0
-            .is_ok()
+        // все места свободны — все соединения закрыты
+        let _ = service.sockets.acquire_many(ws_max).await;
+        while leaving.join_next().await.is_some() {}
     };
     let _ = timeout(STOP_WAIT, closed).await;
     Ok(())

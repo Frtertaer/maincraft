@@ -44,7 +44,7 @@ fn shown(c: &Config) -> Value {
         "wsOrigins": c.ws_origins,
         "wsMax": c.ws_max,
         "eventsKeep": c.events_keep,
-        "director": c.director.enabled,
+        "director": c.director.is_some(),
         "donations": donations(&c.donations),
         "labels": c.labels,
     })
