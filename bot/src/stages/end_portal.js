@@ -6,6 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { hasEye, killSpawner, missing, onRing, reach, ring } from "../end/frames.js";
+import { ensurePick } from "../end/kit.js";
 const { Vec3 } = vec3;
 
 export default {
@@ -24,6 +25,7 @@ export default {
       r = ring(c);
       if (!r) { c.remember({ endPortal: null }); throw new Fail("ring_lost"); }
     }
+    await ensurePick(c, 5);
     await killSpawner(c, r);
     if (missing(c, r).length) await fill(c, r);
     await stepIn(c, r);

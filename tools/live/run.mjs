@@ -201,10 +201,13 @@ async function oneRun(seed, idx) {
   say(line);
   // в Actions итог и хвост журнала видны через API проверок, без скачивания архива
   if (process.env.GITHUB_ACTIONS) {
-    let tail = "";
-    try { tail = fs.readFileSync(path.join(dir, "bot.log"), "utf8").split("\n").filter((l) => /^(\[|RESULT|Error|\s+at )/.test(l)).map((l) => l.slice(0, 260)).slice(res.pass ? -12 : -70).join("\n"); } catch { /* журнала нет */ }
+    // заметка в API обрезается на 4 КБ, поэтому журнал идёт частями, последняя часть — самый конец
+    let tail = [];
+    try { tail = fs.readFileSync(path.join(dir, "bot.log"), "utf8").split("\n").filter((l) => /^(\[|RESULT|Error|\s+at )/.test(l) && !/ stall /.test(l)).map((l) => l.slice(0, 220)); } catch { /* журнала нет */ }
+    const parts = [""];
+    for (const l of tail.slice(res.pass ? -14 : -60)) { if (parts.at(-1).length + l.length > 3300) parts.push(""); parts[parts.length - 1] += `${l}\n`; }
     const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
-    console.log(`::notice title=${esc(line).replace(/[:,]/g, " ")}::${esc(`${line}\n${tail}`)}`);
+    parts.slice(-4).forEach((t, n) => console.log(`::notice title=${esc(line).replace(/[:,]/g, " ")}::${esc(`${line} [${n + 1}]\n${t}`)}`));
   }
   return res;
 }
