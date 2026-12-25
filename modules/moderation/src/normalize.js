@@ -112,6 +112,9 @@ const C2L = {
 const LEET_C = { 0: ["о"], 1: ["и", "л"], 3: ["з", "е"], 4: ["ч", "а"], 6: ["б"], 8: ["в"], "@": ["а"], $: ["с"], "!": ["и"], "|": ["и", "л"], "€": ["е"], "(": ["с"], "+": ["т"] };
 const LEET_L = { 0: ["o"], 1: ["i", "l"], 2: ["z"], 3: ["e"], 4: ["a"], 5: ["s"], 6: ["g", "b"], 7: ["t"], 8: ["b"], 9: ["g"], "@": ["a"], $: ["s"], "!": ["i"], "|": ["i", "l"], "€": ["e"], "(": ["c"], "+": ["t"] };
 
+/** Таблицы свёртки: их же берёт порт на Rust (scripts/gen-rust-rules.mjs). */
+export const FOLD_TABLES = Object.freeze({ homo: HOMO, native: CYR_NATIVE, l2c: L2C, c2l: C2L, leetC: LEET_C, leetL: LEET_L, leet: [...LEET], wild: [...WILD], edge: [...EDGE], cyrAbc: CYR_ABC, latAbc: LAT_ABC });
+
 function altsCyr(c) {
   if (WILD.has(c)) return ["*"];
   if (CYR.test(c)) return [CYR_NATIVE[c] ?? c];

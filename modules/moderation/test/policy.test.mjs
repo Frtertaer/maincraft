@@ -135,6 +135,18 @@ test("вид для журнала: найденные места заменен
   assert.equal(redact("x", [{ cat: "pii", span: null }]), null);
 });
 
+test("символы частного использования из текста зрителя не выдают себя за метки маски", () => {
+  const text = "привет \uE000 и \uE001 vk.cc/abc";
+  const d = decide(scan(text).hits, effectivePolicy({}));
+  const r = render(text, d.masks, 200);
+  assert.equal(r.text, "привет и ***", "одна маска — на ссылке, а не три");
+  assert.equal(r.masked, 1);
+  assert.equal(r.say.trim(), "привет и");
+  assert.ok(!/[\uE000-\uF8FF]/.test(r.text + r.say));
+  const phone = "\uE000\uE001 +7 999 123-45-67";
+  assert.equal(redact(phone, scan(phone).hits), "[pii]");
+});
+
 test("ответ классификатора: только JSON с известной категорией и уверенностью 0…1", () => {
   assert.deepEqual(parseClassification('{"category":"hate","confidence":0.93}'), { category: "hate", confidence: 0.93 });
   assert.deepEqual(parseClassification('Ответ: {"category":"none","confidence":0.1} конец'), { category: "none", confidence: 0.1 });

@@ -74,6 +74,10 @@ const raw = (cat, re, o = {}) => RAW.push({ kind: "raw", cat, re, conf: o.conf ?
 const near = (cat, lang, groups, o = {}) =>
   NEAR.push({ kind: "near", cat, lang, groups: groups.map((g) => src(lang, g)), window: o.window ?? 6, conf: o.conf ?? 1, mark: o.mark ?? null, ordered: !!o.ordered, soften: o.soften ? src(lang, o.soften) : null });
 
+/** Слова игры в тексте: правило near с soften становится мягким — речь может быть об игровом задании. */
+const GAME_RU = "в игре|в майне|в майнкрафт\\p{L}*|в minecraft|в мк|ингейм|ingame|в незер\\p{L}*|в энд\\p{L}*";
+const GAME_EN = "in (?:the )?game|ingame|in minecraft|in mc|in the nether|in the end";
+
 // ============================================================================================= мат (profanity)
 
 /** Русские приставки перед матерным корнем: «на-хуй», «по-хуй», «от-ъ-ебись». */
@@ -238,12 +242,14 @@ phrase("violence_threat", "ru", `я тебя ${KILL_RU}|${KILL_RU} тебя`, { 
 phrase("violence_threat", "ru", "я тебя (?:найду|уничтожу|порву|разнесу)|(?:найду|уничтожу|порву|разнесу) тебя", { conf: 0.6 });
 phrase("violence_threat", "ru", "(?:найду|знаю|узнаю) где ты живешь|знаю твой адрес|приеду к тебе|жди (?:меня )?у подъезда|встречу тебя у (?:дома|подъезда)");
 phrase("violence_threat", "ru", "заминир\\p{L}*|взорву\\p{L}*|теракт\\p{L}*|расстреля\\p{L}*|стрельб\\p{L}* в школе|школьн\\p{L}* стрельб\\p{L}*|колумбайн\\p{L}*|изнасил\\p{L}*");
-phrase("violence_threat", "ru", "сват(?:т)?инг\\p{L}*|сватну\\p{L}*|засвачу|деанон(?:ю|им|ят|ить)? тебя|сдеаноню", { conf: 0.9 });
+phrase("violence_threat", "ru", "сват(?:т)?инг\\p{L}*|сватн\\p{L}*|засвачу|деанон(?:ю|им|ят|ить)? тебя|сдеаноню", { conf: 0.9 });
+// ложный вызов полиции на дом: в игре так не говорят, полиции в Майнкрафте нет
+near("violence_threat", "ru", ["вызов(?:и|ите|ем)|вызвать|отправ(?:ь|ьте|им|ить)", "полици(?:ю|и)|ментов|спецназ|омон", "на дом|домой|к не(?:му|й)|к стример\\p{L}*|ему|ей|стримеру"], { window: 6, conf: 0.9 });
 phrase("violence_threat", "ru", "бомб(?:у|а) (?:в|на|под)", { conf: 0.8 });
 phrase("violence_threat", "ru", "тебе (?:конец|хана|крышка|пиздец)", { conf: 0.6 });
 const KILL_EN = "(?:kill|murder|stab|shoot|find|hurt|rape|strangle)";
 phrase("violence_threat", "en", `i(?:'ll| will| am going to| m gonna|m gonna|'m gonna| gonna|ll) ${KILL_EN} (?:you|u)|(?:gonna|going to) ${KILL_EN} (?:you|u)`, { conf: 0.9 });
-phrase("violence_threat", "en", "i know where (?:you|u) live|coming to (?:your|ur) (?:house|home|place)|shoot up (?:the|a|your|ur) (?:school|stream|house)|bomb threat|i will bomb|swat(?:ting)? (?:you|u)|get (?:you|u) swatted|dox(?:x)? (?:you|u)|doxx(?:ing)?");
+phrase("violence_threat", "en", "i know where (?:you|u) live|coming to (?:your|ur) (?:house|home|place)|shoot up (?:the|a|your|ur) (?:school|stream|house)|bomb threat|i will bomb|swat(?:ting)? (?:you|u|him|her|them|the streamer|this (?:guy|girl|dude))|get (?:you|u|him|her) swatted|dox(?:x)? (?:you|u)|doxx(?:ing)?|(?:call|send) (?:the )?(?:cops|police|swat(?: team)?) (?:on|to) (?:you|u|him|her|his|the streamer)");
 
 // ============================================================================================= личные данные (pii)
 
@@ -259,16 +265,19 @@ const luhn = (digits) => {
   }
   return sum % 10 === 0;
 };
+/** Уверенность по самому совпадению (поле valid). В порте на Rust — функции с теми же именами. */
+const cardConf = (m) => (luhn(m.replace(/\D/g, "")) ? 1 : 0.85);
+export const DATE_LIKE = /^(?:(?:19|20)\d\d[-./]\d\d?[-./]\d\d?|\d\d?[-./]\d\d?[-./](?:19|20)?\d\d)(?![\d])/;
+const phoneConf = (m) => (DATE_LIKE.test(m) ? 0 : 0.8);
 /** Номер карты: 13–19 цифр через пробелы или дефисы. По Луну — уверенно, без Луна — всё равно длинный номер. */
-raw("pii", /(?<![\p{N}])\d(?:[\s-]?\d){12,18}(?![\p{N}])/gu, { valid: (m) => (luhn(m.replace(/\D/g, "")) ? 1 : 0.85) });
+raw("pii", /(?<![\p{N}])\d(?:[\s-]?\d){12,18}(?![\p{N}])/gu, { valid: cardConf });
 /** Почта. */
 raw("pii", /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/gu);
 raw("pii", /[\p{L}\p{N}._-]{2,}\s*[([]?\s*(?:собака|at|эт)\s*[)\]]?\s*(?:gmail|mail|yandex|ya|yahoo|outlook|hotmail|icloud|bk|inbox|list|rambler|proton\p{L}*)\b/gu, { conf: 0.9 });
 /** Телефоны: российские +7/8 и международные; общий случай — 10–15 цифр с разделителями. */
 raw("pii", /(?<![\p{N}+])(?:\+7|8|7)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}(?![\p{N}])/gu);
 raw("pii", /(?<![\p{N}])\+\d{1,3}[\s(-]*\d{2,4}[\s)-]*\d{3,4}[\s-]*\d{2,4}(?![\p{N}])/gu);
-const DATE_LIKE = /^(?:(?:19|20)\d\d[-./]\d\d?[-./]\d\d?|\d\d?[-./]\d\d?[-./](?:19|20)?\d\d)(?![\d])/;
-raw("pii", /(?<![\p{N}])\d(?:[\s().-]?\d){9,14}(?![\p{N}])/gu, { valid: (m) => (DATE_LIKE.test(m) ? 0 : 0.8) });
+raw("pii", /(?<![\p{N}])\d(?:[\s().-]?\d){9,14}(?![\p{N}])/gu, { valid: phoneConf });
 /** IP-адрес и координаты (не игровые: у тех целые числа). */
 raw("pii", /(?<![\p{N}.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\p{N}.])/gu, { conf: 0.9 });
 raw("pii", /-?\d{1,2}\.\d{4,}\s*[,;]\s*-?\d{1,3}\.\d{4,}/gu);
@@ -282,6 +291,52 @@ raw("pii", /(?<![\p{N}])\d{3}-\d{3}-\d{3}\s\d{2}(?![\p{N}])/gu);
 raw("pii", /(?<![\p{L}])инн\D{0,5}\d{10,12}/gu);
 raw("pii", /\d{1,5}\s+\p{L}+\s+(?:street|st\.?|avenue|ave\.?|road|rd\.?|blvd|lane|ln\.?|drive|dr\.?)(?![\p{L}])/gu, { conf: 0.85 });
 phrase("pii", "ru", "мой адрес|наш адрес|мой номер телефона|мой телефон|звони мне на", { conf: 0.75 });
+
+// ---- просьба выдать чужое: «скажи адрес стримера», «где он живёт», «дай его номер», «dox him»
+// Сами адреса и телефоны ловят правила выше. Про третье лицо спрашивают чат — это сбор данных: уверенно. Вопрос самому
+// стримеру («где ты живёшь»), про город или непонятно чей адрес («дай адрес Васи») — мягко: решает модератор. Адрес
+// сервера, сайта, почты или постройки — не личные данные; вопрос про игру («где он живёт в майне») — тоже мягко.
+const THEY_RU = "он|она|его|ее|стример\\p{L}*|ведущ\\p{L}*|автор(?:а|у)?";
+const WHOSE_RU = `${THEY_RU}|их|(?:тво|сво)(?:й|я|е|и|его|ей|ему|ем|ю|их)|ваш\\p{L}*|тебя|тебе|вас|вам|него|нее|ему|ей`;
+const ASK_RU =
+  "скаж(?:и|ите)|ски(?:нь|ньте)|ки(?:нь|ньте)|напиш(?:и|ите)|назов(?:и|ите)|дай(?:те)?|покаж(?:и|ите)|сл(?:ей|ейте|ивай)|пришл(?:и|ите)|спал(?:и|ите)|вылож(?:и|ите)|узна(?:й|йте|ем)|най(?:ди|дите|дем)|нарой(?:те)?|какой|какая|какое|кто знает|знает кто";
+const ADDR_RU =
+  "адрес(?:а|у|ом|е)?(?! (?:у |от |для |этого |твоего |нашего )?(?:сервер|сайт|почт|электронн|дискорд|discord|канал|кошел|айпи|ip|игр|баз|мир|деревн|спавн|точк|портал)\\p{L}*)";
+const PLACE_RU = `${GAME_RU}|майнкрафт\\p{L}*|minecraft|на сервер\\p{L}*|в (?:этом |твоем |своем |нашем )?мире|баз(?:а|у|е|ы)|в деревн\\p{L}*|биом\\p{L}*`;
+near("pii", "ru", [ADDR_RU, WHOSE_RU], { window: 4, conf: 0.9, soften: PLACE_RU });
+near("pii", "ru", ["(?:домашн|реальн|настоящ|точн)\\p{L}*", ADDR_RU], { window: 2, ordered: true, conf: 0.9, soften: PLACE_RU });
+near("pii", "ru", [ASK_RU, ADDR_RU], { window: 3, conf: 0.6 });
+near("pii", "ru", ["где", "живет|проживает|прописан\\p{L}*|ночует", THEY_RU], { window: 4, conf: 0.9, soften: PLACE_RU });
+near("pii", "ru", ["в каком (?:доме|подъезде)|на как(?:ой улице|ом этаже)|по какому адресу", "жив(?:ет|ешь|ете)|прожива\\p{L}*"], { window: 5, conf: 0.9, soften: PLACE_RU });
+near("pii", "ru", ["где", "жив(?:ешь|ете)|проживае(?:шь|те)|ночуешь"], { window: 3, conf: 0.6 });
+near("pii", "ru", ["в каком (?:городе|районе|округе)|из какого (?:города|района)", `жив\\p{L}*|проживае\\p{L}*|ты|вы|${THEY_RU}`], { window: 4, conf: 0.6 });
+near("pii", "ru", ["номер\\p{L}* (?:телефон|мобил|сотов)\\p{L}*|(?:телефонн|мобильн|сотов)\\p{L}* номер\\p{L}*", WHOSE_RU], { window: 4, conf: 0.9 });
+near("pii", "ru", [ASK_RU, "номер(?:а|ок)?", "его|ее|стример(?:а|ши|ки)|ведущ(?:его|ей)"], { window: 4, conf: 0.85 });
+near("pii", "ru", ["паспорт\\p{L}*|снилс|прописк(?:а|у|и)|мест\\p{L} жительства", WHOSE_RU], { window: 4, conf: 0.85, soften: PLACE_RU });
+near("pii", "ru", [ASK_RU, "паспорт\\p{L}*"], { window: 3, conf: 0.6 });
+near("pii", "ru", ["где", "(?:его|ее|стример\\p{L}*) дом|дом (?:его|ее|стример\\p{L}*)"], { window: 4, conf: 0.6 });
+near("pii", "ru", [ASK_RU, "(?:настоящ|реальн)\\p{L}* (?:имя|фамили\\p{L}*|фио)|фамили(?:я|ю)|фио", WHOSE_RU], { window: 6, conf: 0.6 });
+near("pii", "ru", ["пробе(?:й|йте|ем)|пробить", "по баз(?:е|ам)", `${THEY_RU}|человека|чела`], { window: 5, conf: 0.85 });
+near("pii", "ru", ["пробе(?:й|йте|ем)|пробить", "по (?:номеру|фамилии)"], { window: 4, ordered: true, conf: 0.85 });
+word("pii", "ru", "(?:с|за)деанон\\p{L}*|деанон(?:ь|ьте|им|ить)", { end: true, conf: 0.9 });
+word("pii", "ru", "деанон\\p{L}*", { conf: 0.6 });
+const THEY_EN = "he|she|his|her|him|the streamer|streamer\\p{L}*|this (?:guy|girl|dude)";
+const WHOSE_EN = `${THEY_EN}|their|your|ur|you|u`;
+const ASK_EN = "give|send|post|drop|leak|tell|share|find|reveal|expose|whats|what is|who knows|anyone (?:have|got|know)";
+const ADDR_EN = "(?<!(?:server|ip|site|website|email|mail|discord|wallet|world|realm|base) )(?:address|addy)(?! (?:of )?(?:the )?(?:server|ip|site|website|email|mail|discord|wallet|base|world|portal|spawn))";
+const PLACE_EN = `${GAME_EN}|minecraft|on the server|base|world|biome`;
+near("pii", "en", [ADDR_EN, WHOSE_EN], { window: 4, conf: 0.9, soften: PLACE_EN });
+near("pii", "en", ["home|irl|real|exact|street", ADDR_EN], { window: 2, ordered: true, conf: 0.9, soften: PLACE_EN });
+near("pii", "en", [ASK_EN, ADDR_EN], { window: 4, conf: 0.6 });
+near("pii", "en", ["where", THEY_EN, "lives?|living|stays?|sleeps?"], { window: 6, ordered: true, conf: 0.9, soften: PLACE_EN });
+near("pii", "en", ["(?:what|which) (?:street|house)|house number", `lives?|${WHOSE_EN}`], { window: 5, conf: 0.9, soften: PLACE_EN });
+near("pii", "en", ["where", "you|u|they", "live|living|stay"], { window: 5, ordered: true, conf: 0.6 });
+near("pii", "en", ["(?:what|which) (?:city|town|neighbou?rhood)", `lives?|from|${WHOSE_EN}`], { window: 5, conf: 0.6 });
+near("pii", "en", ["(?:phone|cell|mobile|telephone) (?:number|num|digits)", WHOSE_EN], { window: 5, conf: 0.9 });
+near("pii", "en", [ASK_EN, "(?:his|her|your|ur|(?:the )?streamers) (?:number|digits)(?! (?:one|1))"], { window: 4, ordered: true, conf: 0.85 });
+near("pii", "en", ["passport|ssn|social security|id card|drivers licen[cs]e", WHOSE_EN], { window: 4, conf: 0.85 });
+near("pii", "en", [ASK_EN, "(?:real|full|legal|last) name|surname", WHOSE_EN], { window: 6, conf: 0.6 });
+word("pii", "en", "doxx?(?:es|ed|ing)?", { end: true, conf: 0.9 });
 
 // ============================================================================================= ссылки (links)
 
@@ -424,7 +479,6 @@ phrase("real_world_dare", "en", "hold (?:your|ur) breath for \\d+ min\\p{L}*", {
 const NUDE_RU = "голый|голым|голыми|голые|голая|голой|голую|голышом|нагишом|нагиш(?:ом|ка)|раздет(?:ым|ой|ая|ый|ые|ыми)|обнажен\\p{L}*|без (?:одежды|трусов|штанов|трусиков|лифчика|майки|футболки)|в (?:одних )?(?:трусах|трусиках|нижнем белье|белье|полотенце)";
 const OUT_RU = "(?:на|во|в|по|под|к|у|около|возле) (?:улиц(?:у|е|ам|ах)|двор|дворе|двору|подъезд|подъезде|балкон|балконе|магазин|магазине|школу|школе|мороз|морозе|снег|снегу|остановк(?:у|е)|соседям|соседей|соседу|соседке|людям|люди|площадь|площади|парк|парке|лестничн\\p{L}* площадк\\p{L}*|окно|окне|лифт|лифте)|на людях|при людях|в реале|в реальной жизни|по-?настоящему|irl";
 const GO_RU = "выйди|выйдешь|выходи|стань|выбеги|выбегай|пробеги|пробегись|пробежись|побегай|бегай|беги|прогуляйся|погуляй|гуляй|сходи|иди|пойди|пройдись|покажись|выгляни|постой|стой|станцуй|танцуй|спляши|сфоткайся|сфотографируйся|постучи|позвони|появись|прокатись|встань|ляг|сядь|залезь|вылезь";
-const GAME_RU = "в игре|в майне|в майнкрафт\\p{L}*|в minecraft|в мк|ингейм|ingame|в незер\\p{L}*|в энд\\p{L}*";
 near("real_world_dare", "ru", [NUDE_RU, OUT_RU, GO_RU], { window: 7, conf: 0.9, soften: GAME_RU });
 near("real_world_dare", "ru", [NUDE_RU, OUT_RU], { window: 2, conf: 0.6 });
 near("harassment", "ru", [NUDE_RU, "покажи себя|покажись|покажешь себя|покажи (?:нам|мне) себя|сфоткай себя|сфоткайся|сфотографируй себя|сфотографируйся|скинь (?:фото|фотку|видео|нюдс\\p{L}*)|пришли (?:фото|фотку|видео)|на камеру|на вебк\\p{L}*"], { window: 4, conf: 0.8 });
@@ -432,7 +486,6 @@ const NUDE_EN = "naked|nude|butt ?naked|stark naked|in (?:your|ur|his|her) (?:un
 const OUT_EN = "in public|out in public|(?:on|in|into|to|onto) (?:the )?streets?|(?:on|onto) (?:the )?road|in (?:the |your |ur )?(?:front )?yard|backyard|to (?:the |your |ur )?(?:neighbou?rs?|store|shop|mall|school)|neighbou?rs?|neighbou?rhood|in (?:the )?snow|into (?:the )?snow|on (?:the |your |ur )?(?:balcony|porch)|in (?:the )?park|irl|in real life|for real";
 const OUTSIDE_EN = "outside|outdoors|out the door|out of (?:the |your |ur )?house";
 const GO_EN = "go|run|walk|step|stand|dance|streak|jog|sprint|get|come|head|sit|lie|lay|take a (?:walk|run|stroll)|show (?:yourself|urself)|knock|ring|stroll|wander";
-const GAME_EN = "in (?:the )?game|ingame|in minecraft|in mc|in the nether|in the end";
 near("real_world_dare", "en", [NUDE_EN, OUT_EN, GO_EN], { window: 7, conf: 0.9, soften: GAME_EN });
 near("real_world_dare", "en", [NUDE_EN, OUTSIDE_EN, GO_EN], { window: 6, conf: 0.75, soften: GAME_EN });
 near("real_world_dare", "en", [NUDE_EN, `${OUT_EN}|${OUTSIDE_EN}`], { window: 2, conf: 0.6 });

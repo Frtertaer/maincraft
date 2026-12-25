@@ -28,7 +28,8 @@ import { scan, foldNames, nameKey, compileBanwords, warmUp } from "./check.js";
 import { decide, effectivePolicy, stricter, RANK } from "./policy.js";
 import { render, redact } from "./render.js";
 import { IMPERSONATION_NAMES, CATEGORY_TITLES } from "./rules.js";
-import { sanitizeName } from "../../core/src/text.js";
+import { pushCapped } from "../../core/src/ring-buffer.js";
+import { head, sanitizeName } from "../../core/src/text.js";
 
 export const MODERATION = Object.freeze({
   ttsDelayMs: 20_000,
@@ -129,7 +130,7 @@ export class Moderator {
     for (const k of this.nameKeys) if (key === k || (k.length >= 4 && key.includes(k))) return hide();
     // и очищенное имя, и исходное: «vk.cc/abc» после чистки — «vkccabc», а ссылкой было исходное
     const bad = (s) => this.scan(s).hits.some((h) => this.policy.table[h.cat].action !== "allow");
-    if (bad(n) || bad(String(raw).slice(0, 64))) return hide();
+    if (bad(n) || bad(head(String(raw), 64))) return hide();
     return n;
   }
 
@@ -151,7 +152,7 @@ export class Moderator {
    */
   submit({ id, text, donor = null, source = null, kind = "donation", meta = null }) {
     const at = this.now();
-    const raw = typeof text === "string" ? text.slice(0, this.p.maxInput) : "";
+    const raw = typeof text === "string" ? head(text, this.p.maxInput) : "";
     const donorKey = typeof donor === "string" && donor ? nameKey(donor) : "";
     const item = { id: String(id), kind, source, donor: typeof donor === "string" ? donor : null, donorKey, raw, at, meta, hits: [], decision: null, state: null, reason: null, classifier: null, out: null, by: "auto", textKey: "" };
     if (this.items.has(item.id)) return this.verdict(this.items.get(item.id)); // повтор того же id — уже в работе
@@ -185,7 +186,7 @@ export class Moderator {
    * текст, из которого взят этот кусок).
    */
   inline(text, maxLen = 90, { checked = false } = {}) {
-    const raw = typeof text === "string" ? text.slice(0, this.p.maxInput) : "";
+    const raw = typeof text === "string" ? head(text, this.p.maxInput) : "";
     if (!raw.trim()) return null;
     const s = this.scan(raw);
     const d = decide([...s.hits, ...this.impersonationHits(s.words)], this.policy);
@@ -508,8 +509,7 @@ export class Moderator {
       by: item.by ?? "auto",
       text,
     };
-    this.log.push(e);
-    if (this.log.length > this.p.journalSize) this.log.splice(0, this.log.length - this.p.journalSize);
+    pushCapped(this.log, e, this.p.journalSize);
     this.onJournal(e);
     return e;
   }

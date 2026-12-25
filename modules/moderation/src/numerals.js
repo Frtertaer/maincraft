@@ -35,6 +35,8 @@ const REPEAT = new Map([
   ["triple", 3],
 ]);
 const HUNDRED = "hundred";
+/** Таблицы чисел словами: их же берёт порт на Rust (scripts/gen-rust-rules.mjs). */
+export const NUMBER_TABLES = Object.freeze({ values: { ...RU, ...EN }, zeroInside: [...ZERO_INSIDE], repeat: Object.fromEntries(REPEAT), hundred: HUNDRED });
 const DIGITS = /^\d{1,12}$/;
 
 const kindOf = (v) => (v >= 100 ? "hundred" : v >= 20 ? "ten" : v >= 10 ? "teen" : "unit");

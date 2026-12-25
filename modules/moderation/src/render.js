@@ -10,6 +10,8 @@ import { sanitizeText } from "../../core/src/text.js";
 /** Заглушка маски из области частного использования: её не трогает sanitizeText. */
 const PH = "\uE000";
 export const MASK = "***";
+/** Символы области частного использования из текста зрителя — пробел: иначе они выдали бы себя за наши метки. */
+const plain = (text) => String(text ?? "").replace(/[\uE000-\uF8FF]/g, " ");
 
 /** Слить пересекающиеся участки [from, to). */
 export function mergeSpans(spans) {
@@ -45,7 +47,7 @@ export function calm(s) {
  * @returns {{text: string, say: string, masked: number, calmed: boolean}}
  */
 export function render(text, masks, maxLen) {
-  const src = String(text ?? "");
+  const src = plain(text);
   const spans = mergeSpans(masks ?? []);
   let out = "";
   let i = 0;
@@ -70,7 +72,7 @@ export function render(text, masks, maxLen) {
  * попадания нет участка (сработало на варианте фразы): тогда текст в журнал не пишется вовсе.
  */
 export function redact(text, hits, maxLen = 160) {
-  const src = String(text ?? "");
+  const src = plain(text);
   if (hits.some((h) => !h.span)) return null;
   const spans = mergeSpans(hits.map((h) => h.span)).slice(0, 200);
   const cats = spans.map((sp) => hits.find((h) => h.span[0] < sp[1] && h.span[1] > sp[0])?.cat ?? "?");

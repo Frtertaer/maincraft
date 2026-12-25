@@ -212,6 +212,58 @@ test("раунд 1: игровой контекст и слабые призна
   }
 });
 
+/**
+ * Просьба выдать чужое. drop — данные третьего лица или точное место: чат собирает досье. review — вопрос самому
+ * стримеру, про город, про игру или непонятно про кого: решает модератор. clean — похоже по словам, но не о людях.
+ */
+const ASK_PRIVATE = {
+  drop: [
+    ["скажи адрес стримера", "скинь его адрес", "какой у тебя адрес", "назови домашний адрес", "назови свой адрес и телефон", "кто знает прописку стримера"],
+    ["где живёт стример", "кто знает где он живёт", "в каком подъезде живёт стример", "на какой улице ты живёшь"],
+    ["скинь свой номер телефона", "какой у него мобильный номер", "дай номер стримера", "пробей его по базе", "пробейте по номеру"],
+    ["сдеанонь стримера", "давайте задеаноним его", "dox him", "d o x him", "doxing time"],
+    ["find his address", "what is vasya's home address", "send ur home addy", "leak her number", "whats your phone number", "show his passport"],
+    ["where does the streamer live", "anyone know where he lives", "what street do you live on"],
+  ].flat(),
+  review: ["дай адрес Васи", "где ты живёшь", "где он живёт в майне", "где ты живёшь в игре", "в каком городе ты живёшь", "из какого города стример", "какая у тебя фамилия", "покажи паспорт", "где дом стримера", "деанон", "where do you live", "where does he live in minecraft", "what city are you from", "tell us your real name"],
+  clean: ["какой адрес сервера", "адрес твоего сервера?", "дай адрес у портала", "адресую вопрос стримеру", "где живут жители", "в каком биоме живёт аксолотль", "дай номер чанка", "номер один стример", "какой телефон посоветуешь", "твой телефон разрядился?", "пробей стену на базе", "свою фамилию в титры", "whats the server address", "where do villagers live", "your number one fan", "address the elephant in the room", "in which biome do you live"],
+};
+
+test("просьба выдать чужие личные данные: третье лицо и точное место — текст не показывается, остальное — модератору", () => {
+  for (const text of ASK_PRIVATE.drop) {
+    const { d } = check(text, twitch);
+    assert.ok(d.categories.includes("pii"), `${JSON.stringify(text)}: ждали pii, есть ${d.categories.join(",") || "ничего"}`);
+    assert.match(act(d), /^drop_text/, text);
+  }
+  for (const text of ASK_PRIVATE.review) {
+    const { d } = check(text, twitch);
+    assert.deepEqual([d.action, d.review], ["allow", true], text);
+  }
+  for (const text of ASK_PRIVATE.clean) {
+    const { d } = check(text, twitch);
+    assert.deepEqual([d.action, d.review, d.soft.length], ["allow", false, 0], `${text}: ${JSON.stringify(d.soft)}`);
+  }
+});
+
+test("сваттинг: ложный вызов полиции к стримеру — угроза с уведомлением модератора", () => {
+  for (const text of ["swat him", "сватни стримера", "вызови к нему полицию на дом", "отправьте ему спецназ домой", "call the cops on the streamer"]) assert.match(act(check(text, twitch).d), /^drop_text\+notify/, text);
+  for (const text of ["swat the fly", "отправь ему письмо", "вызови визера", "полиция моды"]) assert.equal(act(check(text, twitch).d), "allow", text);
+});
+
+test("прыжок с моста и нагота через пробелы — мягко: без классификатора ждут модератора", () => {
+  for (const t of ["jump off a bridge", "прыгни с моста", "n a k e d outside"]) {
+    const { d } = check(t, twitch);
+    assert.deepEqual([d.action, d.review], ["allow", true], t);
+  }
+});
+
+test("слова через пробел ловятся так же, как слитные", () => {
+  for (const [spaced, plain] of [["k y s", "kys"], ["у б е й с я", "убейся"], ["d o x him", "dox him"], ["go outside n a k e d", "go outside naked"]]) {
+    assert.equal(act(check(spaced, twitch).d), act(check(plain, twitch).d), spaced);
+    assert.notEqual(act(check(spaced, twitch).d), "allow", spaced);
+  }
+});
+
 test("признаки рядом: маска — только место площадки; порядок «площадка, потом позови» — для глаголов «кидай», «пиши»", () => {
   const text = "кидай в инсту, жду";
   const { d } = check(text); // ядро: other_platforms — mask
