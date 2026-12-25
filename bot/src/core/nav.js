@@ -31,7 +31,7 @@ export const MODES = {
 };
 
 /** Without iron on, a cave is where the run ends: rather twenty blocks of solid rock than one step through it. */
-const BARE = { cave: 45, openAir: 70, weight: 3 };
+const BARE = { cave: 45, openAir: 70, weight: 3, wet: Infinity };
 
 export const goal = {
   xz: (p, r = 1) => goalXZ(p.x, p.z, r),
@@ -123,8 +123,10 @@ export class Nav {
       plan: { maxMs: 3000 * c.speed(), ...MODES[mode], ...extra, own: (x, y, z) => this.isTunnel(x, y, z), ...plan },
     });
     const bare = mode === "mole" && c.survive.bare();
+    this.mode = mode;
     let r = await run(bare ? BARE : {});
     if (bare && !soft && !r.ok && /^no-(path|progress)$/.test(r.reason)) r = await run({});
+    this.mode = null;
     this.halt();
     if (r.ok) return true;
     if (r.reason === "alarm" && this.threat) throw new Alarm(this.threat);

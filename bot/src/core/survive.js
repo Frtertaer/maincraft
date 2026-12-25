@@ -76,7 +76,8 @@ export class Survive {
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
-    if (!muted("drown") && (b.oxygenLevel ?? 20) < 9 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
+    // in a tunnel water over the head is an accident: back to the air while it is still close
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < (c.nav.mode === "mole" ? 16 : 9) && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
