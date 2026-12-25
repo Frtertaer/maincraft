@@ -37,7 +37,7 @@ export class Traveller {
   plan(...a) { return findPath(...a); }
 
   /** @returns {{ok:boolean, reason:string}} */
-  async go(goal, { timeoutMs = 600000, plan = {}, stall = 90000, until = null, sprint = true } = {}) {
+  async go(goal, { timeoutMs = 600000, plan = {}, stall = 90000, until = null, sprint = true, maxFails = 6 } = {}) {
     const bot = this.bot;
     const t0 = Date.now();
     let bestH = Infinity;
@@ -69,7 +69,7 @@ export class Traveller {
       if (!p.path.length || p.path.length < 2) {
         fails += 1;
         this.log(`[nav] нет пути от ${s.x},${s.y},${s.z} (${p.reason}, узлов ${p.nodes})`);
-        if (fails > 6) return { ok: false, reason: "no-path" };
+        if (fails > maxFails) return { ok: false, reason: "no-path" };
         await this.unstick();
         continue;
       }
@@ -90,7 +90,7 @@ export class Traveller {
           const e = p.path.at(-1);
           this.scar(e.x, e.y, e.z, 10, 40, 180000);
           fails += 1;
-          if (fails > 8) return { ok: false, reason: "no-progress" };
+          if (fails > Math.min(8, maxFails + 2)) return { ok: false, reason: "no-progress" };
         }
         continue;
       }
@@ -99,8 +99,12 @@ export class Traveller {
       if (own) {
         this.stats.fails[`${r.move}:${r.reason}`] = (this.stats.fails[`${r.move}:${r.reason}`] || 0) + 1;
         const q = bot.entity.position;
-        this.log(`[nav] ${r.move} ${r.reason} у ${r.at.x},${r.at.y},${r.at.z}, стою ${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)}`);
-        if (r.reason !== "off" && r.reason !== "blocked") this.scar(r.at.x, r.at.y, r.at.z);
+        const g = new Grid(bot);
+        const names = [[r.at.x, r.at.y, r.at.z], [Math.floor(q.x), Math.floor(q.y), Math.floor(q.z)], [Math.floor(q.x), Math.floor(q.y - 0.2), Math.floor(q.z)]].map((p) => g.name(...p)).join(", ");
+        this.log(`[nav] ${r.move} ${r.reason} у ${r.at.x},${r.at.y},${r.at.z}, стою ${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)} (${names})`);
+        // the same step that failed again and again gets more expensive each time
+        const n = this.scars.filter((s) => s.x === r.at.x && s.y === r.at.y && s.z === r.at.z).length;
+        if (r.reason !== "off" && r.reason !== "blocked") this.scar(r.at.x, r.at.y, r.at.z, 1.6, 60 * 4 ** Math.min(n, 4));
         fails += 1;
         if (fails > 12) return { ok: false, reason: "stuck" };
         if (fails % 4 === 3) await this.unstick();

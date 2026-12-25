@@ -3,7 +3,7 @@
  *   scoop(c, cell)        take the source in `cell` with an empty bucket
  *   pour(c, cell, item)   empty a full bucket so that the liquid lands in `cell`
  *   sources(c, name)      still sources of a liquid that were honestly seen, nearest first
- *   scoopGoal(c, cells)   nav goal: a dry stand from which one of the cells can be scooped
+ *   scoopGoal(c, cells)   nav goal: a stand (or a place to swim) from which one of the cells can be scooped
  */
 import vec3 from "vec3";
 import { F } from "./cells.js";
@@ -65,6 +65,7 @@ export async function scoop(c, cell) {
   const full = C.name(cell.x, cell.y, cell.z) === "lava" ? "lava_bucket" : "water_bucket";
   const had = c.inv.count(full);
   await c.nav.settle();
+  if (c.inv.freeSlots() < 2) await c.inv.tidy({ keepFree: 3 }); // with a full bag the full bucket falls on the ground
   if (!(await c.act.hold(c.inv.find("bucket")))) return false;
   for (const o of IN_CELL) {
     const to = new Vec3(cell.x + o[0], cell.y + o[1], cell.z + o[2]);
@@ -110,7 +111,7 @@ export function scoopGoal(c, cells) {
   const list = cells.map((p) => new Vec3(p.x, p.y, p.z));
   return {
     done: (x, y, z) => {
-      if (C.at(x, y, z) & (F.WATER | F.LAVA)) return false;
+      if (C.at(x, y, z) & F.LAVA || C.at(x, y + 1, z) & (F.WATER | F.LAVA)) return false; // swimming with the head out is fine
       const eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
       return list.some((p) => {
         if (Math.abs(p.x - x) > 5 || Math.abs(p.z - z) > 5 || p.y > y + 1 || p.y < y - 4) return false;

@@ -111,7 +111,8 @@ export async function findPath(bot, start, goal, opts = {}) {
   const openAir = opts.openAir ?? 0;
   const SWIM = opts.swim ?? SWIM_COST;
   const under = opts.dive ?? 25; // голова под водой: воздух кончается, утопленники рядом; плывём по поверхности
-  const wetDig = opts.wet ?? 40;
+  // кто уже в воде, тому копать у воды не страшно: иначе из подводной ямы не выйти
+  const wetDig = g.f(start.x, start.y, start.z) & F.WATER ? 40 : opts.wet ?? 40;
   const own = opts.own || (() => false);
   const keep = opts.keep || null;
   const extra = opts.extra || null;
@@ -138,7 +139,9 @@ export async function findPath(bot, start, goal, opts = {}) {
     if (c !== undefined) return c;
     const a = g.f(x, y + 1, z);
     const sides = g.f(x + 1, y, z) | g.f(x - 1, y, z) | g.f(x, y, z + 1) | g.f(x, y, z - 1);
+    const u = g.f(x, y - 1, z);
     if ((a | sides) & F.LAVA) c = Infinity;
+    else if (u & F.FALL && !(u & F.STAND)) c = Infinity; // на блоке висит сталактит: упадёт вместе с тем, кто копает
     else {
       const b = tools.best(g.state(x, y, z));
       c = (b.ticks + 5) * digK;
@@ -254,6 +257,10 @@ export async function findPath(bot, start, goal, opts = {}) {
     const roof = !!(g.f(x, y + 2, z) & F.PASS);
     const grounded = !wet || !!(g.f(x, y - 1, z) & F.STAND);
 
+    // под водой копается впятеро дольше, на плаву ещё впятеро: дешёвый на бумаге ход вверх топил бота
+    const wk = (headWet ? 5 : 1) * (wet && !grounded ? 5 : 1);
+    const cl = wk === 1 ? clear : (a, b, e) => { const v = clear(a, b, e); return g.f(a, b, e) & (F.PASS | F.LOW) ? v : v * wk; };
+
     for (const [dx, dz] of DIRS) {
       const nx = x + dx;
       const nz = z + dz;
@@ -261,7 +268,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       if (feet & F.VOID) continue;
       const belowF = g.f(nx, y - 1, nz);
       // --- тот же уровень и ниже
-      const c = clear(nx, y, nz) + clear(nx, y + 1, nz);
+      const c = cl(nx, y, nz) + cl(nx, y + 1, nz);
       if (c < Infinity) {
         if (feet & F.WATER) {
           add(nx, y, nz, SWIM + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
@@ -298,11 +305,11 @@ export async function findPath(bot, start, goal, opts = {}) {
       // --- вверх на блок
       const stepF = g.f(nx, y, nz);
       if (stepF & F.STAND) {
-        const u = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
+        const u = cl(x, y + 2, z) + cl(nx, y + 1, nz) + cl(nx, y + 2, nz);
         if (u < Infinity && !headWet && !(raised(nx, y + 1, nz) && !(g.f(nx, y + 3, nz) & F.PASS))) add(nx, y + 1, nz, (wet ? 14 : 7) + u + hazard(nx, y + 1, nz), M.UP, i, 0);
       } else if (stock > 0 && grounded && !wet && stepF & F.REPL && !(stepF & (F.LAVA | F.WATER)) && belowF & F.STAND) {
         // поставить ступеньку и подняться
-        const u = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
+        const u = cl(x, y + 2, z) + cl(nx, y + 1, nz) + cl(nx, y + 2, nz);
         if (u === 0) add(nx, y + 1, nz, 9 + PLACE + hazard(nx, y + 1, nz), M.STEP_PLACE, i, 1);
       }
       // --- прыжок через щель в один или два блока, только над мелким сухим дном
@@ -353,12 +360,16 @@ export async function findPath(bot, start, goal, opts = {}) {
       const up = g.f(x, y + 1, z);
       // the head must fit too: under a ceiling the swimmer stays 0.2 below the cell and never arrives
       if (up & F.WATER && g.f(x, y + 2, z) & F.PASS) add(x, y + 1, z, 7, M.SWIM_UP, i, 0);
-      else if (up & (F.PASS | F.DIG)) { /* поверхность */ }
+      else if (up & F.WATER && canDig) {
+        // под потолком: пробить его над головой и всплыть в пролом
+        const u = cl(x, y + 2, z);
+        if (u < Infinity) add(x, y + 1, z, 7 + u, M.SWIM_UP, i, 0);
+      }
       if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11 + under + wade, M.SWIM_DOWN, i, 0);
     } else {
       const floorF = g.f(x, y - 1, z);
       if (stock > 0 && floorF & F.STAND && !(hereF & F.LOW)) {
-        const u = clear(x, y + 2, z);
+        const u = cl(x, y + 2, z);
         if (u < Infinity) add(x, y + 1, z, 9 + PLACE + u + hazard(x, y + 1, z), M.PILLAR, i, 1);
       }
       if (canDig && floorF & F.DIG && !(hereF & F.LOW) && !keep?.(x, y - 1, z)) {

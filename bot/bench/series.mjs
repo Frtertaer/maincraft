@@ -11,7 +11,7 @@ const until = a.until ?? "iron", lanes = Number(a.lanes ?? 2), minutes = a.minut
 const here = new URL(".", import.meta.url).pathname;
 const rows = [];
 const run = (seed, lane) => new Promise((res) => {
-  const p = spawn(`${here}try.sh`, [String(seed), String(25650 + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
+  const p = spawn(`${here}try.sh`, [String(seed), String(Number(a.port ?? 25650) + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
   p.on("exit", () => {
     let r = {}, deaths = [];
     try {
@@ -33,7 +33,7 @@ if (a.show) for (const r of rows.filter((x) => !x.ok || x.deaths.length)) {
   try {
     const lines = readFileSync(`${root}/${until}-${r.seed}/journal.jsonl`, "utf8").trim().split("\n");
     const cut = r.deaths.length ? lines.findIndex((l) => l.includes('"type":"death"')) + 1 : lines.length;
-    for (const l of lines.slice(Math.max(0, cut - 45), cut)) console.log(l.slice(0, 700));
+    for (const l of lines.slice(Math.max(0, cut - 45), cut)) console.log(l.slice(0, l.includes("\"type\":\"death\"") ? 2600 : 700));
   } catch (e) { console.log(String(e.message)); try { console.log(readFileSync(`${root}/${until}-${r.seed}/bot.log`, "utf8").slice(-3000)); } catch { console.log("no bot.log"); } }
 }
 const ok = rows.filter((r) => r.ok).length;

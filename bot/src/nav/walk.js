@@ -181,6 +181,7 @@ export class Walker {
     const bot = this.bot;
     const a = path[i - 1];
     const b = path[i];
+    this.onStep?.(a, b);
     const dx = Math.sign(b.x - a.x);
     const dz = Math.sign(b.z - a.z);
     const tx = b.x + 0.5;
@@ -256,8 +257,13 @@ export class Walker {
         else if (rise > 0.6 && e.onGround && along < 1.35 && Math.abs(rx * dz - rz * dx) < 0.45) jump = true;
         else if (rise > 0.3 && !e.onGround) jump = false;
       } else if (inWater) {
-        jump = wetB ? p.y < b.y + 0.35 || b.t === M.SWIM_UP : true;
+        // under a lintel two blocks above the floor of the cell a floating head hits the stone: stay low
+        const low = !(grid.f(b.x, b.y + 2, b.z) & F.PASS) || !(grid.f(a.x, a.y + 2, a.z) & F.PASS);
+        jump = wetB ? p.y < b.y + (low ? 0.02 : 0.35) || b.t === M.SWIM_UP : true;
         if (b.t === M.SWIM_DOWN || wade) jump = false;
+        // the sneak key pulls a swimmer down (goDownInWater of the real client), the physics library does not know it:
+        // without this a block of depth takes 40 ticks of sinking instead of 5
+        if (b.t === M.SWIM_DOWN) { bot.setControlState("sneak", true); e.velocity.y -= 0.04; }
       } else if (b.t === M.WALK && e.isCollidedHorizontally && e.onGround && t > 8 && jumped < 3) {
         jump = true; // порог из полублока или края ковра
         jumped += 1;
@@ -316,6 +322,9 @@ export class Walker {
         break;
       case M.PILLAR:
         ok = want(a.x, a.y + 2, a.z);
+        break;
+      case M.SWIM_UP:
+        ok = want(b.x, b.y + 1, b.z);
         break;
       case M.DIAG:
         ok = g.standable(b.x, b.y, b.z);

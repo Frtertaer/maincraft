@@ -16,9 +16,11 @@ import { ascend, isNight, nightCamp } from "../core/camp.js";
 import { kill, nearest, meat } from "./hunt.js";
 import { cook } from "./stone.js";
 import wood from "./wood.js";
+import { locate } from "./stronghold.js";
+import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
-export const NEED = { arrows: 32, food: 12, blocks: 100 };
+export const NEED = { arrows: 24, food: 12, blocks: 100 };
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const RAW = /^(beef|porkchop|mutton|chicken|rabbit)$/;
 const LOOT = ["arrow", "string", "feather", "flint", "bow"];
@@ -39,6 +41,8 @@ export default {
 
   async run(c) {
     const need = lack(c);
+    const say = `archer: string ${c.inv.count("string")}, feathers ${c.inv.count("feather")}, flint ${c.inv.count("flint")}, arrows ${c.inv.count("arrow")}, meat ${meat(c)}`;
+    if (say !== c.archerSaid) c.journal.note((c.archerSaid = say));
     const sticks = need.batches + (bow(c) ? 0 : 3);
     // the crafts first: whatever is complete already
     if (!bow(c) && !need.string) { if (!(await c.act.make("stick", 3)) || !(await c.act.make("bow"))) return tree(c); return true; }
@@ -47,7 +51,7 @@ export default {
       if (!(await c.act.make("stick", ready)) || !(await c.act.craft("arrow", c.inv.count("arrow") + ready * 4))) return tree(c);
       return true;
     }
-    if (c.inv.has(RAW) && meat(c) >= NEED.food) { await cook(c); return true; }
+    if (c.inv.has(RAW) && meat(c) >= NEED.food) { try { await cook(c, { keep: 1 }); } catch (e) { if (e.reason !== "no_fuel") throw e; return tree(c); } return true; }
     const flints = need.batches - c.inv.count("flint");
     // flint can be made anywhere, best inside the rock where nobody disturbs
     if (flints > 0 && c.inv.has("gravel")) { await knap(c, need.batches); return true; }
@@ -122,9 +126,16 @@ async function knap(c, n) {
 
 /** Nothing useful in sight: on towards the stronghold when it is known, else along one heading. */
 async function roam(c, need) {
+  // the eyes show the way first, so that every step of the search brings the bot closer to the stronghold
+  if (!c.memory.stronghold && c.inv.has("ender_eye") && (c.aimed ??= 0) < 6) {
+    c.aimed++;
+    try { await locate(c); } catch (e) { if (!(e instanceof Fail)) throw e; c.journal.note(`archer: ${e.reason}`); }
+    return;
+  }
   const f = c.nav.feet();
   const to = c.memory.stronghold;
-  const a = to && Math.hypot(to.x - f.x, to.z - f.z) > 80 ? Math.atan2(to.z - f.z, to.x - f.x) : (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 56), z: Math.round(f.z + Math.sin(a) * 56) }, 6), { timeout: 1200, stall: 400, soft: true, until: () => c.ticks % 20 === 0 && (!!target(c, need) || !!onGround(c) || isNight(c)) });
-  if (!ok) c.memory.heading = ((c.memory.heading ?? 0) + 3) % 8;
+  const until = () => c.ticks % 20 === 0 && (!!target(c, need) || !!onGround(c) || isNight(c));
+  if (!to || Math.hypot(to.x - f.x, to.z - f.z) <= 80) { await leg(c, "prey", 56, { stall: 400, until }); return; }
+  const a = Math.atan2(to.z - f.z, to.x - f.x);
+  await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 56), z: Math.round(f.z + Math.sin(a) * 56) }, 6), { timeout: 1200, stall: 400, soft: true, until });
 }

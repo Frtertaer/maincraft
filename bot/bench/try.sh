@@ -24,4 +24,6 @@ DIG_CLOCK=ticks node ${NODE_ARGS:-} "$HERE/src/main.js" --port "$PORT" --until "
 echo stop > "$DIR/server/console"
 for i in $(seq 20); do sleep 0.5; kill -0 $SRV 2>/dev/null || break; done
 kill $SRV 2>/dev/null
+# a world where the bot got this far on its own is worth keeping: the next stage is checked from it, with nothing handed out
+if [ -n "${SAVES:-}" ] && grep -q '^RESULT {"ok":true' "$DIR/bot.log"; then "$HERE/bench/save.sh" "$DIR" "$SEED" "$UNTIL" "${HARDCORE:+hardcore}" "$RATE"; fi
 tail -1 "$DIR/bot.log"

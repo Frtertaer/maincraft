@@ -2,12 +2,21 @@
 import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
+import { leg } from "./outlook.js";
 const { Vec3 } = vec3;
 
 const time = (c) => c.bot.time?.timeOfDay ?? 6000;
 export const isNight = (c) => c.dimension === "overworld" && time(c) > 12600 && time(c) < 23300;
-/** The sky is above the head: not in a tunnel, a cave or a hut. */
-export const openSky = (c) => { const p = c.nav.feet(); return c.dimension === "overworld" && (c.bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) >= 10; };
+/** The sky is above the head: not in a tunnel, a cave or a hut. Light is a hint only, the server does not always send it. */
+export const openSky = (c) => {
+  if (c.dimension !== "overworld") return false;
+  const p = c.nav.feet();
+  if ((c.bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) >= 10) return true;
+  const C = c.cells.refresh();
+  let y = p.y + 1;
+  while (y < p.y + 90 && C.at(p.x, y, p.z) & F.PASS && !(C.at(p.x, y, p.z) & F.WATER)) y++;
+  return y >= Math.min(p.y + 90, 200);
+};
 
 const SOIL = /^(dirt|grass_block|coarse_dirt|rooted_dirt|podzol|mycelium|sand|red_sand|clay|mud|terracotta|.*_terracotta)$/;
 const ROCK = /^(stone|granite|diorite|andesite|deepslate|sandstone|red_sandstone|tuff|calcite)$/;
@@ -69,7 +78,24 @@ export async function ascend(c) {
     if (!roof.has(k)) { let y = 200; while (y > 40 && C.at(x, y, z) & (F.PASS | F.VOID) && !(C.at(x, y, z) & F.WATER)) y--; roof.set(k, y); }
     return roof.get(k);
   };
-  await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y) => Math.max(0, 63 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
+  await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y, z) => Math.max(0, top(x, z) + 1 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
   await c.tick(10);
-  return out() || c.nav.feet().y >= 60;
+  return out() || c.nav.feet().y >= 56;
+}
+
+/** Out of a sea, a river or a swamp to a dry place where a table can stand. Returns true when the bot stands on one. */
+export async function land(c) {
+  const dryAt = (C, x, y, z) => {
+    if (!(C.at(x, y - 1, z) & F.STAND) || !(C.at(x, y, z) & F.PASS)) return false;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) if (C.at(x + dx, y + dy, z + dz) & (F.WATER | F.LAVA)) return false;
+    return true;
+  };
+  const here = () => { const p = c.nav.feet(); return dryAt(c.cells.refresh(), p.x, p.y, p.z); };
+  for (let k = 0; k < 8; k++) {
+    if (here()) return true;
+    const C = c.cells.refresh();
+    if (await c.nav.go({ done: (x, y, z) => dryAt(C, x, y, z), h: () => 0 }, { timeout: 1200, stall: 500, soft: true, plan: { maxNodes: 40000 } }) && here()) return true;
+    await leg(c, "land", 60, { timeout: 1500, until: here });
+  }
+  return here();
 }

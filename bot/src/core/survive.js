@@ -13,7 +13,7 @@ const { Vec3 } = vec3;
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
 
 export class Survive {
@@ -49,6 +49,9 @@ export class Survive {
     return act.clearLine(act.eye(), e.position.offset(0, h * 0.85, 0)) || act.clearLine(act.eye(), e.position.offset(0, h * 0.4, 0));
   }
 
+  /** No iron on yet, in the overworld. */
+  bare() { return this.ctx.dimension === "overworld" && this.ctx.inv.armorPoints() < 10; }
+
   /** Places the navigator should stay away from: mobs around now and spots where one was walled off. */
   zones() {
     const now = this.ctx.ticks;
@@ -71,9 +74,12 @@ export class Survive {
     const C = c.cells;
     C.refresh();
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
+    // magma under the feet; at the bottom of a flooded cave it also pulls down harder than anyone can swim
+    if (c.dimension !== "nether" && c.ticks - this.hurtAt < 25 && !muted("magma") && C.name(f.x, f.y - 1, f.z) === "magma_block") return { kind: "magma" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
-    if (!muted("drown") && (b.oxygenLevel ?? 20) < 6 && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
+    // in a tunnel water over the head is an accident: back to the air while it is still close
+    if (!muted("drown") && (b.oxygenLevel ?? 20) < (c.nav.mode === "mole" ? 16 : 9) && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
     if ((c.ticks & 1) === 0 && !muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
@@ -81,6 +87,8 @@ export class Survive {
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
     const bite = (b.food <= 14 || (b.food <= 17 && b.health <= 14)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
+    // nothing left to eat: whatever is being done now, food comes first (stages/meals.js)
+    if (c.ticks % 40 === 0 && !muted("hungry") && c.memory.kit && !c.memory.netherDone && c.dimension === "overworld" && b.food < 18 && b.entity.onGround && c.inv.foodBank() < 6) return { kind: "hungry" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
     if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
@@ -88,6 +96,8 @@ export class Survive {
   }
 
   buried(f) { const h = this.ctx.cells.at(f.x, f.y + 1, f.z); return !!(h & F.DIG) && !(h & (F.PASS | F.LOW | F.WATER | F.LAVA)); }
+  /** In water with no ground under the feet. */
+  afloat() { const f = this.ctx.nav.feet(); return !!this.ctx.bot.entity.isInWater && !(this.ctx.cells.refresh().at(f.x, f.y - 1, f.z) & F.STAND); }
   /** Under water nobody rests or walls himself in: that is how one drowns. */
   headWet() { const e = this.ctx.act.eye(); return !!(this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)) & F.WATER); }
 
@@ -101,12 +111,14 @@ export class Survive {
     try {
       if (threat.kind === "eat") { if (!(await c.act.eat({ safe: c.bot.food > 2 }))) this.mute("eat", 400); return; }
       if (threat.kind === "lava") return await this.outOfLava();
+      if (threat.kind === "magma") { const f = c.nav.feet(); if (!(await c.act.dig(f.offset(0, -1, 0)))) { this.mute("magma", 60); await c.nav.go({ done: (x, y, z) => c.cells.name(x, y - 1, z) !== "magma_block" && Math.abs(x - f.x) + Math.abs(z - f.z) > 0, h: () => 0 }, { timeout: 200, soft: true, plan: { maxNodes: 3000 } }); } return; }
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
+      if (threat.kind === "hungry") return this.mute("hungry", 2400); // the runner looks at the route again after every alarm
       if (threat.kind === "rest") return await this.rest();
       if (threat.kind === "night") { if (!(await nightCamp(c))) this.mute("night", 600); return; }
       if (threat.kind === "mob") return await this.mob(threat);
-    } finally { this.enabled = was; c.nav.halt(); }
+    } finally { this.enabled = was; this.step = null; c.nav.halt(); }
   }
 
   /** How many melee mobs at once are worth fighting with what is worn and held; more than that get a wall. */
@@ -129,31 +141,54 @@ export class Survive {
     // a creeper waits outside for as long as it takes, and a shooter shoots again: in iron, with a shield, both are walked down
     const brave = this.courage();
     const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
-    const hide = k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
-    if (hide && openSky(c) && !isNight(c) && c.bot.food > 6 && (await this.flee(e, k))) return;
+    // one blow throws the bot two blocks back: never next to a drop
+    const bows = this.hostiles(14).filter((x) => x.k.shoots && this.canSee(x.e)).length;
+    const hide = this.ledge() || k.flee || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
+    // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
+    if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
+    if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
-      if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
+      if (await this.siege(e)) return;
     }
     if ((await this.fight(e, k)) !== "unreached") return;
     if (k.shoots) await this.screen(e);
     else this.ignore.set(e.id, c.ticks + 100); // it comes within 4 blocks once it finds the way
   }
 
+  /** A fall of four blocks or more within two steps. */
+  ledge() {
+    const C = this.ctx.cells.refresh();
+    const f = this.ctx.nav.feet();
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (let q = 1; q <= 2; q++) {
+      const x = f.x + dx * q, z = f.z + dz * q;
+      if (!(C.at(x, f.y, z) & F.PASS)) break;
+      let d = 1;
+      while (d <= 4 && C.at(x, f.y - d, z) & F.PASS && !(C.at(x, f.y - d, z) & F.WATER)) d++;
+      if (d > 4 || C.at(x, f.y - d, z) & F.LAVA) return true;
+    }
+    return false;
+  }
+
   /** By day in the open everything that hunts on foot is slower than a sprint: leave, and stay away from that place. */
   async flee(e, k) {
+    this.step = "flee";
     const c = this.ctx;
     const at = e.position.clone();
     const t0 = c.ticks;
     this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: k.shoots ? 36 : 16, cost: 60, until: c.ticks + 4000 }];
-    const ok = await c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, plan: { maxNodes: 12000 } });
+    // running into the next one's arrows is worse than a wall right here
+    const hp = c.bot.health, bad = () => c.bot.health <= hp - 4 || c.bot.health <= 6;
+    let ok = await c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, until: bad, plan: { maxNodes: 12000 } });
+    if (bad() && this.hostiles(16).some((x) => this.canSee(x.e))) ok = false;
     c.journal.log("survive", { what: "flee", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
     return ok;
   }
   /** A place where trouble was met a while ago. */
-  unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8); }
+  unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8 && Math.abs(s.y - p.y) < 14); }
 
   /** A shooter across lava or a gap: two blocks in his line of fire, and back to work. */
   async screen(e) {
+    this.step = "screen";
     const c = this.ctx;
     const f = c.nav.feet();
     const dx = e.position.x - f.x - 0.5, dz = e.position.z - f.z - 0.5;
@@ -165,21 +200,52 @@ export class Survive {
     c.journal.log("survive", { what: "screen", mob: e.name, walls: n, hidden: !this.canSee(e) });
   }
 
+  /** Wall in, get well, leave through the rock. Whoever stands right behind the wall when it opens is met with the sword or a new wall. */
+  async siege(e) {
+    const c = this.ctx;
+    for (let k = 1; k <= 4; k++) {
+      if (!(await this.fort(e))) return k > 1;
+      await this.rest({ min: 60 * k, max: 900 });
+      await this.retreat(e);
+      const x = this.hostiles(16).find((q) => this.matters(q) && this.canSee(q.e));
+      if (!x) { this.mute("mob", 40); return true; }
+      e = x.e;
+      if (this.gap(e) < 3.5 && !x.k.blast && this.courage() && !this.ledge()) { await this.fight(e, x.k); return true; }
+    }
+    return true;
+  }
+
+  /** From behind the wall through solid rock, away from what waits outside: opening the same wall again is what kills. */
+  async retreat(e) {
+    this.step = "retreat";
+    const c = this.ctx;
+    if (openSky(c)) return;
+    const hp = c.bot.health;
+    const met = () => c.bot.health <= hp - 3 || (c.ticks % 4 === 0 && this.hostiles(14).some((x) => (x.d < 5 || x.k.shoots) && this.canSee(x.e)));
+    const from = [e.position.clone(), ...this.hostiles(16).map((x) => x.e.position.clone())];
+    const t0 = c.ticks;
+    const ok = await c.nav.go(goal.away(from, this.bare() ? 26 : 16), { mode: "mole", timeout: 1400, stall: 400, soft: true, until: met, plan: { ...(this.bare() ? {} : { cave: 40, openAir: 80, weight: 1.5 }), maxNodes: 40000, own: () => false } });
+    c.journal.log("survive", { what: "retreat", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1), at: c.where() });
+  }
+
   /** Wall in although they are already here: what stands in the way of a block is hit back first. */
   async fort(e) {
+    this.step = "fort";
     const c = this.ctx;
     const at = e?.position?.clone() ?? null;
+    const t0 = c.ticks, hp0 = c.bot.health;
     let ok = false;
     for (let i = 0; i < 5 && !ok && c.inv.countBlocks() >= 2; i++) {
       ok = await c.nav.bunker(at);
       if (!ok) await this.blow();
     }
     if (at) this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: 12, cost: 80, until: c.ticks + 6000 }];
-    c.journal.log("survive", { what: "bunker", mob: e?.name, ok, hp: c.bot.health });
+    c.journal.log("survive", { what: "bunker", mob: e?.name, ok, ticks: c.ticks - t0, lost: +(hp0 - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
     return ok;
   }
   /** One charged hit at the nearest mob in reach. */
   async blow() {
+    this.step = "blow";
     const { bot, act, inv } = this.ctx;
     const c = this.ctx;
     const weapon = inv.weapon();
@@ -197,12 +263,14 @@ export class Survive {
 
   /** Melee with the full attack cooldown, shield up between the blows, always at the one that is closest. */
   async fight(e, k) {
+    this.step = "fight";
     const { bot, act, inv, nav } = this.ctx;
     const c = this.ctx;
     const weapon = inv.weapon();
     if (weapon) await act.hold(weapon);
     const shield = bot.inventory.slots[45]?.name === "shield";
     const speed = this.charge(weapon);
+    const sky = openSky(c);
     const t0 = c.ticks;
     let hits = 0, seenAt = c.ticks, best = Infinity, bestAt = c.ticks, result = "done";
     let up = false;
@@ -211,7 +279,18 @@ export class Survive {
       while (c.ticks - t0 < 500) {
         const near = this.hostiles(8).filter((x) => this.canSee(x.e)).map((x) => ({ ...x, g: this.gap(x.e) })).sort((a, b) => a.g - b.g);
         const first = bot.entities[e.id]?.isValid ? { e, k, g: this.gap(e) } : null;
-        const t = near[0] ?? (first && first.g < (k.near ?? 8) + 6 ? first : null);
+        // a creeper goes before everybody else, and a lit one is met with the shield: facing it, the blast does nothing
+        const boom = near.find((x) => x.k.blast && x.g < 6);
+        if (boom && Number(boom.e.metadata?.[16] ?? -1) === 1 && boom.g < 5) {
+          seenAt = bestAt = c.ticks;
+          await bot.lookAt(boom.e.position.offset(0, 1.2, 0), true);
+          guard(true);
+          for (const k of ["forward", "sprint", "jump"]) bot.setControlState(k, false);
+          bot.setControlState("back", this.safeBack(boom.e));
+          await c.tick();
+          continue;
+        }
+        const t = (boom && boom.g < 4.5 ? boom : near[0]) ?? (first && first.g < (k.near ?? 8) + 6 ? first : null);
         if (near.length || (first && this.canSee(e))) seenAt = c.ticks;
         if (!t || c.ticks - seenAt > 30) break;
         if (t.g < best - 0.4 || t.g <= 3.2) { best = Math.min(best, t.g); bestAt = c.ticks; }
@@ -230,12 +309,15 @@ export class Survive {
           this.swing = c.ticks;
           hits++;
         } else guard(t.g < 12);
-        // creeper: hit, step back, let the fuse die; others: hold the ground, walk up only to shooters
+        // creeper: hit, step back, let the fuse die; others: hold the ground, walk up only to shooters.
+        // Under the ground a step towards a zombie is a step into the cave it came from
         const back = t.k.blast && t.g < 3.2 && !ready;
-        const fwd = t.g > 2.6 && (t.k.shoots || c.ticks - t0 > 80) && !t.k.blast && this.safeStep(t.e);
+        const fwd = t.g > 2.6 && (t.k.shoots || (sky && c.ticks - t0 > 80)) && !t.k.blast && this.safeStep(t.e);
         bot.setControlState("back", !!back && this.safeBack(t.e));
         bot.setControlState("forward", !!fwd);
-        bot.setControlState("jump", !!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround);
+        const wet = bot.entity.isInWater;
+        bot.setControlState("jump", wet || (!!fwd && bot.entity.isCollidedHorizontally && bot.entity.onGround));
+        if (wet && this.headWet() && (bot.oxygenLevel ?? 20) < 6) break; // the air alarm knows what to do
         await c.tick();
       }
     } finally { guard(false); nav.halt(); }
@@ -262,6 +344,7 @@ export class Survive {
 
   /** Sit closed in until the health is back. */
   async rest({ min = 0, max = 2400, to = 18 } = {}) {
+    this.step = "rest";
     const c = this.ctx;
     if (!c.nav.sealed() && c.inv.countBlocks() >= 4) await c.nav.bunker();
     const t0 = c.ticks;
@@ -279,11 +362,22 @@ export class Survive {
 
   /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
+    this.step = "surface";
     const c = this.ctx, { bot } = c;
+    // a flooded cave under the ground: another way round next time
+    if (!openSky(c)) { const p = bot.entity.position; this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 16, cost: 90, until: c.ticks + 6000 }]; }
     const ok = () => (bot.oxygenLevel ?? 20) >= 16;
-    for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", true); await c.tick(); }
+    // straight up only when the water above ends in air, and only while it brings the head higher
+    const shaft = () => { const f = c.nav.feet(), C = c.cells.refresh(); for (let y = f.y + 1; y < f.y + 24; y++) { const w = C.at(f.x, y, f.z); if (w & F.WATER) continue; return !!(w & F.PASS); } return false; };
+    for (let t = 0, best = -1e9, at = 0; t < 160 && !ok() && shaft(); t++) {
+      const y = bot.entity.position.y;
+      if (y > best + 0.1) { best = y; at = t; }
+      if (t - at > 15 && this.headWet()) break;
+      bot.setControlState("jump", true);
+      await c.tick();
+    }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 8000 } });
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });

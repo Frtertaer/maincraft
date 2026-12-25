@@ -2,6 +2,7 @@
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { fuelFor } from "./fuel.js";
+import { openSky } from "../core/camp.js";
 
 const COBBLE = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const PICK = /^(stone|iron|diamond|netherite)_pickaxe$/;
@@ -35,15 +36,15 @@ async function dig(c, n) {
   if (enough()) return;
   // at the bottom of the leg, or no way down here: move sideways
   const a = Math.floor(Math.random() * 4) * (Math.PI / 2);
-  await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * (ok ? 12 : 30)), z: Math.round(f.z + Math.sin(a) * (ok ? 12 : 30)) }, 2), { mode: ok ? "mole" : "walk", timeout: 2500, until: enough, soft: true });
+  await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * (ok ? 12 : 30)), z: Math.round(f.z + Math.sin(a) * (ok ? 12 : 30)) }, 2), { mode: ok || !openSky(c) ? "mole" : "walk", timeout: 2500, until: enough, soft: true });
 }
 
 /** Cook everything raw behind closed walls, up to three kinds at once. Fuel: coal, else planks. */
-export async function cook(c) {
+export async function cook(c, opt) {
   for (let guard = 0; raw(c) && guard < 6; guard++) {
     const jobs = Object.keys(RAW).filter((n) => c.inv.has(n)).map((n) => [n, c.inv.count(n)]);
     const total = jobs.reduce((x, [, n]) => x + n, 0);
-    const fuel = await fuelFor(c, total);
+    const fuel = await fuelFor(c, total, opt);
     if (!c.nav.sealed()) await c.nav.bunker();
     await furnaces(c, Math.ceil(total / 3));
     if (!(await c.act.smeltAll(jobs, { fuel }))) throw new Fail("cook");
