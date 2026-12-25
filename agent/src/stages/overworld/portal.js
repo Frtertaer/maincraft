@@ -7251,7 +7251,11 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         && (isHostileMobName(mobName(e)) || e.kind === "Hostile mobs")
         && Math.hypot(Number(e.position.x) - me.x, Number(e.position.z) - me.z) <= 16
         && Math.abs(Number(e.position.y) - me.y) <= 8);
-      const roof = [2, 3, 4].some((dy) => COBBLE_RE.test(normalizeName(blockAt(bot, fx, fy + dy, fz)?.name)));
+      const roof = [2, 3, 4].some((dy) => {
+        const b = blockAt(bot, fx, fy + dy, fz);
+        const n = normalizeName(b?.name);
+        return !!b && (COBBLE_RE.test(n) || ((b.boundingBox == null || b.boundingBox === "block") && !AIR_RE.test(n) && !FLUID_RE.test(n) && !CANOPY_RE.test(n)));
+      });
       if (hostile || state._portalEverSurfaced === true || roof || bot._inShelter === true) {
         ctx.log?.("[portal] night shelter hold — skipping surface ascent until dawn/clear");
         return waiting(`night shelter hold at y=${fy} — skipping surface ascent until dawn/clear`, { reason: "night-shelter-hold", expectedWait: true });
@@ -7317,6 +7321,17 @@ async function seekLavaStep(bot, ctx, opts = {}) {
     else noteSweepArrived(course, me, bot);
   }
   holdNightWork(ctx);
+  const meleeNear = Object.values(bot.entities || {}).filter((e) => {
+    if (!e?.position || e === bot.entity || e.isValid === false) return false;
+    const n = mobName(e);
+    if (!(isHostileMobName(n) || e.kind === "Hostile mobs")) return false;
+    if (/^(phantom|ghast|blaze|creeper|skeleton|stray|bogged|witch|pillager|evoker|vex|shulker|guardian|elder_guardian)$/.test(n)) return false;
+    return Math.hypot(Number(e.position.x) - me.x, Number(e.position.z) - me.z) <= 8
+      && Math.abs(Number(e.position.y) - me.y) <= 4;
+  }).length;
+  if (meleeNear >= 3 || (meleeNear >= 1 && Number(bot.health ?? 20) < 16)) {
+    return waiting("lava scout holding for melee defense", { reason: "seek-lava-pool-defense", expectedWait: true });
+  }
   // Never start a walking beat while tridents are in the air: the shield
   // owns the bot until the thrower is dead or out of range.
   if (scoutRouteHot(bot, 3000)) {

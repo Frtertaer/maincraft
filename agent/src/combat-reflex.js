@@ -200,6 +200,7 @@ const EDGE_HOLD_MOBS = new Set(["magma_cube", "zombified_piglin"]);
 const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
 const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube", "skeleton"]);
+const PACK_MELEE_SKIP = new Set(["creeper", "charged_creeper", "phantom", "ghast", "blaze", "skeleton", "stray", "bogged", "witch", "pillager", "evoker", "vex", "shulker", "guardian", "elder_guardian", "enderman"]);
 const NETHER_SHIELD_MELEE = new Set(["piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
 const NON_BLAZE_CONTACT_MELEE = new Set(["wither_skeleton", "piglin_brute", "hoglin", "zoglin", "magma_cube"]);
 const ATTACK_BAN_CONTACT_MELEE = new Set([
@@ -2480,6 +2481,51 @@ export class CombatReflex {
     return out;
   }
 
+  _surfacePackInfo(radius = 7) {
+    const bot = this.bot, me = bot?.entity?.position, out = { threats: [], packed: false, nearest: null, centroid: null };
+    if (!me) return out;
+    for (const e of Object.values(bot.entities || {})) {
+      if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue;
+      const ehp = Number(e.health ?? e.hp), name = this._mobName(e);
+      if ((Number.isFinite(ehp) && ehp <= 0) || PACK_MELEE_SKIP.has(name) || NEVER_ATTACK.has(name) || isBossMobName(name)) continue;
+      if ((name === "piglin" && !this._isHostile(e)) || !(this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name))) continue;
+      const d = e.position.distanceTo(me), dy = Math.abs(Number(e.position.y) - Number(me.y));
+      if (!Number.isFinite(d) || d > radius || dy > 3.5) continue;
+      if (d > 2.2) { let los = true; try { los = hasLosTo(bot, e.position); } catch {} if (!los) continue; }
+      out.threats.push({ e, d, name, ang: Math.atan2(Number(e.position.z) - Number(me.z), Number(e.position.x) - Number(me.x)) });
+    }
+    out.threats.sort((a, b) => a.d - b.d);
+    let spread = 0;
+    for (const [i, a] of out.threats.entries()) for (const b of out.threats.slice(i + 1)) { const dd = Math.abs(a.ang - b.ang) % (Math.PI * 2); spread = Math.max(spread, dd > Math.PI ? Math.PI * 2 - dd : dd); }
+    out.packed = out.threats.length >= 3 || (out.threats.length >= 2 && spread >= Math.PI / 2);
+    out.nearest = out.threats[0] || null; if (out.threats.length) out.centroid = { x: out.threats.reduce((s, t) => s + Number(t.e.position.x), 0) / out.threats.length, z: out.threats.reduce((s, t) => s + Number(t.e.position.z), 0) / out.threats.length };
+    return out;
+  }
+  _surfacePacked(radius = 7) { return this._surfacePackInfo(radius).packed; }
+  async _surfacePackEscape(info, now = Date.now()) {
+    const bot = this.bot, me = bot?.entity?.position, c = info?.centroid, n = info?.nearest?.e?.position;
+    if (!me || !c) return false;
+    let away = Math.atan2(Number(me.z) - c.z, Number(me.x) - c.x);
+    if (!Number.isFinite(away) || Math.hypot(Number(me.x) - c.x, Number(me.z) - c.z) < 0.05) away = n ? Math.atan2(Number(me.z) - Number(n.z), Number(me.x) - Number(n.x)) : 0;
+    const y0 = Math.floor(Number(me.y) + 0.05); let dir = null;
+    for (const off of [0, 35, -35, 70, -70, 105, -105]) {
+      const a = away + (off * Math.PI) / 180, ux = Math.cos(a), uz = Math.sin(a);
+      const p1 = { x: Math.floor(Number(me.x) + ux), y: y0, z: Math.floor(Number(me.z) + uz) }, p2 = { x: Math.floor(Number(me.x) + ux * 2), y: y0, z: Math.floor(Number(me.z) + uz * 2) };
+      if (this._geoStepSafeToward({ position: { x: p2.x + 0.5, y: me.y, z: p2.z + 0.5 } }) && !this._hotOrWetCell(p1) && !this._hotOrWetCell(p2)) { dir = { ux, uz }; break; }
+    }
+    if (!dir) return false;
+    try {
+      bot.pathfinder?.setGoal?.(null); if (bot._phaseMove) bot._phaseMove = null;
+      bot.entity.yaw = Math.atan2(-dir.ux, -dir.uz);
+      for (const k of ["back", "left", "right"]) bot.setControlState(k, false);
+      bot.setControlState("forward", true); bot.setControlState("sprint", true);
+    } catch { /* ignore */ }
+    this._engagedUntil = Math.max(this._engagedUntil || 0, now + 1200); this._stats.kites += 1;
+    await this._startBlock();
+    setTimeout(() => { try { bot.setControlState("forward", false); bot.setControlState("sprint", false); } catch { /* ignore */ } }, 1100);
+    return true;
+  }
+
   _faceThreat(pos, owner = null) {
     const bot = this.bot;
     const me = bot?.entity?.position;
@@ -3697,7 +3743,7 @@ export class CombatReflex {
       !finishConfirmed &&
       !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpNow));
     const dropEdgeGuard = this._dropEdgeKnockbackGuard(target, hpNow, null) && !finishConfirmed;
-    const shieldGuard = !!this._shieldMeleeHold(4.5) && hpNow <= 12 && !finishConfirmed;
+    const shieldGuard = !!this._shieldMeleeHold(4.5) && hpNow <= 12 && !finishConfirmed && (this._inNether() || !this._surfacePacked(7));
     if (lowHpNetherGuard || dropEdgeGuard || shieldGuard) {
       if (shieldGuard && target?.position) this._faceThreat(target.position, name);
       await this._startBlock();
@@ -3760,7 +3806,7 @@ export class CombatReflex {
         !finishAfterAim &&
         !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpAfterAim));
       const dropEdgeAfterAim = this._dropEdgeKnockbackGuard(target, hpAfterAim, null) && !finishAfterAim;
-      const shieldAfterAim = !!this._shieldMeleeHold(4.5) && hpAfterAim <= 12 && !finishAfterAim;
+      const shieldAfterAim = !!this._shieldMeleeHold(4.5) && hpAfterAim <= 12 && !finishAfterAim && (this._inNether() || !this._surfacePacked(7));
       if (lowHpAfterAim || dropEdgeAfterAim || shieldAfterAim) {
         if (shieldAfterAim && target?.position) this._faceThreat(target.position, name);
         await this._startBlock();
@@ -3931,6 +3977,13 @@ export class CombatReflex {
     if (activeNetherMelee && nearestMelee.name === "wither_skeleton") {
       const wd = nearestMelee.e.position.distanceTo(bot.entity.position);
       if (await this._witherSkeletonTactic(nearestMelee.e, wd, hp, now)) return;
+    }
+
+    const packInfo = !this._inNether() ? this._surfacePackInfo(7) : null;
+    if (packInfo?.packed && (hp <= 16 || packInfo.threats.length >= 3) && await this._surfacePackEscape(packInfo, now)) { bot._combatReflexUntil = now + 400; return; }
+    if (!this._inNether() && hp <= 12 && !packInfo?.packed && !activeNetherMelee) {
+      const lone = this._groundMeleeContact(4.5);
+      if (lone) { this._engagedUntil = Math.max(this._engagedUntil, now + 1200); this._kiteAway(lone.e); bot._combatReflexUntil = now + 400; return; }
     }
 
     // Emergency flee only at very low HP after eat attempt. A close Nether
@@ -4608,12 +4661,13 @@ export class CombatReflex {
     // a mob wanders into reach — the migration through a kill field dies to
     // "goal superseded" one mob at a time. Outrunning a melee mob IS the
     // escape; we still swing back defensively without owning the position.
-    if (!bot._phaseMove) {
+    if (!bot._phaseMove || packInfo?.packed) {
       try {
         bot.pathfinder.setGoal(null);
       } catch {
         /* ignore */
       }
+      if (packInfo?.packed && bot._phaseMove) bot._phaseMove = null;
       if (this._dryStrafeSafe(target)) this._strafeAround(target);
     }
     if (this._blocking && bot.inventory?.slots?.[45]?.name === "shield" && !this._shieldReady(now) && !/_sword|_axe|trident/.test(bot.heldItem?.name || "")) {

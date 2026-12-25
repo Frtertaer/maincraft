@@ -1527,6 +1527,10 @@ async function main() {
       clearTimeout(stepTimer);
     }
     const phaseAfter = detectPhase(bot);
+    if (step.reason === "night-shelter-hold") {
+      act("nightSealWait");
+      harness?.noteNightHold?.();
+    }
 
     if (step.milestone && step.milestone !== lastMilestone) {
       lastMilestone = step.milestone;
