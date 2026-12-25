@@ -42,7 +42,7 @@ export async function connect({ host = "127.0.0.1", port = 25565, username = "Mo
   c.init();
   watchLandmarks(c);
   c.survive.enabled = false; // nobody to handle an alarm yet, even when the bot joins under water
-  try { await c.chunksLoaded(); } finally { c.survive.enabled = true; }
+  try { await c.chunksLoaded(); } catch (e) { if (!(e instanceof Dead)) throw e; } finally { c.survive.enabled = true; }
   return c;
 }
 
@@ -167,8 +167,10 @@ export class Agent {
   }
   async _chunksLoaded() {
     let n = -1, same = 0;
+    const hp = this.bot.health;
     for (let i = 0; i < 300 && same < 3; i += 10) {
       await this.tick(10);
+      if (this.bot.entity.isInLava || this.bot.health < hp) break; // born next to a lava lake: no time to look at the map
       const k = this.bot.world.getColumns().length;
       same = k === n && k > 8 && this.bot.entity.onGround ? same + 1 : 0;
       n = k;
