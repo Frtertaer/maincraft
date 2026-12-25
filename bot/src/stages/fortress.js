@@ -10,7 +10,12 @@ import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
 
 const BRICK = ["nether_bricks", "nether_brick_fence", "nether_brick_stairs"];
-const STEP = 208; // the bot sees about 80 blocks to each side of its way, a fortress is wider than that
+/**
+ * What every player of 1.16 and later knows about the map: the Nether is cut into squares of 27 chunks, each holds one fortress
+ * or one bastion, and it starts within the first 23 chunks of the square. So a square where a bastion was seen is done with,
+ * and four places in a square are enough to look at the whole of it.
+ */
+const SQUARE = 432, STOPS = [92, 276];
 
 export default {
   name: "fortress",
@@ -128,16 +133,52 @@ function vantage(c, places, from, gap) {
 
 const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
 
-/** No bricks in sight: go round the place of arrival in a widening square. */
+/** Which square a building seen at this place belongs to: it may reach a little over the border it stands by. */
+const square = (v) => Math.floor((v + 32) / SQUARE);
+
+/** Squares taken by a bastion. A ruined portal has a few of the same bricks, but also obsidian; gilded ones only a bastion has. */
+function bastions(c) {
+  const m = c.memory;
+  const gilded = c.sight.known("gilded_blackstone", { limit: 200 });
+  const walls = c.sight.known("polished_blackstone_bricks", { limit: 4000 });
+  const count = new Map();
+  for (const p of walls) { const k = `${square(p.x)},${square(p.z)}`; count.set(k, (count.get(k) ?? 0) + 1); }
+  for (const p of gilded) { const k = `${square(p.x)},${square(p.z)}`; count.set(k, (count.get(k) ?? 0) + 60); }
+  const done = new Set(m.bastions ?? []);
+  for (const [k, n] of count) if (n >= 60 && !done.has(k)) { done.add(k); c.remember({ bastions: [...done] }); c.journal.log("fortress", { what: "bastion", square: k, bricks: n, from: c.where() }); }
+  return done;
+}
+
+/** The next place to look from: the nearest stop of a square that may still hold a fortress. */
+function next(c) {
+  const m = c.memory, me = c.nav.feet(), home = m.netherHome;
+  const been = new Set(m.stops ?? []);
+  const taken = bastions(c);
+  for (const f of m.emptyForts ?? []) taken.add(`${square(f.x)},${square(f.z)}`);
+  let best = null;
+  const X = Math.floor(me.x / SQUARE), Z = Math.floor(me.z / SQUARE);
+  for (let i = X - 3; i <= X + 3; i++) for (let k = Z - 3; k <= Z + 3; k++) {
+    if (taken.has(`${i},${k}`)) continue;
+    for (const a of STOPS) for (const b of STOPS) {
+      const x = i * SQUARE + a, z = k * SQUARE + b, key = `${x},${z}`;
+      if (been.has(key)) continue;
+      const s = Math.hypot(x - me.x, z - me.z) + 0.25 * Math.hypot(x - home.x, z - home.z);
+      if (!best || s < best.s) best = { x, z, key, s };
+    }
+  }
+  return best;
+}
+
+/** No bricks in sight: from stop to stop, square after square. */
 async function explore(c) {
   const m = c.memory;
-  const legs = m.legs ?? 0;
-  if (legs > 60) throw new Fail("no_fortress");
-  const w = corner(legs);
-  const to = { x: m.netherHome.x + w.x * STEP, z: m.netherHome.z + w.z * STEP };
+  const to = next(c);
+  if (!to || (m.stops?.length ?? 0) > 70) throw new Fail("no_fortress");
   const me = c.nav.feet();
   let last = 0;
-  const seen = () => { if (c.ticks - last >= 20) { last = c.ticks; look(c); } return c.sight.known(BRICK, { limit: 12, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) }).length >= 6 || !!m.fortHint; };
+  // a bastion on the way changes the plan
+  const taken = (m.bastions ?? []).length;
+  const seen = () => { if (c.ticks - last >= 20) { last = c.ticks; look(c); if (bastions(c).size > taken) return true; } return c.sight.known(BRICK, { limit: 12, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) }).length >= 6 || !!m.fortHint; };
   // out of the tunnel a window every 20 blocks or so, wherever there is something to look at
   const lookout = () => {
     const p = c.nav.feet();
@@ -151,23 +192,14 @@ async function explore(c) {
     c.looked = { x: now.x, z: now.z };
     if (Math.hypot(now.x - to.x, now.z - to.z) > 26) return true;
   }
+  if (c.legKey !== to.key) { c.legKey = to.key; c.legTicks = 0; }
   c.legTicks = (c.legTicks ?? 0) + (Math.hypot(now.x - me.x, now.z - me.z) < 24 ? 1 : 0);
   if (seen() || Math.hypot(now.x - to.x, now.z - to.z) <= 26 || c.legTicks >= 4) {
-    if (!seen()) c.remember({ legs: legs + 1 });
+    if (!seen()) c.remember({ stops: [...(m.stops ?? []), to.key] });
     c.legTicks = 0;
   }
-  if (!ok) c.journal.log("fortress", { what: "leg", n: legs, to: [to.x, to.z], left: Math.round(Math.hypot(now.x - to.x, now.z - to.z)) });
+  if (!ok) c.journal.log("fortress", { what: "leg", n: m.stops?.length ?? 0, to: [to.x, to.z], left: Math.round(Math.hypot(now.x - to.x, now.z - to.z)) });
   return true;
 }
 /** Fortresses stand at 48 to 75: from the caves by the lava sea they are not seen, so the way goes at their height. */
 const level = (g) => ({ done: g.done, h: (x, y, z) => g.h(x, y, z) + Math.max(0, Math.abs(y - 72) - 9) * 8 });
-
-/** n-th corner of a square spiral around zero. */
-export function corner(n) {
-  let x = 0, z = 0, dx = 1, dz = 0, run = 1, done = 0, turns = 0;
-  for (let i = 0; i <= n; i++) {
-    x += dx; z += dz;
-    if (++done === run) { done = 0; [dx, dz] = [-dz, dx]; if (++turns % 2 === 0) run++; }
-  }
-  return { x, z };
-}

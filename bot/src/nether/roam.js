@@ -26,7 +26,7 @@ export function install(c) {
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
-  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 3 }, blaze: { near: 30, shoots: true } });
+  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 30, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   const s = c.survive;
   // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
@@ -53,6 +53,12 @@ export function install(c) {
         if (ok) return;
       }
       return parry(c);
+    }
+    // by a drop or lava every blow is a throw: walls first, swords never
+    if (threat.name !== "ghast" && s.ledge()) {
+      const ok = c.inv.countBlocks() >= 6 && (await hull(c));
+      c.journal.log("survive", { what: "walls", mob: threat.name, d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (ok) { await s.rest({ min: 10, max: 900, to: 16 }); s.mute("mob", 30); return retreat(c, c.bot.entities[threat.id]?.position ?? e.position.clone()); }
     }
     const visible = s.hostiles(16).filter((x) => x.e.name !== "ghast" && s.canSee(x.e));
     const brute = visible.some((x) => x.e.name === "piglin_brute");
@@ -92,7 +98,7 @@ export function install(c) {
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
       const me = c.bot.entity.position;
-      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < 40 && s.canSee(q)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
+      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < 40 && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
       if (e) return { kind: "mob", name: e.name, id: e.id, d: +e.position.distanceTo(me).toFixed(1), shot: true };
     }
     return null;
@@ -388,8 +394,8 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   c.tube = m === "mole" && (hot(c) || !!c.memory.fort || c.stage === "rods");
   if (c.tube && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
-  if (have < 14) await gather(c);
-  const poor = have < 60 || hot(c); // and so does one who has just been hunted
+  if (have < (c.tube ? 70 : 14)) await gather(c, c.tube ? 130 : 64); // the walled bridge eats up to seven blocks a metre
+  const poor = have < 60 || c.tube || hot(c); // and so does one who has just been hunted
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
 const WAY = process.env.WAY ?? "mole";
