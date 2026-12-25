@@ -37,3 +37,11 @@ test("under a lily pad the swimmer has to break it", async () => {
   assert.equal(up.t, M.SWIM_UP);
   assert.ok(r.cost >= 10 + 7 * 3, `cost ${r.cost} does not count the pad`);
 });
+test("without armour the tunnel does not run along the roof of a cave either", async () => {
+  // a flat cave right under the straight line, far too wide to go round on the same level
+  const flat = (x, y, z) => (x >= 4 && x <= 12 && y >= -4 && y <= -1 && Math.abs(z) <= 30 ? "air" : (x === 0 || x === 1) && z === 0 && (y === 0 || y === 1) ? "air" : "stone");
+  const bot = fakeBot(flat, { items: TOOLS });
+  const r = await findPath(bot, { x: 0, y: 0, z: 0 }, goalXZ(18, 0, 1), { own, cave: 60, openAir: Infinity, weight: 3, wet: Infinity, maxNodes: 80000, maxMs: 20000 });
+  assert.equal(r.ok, true, r.reason);
+  assert.ok(!r.path.some((p) => p.t === M.BRIDGE), "a bridge over the cave");
+});

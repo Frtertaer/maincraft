@@ -309,8 +309,8 @@ export async function findPath(bot, start, goal, opts = {}) {
           }
           if (landed) add(nx, y - d, nz, RUN + 3 + d * 2 + c + alien(nx, y - d, nz, d) + hazard(nx, y - d, nz), M.DROP, i, 0);
         }
-        // мост: опоры нет, ставим блок под ноги
-        if (stock > 0 && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir) {
+        // мост: опоры нет, ставим блок под ноги. По своду пещеры без брони не ходим: внизу ждут
+        if (stock > 0 && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir && !(openAir === Infinity && !own(nx, y - 1, nz))) {
           add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, 1);
         }
       }
