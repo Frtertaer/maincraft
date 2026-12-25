@@ -34,6 +34,11 @@ export default {
     if (spawner(c)) return true;
     const bricks = c.sight.known(BRICK, { limit: 4000, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) });
     if (bricks.length >= 6) return inspect(c, bricks);
+    if (m.fort) { // the bricks were seen before a break: back to them
+      const y = m.fort.from.at(-1)?.y ?? 66;
+      if (Math.hypot(here.x - m.fort.x, here.z - m.fort.z) > 34) return leg(c, goal.near(new Vec3(m.fort.x, y, m.fort.z), 24), { timeout: 2500 });
+      return inspect(c, [{ x: m.fort.x, y, z: m.fort.z }, ...bricks]);
+    }
     if (m.fortHint && !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - m.fortHint.x, f.z - m.fortHint.z) < 130)) return inspect(c, [m.fortHint, ...bricks]);
     return explore(c);
   },
