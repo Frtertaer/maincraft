@@ -151,6 +151,30 @@ function visibleWaterAims(bot, eye, target) {
 let _lastAims = null;
 export function pickVisibleWaterAim(bot, eye, target) { _lastAims = visibleWaterAims(bot, eye, target); return _lastAims[0] || null; }
 export function pickVisibleWaterAims(bot, eye, target) { const first = pickVisibleWaterAim(bot, eye, target), aims = _lastAims; _lastAims = null; return Array.isArray(aims) ? aims : first ? [first] : []; }
+function scoopRayHit(bot, eye, aim, target) {
+  if (!bot?.blockAt || !eye || !aim || !target) return false; const dx = aim.x - eye.x, dy = aim.y - eye.y, dz = aim.z - eye.z, len = Math.hypot(dx, dy, dz); if (!(len > 1e-6)) return false;
+  const tx = Math.floor(target.x), ty = Math.floor(target.y), tz = Math.floor(target.z), ux = dx / len, uy = dy / len, uz = dz / len, sx = Math.sign(ux), sy = Math.sign(uy), sz = Math.sign(uz), dtx = sx ? Math.abs(1 / ux) : Infinity, dty = sy ? Math.abs(1 / uy) : Infinity, dtz = sz ? Math.abs(1 / uz) : Infinity;
+  let x = Math.floor(eye.x), y = Math.floor(eye.y), z = Math.floor(eye.z), mx = sx ? (x + (sx > 0 ? 1 : 0) - eye.x) / ux : Infinity, my = sy ? (y + (sy > 0 ? 1 : 0) - eye.y) / uy : Infinity, mz = sz ? (z + (sz > 0 ? 1 : 0) - eye.z) / uz : Infinity;
+  const hit = (cx, cy, cz) => { if (cx === tx && cy === ty && cz === tz) return 1; const b = blockAt(bot, cx, cy, cz), n = bname(b); if (!b || AIR_RE.test(n) || PASSABLE_RE.test(n)) return 0; if (FLUID_RE.test(n)) return fluidLevel(b) === 0 ? -1 : 0; return isSolid(b) || (b.boundingBox !== "empty" && b.boundingBox !== "undefined") ? -1 : 0; };
+  for (let g = 0; g < 64; g += 1) {
+    const t = Math.min(mx, my, mz); if (t > SPEEDRUN_REACH + 1e-9) return false; const ax = mx === t, ay = my === t, az = mz === t, ox = x, oy = y, oz = z; if (ax) { x += sx; mx += dtx; } if (ay) { y += sy; my += dty; } if (az) { z += sz; mz += dtz; }
+    if ((ax ? 1 : 0) + (ay ? 1 : 0) + (az ? 1 : 0) > 1) { let res = 0; for (let m = 1; m < 8; m += 1) { if ((!ax && (m & 1)) || (!ay && (m & 2)) || (!az && (m & 4))) continue; const h = hit(ox + (m & 1 ? sx : 0), oy + (m & 2 ? sy : 0), oz + (m & 4 ? sz : 0)); if (h < 0) return false; if (h === 1) res = 1; } if (res === 1) return true; continue; }
+    const h = hit(x, y, z); if (h === 1) return true; if (h < 0) return false;
+  }
+  return false;
+}
+function scoopAimPoints(bot, source) {
+  const x = Math.floor(source.x), y = Math.floor(source.y), z = Math.floor(source.z), cx = x + 0.5, cz = z + 0.5, open = Boolean(dryPassable(blockAt(bot, x, y + 1, z))), out = [];
+  if (open) { out.push(new Vec3(cx, y + 0.888, cz), new Vec3(cx + 0.25, y + 0.888, cz), new Vec3(cx - 0.25, y + 0.888, cz), new Vec3(cx, y + 0.888, cz + 0.25), new Vec3(cx, y + 0.888, cz - 0.25)); }
+  out.push(new Vec3(cx, y + 0.5, cz), new Vec3(cx, y + 0.72, cz));
+  for (const [ox, oz] of [[0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]]) out.push(new Vec3(cx + ox, y + 0.5, cz + oz));
+  return out;
+}
+function scoopAimVisible(bot, eye, source) {
+  if (!bot?.blockAt || !eye || !source) return null; const r = 0.28, offs = [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r], [r, r], [r, -r], [-r, r], [-r, -r]], x = Math.floor(source.x), y = Math.floor(source.y), z = Math.floor(source.z), seen = (aim) => offs.every(([ox, oz]) => scoopRayHit(bot, new Vec3(eye.x + ox, eye.y, eye.z + oz), aim, source)), center = new Vec3(x + 0.5, y + 0.5, z + 0.5);
+  if (seen(center)) return center;
+  for (const aim of scoopAimPoints(bot, source)) if (seen(aim)) return aim; return null;
+}
 const SR_PATCH = new WeakMap(), SR_GUARDS = new WeakMap(), EMPTY_SCAFFOLD = Object.freeze([]);
 export async function withSafeSpeedrunMovements(bot, run) {
   const pf = bot?.pathfinder; if (!pf) return await run();
@@ -554,23 +578,33 @@ async function recoverWaterBucket(bot, sc, site, ctx, runAction, bfs, say) {
 }
 async function scoopLavaStep(bot, sc, site, pool, ctx, runAction, bfs, say) {
   if (isLavaHazardNow(bot)) return lavaAbort(); const sources = lavaSourcesOf(bot, pool).filter((s) => !site.blockedKeys.has(s.key)); if (!sources.length) return { escalate: true, message: "speedrun-cast: no free lava source" };
-  const now = Date.now(), me = bot.entity.position, curx = Math.floor(me.x), cury = Math.floor(me.y), curz = Math.floor(me.z), triedStands = new Set();
+  const now = Date.now(), me = bot.entity.position, curx = Math.floor(me.x), cury = Math.floor(me.y), curz = Math.floor(me.z), triedStands = new Set(), triedPairs = new Set();
+  const pairKeyOf = (c) => `${c.stand.key}|${c.source.key}`, pairBanned = (c) => triedPairs.has(pairKeyOf(c)) || (Number(sc.scoopBans?.[pairKeyOf(c)]) || 0) > Date.now(), banPair = (c) => { const pk = pairKeyOf(c); triedPairs.add(pk); (sc.scoopBans = sc.scoopBans && typeof sc.scoopBans === "object" ? sc.scoopBans : {})[pk] = Date.now() + 45000; };
   const collect = (map) => { const out = []; for (const key of map.keys()) { if (Number(sc.standBans?.[key]) > now) continue; const [x, y, z] = key.split(",").map(Number), eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false), hops = map.get(key)?.hops ?? 0;
-    for (const s of sources) { const c = cellVec(s), d = eye.distanceTo(c); if (d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, c, s.key, { noSource: true })) continue; out.push({ stand: { x, y, z, key }, source: s, d, cur: x === curx && y === cury && z === curz, hops }); } }
+    for (const s of sources) { const c = cellVec(s), d = eye.distanceTo(c); if (d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, c, s.key, { noSource: true })) continue; const combo = { stand: { x, y, z, key }, source: s, d, cur: x === curx && y === cury && z === curz, hops }; if (!pairBanned(combo)) out.push(combo); } }
     return out.sort((a, b) => (Number(b.cur) - Number(a.cur)) || (a.hops - b.hops) || (Math.abs(a.stand.y - cury) - Math.abs(b.stand.y - cury)) || (a.d - b.d) || a.stand.key.localeCompare(b.stand.key)); };
-  let combos = collect(bfs), wideBfs = bfs, chosen = null;
-  const sweep = async (list, map, cap) => { for (const combo of list) { if (cap && triedStands.size >= cap) break; if (triedStands.has(combo.stand.key) || Number(sc.standBans?.[combo.stand.key]) > Date.now()) continue; triedStands.add(combo.stand.key); const reach = await reachStand(bot, sc, combo.stand, runAction, ctx, map); if (reach.reason === "speedrun-lava") return { stop: reach }; if (reach.budget) return { stop: { acted: false, nostall: true, reason: reach.reason || "speedrun-budget", message: reach.message } }; if (reach.ok) { chosen = combo; return { stop: null }; } } return { stop: null }; };
-  let sw = await sweep(combos, bfs, 6); if (sw.stop) return sw.stop;
-  if (!chosen && bfs?.truncated) { wideBfs = speedrunBfsReachable(bot, bot.entity.position, 1800); combos = combos.concat(collect(wideBfs)); sw = await sweep(combos, wideBfs, 0); if (sw.stop) return sw.stop; }
-  if (!chosen) { const defer = (Number(sc.stalls) || 0) < 3 && (bfs?.truncated || wideBfs?.truncated || lavaReachableFrom(bot, sc, sources, wideBfs));
-    if (defer) return { acted: false, reason: "speedrun-cast: all scoop stands refused", message: "speedrun-cast: all scoop stands refused" };
-    return { escalate: true, message: combos.length ? "speedrun-cast: all scoop stands refused" : "speedrun-cast: no reachable scoop stand" }; }
-  if (itemCount(bot, "bucket") < 1) return { acted: false, message: "speedrun-cast: no bucket for lava scoop" };
-  if (!(await equipItem(bot, "bucket")) || heldName(bot) !== "bucket") return { acted: false, message: "speedrun-cast: cannot equip bucket for lava" };
-  const act = await clickUseItem(bot, cellVec(chosen.source), ctx); if (act.reason === "speedrun-lava") return act;
-  if (!act.ok) return { acted: false, message: `speedrun-cast: ${act.message}` };
-  for (let i = 0; i < 8; i += 1) { if (itemCount(bot, "lava_bucket") > 0) { say?.(`scooped lava at ${chosen.source.x},${chosen.source.y},${chosen.source.z}`); return { ok: true, acted: true, message: `speedrun-cast: scooped lava at ${chosen.source.x},${chosen.source.y},${chosen.source.z}`, reason: "speedrun-scoop" }; } await pause(ctx, 50); }
-  return { acted: false, message: "speedrun-cast: lava_bucket not confirmed after scoop" };
+  let combos = collect(bfs), wideBfs = bfs, chosen = null, notConfirmed = false, attempts = 0, sweepCap = 6, sweepMap = bfs, wideDone = false;
+  const sweep = async (list, map, cap) => { for (const combo of list) { if (cap && triedStands.size >= cap) break; if (triedStands.has(combo.stand.key) || Number(sc.standBans?.[combo.stand.key]) > Date.now()) continue; if (pairBanned(combo)) continue; triedStands.add(combo.stand.key); const reach = await reachStand(bot, sc, combo.stand, runAction, ctx, map); if (reach.reason === "speedrun-lava") return { stop: reach }; if (reach.budget) return { stop: { acted: false, nostall: true, reason: reach.reason || "speedrun-budget", message: reach.message } }; if (reach.ok) { chosen = combo; return { stop: null }; } } return { stop: null }; };
+  for (;;) {
+    chosen = null; const sw = await sweep(combos, sweepMap, sweepCap); if (sw.stop) return sw.stop;
+    if (!chosen) { if (!wideDone && bfs?.truncated) { wideDone = true; wideBfs = speedrunBfsReachable(bot, bot.entity.position, 1800); combos = combos.concat(collect(wideBfs)); sweepMap = wideBfs; sweepCap = 0; continue; } break; }
+    if (itemCount(bot, "bucket") < 1) return { acted: false, message: "speedrun-cast: no bucket for lava scoop" };
+    if (!(await equipItem(bot, "bucket")) || heldName(bot) !== "bucket") return { acted: false, message: "speedrun-cast: cannot equip bucket for lava" };
+    const ep = bot?.entity?.position, realEye = ep ? new Vec3(ep.x, ep.y + EYE_STAND, ep.z) : new Vec3(chosen.stand.x + 0.5, chosen.stand.y + EYE_STAND, chosen.stand.z + 0.5);
+    for (const combo of combos) {
+      if (attempts >= 4) break; if (combo.stand.key !== chosen.stand.key || pairBanned(combo)) continue; attempts += 1;
+      const aim = scoopAimVisible(bot, realEye, combo.source); if (!aim) { banPair(combo); continue; }
+      const act = await clickUseItem(bot, aim, ctx); if (act.reason === "speedrun-lava") return act; if (!act.ok) return { acted: false, message: `speedrun-cast: ${act.message}` };
+      let confirmed = false; for (let i = 0; i < 16; i += 1) { if (itemCount(bot, "lava_bucket") > 0) { confirmed = true; break; } await pause(ctx, 50); }
+      if (confirmed) { say?.(`scooped lava at ${combo.source.x},${combo.source.y},${combo.source.z}`); return { ok: true, acted: true, message: `speedrun-cast: scooped lava at ${combo.source.x},${combo.source.y},${combo.source.z}`, reason: "speedrun-scoop" }; }
+      banPair(combo); notConfirmed = true;
+    }
+    if (attempts >= 4) break;
+  }
+  if (notConfirmed) return { acted: false, message: "speedrun-cast: lava_bucket not confirmed after scoop" };
+  const defer = (Number(sc.stalls) || 0) < 3 && (bfs?.truncated || wideBfs?.truncated || lavaReachableFrom(bot, sc, sources, wideBfs));
+  if (defer) return { acted: false, reason: "speedrun-cast: all scoop stands refused", message: "speedrun-cast: all scoop stands refused" };
+  return { escalate: true, message: combos.length ? "speedrun-cast: all scoop stands refused" : "speedrun-cast: no reachable scoop stand" };
 }
 function phase0SealCell(bot, site, phase) {
   const wc = siteCell(site, phase.water); if (!isWaterLike(blockAt(bot, wc.x, wc.y, wc.z))) return null;
