@@ -127,11 +127,13 @@ public final class MaincraftBridgePlugin extends JavaPlugin implements Listener 
                 Math.max(3, c.getInt("director.orphan-seconds", dd.orphanSeconds())),
                 Math.max(1, Math.min(64, c.getInt("director.chunks-per-tick", dd.chunksPerTick()))),
                 Math.max(5, Math.min(600, c.getInt("director.temp-block-seconds", dd.tempBlockSeconds()))));
-        director = new DirectorHost(dc, directorKey, sampler::streamer, () -> hub != null && hub.isShow(), Bukkit::getCurrentTick, System::currentTimeMillis,
+        director = new DirectorHost(dc, directorKey, new NamespacedKey(this, "director_temp"), sampler::streamer, () -> hub != null && hub.isShow(), Bukkit::getCurrentTick, System::currentTimeMillis,
                 r -> Bukkit.getScheduler().runTaskAsynchronously(this, r));
         for (Listener l : director.listeners()) Bukkit.getPluginManager().registerEvents(l, this);
         int stale = director.sweepStale();
         if (stale > 0) getLogger().info("убраны мобы Директора прошлого запуска: " + stale);
+        int blocks = director.adoptBlocks();
+        if (blocks > 0) getLogger().info("временные блоки мобов прошлого запуска, вернутся через несколько секунд: " + blocks);
 
         Map<String, ControlHandler> controls = Map.of("control.chaos", chaos::handle, "control.director", director::handle);
         hub = new BridgeHub(token -> Tokens.verify(secret, token, System.currentTimeMillis() / 1000), controls, System::currentTimeMillis,

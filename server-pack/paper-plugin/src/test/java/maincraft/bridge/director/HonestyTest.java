@@ -59,12 +59,12 @@ class HonestyTest {
         assertEquals(-64, TempBlocks.y(b));
         assertEquals(-30_000_000, TempBlocks.z(b));
         assertTrue(t.placed(a, "water", 0, 100));
-        assertTrue(t.placed(a, "cobblestone", 50, 100), "повтор — запись прежняя");
-        assertTrue(t.placed(b, "air", 10, 100));
+        assertTrue(t.placed(b, "air", 10, 200));
+        assertTrue(t.placed(a, "cobblestone", 50, 100), "повтор — срок новый");
         assertFalse(t.canPlace());
         assertFalse(t.placed(TempBlocks.pack(1, 1, 1), "air", 10, 100), "предел временных блоков");
-        assertTrue(t.due(99).isEmpty());
-        List<TempBlocks.Entry<String>> due = t.due(100);
+        assertTrue(t.due(149).isEmpty());
+        List<TempBlocks.Entry<String>> due = t.due(150);
         assertEquals(1, due.size());
         assertEquals("water", due.get(0).original(), "возвращается то, что было до первого блока");
         assertEquals(1, t.tempCount());

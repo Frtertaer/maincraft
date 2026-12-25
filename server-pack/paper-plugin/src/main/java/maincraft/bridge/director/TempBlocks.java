@@ -7,13 +7,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongPredicate;
 
 /**
  * Учёт блоков для способностей мобов Директора (M16), чистая логика без Bukkit (JUnit: TempBlocksTest).
  *
  * Временные блоки: моб ставит булыжник (мост через воду, башня под собой) — блок записан вместе с тем, что было
  * на его месте, и через ttl тиков возвращается назад (если там всё ещё наш булыжник). Переход в clean, выключение
- * плагина и «clear» возвращают все сразу. Больше cap временных блоков моб не ставит.
+ * плагина и «clear» возвращают все сразу. Больше cap временных блоков моб не ставит. Один экземпляр — один мир.
  *
  * Блоки стримера: что стример поставил во время шоу. Ломать мобы могут только их — постройки, которые стояли
  * до шоу (дом, ферма), не трогаются никогда.
@@ -56,13 +57,13 @@ public final class TempBlocks<T> {
     }
 
     /**
-     * Моб поставил блок на pos, где было original. Если там уже наш временный блок — запись прежняя (вернётся то, что
-     * было до первого блока). Возвращает false, если предел исчерпан.
+     * Моб поставил блок на pos, где было original. Если там уже есть запись, срок новый, а вернётся то, что было до
+     * первого блока. Возвращает false, если предел исчерпан.
      */
     public boolean placed(long pos, T original, long now, int ttl) {
-        if (temp.containsKey(pos)) return true;
-        if (temp.size() >= cap) return false;
-        temp.put(pos, new Entry<>(pos, original, now + ttl));
+        Entry<T> e = temp.get(pos);
+        if (e == null && temp.size() >= cap) return false;
+        temp.put(pos, new Entry<>(pos, e == null ? original : e.original(), now + ttl));
         return true;
     }
 
@@ -70,9 +71,35 @@ public final class TempBlocks<T> {
         return temp.containsKey(pos);
     }
 
-    /** Временный блок исчез сам (стример сломал, взрыв): возвращать нечего. */
-    public void forget(long pos) {
-        temp.remove(pos);
+    /** Блок сломан раньше срока: вернуть то, что было, при ближайшей проверке. */
+    public void expire(long pos, long now) {
+        temp.computeIfPresent(pos, (k, e) -> new Entry<>(pos, e.original(), now));
+    }
+
+    /** Возвращать нечего (на месте временного блока — чужой). Возвращает false, если такой записи и не было. */
+    public boolean forget(long pos) {
+        return temp.remove(pos) != null;
+    }
+
+    /**
+     * Вернуть блок к until: он поставлен раньше (чанк выгружался, сервер упал) или его возврат отложен. Уже есть в
+     * учёте — запись прежняя. Предел не мешает: блок уже стоит.
+     */
+    public void adopt(long pos, T original, long until) {
+        temp.putIfAbsent(pos, new Entry<>(pos, original, until));
+    }
+
+    /** Есть ли среди временных блоков подходящий. */
+    public boolean any(LongPredicate p) {
+        for (long pos : temp.keySet()) if (p.test(pos)) return true;
+        return false;
+    }
+
+    /** Временные блоки чанка (cx, cz). */
+    public List<Entry<T>> in(int cx, int cz) {
+        List<Entry<T>> out = new ArrayList<>();
+        for (Entry<T> e : temp.values()) if (x(e.pos()) >> 4 == cx && z(e.pos()) >> 4 == cz) out.add(e);
+        return out;
     }
 
     /** Записи, срок которых вышел (из учёта удаляются): их надо вернуть. */

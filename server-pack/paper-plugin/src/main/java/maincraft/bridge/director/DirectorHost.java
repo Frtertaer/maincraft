@@ -7,6 +7,7 @@ import maincraft.bridge.hub.ControlResult;
 import maincraft.bridge.protocol.Json;
 import maincraft.bridge.world.TickStats;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.entity.LivingEntity;
@@ -80,18 +81,20 @@ public final class DirectorHost {
     private int errors;
 
     /**
+     * @param key метка мобов Директора
+     * @param tempKey запись о временных блоках в данных чанка
      * @param streamer стример сейчас (null — не на сервере)
      * @param show режим show сейчас
      * @param tick текущий тик сервера
      * @param clock часы, мс (таймаут кадров)
      * @param async где считать срез рельефа (фоновый поток планировщика)
      */
-    public DirectorHost(Config cfg, NamespacedKey key, Supplier<Player> streamer, BooleanSupplier show, LongSupplier tick, LongSupplier clock, Executor async) {
+    public DirectorHost(Config cfg, NamespacedKey key, NamespacedKey tempKey, Supplier<Player> streamer, BooleanSupplier show, LongSupplier tick, LongSupplier clock, Executor async) {
         this.key = key;
         stage = new DirectorStage(streamer, show, tick, clock, cfg.orphanSeconds());
         spawner = new MobSpawner(key, cfg.maxAlive(), cfg.maxSpawnDistance());
         strikes = new StrikeController(stage);
-        blocks = new StageBlocks(stage, cfg.tempBlockSeconds() * 20);
+        blocks = new StageBlocks(stage, new ChunkMemo(tempKey, Bukkit::createBlockData), cfg.tempBlockSeconds() * 20);
         abilities = new AbilityController(stage, blocks);
         noises = new NoiseListener(stage);
         mobEvents = new MobEvents(stage);
@@ -287,6 +290,16 @@ public final class DirectorHost {
     }
 
     // ------------------------------------------------------------------ уборка
+
+    /**
+     * Временные блоки прошлого запуска (сервер упал): в чанках, которые загрузились раньше плагина. Остальные вернутся,
+     * когда загрузятся их чанки. Возвращает, сколько блоков ждут возврата.
+     */
+    public int adoptBlocks() {
+        int n = 0;
+        for (World w : Bukkit.getWorlds()) for (Chunk c : w.getLoadedChunks()) n += blocks.adopt(c);
+        return n;
+    }
 
     /** Убрать мобов Директора, оставшихся от прошлого запуска плагина (они не сохраняются, но живут до выгрузки чанка). */
     public int sweepStale() {

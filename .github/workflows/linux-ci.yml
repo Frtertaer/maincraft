@@ -241,12 +241,17 @@ jobs:
       - name: paper-it
         run: node server-pack/scripts/paper-it.mjs --accept-eula --json "$RUNNER_TEMP/paper-it.json"
 
+      - name: temp-blocks-live (mob cobblestone goes away after chunk unload, world change and kill -9)
+        run: node server-pack/scripts/temp-blocks-live.mjs --accept-eula --json "$RUNNER_TEMP/temp-blocks.json"
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: paper-it-report
-          path: ${{ runner.temp }}/paper-it.json
+          path: |
+            ${{ runner.temp }}/paper-it.json
+            ${{ runner.temp }}/temp-blocks.json
           if-no-files-found: ignore
           retention-days: 14
 

@@ -12,7 +12,7 @@ public record Entity(int id, String type, double x, double y, double z, double y
     public static final int CHAOS = 2;
     public static final int NEMESIS = 4;
     public static final int HUNTING = 8;
-    /** Моб ИИ-Директора (метка maincraft:director, режим show). */
+    /** Моб ИИ-Директора (метка maincraftbridge:director, режим show). */
     public static final int DIRECTOR = 16;
 
     static double q2(double v) {

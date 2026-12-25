@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 345 · функций: 3536 · рёбер вызова: 3988
+Файлов: 346 · функций: 3546 · рёбер вызова: 3999
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -1814,7 +1814,7 @@ _нет функций_
 | `isTokenId` | 25–25 | 4 |  |
 | `checkSecret` | 27–31 | 2 |  |
 | `sign` | 33–35 | 2 |  |
-| `issueToken` | 43–59 | 11 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
+| `issueToken` | 43–59 | 12 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
 | `verifyToken` | 71–99 | 2 | `checkSecret`, `isTokenId`, `protocol.js:isRole`, `sign` |
 
 ## modules/bridge/src/ws-server.js · 367 строк
@@ -4986,7 +4986,7 @@ _нет функций_
 | `escProp` | 18–18 | 2 | `escData` |
 | `errorAnnotation` | 21–25 | 1 | `escData`, `escProp`, `formatCheck` |
 | `logTailAnnotation` | 31–41 |  | `escData`, `escProp` |
-| `printCheck` | 47–50 | 6 | `errorAnnotation`, `formatCheck` |
+| `printCheck` | 47–50 | 7 | `errorAnnotation`, `formatCheck` |
 
 ## server-pack/scripts/demo-director.mjs · 219 строк
 
@@ -5151,7 +5151,7 @@ _нет функций_
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
 | `sleep` | 79–79 | 20 |  |
-| `until` | 82–90 | 21 | `sleep` |
+| `until` | 82–90 | 25 | `sleep` |
 | `freePort` | 92–101 | 4 |  |
 | `hdist` | 103–103 | 2 |  |
 | `viewAngle` | 109–117 | 1 |  |
@@ -5166,7 +5166,7 @@ _нет функций_
 | `pluginJar` | 199–204 | 7 |  |
 | `prepareServer` | 210–255 | 4 | `sub` |
 | `sub` | 246–249 | 1 |  |
-| `connectBot` | 259–287 | 6 | `fail`, `protocol-fix.js:patchMinecraftData` |
+| `connectBot` | 259–287 | 7 | `fail`, `protocol-fix.js:patchMinecraftData` |
 | `fail` | 267–272 | 1 |  |
 | `item` | 289–292 | 2 |  |
 | `hotbar` | 293–293 | 1 | `item` |
@@ -5211,6 +5211,21 @@ _нет функций_
 | `ProcSampler.start` | 138–144 |  | `ProcSampler.resolve`, `procStat` |
 | `ProcSampler.sample` | 150–182 |  | `ProcSampler.resolve`, `memKb`, `procStat` |
 | `ProcSampler.summary` | 185–200 |  | `r1`, `stats.js:percentile` |
+
+## server-pack/scripts/temp-blocks-live.mjs · 212 строк
+
+| Функция | Строки | ← | Вызывает |
+|---|---|---|---|
+| `arg` | 43–43 |  |  |
+| `check` | 48–52 |  | `checks.mjs:printCheck` |
+| `edit` | 61–68 |  |  |
+| `boot` | 82–99 |  | `paper-it.mjs:connectBot`, `paper-it.mjs:until`, `token.js:issueToken` |
+| `tp` | 101–104 |  | `paper-it.mjs:until` |
+| `block` | 105–105 | 1 |  |
+| `frame` | 106–106 | 2 |  |
+| `withFrames` | 108–116 | 1 | `frame`, `paper-it.mjs:until` |
+| `onServer` | 118–123 |  | `paper-it.mjs:until` |
+| `mobPlaces` | 127–136 |  | `block`, `frame`, `withFrames` |
 
 ## server-pack/scripts/warden-live.mjs · 594 строк
 

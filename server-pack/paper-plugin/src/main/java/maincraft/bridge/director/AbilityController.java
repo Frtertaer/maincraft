@@ -134,9 +134,9 @@ final class AbilityController {
         return blocks.place(b, now) ? null : "temp_cap";
     }
 
-    /** Можно ли поставить временный булыжник: воздух или жидкость, в клетке нет стримера и сущностей. */
+    /** Можно ли поставить временный булыжник: клетка свободна (StageBlocks.free), в ней нет стримера и сущностей. */
     private static boolean placeable(Block b, Player p) {
-        if (!(b.isPassable() || b.isLiquid()) || b.getType().isSolid()) return false;
+        if (!StageBlocks.free(b)) return false;
         if (p != null && p.getWorld() == b.getWorld()) {
             Location pl = p.getLocation();
             if (pl.getBlockX() == b.getX() && pl.getBlockZ() == b.getZ() && Math.abs(pl.getBlockY() - b.getY()) <= 1) return false;
@@ -147,12 +147,12 @@ final class AbilityController {
     /** Моб поднимается на блок и ставит булыжник туда, где стоял; над головой нужно 2 свободных блока. */
     private String tower(DirectorMob c, Block feet, Player p, long now) {
         int head = (int) Math.ceil(MobSpawner.height(c.kind));
-        boolean room = feet.isPassable() && !feet.isLiquid() && feet.getRelative(0, head, 0).isPassable() && feet.getRelative(0, head + 1, 0).isPassable();
+        boolean room = StageBlocks.free(feet) && !feet.isLiquid() && feet.getRelative(0, head, 0).isPassable() && feet.getRelative(0, head + 1, 0).isPassable();
         Location pl = p == null ? null : p.getLocation();
         if (!room || (pl != null && pl.getBlockX() == feet.getX() && pl.getBlockZ() == feet.getZ())) return "no_room";
         Location l = c.mob.getLocation();
         if (pl != null && l.getY() > pl.getY() + 2) return "high_enough";
-        if (!blocks.canPlace()) return "temp_cap";
+        if (!blocks.canPlace(feet.getWorld())) return "temp_cap";
         c.mob.teleport(l.clone().add(0, 1.05, 0));
         return blocks.place(feet, now) ? null : "temp_cap";
     }
