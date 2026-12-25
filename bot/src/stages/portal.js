@@ -202,7 +202,9 @@ export const water = {
       const w = c.memory.water, f = c.nav.feet();
       if (w && (c._pondTries ??= 0) < 3 && f.y > -25 && Math.hypot(w[0] - f.x, w[2] - f.z) < 180) {
         c.journal.note(`water: back to the one seen at ${w}`);
-        await c.nav.go(goal.near(new Vec3(...w), 3), { timeout: 6000, soft: true, until: () => known().length > 0 });
+        // to the shore, not under it: from inside the rock below the pond no water is seen
+        const g = goal.near(new Vec3(...w), 3);
+        await c.nav.go({ done: (x, y, z) => y >= w[1] && y <= w[1] + 2 && Math.hypot(x - w[0], z - w[2]) <= 3.5, h: g.h }, { timeout: 6000, soft: true, until: () => known().length > 0 });
         c._pondTries++; // a fight on the way does not count
         return;
       }

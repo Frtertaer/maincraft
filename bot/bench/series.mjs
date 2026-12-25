@@ -11,7 +11,7 @@ const until = a.until ?? "iron", lanes = Number(a.lanes ?? 2), minutes = a.minut
 const here = new URL(".", import.meta.url).pathname;
 const rows = [];
 const run = (seed, lane) => new Promise((res) => {
-  const p = spawn(`${here}try.sh`, [String(seed), String(25650 + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
+  const p = spawn(`${here}try.sh`, [String(seed), String(Number(a.port ?? 25650) + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
   p.on("exit", () => {
     let r = {}, deaths = [];
     try {
