@@ -7848,7 +7848,11 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
   const woodFloor = Number.isFinite(Number(supply.woodFloor)) ? Number(supply.woodFloor) : PORTAL_SUPPLY_MIN.woodUnits;
   if (woodEquiv < woodFloor) {
     if (onSurface) {
+      const junkDrop = memory.ironTunnel && typeof memory.ironTunnel === "object" ? memory.ironTunnel.junkDrop : null;
+      const junkDropAt = junkDrop && typeof junkDrop === "object" ? junkDrop.at : undefined;
+      if (inventoryFreeSlots(bot) <= 2 && junkDrop) junkDrop.at = 0;
       if (inventoryFreeSlots(bot) <= 2) await dropJunkInline(bot, ctx).catch(() => false);
+      if (junkDrop && junkDrop.at === 0) junkDrop.at = junkDropAt;
       const forcedRelocate = forcedResolve || forcedTunnelRelocateRequested(ctx);
       if (forcedRelocate) {
         ctxState._forceTunnelRelocate = false; ctxState._forceSupplyResolve = false;
@@ -7869,19 +7873,20 @@ async function portalSupplyRecoveryStep(bot, ctx, supply, { hpEatTried = false }
           reason: "supply-wood",
         });
       }
+    } else {
+      // Underground there is no tree to fetch: every beat must add height or at
+      // least leave the cell the ascent refuses. Reporting `waiting` here is the
+      // #18D paralysis that armed the same route cooldown 27 times.
+      const up = await ascendForSupply(bot, ctx);
+      if (up && up.status !== STAGE_STATUS.WAITING) return up;
+      const shifted = await shiftForSupplyScout(bot, ctx, "wood");
+      if (shifted) return shifted;
+      if (up) return up;
+      return blocked("underground wood reserve and the ascent out is blocked", {
+        phase: "nether_prep",
+        reason: "supply-ascent-blocked",
+      });
     }
-    // Underground there is no tree to fetch: every beat must add height or at
-    // least leave the cell the ascent refuses. Reporting `waiting` here is the
-    // #18D paralysis that armed the same route cooldown 27 times.
-    const up = await ascendForSupply(bot, ctx);
-    if (up && up.status !== STAGE_STATUS.WAITING) return up;
-    const shifted = await shiftForSupplyScout(bot, ctx, "wood");
-    if (shifted) return shifted;
-    if (up) return up;
-    return blocked("underground wood reserve and the ascent out is blocked", {
-      phase: "nether_prep",
-      reason: "supply-ascent-blocked",
-    });
   }
 
   if (supply.sticks < PORTAL_SUPPLY_MIN.sticks) {
