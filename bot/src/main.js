@@ -52,7 +52,7 @@ try {
     // normal mode: a new life, the runner finds the first stage that is not done any more
     await new Promise((r) => c.bot.once("spawn", r));
     c.dead = false;
-    c.remember({ kit: false });
+    c.remember({ kit: false, netherDone: false, foothold: null });
     await c.chunksLoaded();
   }
   if (res.ok && env.LIVE_OUT) await idle(c); // the stand stops the run itself once it has seen the goal

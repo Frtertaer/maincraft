@@ -11,13 +11,24 @@ import eyes from "./eyes.js";
 import leaveNether from "./leave_nether.js";
 import stronghold from "./stronghold.js";
 import endPortal from "./end_portal.js";
+import dragon from "./dragon.js";
 
-/** The iron kit was complete once: a worn out pickaxe or an eaten steak is no reason to go back. Losing it all is (see main.js). */
-const kit = { name: "kit", done: (c) => !!c.memory.kit, async run(c) { c.remember({ kit: true }); return true; } };
-const early = [wood, hunt, stone, iron].map((s) => ({ ...s, done: (c) => !!c.memory.kit || s.done(c) }));
+/**
+ * Facts that close whole parts of the route. They live in c.memory, survive a restart, and are taken back when they stop being true:
+ *   kit         the iron kit was complete: a worn out pickaxe or an eaten steak is no reason to go back. Death takes it back (main.js)
+ *   netherDone  all eyes are made, nothing is needed from the Nether any more. Taken back by death or by an unfilled frame (end_portal)
+ *   dragonDead  the end
+ */
+const mark = (name, fact) => ({ name, done: (c) => !!c.memory[fact], async run(c) { c.remember({ [fact]: true }); return true; } });
+const until = (fact, list) => list.map((s) => ({ ...s, done: (c) => !!c.memory[fact] || s.done(c) }));
 
-export const ROUTE = [...early, kit, ...TO_NETHER, fortress, rods, pearls, eyes, leaveNether, stronghold, endPortal];
+export const ROUTE = until("dragonDead", [
+  ...until("kit", [wood, hunt, stone, iron]), mark("kit", "kit"),
+  ...TO_NETHER,
+  ...until("netherDone", [fortress, rods, pearls, eyes]), mark("eyes_made", "netherDone"),
+  leaveNether, stronghold, endPortal, dragon,
+]);
 
 /** The stand starts in the middle of the game: LIVE_STAGE -> the first stage that matters there. */
-export const START = { pearls: "pearls", stronghold: "eyes", portalroom: "eyes" };
+export const START = { nether: "fortress", fortress: "fortress", pearls: "pearls", stronghold: "eyes", portalroom: "eyes", end: "dragon" };
 export const routeFrom = (name) => { const i = ROUTE.findIndex((s) => s.name === name); return i > 0 ? ROUTE.slice(i) : ROUTE; };

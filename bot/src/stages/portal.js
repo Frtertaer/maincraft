@@ -270,7 +270,7 @@ export const nether = {
     if (!inNether(c)) throw new Fail("portal_did_not_carry");
     await c.chunksLoaded();
     const f = c.nav.feet();
-    c.remember({ netherPortal: [f.x, f.y, f.z] });
+    c.remember({ netherPortal: { x: f.x, y: f.y, z: f.z }, foothold: null });
   },
 };
 
@@ -280,8 +280,8 @@ export const foothold = {
   done: (c) => !!c.memory.foothold,
   ready: (c) => inNether(c) || "not_in_nether",
   async run(c) {
-    const at = c.memory.netherPortal ?? c.where();
-    const home = new Vec3(...at);
+    const at = c.memory.netherPortal ?? c.nav.feet();
+    const home = new Vec3(at.x, at.y, at.z);
     const C = c.cells.refresh();
     // a stand next to the frame, not in it: nothing may push the bot back through. Over lava the navigator lays the floor.
     const g = { done: (x, y, z) => !(C.at(x, y, z) & F.HURT) && !C.grid.lavaNear(x, y, z) && Math.hypot(x - home.x, z - home.z) >= 1.9 && Math.hypot(x - home.x, z - home.z) <= 6, h: (x, y, z) => Math.max(0, 2 - Math.hypot(x - home.x, z - home.z)) * 3.6 };

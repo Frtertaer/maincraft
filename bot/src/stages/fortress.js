@@ -5,7 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { hot, install, leg, peek, picks } from "../nether/roam.js";
+import { install, leg, peek, picks, window } from "../nether/roam.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
 
@@ -89,7 +89,7 @@ async function inspect(c, bricks) {
   // beside the bricks, a little lower or level, never on the floors
   const ok = await leg(c, goal.near(new Vec3(p.x, p.y, p.z), 9), { timeout: 1500, until: found });
   look(c);
-  if (!found() && (c.nav.sealed() || hot(c))) { lastLook = -99; await peek(c, () => { lastLook = -99; return found(); }); }
+  if (!found()) await peek(c, () => { lastLook = -99; return found(); });
   if (!ok && c.ticks - t0 < 40) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
   return true;
 }
@@ -104,8 +104,19 @@ async function explore(c) {
   const me = c.nav.feet();
   let last = 0;
   const seen = () => { if (c.ticks - last >= 20) { last = c.ticks; look(c); } return c.sight.known(BRICK, { limit: 12, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) }).length >= 6; };
-  const ok = await leg(c, goal.xz(to, 24), { timeout: 1800, until: seen });
+  // out of the tunnel a window every 20 blocks or so, wherever there is something to look at
+  const lookout = () => {
+    const p = c.nav.feet();
+    if (Math.hypot(p.x - (c.looked?.x ?? 1e9), p.z - (c.looked?.z ?? 1e9)) < 18 || !c.bot.entity.onGround) return false;
+    return !!window(c, { rock: 3, min: 20 });
+  };
+  const ok = await leg(c, goal.xz(to, 24), { timeout: 1800, until: () => seen() || lookout() });
   const now = c.nav.feet();
+  if (!seen() && lookout()) {
+    await peek(c, () => { last = -99; return seen(); }, window(c, { rock: 3, min: 20 }));
+    c.looked = { x: now.x, z: now.z };
+    if (Math.hypot(now.x - to.x, now.z - to.z) > 26) return true;
+  }
   c.legTicks = (c.legTicks ?? 0) + (Math.hypot(now.x - me.x, now.z - me.z) < 24 ? 1 : 0);
   if (seen() || Math.hypot(now.x - to.x, now.z - to.z) <= 26 || c.legTicks >= 4) {
     if (!seen()) c.remember({ legs: legs + 1 });

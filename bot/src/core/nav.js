@@ -145,7 +145,7 @@ export class Nav {
     let ok = true;
     // over a drop there is nothing to lean the wall on: lay its foot against our own floor first
     if (C.refresh().at(cell.x, cell.y, cell.z) & (F.PASS | F.LOW) && C.at(cell.x, cell.y - 1, cell.z) & F.PASS) await act.place(new Vec3(cell.x, cell.y - 1, cell.z));
-    for (const y of [cell.y, cell.y + 1]) if (C.refresh().at(cell.x, y, cell.z) & (F.PASS | F.LOW)) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
+    for (const y of [cell.y, cell.y + 1]) if (C.refresh().at(cell.x, y, cell.z) & (F.PASS | F.LOW | F.LAVA)) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
     return ok;
   }
   /** Wall in the current cell: sides, floor, roof. */
@@ -159,7 +159,7 @@ export class Nav {
     // the side the danger comes from goes up first
     const side = from ? [...DIRS].sort((a, b) => b[0] * (from.x - p.x) + b[1] * (from.z - p.z) - a[0] * (from.x - p.x) - a[1] * (from.z - p.z)) : DIRS;
     for (const [dx, dz] of side) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
-    const open = (y) => C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW);
+    const open = (y) => C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW | F.LAVA);
     if (open(f.y - 1)) ok = (await act.place(new Vec3(f.x, f.y - 1, f.z))) && ok;
     if (open(f.y + 2) && !(await act.place(new Vec3(f.x, f.y + 2, f.z), { tries: 1 }))) {
       // open sky: a block on top of one wall, put there in a jump, then the roof leans on it
@@ -172,7 +172,7 @@ export class Nav {
   sealed() {
     const C = this.ctx.cells.refresh();
     const f = this.feet();
-    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW)) !== 0;
+    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA)) !== 0;
     return !DIRS.some(([dx, dz]) => open(f.x + dx, f.y, f.z + dz) || open(f.x + dx, f.y + 1, f.z + dz)) && !open(f.x, f.y + 2, f.z) && !open(f.x, f.y - 1, f.z);
   }
 }

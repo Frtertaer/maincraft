@@ -46,6 +46,7 @@ async function fill(c, r) {
   const left = missing(c, r).length;
   c.remember({ endPortal: { ...c.memory.endPortal, missing: left } });
   c.journal.log("end", { what: "frames", left, eyes: c.inv.count("ender_eye") });
+  if (left && !c.inv.has("ender_eye")) c.remember({ netherDone: false }); // back for more, the frame remembers how many
   if (left) throw new Fail(c.inv.has("ender_eye") ? "frame_reach" : "need_eyes", `left ${left}`);
 }
 
