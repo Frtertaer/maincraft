@@ -47,7 +47,7 @@ export default {
       if (!(await c.act.make("stick", ready)) || !(await c.act.craft("arrow", c.inv.count("arrow") + ready * 4))) return tree(c);
       return true;
     }
-    if (c.inv.has(RAW) && meat(c) >= NEED.food) { await cook(c); return true; }
+    if (c.inv.has(RAW) && meat(c) >= NEED.food) { try { await cook(c, { keep: 1 }); } catch (e) { if (e.reason !== "no_fuel") throw e; return tree(c); } return true; }
     const flints = need.batches - c.inv.count("flint");
     // flint can be made anywhere, best inside the rock where nobody disturbs
     if (flints > 0 && c.inv.has("gravel")) { await knap(c, need.batches); return true; }
