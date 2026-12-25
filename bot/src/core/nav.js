@@ -108,6 +108,8 @@ export class Nav {
     if (c.gone) return "gone";
     this.threat = c.survive.check();
     if (this.threat) return "alarm";
+    // inside a handler the alarms are off, but nobody walks on under water without air
+    if (!c.survive.enabled && c.survive.step !== "surface" && (c.bot.oxygenLevel ?? 20) < 8 && c.survive.headWet()) return "air";
     if (c.ticks > c.deadline && c.survive.enabled) return "budget";
     return null;
   }

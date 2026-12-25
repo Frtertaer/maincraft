@@ -22,6 +22,8 @@ import { isSource, pour, scoop, scoopGoal, sources } from "../core/bucket.js";
 import { Explorer } from "../core/explore.js";
 import { Brace } from "../core/brace.js";
 import { lavaLevel } from "../core/versions.js";
+import { ascend, openSky } from "../core/camp.js";
+import { daylight } from "./hunt.js";
 const { Vec3 } = vec3;
 
 const LIGHTER = ["flint_and_steel", "fire_charge"];
@@ -186,7 +188,7 @@ async function ingot(c) {
 
 export const water = {
   name: "water",
-  budget: 16000,
+  budget: 28000,
   attempts: 12,
   done: (c) => past(c) || lit(c) || c.inv.has("water_bucket") || (c.memory.site && waterInside(c, new Frame(c.memory.site))),
   ready: (c) => c.inv.has("bucket") || "no_bucket",
@@ -207,6 +209,18 @@ export const water = {
         await c.nav.go({ done: (x, y, z) => y >= w[1] && y <= w[1] + 2 && Math.hypot(x - w[0], z - w[2]) <= 3.5, h: g.h }, { timeout: 6000, soft: true, until: () => known().length > 0 });
         c._pondTries++; // a fight on the way does not count
         return;
+      }
+      // a river or a lake by daylight costs a walk, a wet cave costs lives
+      if ((c._shoreLegs = (c._shoreLegs ?? 0) + 1) <= 10) {
+        if (!daylight(c)) {
+          if (!c.nav.sealed()) await c.nav.bunker();
+          while (!daylight(c)) await c.tick(20);
+        }
+        if (!openSky(c) && !(await ascend(c))) return;
+        c.journal.note("water: looking around on the surface");
+        const a = (c.memory.heading ??= Math.floor(Math.random() * 8)) * (Math.PI / 4);
+        if (!(await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * 50), z: Math.round(f.z + Math.sin(a) * 50) }, 8), { timeout: 900, stall: 400, soft: true, until: () => known().length > 0 }))) c.memory.heading = (c.memory.heading + 3) % 8;
+        return true;
       }
       return delve(c, () => known().length > 0, "water");
     }

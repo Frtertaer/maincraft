@@ -139,7 +139,8 @@ export class Survive {
     const brave = this.courage();
     const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
     // one blow throws the bot two blocks back: never next to a drop
-    const hide = this.ledge() || k.flee || pack > brave || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
+    const bows = this.hostiles(14).filter((x) => x.k.shoots && this.canSee(x.e)).length;
+    const hide = this.ledge() || k.flee || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
     if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
     if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
@@ -275,7 +276,18 @@ export class Survive {
       while (c.ticks - t0 < 500) {
         const near = this.hostiles(8).filter((x) => this.canSee(x.e)).map((x) => ({ ...x, g: this.gap(x.e) })).sort((a, b) => a.g - b.g);
         const first = bot.entities[e.id]?.isValid ? { e, k, g: this.gap(e) } : null;
-        const t = near[0] ?? (first && first.g < (k.near ?? 8) + 6 ? first : null);
+        // a creeper goes before everybody else, and a lit one is met with the shield: facing it, the blast does nothing
+        const boom = near.find((x) => x.k.blast && x.g < 6);
+        if (boom && Number(boom.e.metadata?.[16] ?? -1) === 1 && boom.g < 5) {
+          seenAt = bestAt = c.ticks;
+          await bot.lookAt(boom.e.position.offset(0, 1.2, 0), true);
+          guard(true);
+          for (const k of ["forward", "sprint", "jump"]) bot.setControlState(k, false);
+          bot.setControlState("back", this.safeBack(boom.e));
+          await c.tick();
+          continue;
+        }
+        const t = (boom && boom.g < 4.5 ? boom : near[0]) ?? (first && first.g < (k.near ?? 8) + 6 ? first : null);
         if (near.length || (first && this.canSee(e))) seenAt = c.ticks;
         if (!t || c.ticks - seenAt > 30) break;
         if (t.g < best - 0.4 || t.g <= 3.2) { best = Math.min(best, t.g); bestAt = c.ticks; }
