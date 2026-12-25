@@ -46,8 +46,10 @@ export default {
     try {
       await c.nav.go(goal.any([goal.reach(base), goal.sight(c, base)]), { timeout: 1200, stall: 500, plan: { maxNodes: 25000 } });
     } catch (e) {
-      if (e instanceof Fail) skip(c, base);
-      throw e;
+      if (!(e instanceof Fail) || e.reason === "budget") throw e;
+      skip(c, base);
+      if (c.badTrees.size > 40) throw e;
+      return true; // there are other trees
     }
     await fell(c, base, names);
     await c.act.collect(new Vec3(base.x, base.y, base.z), { radius: 6, names: LOG, timeout: 160 });
@@ -59,10 +61,17 @@ export default {
 function seenTree(c, names) {
   const leaves = c.bot.registry.blocksArray.filter((b) => b.name.endsWith("_leaves")).map((b) => b.name);
   for (const s of c.sight.look([...names, ...leaves], { radius: 72, limit: 12, tries: 900 })) {
-    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p) && !c.survive.unsafe(p) && !sunken(c, p));
+    const log = c.cells.find(names, { from: s, radius: 7, limit: 40 }).find((p) => !tried(c, p) && !c.survive.unsafe(p) && !sunken(c, p) && !aloft(c, lowest(c, p, names)));
     if (log) return log;
   }
   return null;
+}
+
+/** What is left of a tall tree hangs in the air: out of reach from the ground below it. */
+function aloft(c, p) {
+  let d = 1;
+  while (d < 12 && (c.cells.at(p.x, p.y - d, p.z) & (F.PASS | F.LOW) || /_leaves$/.test(c.cells.name(p.x, p.y - d, p.z)))) d++;
+  return d > 4;
 }
 
 /** Logs of a shipwreck: under water, where drowned live. */
