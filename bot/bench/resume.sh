@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Go on from a world that the bot reached on its own (save.sh), with the same player, inventory and memory.
+# With SAVES=<dir> a good end is packed again (save.sh).
 # usage: resume.sh <save.tgz> <port> <until-stage> [minutes of game time] [tick rate]
 set -u
 SAVE=$(readlink -f "$1"); PORT=$2; UNTIL=$3; MIN=${4:-60}; RATE=${5:-20}
@@ -20,4 +21,6 @@ DIG_CLOCK=$([ "$RATE" = 20 ] && echo auto || echo ticks) node "$HERE/src/main.js
 echo stop > "$DIR/server/console"
 for i in $(seq 20); do sleep 0.5; kill -0 $SRV 2>/dev/null || break; done
 kill $SRV 2>/dev/null
+# the place it got to is worth keeping too; save.json then names the save it was continued from
+if [ -n "${SAVES:-}" ] && grep -q '^RESULT {"ok":true' "$DIR/bot.log"; then CONTINUED="$NAME" "$HERE/bench/save.sh" "$DIR" "$SEED" "$UNTIL" "${HARDCORE:+hardcore}" "$RATE"; fi
 tail -1 "$DIR/bot.log"
