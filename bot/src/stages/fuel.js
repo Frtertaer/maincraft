@@ -13,6 +13,7 @@ export async function fuelFor(c, n) {
     if (p) return [p];
   }
   if (c.inv.has(COAL)) return COAL; // a part is better than nothing
+  if (c.stage === "iron") throw new Fail("no_fuel");
   c.journal.note("no fuel: digging for coal");
   await c.mine.ore("coal", 6);
   if (!c.inv.has(COAL)) throw new Fail("no_fuel");

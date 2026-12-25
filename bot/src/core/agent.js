@@ -39,7 +39,8 @@ export async function connect({ host = "127.0.0.1", port = 25565, username = "Mo
     bot.once("end", (r) => rej(new Error(`end: ${r}`)));
   });
   c.init();
-  await c.chunksLoaded();
+  c.survive.enabled = false; // nobody to handle an alarm yet, even when the bot joins under water
+  try { await c.chunksLoaded(); } finally { c.survive.enabled = true; }
   return c;
 }
 

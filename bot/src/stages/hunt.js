@@ -1,6 +1,7 @@
 /** Food for the whole run, taken by daylight. Result: enough meat in the bag. At night the bot leaves the surface. */
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { ascend } from "../core/camp.js";
 
 const PREY = { cow: 3, mooshroom: 3, pig: 3, sheep: 2, chicken: 1, rabbit: 1 };
 const MEAT = ["beef", "porkchop", "mutton", "chicken", "rabbit", "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_chicken", "cooked_rabbit", "bread", "cooked_cod", "cooked_salmon", "baked_potato"];
@@ -19,6 +20,7 @@ export default {
   done: (c) => meat(c) >= (outside(c) ? FULL : LOW) || !daylight(c) || (c.memory.noPreyUntil ?? -1) > c.ticks,
 
   async run(c) {
+    if (!(await ascend(c))) throw new Fail("no_way_up");
     if (!c.inv.weapon()) await c.act.make("wooden_sword");
     const prey = nearest(c);
     if (!prey) return search(c);
@@ -28,15 +30,15 @@ export default {
   },
 };
 
-function nearest(c) {
+export function nearest(c) {
   const me = c.bot.entity.position;
   return Object.values(c.bot.entities)
-    .filter((e) => PREY[e.name] && e.isValid && !(c.badPrey?.has(e.id)) && Math.abs(e.position.y - me.y) < 24)
+    .filter((e) => PREY[e.name] && e.isValid && !(c.badPrey?.has(e.id)) && !c.survive.unsafe(e.position) && Math.abs(e.position.y - me.y) < 24)
     .map((e) => ({ e, s: e.position.distanceTo(me) / PREY[e.name] }))
     .sort((a, b) => a.s - b.s)[0]?.e ?? null;
 }
 
-async function kill(c, prey) {
+export async function kill(c, prey) {
   const at = () => prey.position.floored();
   const alive = () => c.bot.entities[prey.id]?.isValid;
   const t0 = c.ticks;

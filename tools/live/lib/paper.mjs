@@ -59,7 +59,7 @@ export class Paper extends EventEmitter {
       "view-distance": this.view,
       "simulation-distance": this.sim,
       difficulty: this.difficulty,
-      hardcore: String(this.hardcore),
+      hardcore: String(!!this.hardcore),
       "sync-chunk-writes": "false",
       "online-mode": "false",
       motd: "maincraft live stand",
@@ -87,7 +87,7 @@ export class Paper extends EventEmitter {
   start({ timeoutMs = 180000 } = {}) {
     const env = { ...process.env };
     delete env.JAVA_TOOL_OPTIONS; // прокси и сертификаты контейнера серверу не нужны
-    this.logStream = fs.createWriteStream(path.join(this.dir, "console.log"));
+    this.logStream = fs.createWriteStream(path.join(this.dir, "console.log"), { flags: "a" });
     this.proc = spawn(
       this.java,
       [`-Xms${Math.min(1000, this.heapMb)}M`, `-Xmx${this.heapMb}M`, "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=100", "-Dpaper.playerconnection.keepalive=300", "-Dterminal.jline=false", "-Dterminal.ansi=false", "-jar", "paper.jar", "--nogui"],
@@ -105,9 +105,11 @@ export class Paper extends EventEmitter {
     };
     this.proc.stdout.on("data", feed);
     this.proc.stderr.on("data", feed);
+    this.closed = false;
     this.proc.on("exit", (code) => {
       this.closed = true;
-      this.emit("exit", code);
+      if (!this.freezing) this.emit("exit", code);
+      this.emit("down", code);
     });
     return this.waitFor(/Done \([\d.]+s\)!/, timeoutMs);
   }
@@ -189,6 +191,16 @@ export class Paper extends EventEmitter {
     if (inventory) out.gamemode = parseInt(await this.data("playerGameType"), 10);
     if (inventory) out.items = parseSnbtItems((await this.data("Inventory")) || "");
     return out;
+  }
+
+  // Остановить с записью мира, не сообщая о конце прогона. Возвращает каталог сервера.
+  async freeze() {
+    this.freezing = true;
+    const gone = new Promise((r) => this.once("down", r));
+    this.cmd("stop");
+    await gone;
+    this.freezing = false;
+    return this.dir;
   }
 
   async stop() {

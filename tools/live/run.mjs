@@ -6,10 +6,11 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Paper } from "./lib/paper.mjs";
-import { LADDER, STAGES, setupStage } from "./lib/stages.mjs";
-import { renderSummary, whyStuck } from "./lib/report.mjs";
+import { LADDER, STAGES, STAGE_REV, setupStage } from "./lib/stages.mjs";
+import { annotate, renderSummary, whyStuck } from "./lib/report.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = Object.fromEntries(
@@ -25,8 +26,8 @@ const opt = {
   entry: args.entry ? String(args.entry) : null, // любой другой бот: файл внутри agent/
   cmd: args.cmd ? String(args.cmd) : null, // или произвольная команда из корня репозитория
   difficulty: String(args.difficulty || "normal"),
-  hardcore: !!args.hardcore, // настоящий хардкор сервера: hardcore=true, сложность hard, одна жизнь
   oneLife: !!args["one-life"], // первая смерть = провал при любой сложности
+  hardcore: !!args.hardcore, // настоящий хардкор: hardcore=true в server.properties, сложность hard, одна жизнь
   control: !!args.control, // контрольные сиды из control-seeds.json: на них не отлаживают, по ним считают итог
   minutes: Number(args.minutes || 45),
   lanes: Number(args.lanes || Math.max(1, Math.floor(os.cpus().length / 2))),
@@ -43,9 +44,15 @@ const opt = {
   out: path.resolve(String(args.out || path.join(ROOT, "logs", "live", new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)))),
   label: String(args.label || ""),
   keepWorld: !!args["keep-world"],
+  rate: Number(args.rate || 20), // тактов в секунду: ускоренные серии только для отладки (боту нужны часы сервера, см. bot/src/core/warp.js)
+  cache: args.cache ? path.resolve(String(args.cache)) : null, // каталог готовых миров этапа: повторная серия стартует сразу с боя
 };
 const stageSpec = STAGES[opt.stage];
 if (!stageSpec) throw new Error(`нет этапа ${opt.stage}; есть: ${Object.keys(STAGES).join(", ")}`);
+// Другой набор для этапа: --kit "bow 1, arrow 32, iron_sword 1" --armor iron|diamond|leather|none [--no-shield]
+if (args.kit) stageSpec.kit = String(args.kit).split(",").map((x) => x.trim().split(/\s+/)).map(([id, n]) => [id, Number(n || 1)]);
+if (args.armor) stageSpec.armor = args.armor === "none" ? {} : Object.fromEntries(Object.entries({ head: "helmet", chest: "chestplate", legs: "leggings", feet: "boots" }).map(([k, v]) => [k, `${args.armor}_${v}`]).concat(args["no-shield"] ? [] : [["offhand", "shield"]]));
+if (args.kit || args.armor) stageSpec.note += `; набор: ${args.kit || "обычный"}; броня: ${args.armor || "железо"}${args["no-shield"] ? ", без щита" : ""}`;
 const goal = opt.goal || stageSpec.goal;
 if (opt.hardcore) Object.assign(opt, { difficulty: "hard", oneLife: true });
 if (opt.oneLife) opt.deaths = 1;
@@ -96,6 +103,7 @@ function botCommand(agentDir, dir, port, serverDir) {
   return { cmd: process.execPath, argv: [`--max-old-space-size=${opt.botHeap}`, entry], env, cwd: agentDir };
 }
 
+const stops = new Set();
 async function oneRun(seed, idx) {
   const id = `${opt.stage}-${seed}`;
   const dir = path.join(opt.out, id);
@@ -106,9 +114,10 @@ async function oneRun(seed, idx) {
   const trace = fs.createWriteStream(path.join(dir, "trace.jsonl"));
   let t0 = Date.now();
   let live = false;
-  const at = () => Math.round((Date.now() - t0) / 1000);
+  const at = () => Math.round(((Date.now() - t0) / 1000) * (opt.rate / 20)); // секунды игры
   let finish;
   const finished = new Promise((r) => (finish = r));
+  stops.add(finish);
   const mark = (id2, src) => {
     if (!live || res.milestones[id2] != null) return;
     res.milestones[id2] = at();
@@ -136,18 +145,36 @@ async function oneRun(seed, idx) {
   let child = null;
   try {
     const worlds = opt.checkpoint ? ["", "_nether", "_the_end"].map((s) => [path.join(ROOT, "checkpoints", opt.checkpoint, `speedrun1${s}`), `world${s}`]) : null;
-    paper.prepare({ worlds });
-    await paper.start();
     const agentDir = botCopy(dir);
-    res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log: (m) => say(`${id} ${m}`) });
+    const log = (m) => say(`${id} ${m}`);
+    const slot = opt.cache && stageSpec.assisted && !worlds ? path.join(opt.cache, `${opt.stage}-${seed}-${createHash("sha1").update(JSON.stringify([stageSpec, opt.hardcore, STAGE_REV])).digest("hex").slice(0, 8)}`) : null;
+    if (slot && fs.existsSync(path.join(slot, "setup.json"))) {
+      res.setup = JSON.parse(fs.readFileSync(path.join(slot, "setup.json"), "utf8"));
+      paper.prepare({ worlds: ["world", "world_nether", "world_the_end"].filter((d) => fs.existsSync(path.join(slot, d))).map((d) => [path.join(slot, d), d]) });
+      await paper.start();
+    } else {
+      paper.prepare({ worlds });
+      await paper.start();
+      res.setup = await setupStage({ paper, stage: opt.stage, agentDir: opt.agent, log });
+      if (slot) {
+        const file = await paper.freeze(); // мир остановлен и записан: снимаем копию и поднимаем его же снова
+        fs.rmSync(slot, { recursive: true, force: true });
+        fs.mkdirSync(slot, { recursive: true });
+        for (const d of ["world", "world_nether", "world_the_end"]) if (fs.existsSync(path.join(file, d))) fs.cpSync(path.join(file, d), path.join(slot, d), { recursive: true });
+        fs.writeFileSync(path.join(slot, "setup.json"), JSON.stringify(res.setup));
+        await paper.start();
+      }
+    }
     const { cmd, argv, env, cwd } = botCommand(agentDir, dir, port, path.join(dir, "server"));
     const out = fs.openSync(path.join(dir, "bot.log"), "w");
     child = spawn(cmd, argv, { cwd, env, stdio: ["ignore", out, out] });
+    if (opt.rate !== 20) paper.cmd(`tick rate ${opt.rate}`);
     t0 = Date.now();
     live = true;
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
-    const timer = setTimeout(() => finish("TIME"), opt.minutes * 60000);
+    const timer = setTimeout(() => finish("TIME"), (opt.minutes * 60000 * 20) / opt.rate);
     let n = 0;
+    let netherSince = null;
     const poll = (async () => {
       while (live) {
         const t = await paper.truth({ inventory: n % 4 === 0 }).catch(() => null);
@@ -156,6 +183,8 @@ async function oneRun(seed, idx) {
           last = t;
           trace.write(`${JSON.stringify({ t: at(), ...t })}\n`);
           if (t.dim === "the_nether" && !["nether", "fortress", "pearls"].includes(opt.stage)) mark("nether", "измерение");
+          netherSince = t.dim === "the_nether" && t.hp > 0 ? netherSince ?? at() : null;
+          if (netherSince != null && at() - netherSince >= 60) mark("nether60", "измерение");
           if (t.gamemode != null && t.gamemode !== 0 && !(opt.hardcore && res.deaths.length)) res.cheats.push(`gamemode ${t.gamemode} на ${at()} с`);
           if (t.items) {
             res.last = { t: at(), pos: t.pos, dim: t.dim, hp: t.hp, food: t.food, items: Object.fromEntries(Object.entries(t.items.reduce((m, i) => ((m[i.id] = (m[i.id] || 0) + i.count), m), {}))) };
@@ -212,6 +241,11 @@ async function oneRun(seed, idx) {
 fs.mkdirSync(opt.out, { recursive: true });
 say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, ${opt.mode}, бот ${opt.cmd || opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
 const queue = opt.seeds.map((s, i) => [s, i]);
+// остановка стенда гасит и ботов, и серверы, а сводка пишется по тому, что успели
+for (const sig of ["SIGTERM", "SIGINT"]) process.once(sig, () => {
+  queue.length = 0;
+  for (const f of stops) f("STOPPED");
+});
 const results = [];
 await Promise.all(
   Array.from({ length: Math.min(opt.lanes, queue.length) }, async (_, lane) => {
@@ -226,4 +260,5 @@ fs.writeFileSync(path.join(opt.out, "summary.json"), JSON.stringify({ opt: { ...
 const md = renderSummary({ opt: { ...opt, goal }, results, LADDER, stageSpec });
 fs.writeFileSync(path.join(opt.out, "summary.md"), md);
 console.log(`\n${md}`);
+if (process.env.GITHUB_ACTIONS) annotate(results, (r) => path.join(opt.out, r.id, "bot.log"), args.skip ? new RegExp(String(args.skip)) : null);
 process.exit(0);

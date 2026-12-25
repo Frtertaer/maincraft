@@ -3,6 +3,7 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
+import { getSpeed } from "./warp.js";
 import { craftOnServer, openWindow, Clicks } from "./craft.js";
 
 const { Vec3 } = vec3;
@@ -86,6 +87,7 @@ export class Act {
         const eye = this.eye();
         if (C.at(Math.floor(eye.x), Math.floor(eye.y), Math.floor(eye.z)) & F.WATER) ticks *= 5;
       }
+      if (this.wallClock) ticks = Math.ceil(ticks * getSpeed());
       const dir = dirOf(face.face);
       const seq = () => bot._nextSequence();
       bot._client.write("block_dig", { status: 0, location: pos, face: dir, sequence: seq() });
@@ -103,13 +105,22 @@ export class Act {
         bot._client.write("block_dig", { status: 2, location: pos, face: dir, sequence: seq() });
       }
       let gone = false;
-      for (let t = 0; t < 14 + ticks * 0.6; t++) { // a server that is a little behind finishes the block on its own
+      // a lagging server gets our "done" too early, keeps the swing going and breaks the block later on its own:
+      // wait that out, or it would break whatever stands in this cell by then
+      for (let t = 0; t < 14 + ticks; t++) {
         await ctx.tick();
         C.refresh();
         const now = C.state(pos.x, pos.y, pos.z);
         if (now !== s && now >= 0 && C.at(pos.x, pos.y, pos.z) & (F.PASS | F.LAVA)) { gone = true; break; }
       }
-      if (!gone) { if (round >= 3) return false; continue; }
+      if (gone) this.late = 0;
+      if (!gone) {
+        // An accelerated Paper without bench/fast-paper.py times digging by the clock on the wall, 20 per second: found out by blocks that do not break
+        if (getSpeed() > 1.2 && process.env.DIG_CLOCK !== "ticks" && (this.late = (this.late ?? 0) + 1) >= 2) this.wallClock = true;
+        ctx.journal.log("dig.miss", { block: C.name(pos.x, pos.y, pos.z), at: [pos.x, pos.y, pos.z], ticks, held: bot.heldItem?.name ?? null, water: !!bot.entity.isInWater, ground: !!bot.entity.onGround });
+        if (round >= 3) return false;
+        continue;
+      }
       ctx.stats.dug++;
       ctx.nav.markTunnel(pos.x, pos.y, pos.z);
       // sand and gravel come down after 2+ ticks
@@ -125,6 +136,28 @@ export class Act {
     const c = cursor ?? { x: 0.5 + face.x * 0.5, y: 0.5 + face.y * 0.5, z: 0.5 + face.z * 0.5 };
     this.bot._client.write("block_place", { location: ref, direction: dirOf(face), hand: 0, heldItem: undefined, cursorX: c.x, cursorY: c.y, cursorZ: c.z, insideBlock: false, sequence: this.bot._nextSequence(), worldBorderHit: false });
     this.bot.swingArm();
+  }
+
+  /** Put a block on top of the one below `pos`, which is above the eyes: clicked at the top of a jump, as a player does. */
+  async placeInJump(pos, { item = null } = {}) {
+    const { ctx, bot } = this;
+    const C = ctx.cells.refresh();
+    const below = pos.offset(0, -1, 0);
+    if (!(C.at(pos.x, pos.y, pos.z) & F.REPL) || C.at(below.x, below.y, below.z) & (F.PASS | F.LAVA | F.REPL)) return false;
+    const it = item ? ctx.inv.find(item) : ctx.inv.fill();
+    if (!it || !(await this.hold(it))) return false;
+    const top = new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5);
+    for (let k = 0; k < 3; k++) {
+      for (let t = 0; t < 10 && !bot.entity.onGround; t++) await ctx.tick();
+      try {
+        bot.setControlState("jump", true);
+        for (let t = 0; t < 12 && this.eye().y < pos.y + 0.25; t++) await ctx.tick();
+        bot.setControlState("jump", false);
+        if (this.eye().y > pos.y) { await bot.lookAt(top, true); this.clickFace(below, new Vec3(0, 1, 0)); }
+        for (let t = 0; t < 12; t++) { await ctx.tick(); if (!(C.refresh().at(pos.x, pos.y, pos.z) & F.REPL)) { ctx.stats.placed++; return true; } }
+      } finally { bot.setControlState("jump", false); }
+    }
+    return false;
   }
 
   /** Put a block (filler by default) into a cell. */
