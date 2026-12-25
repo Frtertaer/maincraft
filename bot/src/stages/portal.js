@@ -103,6 +103,8 @@ const missing = (c, fr) => NICHES.filter((n) => !isObsidian(c, fr.at(...n.at)));
 const digsLeft = (c) => c.inv.items.reduce((n, i) => n + (/^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name) ? Math.max(0, c.inv.usesLeft(i) - 1) : 0), 0);
 const STONES = ["cobblestone", "cobbled_deepslate", "blackstone"];
 const WOOD = /_log$|_planks$|^(crimson|warped)_stem$/;
+/** Deepslate by hand takes 15 seconds a block: stop and let the picks stage make a new one. */
+const pickDue = (c) => digsLeft(c) <= 3 && canMakePick(c);
 const canMakePick = (c) => STONES.some((n) => c.inv.has(n, 3)) && (c.inv.has("stick", 2) || c.inv.has(WOOD)) && (c.inv.has("crafting_table") || c.inv.has(WOOD));
 
 // ---- stages --------------------------------------------------------------------------------------------------------
@@ -250,9 +252,9 @@ export const lava = {
     const seen = () => !!lakeNow(c);
     const l = c.memory.lake; // a lake known from before: go and look at it again
     if (l && (c._lakeTries ??= 0) < 4) {
-      await c.nav.go(goal.near(new Vec3(...l).offset(0, 2, 0), 4), { mode: "mole", timeout: 4000, until: seen, soft: true, plan: c.memory.site ? { keep: new Frame(c.memory.site).keep } : {} });
+      await c.nav.go(goal.near(new Vec3(...l).offset(0, 2, 0), 4), { mode: "mole", timeout: 4000, until: () => seen() || pickDue(c), soft: true, plan: c.memory.site ? { keep: new Frame(c.memory.site).keep } : {} });
+      if (seen() || pickDue(c)) return;
       c._lakeTries++;
-      if (seen()) return;
     }
     if (!c.memory.site && (await knownLake(c, seen))) return true;
     await delve(c, seen, "lava");
@@ -276,7 +278,8 @@ async function knownLake(c, seen) {
   }
   const tries = ((c._knownTries ??= {})[l.p] = (c._knownTries[l.p] ?? 0) + 1);
   if (tries >= 3) forget(); // whatever keeps the bot from it will do so again
-  await c.nav.go(goal.near(new Vec3(x, y + 1, z), 5), { mode: surface ? "walk" : "mole", timeout: 7000, until: seen, soft: true });
+  await c.nav.go(goal.near(new Vec3(x, y + 1, z), 5), { mode: surface ? "walk" : "mole", timeout: 7000, until: () => seen() || pickDue(c), soft: true });
+  if (pickDue(c)) return true;
   if (!seen() && c.nav.feet().distanceTo(new Vec3(x, y, z)) < 10) forget(); // it is not there any more
   return true;
 }
@@ -286,7 +289,8 @@ async function knownLake(c, seen) {
  * caves lead down there. So: dig down until a cave opens, then walk it, lower and lower; dig on only when it has nothing
  * deeper to offer. The rest (gravel, water, iron) shows up on the walls meanwhile.
  */
-async function delve(c, seen, what) {
+async function delve(c, found, what) {
+  const seen = () => found() || pickDue(c);
   const level = lavaLevel(c.bot.registry) + 2;
   const eyes = (c.eyes ??= new Explorer(c));
   const low = (c.memory.lavaLow = Math.min(c.memory.lavaLow ?? 999, c.nav.feet().y));
