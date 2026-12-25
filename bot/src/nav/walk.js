@@ -169,7 +169,7 @@ export class Walker {
     }
   }
 
-  _face(tx, tz, pitch = 0) {
+  _face(tx, tz, pitch = -0.3) { // a little down: a level gaze meets the eyes of every enderman far away
     const p = this.bot.entity.position;
     const dx = tx - p.x;
     const dz = tz - p.z;

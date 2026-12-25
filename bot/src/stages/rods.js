@@ -46,10 +46,17 @@ export default {
   },
 };
 
-/** Two stacks of blocks that fire does not live on. */
+/** Two stacks of blocks, best of all such that fire does not live on. Bridges on the way may have eaten them: a tunnel gives them back. */
 async function stock(c) {
   const have = () => c.inv.count(["cobblestone", "cobbled_deepslate", "nether_bricks", "blackstone", "basalt", "stone"]);
-  if (have() >= 40) return;
-  if (c.inv.countBlocks() >= 64) return;
-  throw new Fail("no_blocks");
+  const enough = () => have() >= 40 || c.inv.countBlocks() >= 64;
+  if (enough()) return;
+  const n0 = c.inv.countBlocks(), t0 = c.ticks;
+  for (let k = 0; k < 8 && !enough(); k++) {
+    const f = c.nav.feet(), [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][(k + (c._stockDir ??= 0)) % 4];
+    // twelve steps in the rock are some twenty blocks; along a gallery nothing would be dug
+    await c.nav.go(goal.xz({ x: f.x + dx * 12, z: f.z + dz * 12 }, 1), { mode: "mole", timeout: 900, stall: 500, soft: true, until: enough, plan: { cave: 40, openAir: 60, minY: Math.max(34, f.y - 8), maxY: Math.min(118, f.y + 8), maxNodes: 60000 } });
+  }
+  c.journal.log("note", { text: `blocks for the farm: ${n0} to ${c.inv.countBlocks()} in ${c.ticks - t0} ticks` });
+  if (!enough() && c.inv.countBlocks() < 40) { c._stockDir++; throw new Fail("no_blocks", String(c.inv.countBlocks())); }
 }

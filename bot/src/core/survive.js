@@ -14,8 +14,16 @@ const { Vec3 } = vec3;
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 24, tall: true }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
+
+/** Metadata "creepy" flag of an enderman: the angry face. Found by name, the index differs between versions. */
+export function screams(c, e) {
+  const keys = c.bot.registry.entitiesByName.enderman?.metadataKeys;
+  const i = keys ? keys.findIndex((k) => /creepy/.test(k)) : -1;
+  const v = e.metadata?.[i < 0 ? 17 : i];
+  return v === true || v === 1;
+}
 
 export class Survive {
   constructor(ctx) {
@@ -33,7 +41,7 @@ export class Survive {
     const out = [];
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
-      if (!k || e === bot.entity || !e.isValid) continue;
+      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension !== "overworld" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
     }
@@ -42,7 +50,7 @@ export class Survive {
   /** A melee mob on another floor of the cave is no business of ours until it finds the way. */
   matters({ e, k, d }) {
     if ((this.ignore.get(e.id) ?? -1) >= this.ctx.ticks && d >= 4) return false;
-    return k.shoots || k.blast || k.flee || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3;
+    return k.shoots || k.blast || k.flee || k.tall || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3;
   }
   canSee(e) {
     const { act } = this.ctx;
@@ -90,6 +98,8 @@ export class Survive {
     if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
     // nothing left to eat: whatever is being done now, food comes first (stages/meals.js)
     if (c.ticks % 40 === 0 && !muted("hungry") && c.memory.kit && !c.memory.netherDone && c.dimension === "overworld" && b.food < 18 && b.entity.onGround && c.inv.foodBank() < 6) return { kind: "hungry" };
+    // the last pickaxe is about to break: with bare hands a block of stone takes seven seconds, and there is no way out of a tunnel
+    if (c.ticks % 20 === 7 && !muted("tool") && b.entity.onGround && !b.entity.isInWater && this.toolless()) return { kind: "tool" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
     if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
@@ -131,6 +141,7 @@ export class Survive {
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
       if (threat.kind === "hungry") return this.mute("hungry", 2400); // the runner looks at the route again after every alarm
+      if (threat.kind === "tool") return await this.tool();
       if (threat.kind === "rest") return await this.rest();
       if (threat.kind === "night") { if (!(await nightCamp(c))) this.mute("night", 600); return; }
       if (threat.kind === "mob") return await this.mob(threat);
@@ -151,6 +162,7 @@ export class Survive {
     const e = c.bot.entities[id];
     if (!e) return;
     const k = MOBS[e.name] ?? {};
+    this.met = [...(this.met ?? []).filter((t) => t > c.ticks - 3000), c.ticks];
     const pack = this.hostiles(9).filter((x) => !x.k.shoots && this.canSee(x.e)).length;
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
     // a shooter that is not in reach only gets free shots at a shield: break the line of sight
@@ -159,10 +171,10 @@ export class Survive {
     const iron = c.bot.inventory.slots[45]?.name === "shield" && c.inv.armorPoints() >= 10 && c.bot.health >= 12 && brave > 0;
     // one blow throws the bot two blocks back: never next to a drop
     const bows = this.hostiles(14).filter((x) => x.k.shoots && this.canSee(x.e)).length;
-    const hide = this.ledge() || k.flee || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
+    const hide = this.ledge() || k.flee || (k.tall && !iron) || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
     if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
-    if (hide && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
+    if (hide && !k.tall && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.siege(e)) return;
     }
@@ -199,6 +211,8 @@ export class Survive {
     c.journal.log("survive", { what: "flee", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
     return ok;
   }
+  /** How many fights in the last two and a half minutes: a cave that keeps sending them is not worth what lies in it. */
+  toll() { return (this.met ?? []).filter((t) => t > this.ctx.ticks - 3000).length; }
   /** A place where trouble was met a while ago. */
   unsafe(p) { return (this.spots ?? []).some((s) => s.until > this.ctx.ticks && Math.hypot(s.x - p.x, s.z - p.z) < s.r * 0.8 && Math.abs(s.y - p.y) < 14); }
 
@@ -222,6 +236,7 @@ export class Survive {
     for (let k = 1; k <= 4; k++) {
       if (!(await this.fort(e))) return k > 1;
       await this.rest({ min: 60 * k, max: 900 });
+      if (this.toolless() && (this.cool.get("tool") ?? -1) <= c.ticks) await this.tool();
       await this.retreat(e);
       const x = this.hostiles(16).find((q) => this.matters(q) && this.canSee(q.e));
       if (!x) { this.mute("mob", 40); return true; }
@@ -229,6 +244,22 @@ export class Survive {
       if (this.gap(e) < 3.5 && !x.k.blast && this.courage() && !this.ledge()) { await this.fight(e, x.k); return true; }
     }
     return true;
+  }
+
+  /** No pickaxe for stone left, and everything for a new one is in the bag. */
+  toolless() {
+    const { inv } = this.ctx;
+    if (!inv.has(/^(stone|iron|diamond|netherite)_sword$/)) return false; // the stage of stone looks after its first tools itself
+    const left = inv.items.reduce((n, i) => n + (/^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name) ? Math.max(0, inv.usesLeft(i) - 1) : 0), 0);
+    return left < 4 && ["cobblestone", "cobbled_deepslate", "blackstone"].some((n) => inv.has(n, 3)) && (inv.has("crafting_table") ? inv.has("stick", 2) || inv.has(/_log$|_stem$/) || inv.has(/_planks$/, 2) : inv.has(/_log$|_stem$/, 2) || inv.has(/_planks$/, 6));
+  }
+  async tool() {
+    this.step = "tool";
+    const c = this.ctx;
+    if (!c.nav.sealed()) await c.nav.bunker();
+    const ok = await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1);
+    c.journal.log("survive", { what: "tool", ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+    if (!ok) this.mute("tool", 2400);
   }
 
   /** From behind the wall through solid rock, away from what waits outside: opening the same wall again is what kills. */
@@ -251,9 +282,10 @@ export class Survive {
     const at = e?.position?.clone() ?? null;
     const t0 = c.ticks, hp0 = c.bot.health;
     let ok = false;
-    for (let i = 0; i < 5 && !ok && c.inv.countBlocks() >= 2; i++) {
+    // whoever stands in the cell of a wall is hit back, and the wall goes up while he staggers
+    for (let i = 0; i < 12 && !ok && c.inv.countBlocks() >= 2; i++) {
       ok = await c.nav.bunker(at);
-      if (!ok) await this.blow();
+      if (!ok && !(await this.blow())) { if (i >= 5) break; await c.tick(2); }
     }
     if (at) this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: 12, cost: 80, until: c.ticks + 6000 }];
     c.journal.log("survive", { what: "bunker", mob: e?.name, ok, ticks: c.ticks - t0, lost: +(hp0 - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });

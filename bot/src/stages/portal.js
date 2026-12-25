@@ -15,6 +15,7 @@
  * Local coordinates of the frame: u along the frame (0..3), v up (-1..3), w towards the entrance (+1).
  */
 import vec3 from "vec3";
+import { install } from "../nether/roam.js";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
@@ -153,10 +154,10 @@ async function knock(c) {
   await c.nav.center();
   const f = c.nav.feet();
   const C = c.cells.refresh();
-  const spots = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(f.x + dx, f.y, f.z + dz))
+  const sides = (x, y, z) => [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(x + dx, y, z + dz))
     .filter((p) => C.at(p.x, p.y - 1, p.z) & F.STAND && !(C.at(p.x, p.y, p.z) & (F.WATER | F.LAVA)) && C.at(p.x, p.y, p.z) & (F.REPL | F.DIG));
   let put = 0;
-  for (const spot of spots) {
+  for (const spot of sides(f.x, f.y, f.z)) {
     if (!(C.at(spot.x, spot.y, spot.z) & F.PASS) && !(await c.act.dig(spot))) continue;
     for (let k = 0; k < 90 && c.inv.has("gravel") && !c.inv.has("flint"); k++) {
       if (!(await c.act.place(spot, { item: "gravel" }))) break;
@@ -168,10 +169,12 @@ async function knock(c) {
     }
     if (put) return;
   }
-  // nowhere to put it here: another place, a little further each time
-  const n = (c.knocked = (c.knocked ?? 0) + 1);
-  const at = [[1, 0], [0, 1], [-1, 0], [0, -1]][n % 4];
-  if (!(await c.nav.go(goal.near(f.offset(at[0] * (3 + n), 0, at[1] * (3 + n)), 1), { mode: "mole", timeout: 400, soft: true }))) throw new Fail("no_room_for_gravel");
+  // nowhere to put it here (a pond, a ledge): the nearest dry place with room beside it, away from those already tried
+  const tried = (c._knocked ??= []);
+  tried.push(f);
+  const dry = (x, y, z) => !(C.at(x, y, z) & (F.WATER | F.LAVA)) && !(C.at(x, y - 1, z) & (F.WATER | F.LAVA)) && sides(x, y, z).length > 1 && tried.every((q) => Math.hypot(q.x - x, q.y - y, q.z - z) > 3);
+  c.journal.note(`no room for the gravel at ${f.x},${f.y},${f.z}: ${[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => c.cells.nameAt(f.offset(dx, 0, dz))).join(", ")}`);
+  if (!(await c.nav.go({ h: () => 0, done: dry }, { timeout: 600, soft: true, plan: { maxNodes: 12000 } }))) throw new Fail("no_room_for_gravel");
 }
 
 /** One ingot for the lighter, when none was left over from the armour. */
@@ -297,7 +300,14 @@ async function delve(c, found, what) {
   // higher caves hold more teeth than lava: through the rock past them, and only down there by eye
   const deep = level + 14;
   const price = (q) => (q.y > Math.max(low - 3, level + 12) ? Infinity : 2.5 * Math.max(0, q.y - level));
-  const cave = () => { if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
+  // a cave that costs a fight every few steps is left for good: back into the rock and on along the lava level
+  if ((c._caveOff ?? -1) < c.ticks && c.survive.toll() >= 4) {
+    c._caveOff = c.ticks + 6000;
+    eyes.open.clear();
+    c.journal.note(`${what}: too many mobs in this cave, on through the rock`);
+  }
+  const off = (c._caveOff ?? -1) > c.ticks;
+  const cave = () => { if (off) return false; if (c.ticks - eyes.at >= 15) eyes.look(); return !!eyes.best(price); };
   if (c.nav.feet().y <= deep && cave()) {
     c.journal.note(`${what}: walking the cave from ${c.where()}, ${eyes.open.size} places`);
     const r = await eyes.walk({ until: seen, budget: 5000, price: (q) => (q.y > Math.max(c.nav.feet().y + 8, level + 16) ? Infinity : 2.5 * Math.max(0, q.y - level)) });
@@ -316,15 +326,24 @@ async function delve(c, found, what) {
     await c.nav.go(goal.y(level), { mode: "mole", timeout: 12000, until: stop, plan: { cave: 25, openAir: 30 } });
     return;
   }
+  if (off && c._caveOff !== c._turned) { c._turned = c._caveOff; c.memory.lavaDir = away(c, f); }
   const h = (c.memory.lavaDir ??= Math.floor(Math.random() * 4));
   const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][h];
   c.journal.note(`${what}: tunnel ${dx},${dz} at ${f.y}`);
   // short legs and a strong pull forward: in solid rock every step is a dig, a plain search would drown in choices
   let ok = true;
   for (let k = 1; k <= 4 && ok && !stop(); k++) {
-    ok = await c.nav.go(goal.xz({ x: f.x + dx * 14 * k, z: f.z + dz * 14 * k }, 2), { timeout: 2400, until: stop, soft: true, sprint: false, plan: { minY: level - 1, maxY: level + 4, weight: 10 } });
+    ok = await c.nav.go(goal.xz({ x: f.x + dx * 14 * k, z: f.z + dz * 14 * k }, 2), { timeout: 2400, until: stop, soft: true, sprint: false, plan: { minY: level - 1, maxY: level + 4, weight: 10, ...(off ? { cave: 40, openAir: 70 } : {}) } });
   }
   if (!ok && digsLeft(c) > 5) c.memory.lavaDir = (h + 1) % 4;
+}
+
+/** The side of the world with the fewest places of trouble in it: 0 to 3 as in lavaDir. */
+function away(c, f) {
+  const spots = (c.survive.spots ?? []).filter((s) => s.until > c.ticks && Math.hypot(s.x - f.x, s.z - f.z) < 80);
+  const met = spots.length ? spots : c.survive.hostiles(24).map((x) => x.e.position);
+  const pull = ([dx, dz]) => met.reduce((n, s) => { const d = Math.max(4, Math.hypot(s.x - f.x, s.z - f.z)); return n + ((s.x - f.x) * dx + (s.z - f.z) * dz) / d / d; }, 0);
+  return [[1, 0], [0, 1], [-1, 0], [0, -1]].map((d, i) => ({ i, p: pull(d) })).sort((a, b) => a.p - b.p)[0].i;
 }
 
 export const portal = {
@@ -372,13 +391,15 @@ export const nether = {
       await c.nav.go({ done: (x, y, z) => Math.hypot(x - p.x, z - p.z) >= 1.9 && !nearPortal(c, x, y, z), h: () => 0 }, { timeout: 400, soft: true, plan: { maxNodes: 4000 } });
       await c.tick(20);
     }
-    await c.nav.go(goal.near(p, 1), { timeout: 2400, plan: { maxDrop: 2 } });
+    // brushing the portal on the way is enough to be carried: the rest of this walk belongs to the other world
+    await c.nav.go(goal.near(p, 1), { timeout: 2400, until: () => inNether(c), plan: { maxDrop: 2 } });
     c.survive.mute("mob", 200);
     try {
-      await stepTo(c, p);
+      if (!inNether(c)) await stepTo(c, p);
       for (let t = 0; t < 300 && !inNether(c); t++) await c.tick();
     } finally { c.brace?.free(); }
     if (!inNether(c)) throw new Fail("portal_did_not_carry");
+    install(c); // the mobs of this world hit harder: its own rules from the first step
     await c.chunksLoaded();
     const f = c.nav.feet();
     c.remember({ netherPortal: { x: f.x, y: f.y, z: f.z }, foothold: null });
@@ -391,6 +412,7 @@ export const foothold = {
   done: (c) => !!c.memory.foothold,
   ready: (c) => inNether(c) || "not_in_nether",
   async run(c) {
+    install(c);
     const at = c.memory.netherPortal ?? c.nav.feet();
     const home = new Vec3(at.x, at.y, at.z);
     const C = c.cells.refresh();
@@ -514,7 +536,8 @@ const inside = (c, fr) => { const f = c.nav.feet(); const [u, v, w] = fr.local(f
 
 /** A niche left open in the floor is a pit: close it for now, the cast opens it again. */
 async function floor(c, fr) {
-  for (const u of [1, 2]) { const p = fr.at(u, -1); if (c.cells.is(p, F.PASS)) await c.act.place(p); }
+  // the doorway too: braced against the current the bot sneaks, and sneaking it never steps over a hole
+  for (const [u, w] of [[1, 2], [1, 1], [1, 0], [2, 0]]) { const p = fr.at(u, -1, w); if (c.cells.refresh().at(p.x, p.y, p.z) & (F.PASS | F.LAVA)) await c.act.place(p); }
 }
 
 /** Tunnel to the doorway and stand inside the frame. */
@@ -530,9 +553,16 @@ async function enter(c, fr) {
     for (const w of [2, 1]) { await stepTo(c, fr.at(1, 0, w)); if (await scoop(c, fr.at(...WATER_AT[waterInside(c, fr)]))) break; }
     await drain(c, fr);
   }
+  await floor(c, fr);
   await stepTo(c, fr.at(1, 0, 1));
   await floor(c, fr);
-  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w)))) throw new Fail("door_step", `w=${w}`);
+  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w)))) {
+    const why = `w=${w} ${[2, 1, 0].map((q) => [1, 0, -1].map((v) => c.cells.nameAt(fr.at(1, v, q))).join("/")).join(" ")}, at ${c.bot.entity.position.x.toFixed(2)},${c.bot.entity.position.y.toFixed(2)},${c.bot.entity.position.z.toFixed(2)}`;
+    // the same threshold three times: this place will not let the bot in, and a frame just begun is cheap to leave
+    if ((c._door = (c._door ?? 0) + 1) >= 3 && missing(c, fr).length > 5) { c._door = 0; c.brace?.free(); c.remember({ site: null }); }
+    throw new Fail("door_step", why);
+  }
+  c._door = 0;
   c.journal.note("inside the frame");
 }
 
