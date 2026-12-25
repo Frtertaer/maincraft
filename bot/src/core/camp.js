@@ -56,7 +56,10 @@ export async function nightCamp(c) {
 
 /** Out of the rock to the daylight: through solid rock as long as there is some. Returns true under the open sky. */
 export async function ascend(c) {
-  if (openSky(c)) return true;
+  // a thick jungle roof lets little light through and is still the surface
+  const light = () => { const p = c.nav.feet(); return c.bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0; };
+  const out = () => openSky(c) || (c.nav.feet().y >= 60 && light() > 0);
+  if (out()) return true;
   // coming up into the night without iron only means digging in again next to the exit
   if (isNight(c) && c.inv.armorPoints() < 10) { if (!c.nav.sealed()) await c.nav.bunker(); while (isNight(c)) await c.tick(20); }
   const C = c.cells.refresh();
@@ -67,5 +70,6 @@ export async function ascend(c) {
     return roof.get(k);
   };
   await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y) => Math.max(0, 63 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
-  return openSky(c);
+  await c.tick(10);
+  return out() || c.nav.feet().y >= 60;
 }
