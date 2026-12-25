@@ -3,7 +3,7 @@
 // заходу, открытому до кадра, даже если в этом кадре мобу уже дан новый windup.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tapDirector } from "../../server-pack/scripts/director-alien.mjs";
+import { tapDirector, fightMissing } from "../../server-pack/scripts/director-alien.mjs";
 
 /** Поддельный upstream: ack каждого вызова — следующий из очереди. */
 function fakeUpstream(acks) {
@@ -90,4 +90,10 @@ test("рывок в последнюю секунду окна без удара
   assert.equal(ep.lunged, 1, "рывок моба 2 приказан после конца окна");
   assert.deepEqual(ep.missed, { total: 1, late: 1, botHitMob: 0, untouched: 0 });
   assert.deepEqual(ep.noLunge, { total: 1, botHitMob: 0 });
+});
+
+test("окно боя продлевается, только пока об ударах судить не по чему", () => {
+  assert.deepEqual(fightMissing({ windups: 1, lunges: 0, hits: 0 }), ["windups", "lunges", "hits"]);
+  assert.deepEqual(fightMissing({ windups: 6, lunges: 4, hits: 0 }), ["hits"]);
+  assert.deepEqual(fightMissing({ windups: 3, lunges: 1, hits: 1 }), []);
 });

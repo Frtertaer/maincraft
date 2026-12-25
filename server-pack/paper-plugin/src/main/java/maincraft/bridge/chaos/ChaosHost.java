@@ -89,9 +89,7 @@ public final class ChaosHost {
     private final Map<TextDisplay, Long> taunts = new LinkedHashMap<>();
     private final Map<String, Integer> executed = new LinkedHashMap<>();
     private final Map<String, Integer> failed = new LinkedHashMap<>();
-    /** Время исполнения воздействий на главном потоке, мс (поиск точки, появление мобов, лучи): последние 16 и максимум. */
-    private final Map<String, java.util.ArrayDeque<Double>> execMs = new LinkedHashMap<>();
-    private final Map<String, Double> execMaxMs = new LinkedHashMap<>();
+    private final ExecTimes times = new ExecTimes();
     private int errors;
     private int nemesisSpawned;
     private int nemesisInSight;
@@ -140,7 +138,7 @@ public final class ChaosHost {
             Player p = streamer.get();
             if (p == null || !p.isOnline()) r = ControlResult.fail("offline");
             else {
-                long t0 = System.nanoTime();
+                ExecTimes.Mark from = ExecTimes.Mark.now();
                 try {
                     // в мир — параметры без текста и ников зрителей, если так велит donations.showTextInWorld
                     r = run(effect, p, donations.worldParams(source, params));
@@ -148,11 +146,7 @@ public final class ChaosHost {
                     errors++;
                     r = ControlResult.fail("host_error", e.getMessage() != null ? e.getMessage() : e.toString());
                 }
-                double ms = (System.nanoTime() - t0) / 1e6;
-                execMaxMs.merge(effect, ms, Math::max);
-                java.util.ArrayDeque<Double> q = execMs.computeIfAbsent(effect, k -> new java.util.ArrayDeque<>());
-                if (q.size() == 16) q.removeFirst();
-                q.addLast(ms);
+                times.add(effect, from);
             }
         }
         (r.ok() ? executed : failed).merge(effect == null ? "?" : effect, 1, Integer::sum);
@@ -582,16 +576,7 @@ public final class ChaosHost {
         o.add("executed", Json.GSON.toJsonTree(executed));
         o.add("failed", Json.GSON.toJsonTree(failed));
         o.addProperty("errors", errors);
-        JsonObject max = new JsonObject();
-        execMaxMs.forEach((k, v) -> max.add(k, Json.num(Math.round(v * 1000) / 1000.0)));
-        o.add("execMaxMs", max);
-        JsonObject recent = new JsonObject();
-        execMs.forEach((k, q) -> {
-            com.google.gson.JsonArray a = new com.google.gson.JsonArray();
-            for (double v : q) a.add(Json.num(Math.round(v * 1000) / 1000.0));
-            recent.add(k, a);
-        });
-        o.add("execMs", recent);
+        times.writeTo(o);
         o.addProperty("nemesisSpawned", nemesisSpawned);
         o.addProperty("nemesisInSight", nemesisInSight);
         o.add("donations", donations.toJson());

@@ -952,9 +952,17 @@ async function main() {
     const orphanGone = sSeen && (await until(() => !bot.entities[ds.id], 8000));
     metrics.directorOrphanMs = orphanGone ? Date.now() - tOrphan : null;
     check("director: без кадров 3 с (orphan-seconds) моб Директора убран", orphanGone && metrics.directorOrphanMs >= 2000, { ms: metrics.directorOrphanMs, frame: fr3 });
-    const fr4 = await dctl({ op: "frame", labels: true, spawn: [{ did: 3, kind: "spider", x: 0.5, y: -60, z: 12.5 }], orders: [], despawn: [] });
+    // паук — как вернувшаяся немезида: здоровье и броня сверх вида; запрос сверх предела плагин урезает (×2)
+    const fr4 = await dctl({ op: "frame", labels: true, spawn: [{ did: 3, kind: "spider", x: 0.5, y: -60, z: 12.5, hpMul: 99, armorBonus: 4 }], orders: [], despawn: [] });
     const dsp = fr4.data?.spawned?.[0];
     const spSeen = await until(() => dsp && bot.entities[dsp.id], 3000);
+    const strong = await until(() => dsp && tool.world.entities.get(dsp.id), 3000);
+    const armor = await server.query("attribute @e[type=minecraft:spider,limit=1] minecraft:generic.armor get", /Armor for entity .* is ([\d.]+)/, 5000);
+    check("director: немезида крепче своего вида — паук 32 здоровья вместо 16 (просили ×99, предел ×2), броня +4", strong?.maxHp === 32 && strong?.hp === 32 && +armor?.m[1] === 4, {
+      maxHp: strong?.maxHp,
+      hp: strong?.hp,
+      armor: armor?.m[1],
+    });
     const cleanSwitch = await app.control("control.mode", { mode: "clean" });
     const spGone = spSeen && (await until(() => !bot.entities[dsp.id], 3000));
     const refused = await dctl({ op: "frame", labels: true, spawn: [{ did: 4, kind: "zombie", x: 12.5, y: -60, z: 0.5 }], orders: [], despawn: [] });
@@ -1032,9 +1040,9 @@ async function main() {
     metrics.warmupMs = warm && { hub: Number(warm[1]), frames: Number(warm[2]), effects: Number(warm[3]) };
     check("прогрев при включении плагина прошёл (хаб отдал кадры)", warm && Number(warm[2]) >= 3, metrics.warmupMs);
     // воздействие исполняется внутри тика: ≤ 25 мс — половина бюджета тика (50 мс), тик не теряется
-    const execAll = Object.entries(summary?.chaos?.execMs ?? {}).flatMap(([k, xs]) => xs.map((ms) => ({ k, ms })));
-    const slow = execAll.filter((x) => x.ms > 25);
-    check("каждое исполнение воздействия ≤ 25 мс (половина тика), включая первое", execAll.length >= 10 && slow.length === 0, slow);
+    // (в подробностях провала — разбивка плагина: считал поток, собирался мусор или остальное — ожидание)
+    const execMs = Object.values(summary?.chaos?.execMs ?? {}).flat();
+    check("каждое исполнение воздействия ≤ 25 мс (половина тика), включая первое", execMs.length >= 10 && execMs.every((ms) => ms <= 25), summary?.chaos?.slow);
     // ряд телеметрии: когда было хуже всего (окно — 200 тиков = 10 с)
     const series = feed.filter((x) => x.m.t === "telemetry.server").map((x) => ({ s: Math.round((x.at - tOpen) / 100) / 10, bridgeP99: x.m.d.bridgeMs.p99, msptP99: x.m.d.mspt.p99 }));
     const worst = (k) => series.reduce((a, b) => (b[k] > (a?.[k] ?? -1) ? b : a), null);

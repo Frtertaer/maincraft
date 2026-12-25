@@ -18,7 +18,8 @@
  *   2. крадётся на месте (плагин сообщает Директору «крадётся»);
  *   3. у места боя загорается фонарь (командой сервера: ночью в лесу темно, и без света охотник видит стримера в 5 раз
  *      хуже — ударов за окно то 0, то 3); стример ставит три блока и дерётся кулаками с теми, кто подошёл,
- *      подпрыгивая (приземление — шум).
+ *      подпрыгивая (приземление — шум), через раз по 10 с. Подошли слишком редко, чтобы судить об ударах, — окно
+ *      дольше (FIGHT).
  * В конце окна стример уходит в режим наблюдателя (удары больше невозможны), и через 1.5 с, когда дошли все ack,
  * снимается статистика плагина: число ударов в событиях сверяется с его счётчиком точно.
  * Проверки:
@@ -65,6 +66,19 @@ import { printCheck } from "./checks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ALIEN_THRESH = Object.freeze({ tps: 19.5, msptP99: 35, huntersMax: 3, minWindupTicks: 10, minWindupMs: 400 });
+
+/**
+ * Фаза боя. Сколько раз охотники подойдут, — случай: за 120 с в 21 живом прогоне было от 1 до 12 рывков. Если к концу
+ * окна судить об ударах ещё не по чему (меньше windups предупреждений, lunges рывков, hits ударов), оно продлевается на
+ * moreS, не больше moreMax раз; проверки те же и по всему окну. Стример отбивается через раз по guardS: удар кулаком
+ * отбрасывает моба, и рывок не доходит — без промежутков мерить было бы почти нечего.
+ */
+export const FIGHT = Object.freeze({ windups: 3, lunges: 1, hits: 1, moreS: 60, moreMax: 2, guardS: 10 });
+
+/** Чего ещё не хватает, чтобы судить об ударах охотников (пусто — хватает). */
+export function fightMissing(seen) {
+  return ["windups", "lunges", "hits"].filter((k) => seen[k] < FIGHT[k]);
+}
 
 /**
  * Профиль, который возвращает подставной LLM в фазе привычек: числа внутри границ (Директор применяет их как есть),
@@ -812,8 +826,18 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     let turnAt = 0;
     let yaw = bot.entity.yaw;
     let placedTried = false;
-    const total = opts.walk + opts.sneak + opts.fight;
-    while (Date.now() - w0 < total * 1000) {
+    const fightAt = opts.walk + opts.sneak;
+    let total = fightAt + opts.fight;
+    const extended = []; // чего не хватало к концу окна боя, по продлениям
+    const extend = () => {
+      const { windups, lunges } = host.live.state().stats;
+      const missing = fightMissing({ windups, lunges, hits: tapped.tap.hits.length });
+      if (!missing.length || extended.length >= FIGHT.moreMax) return false;
+      extended.push(missing);
+      total += FIGHT.moreS;
+      return true;
+    };
+    while (Date.now() - w0 < total * 1000 || extend()) {
       const s = (Date.now() - w0) / 1000;
       const now = Date.now();
       if (!bot.entity || !(bot.health > 0)) {
@@ -830,7 +854,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
         }
         bot.setControlState("forward", true);
         bot.setControlState("jump", !!bot.entity.isCollidedHorizontally);
-      } else if (s < opts.walk + opts.sneak) {
+      } else if (s < fightAt) {
         bot.setControlState("forward", false);
         bot.setControlState("sprint", false);
         bot.setControlState("jump", false);
@@ -842,7 +866,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
         }
       } else {
         bot.setControlState("sneak", false);
-        if (smp.sneakAfter === null && s > opts.walk + opts.sneak + 2) smp.sneakAfter = host.live.bot.sneaking;
+        if (smp.sneakAfter === null && s > fightAt + 2) smp.sneakAfter = host.live.bot.sneaking;
         if (!placedTried) {
           placedTried = true;
           report.lantern = await lightUp(ctx, vec3);
@@ -854,7 +878,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
           fight.placed++;
           fight.placedNoHunters++;
         }
-        const h = nearestHunter(bot);
+        const h = Math.floor((s - fightAt) / FIGHT.guardS) % 2 === 0 ? nearestHunter(bot) : null;
         if (h && now - lastSwing > 650) {
           lastSwing = now;
           try {
@@ -905,6 +929,7 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     const tap = tapped.tap;
     Object.assign(report, {
       windowS: r2((w1 - w0) / 1000),
+      fightExtended: extended,
       tps: r2(tickRate(tel)),
       mspt: ms.length ? { p50: r2(percentile(ms, 50)), p99: r2(percentile(ms, 99)), max: r2(Math.max(...ms)) } : null,
       alive: { pluginMax: Math.max(0, ...smp.alivePlugin), hostMax: Math.max(0, ...smp.aliveHost), firstHunterS: smp.firstHunterS },
@@ -954,8 +979,8 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
       report.alive.pluginMax >= 1 && report.alive.pluginMax <= ALIEN_THRESH.huntersMax && report.alive.hostMax <= ALIEN_THRESH.huntersMax,
       report.alive,
     );
-    check("Директор слал предупреждения и рывки, плагин их принял", live.stats.windups >= 3 && live.stats.lunges >= 1 && (strikes.windups ?? 0) >= 1, { windups: live.stats.windups, lunges: live.stats.lunges, plugin: strikes });
-    check("удары охотников по стримеру были (охотники не беззубые)", hits.melee >= 1 && (strikes.allowed ?? 0) >= 1, { hits: hits.melee, allowed: strikes.allowed ?? 0 });
+    check("Директор слал предупреждения и рывки, плагин их принял", live.stats.windups >= FIGHT.windups && live.stats.lunges >= FIGHT.lunges && (strikes.windups ?? 0) >= 1, { windups: live.stats.windups, lunges: live.stats.lunges, plugin: strikes });
+    check("удары охотников по стримеру были (охотники не беззубые)", hits.melee >= FIGHT.hits && (strikes.allowed ?? 0) >= 1, { hits: hits.melee, allowed: strikes.allowed ?? 0 });
     check(`каждый удар — после предупреждения ≥ ${ALIEN_THRESH.minWindupTicks} тиков (отметка плагина)`, hits.melee >= 1 && hits.unstamped === 0 && hits.short === 0, hits);
     check(`и по часам сервиса: от приказа windup до удара ≥ ${ALIEN_THRESH.minWindupMs} мс`, hits.melee >= 1 && hits.noOrder === 0 && hits.shortMs === 0, { noOrder: hits.noOrder, shortMs: hits.shortMs, sinceWindupMs: hits.sinceWindupMs });
     check("ударов в событиях столько же, сколько разрешил плагин", hits.melee === (strikes.allowed ?? 0) && report.plugin.droppedEvents === 0, { hits: hits.melee, allowed: strikes.allowed ?? 0, dropped: report.plugin.droppedEvents });
