@@ -558,8 +558,11 @@ fn moderation(v: Vars) -> Result<Moderation> {
         "hold или drop_text",
     )?;
     // запрос живёт столько же, сколько ждёт модератор: SHOW_LLM_TIMEOUT_MS — про реплики мобов
-    let classify_timeout =
-        v.int("SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS", 8000_i64, 500..=30_000)?;
+    let classify_timeout = v.int(
+        "SHOW_MODERATION_CLASSIFIER_TIMEOUT_MS",
+        8000_i64,
+        500..=30_000,
+    )?;
     let classifier = match mode {
         "off" => None,
         _ => llm_config(v, classify_timeout.unsigned_abs())?,
