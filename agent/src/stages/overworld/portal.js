@@ -3903,6 +3903,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         break;
       }
       lastSr = sr;
+      if (sr?.cooled || sr?.reason === "speedrun-cool") return sr;
       if (!sr || !sr?.acted || sr?.nostall) return sr;
     }
     if (!fellBack && lastSr) return lastSr;
