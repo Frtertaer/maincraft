@@ -12,6 +12,7 @@ import leaveNether from "./leave_nether.js";
 import stronghold from "./stronghold.js";
 import endPortal from "./end_portal.js";
 import dragon from "./dragon.js";
+import archer from "./archer.js";
 
 /**
  * Facts that close whole parts of the route. They live in c.memory, survive a restart, and are taken back when they stop being true:
@@ -26,7 +27,7 @@ export const ROUTE = until("dragonDead", [
   ...until("kit", [wood, hunt, stone, iron]), mark("kit", "kit"),
   ...TO_NETHER,
   ...until("netherDone", [fortress, rods, pearls, eyes]), mark("eyes_made", "netherDone"),
-  leaveNether, stronghold, endPortal, dragon,
+  leaveNether, archer, stronghold, endPortal, dragon,
 ]);
 
 /** The stand starts in the middle of the game: LIVE_STAGE -> the first stage that matters there. */

@@ -2,7 +2,7 @@
 const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt"];
 const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
 const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
-const JUNK = /^(gravel|sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|feather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|flint_dup)$/;
+const JUNK = /^(sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|flint_dup)$/;
 const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew", "chorus_fruit", "golden_apple", "enchanted_golden_apple"]);
 
 export class Inv {
@@ -92,7 +92,7 @@ export class Inv {
     const { bot } = this.ctx;
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
       const fill = this.items.filter((i) => FILL.includes(i.name));
-      const junk = this.items.find((i) => JUNK.test(i.name)) ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
+      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
       if (!junk) return false;
       await this.ctx.quietly("toss", () => bot.tossStack(junk), 40);
       await this.ctx.tick(2);

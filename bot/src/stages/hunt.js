@@ -30,7 +30,7 @@ export default {
   },
 };
 
-function nearest(c) {
+export function nearest(c) {
   const me = c.bot.entity.position;
   return Object.values(c.bot.entities)
     .filter((e) => PREY[e.name] && e.isValid && !(c.badPrey?.has(e.id)) && !c.survive.unsafe(e.position) && Math.abs(e.position.y - me.y) < 24)
@@ -38,7 +38,7 @@ function nearest(c) {
     .sort((a, b) => a.s - b.s)[0]?.e ?? null;
 }
 
-async function kill(c, prey) {
+export async function kill(c, prey) {
   const at = () => prey.position.floored();
   const alive = () => c.bot.entities[prey.id]?.isValid;
   const t0 = c.ticks;
