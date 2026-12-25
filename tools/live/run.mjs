@@ -122,6 +122,8 @@ const stops = new Set();
 async function oneRun({ seed, save }, idx) {
   const id = save ? `from-${save.id}` : `fresh-${seed}`;
   const dir = path.join(opt.out, id);
+  // каждый прогон с чистого листа: память бота или мир от прошлого запуска в том же каталоге были бы подсказкой
+  for (const f of ["server", "save", "memory.json", "journal.jsonl", "bot.log", "trace.jsonl", "result.json", "console.log"]) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const port = opt.port + idx;
   const paper = new Paper({ template: opt.template, dir: path.join(dir, "server"), port, seed, heapMb: opt.heap, view: opt.view, sim: opt.sim, difficulty: opt.difficulty, hardcore: opt.hardcore });
