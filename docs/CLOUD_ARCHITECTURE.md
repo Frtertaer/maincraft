@@ -356,6 +356,15 @@ show-сервиса (M15): читает каналы `mode` и `donation`, ко�
   Отказы считаются в `stats().abilities`. На живом Paper это проверяет `paper-it.mjs` (фаза 8b): бот видит
   временный булыжник моба, блок мира моб не ломает (`not_streamer_block`), блок, поставленный стримером, ломает,
   `clear` возвращает временный блок; эндермен телепортируется в точку приказа, а к стримеру ближе 2 блоков — отказ.
+- **Хост Директора в плагине по частям** (пакет `maincraft.bridge.director`). `DirectorHost` принимает
+  `control.director` и ведёт такт; общее для частей — `DirectorStage`: мобы на сцене, стример, очередь событий для ack,
+  область среза. Части:
+  - `StrikeController` — стойка, рывок, запрет нечестного урона (правила — `StrikeGuard`);
+  - `AbilityController` — `break`, `place`, `tower`, `teleport`; `StageBlocks` — временный булыжник и блоки стримера
+    (учёт — `TempBlocks`);
+  - `NoiseListener` — шумы стримера (прореживание — `NoiseGate`); `MobEvents` — урон, смерть и превращение мобов;
+  - `TerrainJobs` — снимки чанков и обход; `MobSpawner` — виды и место появления; `DirectorMob` — приказ и путь одного
+    моба.
 - **Отказы** кадра и среза: `clean_mode`, `offline`, `too_many`, `bad_request`, `bad_size`, `out_of_area`, `busy`,
   `unknown_op`; появления: `unknown_kind`, `peaceful`, `capacity`, `bad_point`, `too_far`, `no_spot`,
   `spawn_blocked`.

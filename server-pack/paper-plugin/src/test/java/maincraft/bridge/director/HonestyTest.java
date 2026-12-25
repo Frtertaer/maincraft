@@ -107,14 +107,24 @@ class HonestyTest {
 
     @Test
     void noiseKindsAndRadii() {
-        assertEquals("step", DirectorHost.noiseKind("step"));
-        assertNull(DirectorHost.noiseKind("flap"));
-        assertNull(DirectorHost.noiseKind("sculk_sensor_tendrils_clicking"));
-        assertEquals(10, DirectorHost.noiseRadius("step", true));
-        assertEquals(6, DirectorHost.noiseRadius("step", false));
-        assertEquals(24, DirectorHost.noiseRadius("explode", false));
-        assertTrue(DirectorHost.MODES.containsAll(List.of("windup", "lunge")));
-        assertTrue(DirectorHost.ABILITIES.containsAll(List.of("break", "place", "tower", "teleport")));
+        assertEquals("step", NoiseListener.noiseKind("step"));
+        assertNull(NoiseListener.noiseKind("flap"));
+        assertNull(NoiseListener.noiseKind("sculk_sensor_tendrils_clicking"));
+        assertEquals(10, NoiseListener.noiseRadius("step", true));
+        assertEquals(6, NoiseListener.noiseRadius("step", false));
+        assertEquals(24, NoiseListener.noiseRadius("explode", false));
+    }
+
+    @Test
+    void orderNamesAreLowercaseAndUnknownOnesAreIgnored() {
+        assertEquals(DirectorMob.Mode.WINDUP, DirectorMob.Mode.of("windup"));
+        assertEquals(DirectorMob.Mode.LUNGE, DirectorMob.Mode.of("lunge"));
+        assertNull(DirectorMob.Mode.of("LUNGE"));
+        assertNull(DirectorMob.Mode.of("fly"));
+        assertNull(DirectorMob.Mode.of(null));
+        for (String id : List.of("break", "place", "tower", "teleport")) assertEquals(id, AbilityController.Ability.of(id).id);
+        assertNull(AbilityController.Ability.of("heal"));
+        assertNull(AbilityController.Ability.of(null));
     }
 
     /** Рамка сущности ширины w и высоты h, стоящей в (x, y, z). */
@@ -126,14 +136,14 @@ class HonestyTest {
     void lungeReachMatchesVanillaMelee() {
         // зомби (0.6 × 1.95) и игрок (0.6 × 1.8): по оси достаёт до 0.3 + (√2.04 − 0.6) + 0.3 ≈ 1.43 блока между центрами
         BoundingBox zombie = box(0, 64, 0, 0.6, 1.95);
-        assertTrue(DirectorHost.inMeleeReach(zombie, box(1.4, 64, 0, 0.6, 1.8)), "1.4 блока — достаёт");
-        assertTrue(DirectorHost.inMeleeReach(zombie, box(1.4, 64, 1.4, 0.6, 1.8)), "по диагонали рамки тоже пересекаются");
-        assertFalse(DirectorHost.inMeleeReach(zombie, box(1.5, 64, 0, 0.6, 1.8)), "1.5 блока — нет");
-        assertFalse(DirectorHost.inMeleeReach(zombie, box(1, 66.5, 0, 0.6, 1.8)), "игрок над головой — по вертикали досягаемость не растёт");
-        assertTrue(DirectorHost.inMeleeReach(zombie, box(1, 65.5, 0, 0.6, 1.8)), "игрок на блоке рядом — достаёт");
+        assertTrue(StrikeController.inMeleeReach(zombie, box(1.4, 64, 0, 0.6, 1.8)), "1.4 блока — достаёт");
+        assertTrue(StrikeController.inMeleeReach(zombie, box(1.4, 64, 1.4, 0.6, 1.8)), "по диагонали рамки тоже пересекаются");
+        assertFalse(StrikeController.inMeleeReach(zombie, box(1.5, 64, 0, 0.6, 1.8)), "1.5 блока — нет");
+        assertFalse(StrikeController.inMeleeReach(zombie, box(1, 66.5, 0, 0.6, 1.8)), "игрок над головой — по вертикали досягаемость не растёт");
+        assertTrue(StrikeController.inMeleeReach(zombie, box(1, 65.5, 0, 0.6, 1.8)), "игрок на блоке рядом — достаёт");
         // паук шире (1.4): достаёт дальше
-        assertTrue(DirectorHost.inMeleeReach(box(0, 64, 0, 1.4, 0.9), box(1.8, 64, 0, 0.6, 1.8)));
-        assertEquals(Math.sqrt(2.04) - 0.6, DirectorHost.MELEE_REACH, 1e-12);
+        assertTrue(StrikeController.inMeleeReach(box(0, 64, 0, 1.4, 0.9), box(1.8, 64, 0, 0.6, 1.8)));
+        assertEquals(Math.sqrt(2.04) - 0.6, StrikeController.MELEE_REACH, 1e-12);
         // рамка моба не меняется: проверка не портит рамку, которую вернул сервер
         assertEquals(0.6, zombie.getWidthX(), 1e-12);
     }
