@@ -25,6 +25,23 @@ export function plate(name, p, open = yes(p.open)) {
   return !open ? SIDE[BACK[p.facing]] : SIDE[p.hinge === "right" ? BACK[LEFT[p.facing]] : LEFT[p.facing]];
 }
 
+/** Empty slots for what the farm gives: with a full bag five rods lay under the bot's feet and it walked over them. */
+const USELESS = /_wool$|_carpet$|^(soul_sand|soul_soil|sandstone|red_sandstone|weeping_vines|twisting_vines|nether_wart_block|warped_wart_block|shroomlight|raw_gold|gold_nugget|glowstone_dust|quartz|stone_sword|wooden_sword|crimson_fungus|warped_fungus|crimson_roots|warped_roots|nether_sprouts|crimson_nylium|warped_nylium|magma_block|bone_block|gravel|sand|dirt|coarse_dirt)$/;
+export async function room(c, n = 3) {
+  const { inv, bot } = c, t0 = c.ticks;
+  for (let k = 0; k < 16 && inv.freeSlots() < n; k++) {
+    const blocks = inv.items.filter((i) => /^(netherrack|basalt|tuff|andesite|diorite|granite)$/.test(i.name)).sort((a, b) => a.count - b.count);
+    const total = blocks.reduce((s, i) => s + i.count, 0);
+    const it = inv.items.find((i) => USELESS.test(i.name)) ?? (blocks.length && total - blocks[0].count >= 128 ? blocks[0] : null);
+    if (!it) break;
+    await c.quietly("toss", () => bot.tossStack(it), 40);
+    await c.tick(2);
+  }
+  if (inv.freeSlots() < n) await inv.tidy({ keepFree: n });
+  if (c.ticks > t0) c.journal.log("note", { text: `free slots ${inv.freeSlots()}` });
+  return inv.freeSlots() > 0;
+}
+
 /** Doors and hatches out of the wood in the bag: three doors are six planks, two trapdoors as many. */
 export async function hatches(c) {
   const { inv, act } = c;
@@ -36,7 +53,7 @@ export async function hatches(c) {
     if (!planks) break;
     const name = planks.replace("_planks", `_${kind}`);
     if (!c.nav.sealed()) await c.nav.bunker();
-    await act.craft(name, want);
+    await act.craft(name, want, { keepTable: kind === "door" && !inv.has(/_trapdoor$/) });
   }
   c.journal.log("note", { text: `doors ${inv.count(/_door$/)}, hatches ${inv.count(/_trapdoor$/)}, wood ${inv.items.filter((i) => /_(log|planks|stem)$/.test(i.name)).map((i) => `${i.count} ${i.name}`).join(", ")}${act.why ? `, ${act.why}` : ""}` });
 }

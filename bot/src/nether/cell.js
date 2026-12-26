@@ -18,7 +18,7 @@ import { goal } from "../core/nav.js";
 import { Fail } from "../core/errors.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint, seesMe } from "./rays.js";
-import { Hatch } from "./hatch.js";
+import { Hatch, room } from "./hatch.js";
 import { starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
@@ -737,6 +737,7 @@ export class Farm {
     const { S, y, low } = this.L;
     this.phase = "collect";
     this.stats.trips++;
+    if (inv.freeSlots() < 1) await room(c, 2);
     const n00 = inv.count("blaze_rod");
     for (let i = 0; i < 4 && this.y > low; i++) if (!(await this.sink())) throw new Fail("cell_sink");
     const clamp = (v) => Math.max(-1, Math.min(1, v));
