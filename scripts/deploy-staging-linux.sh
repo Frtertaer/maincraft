@@ -12,8 +12,8 @@
 #   sudo scripts/deploy-staging-linux.sh --releases                # список выпусков
 #   sudo scripts/deploy-staging-linux.sh --uninstall [--purge]     # убрать staging (мир — по желанию)
 #
-# Выпуски. Каждая установка кладёт свой код в <каталог>/releases/<выпуск>: jar плагина, его config.yml и код
-# show-сервиса; ссылка <каталог>/current — на действующий выпуск. Мир, секреты (paper.env, show.env), отзыв токенов
+# Выпуски. Каждая установка кладёт свой код в <каталог>/releases/<выпуск>: jar плагина, его config.yml и show-сервис
+# (код, а на Rust — и бинарник); ссылка <каталог>/current — на действующий выпуск. Мир, секреты (paper.env, show.env), отзыв токенов
 # и состояние (state/) у выпусков общие: обновление и откат их не меняют. Установка того же кода нового выпуска не
 # создаёт. Хранятся 5 последних выпусков (--keep), текущий и прежний — всегда; журнал — releases/HISTORY.
 #
@@ -32,15 +32,19 @@
 #   --paper-jar FILE    готовый paper-1.21.1-133.jar (иначе — скачать с fill-data.papermc.io, сверить SHA-256)
 #   --plugin-jar FILE   MaincraftBridge-*.jar (иначе — server-pack/paper-plugin/build/libs; если jar там нет или он
 #                       собран не из текущих исходников, скрипт собирает его сам: scripts/build-plugin.sh)
-#   --no-build          не собирать плагин: без свежего jar в build/libs (и без --plugin-jar) — отказ
+#   --service rust|node show-сервис на Rust (один бинарник) или на Node.js: API, настройки и файлы состояния у них одни.
+#                       По умолчанию — как в текущем выпуске; новая установка берёт Rust, если бинарник уже собран или
+#                       его есть чем собрать (scripts/build-service.sh), иначе Node.js. ИИ-Директор — всегда на Node.js
+#   --service-bin FILE  готовый бинарник maincraft-show, например из артефактов CI: show-сервис на Rust без сборки
+#   --no-build          ничего не собирать: без свежего jar в build/libs (и без --plugin-jar) — отказ
 #   --memory SIZE       куча Java для Paper staging (2G, не меньше 512M)
 #   --cpu-quota PCT     потолок CPU для Paper staging в % одного ядра (половина ядер машины, не меньше 100)
 #   --allow-low-memory  ставить, даже если свободной памяти меньше, чем нужно staging (по умолчанию — отказ)
 #   --seed SEED         сид мира staging (пусто — случайный)
 #   --user NAME         пользователь служб (show-staging; создаётся при установке от root с systemd)
 #   --no-systemd        без systemd: start.sh и stop.sh в каталоге установки, процессы от текущего пользователя
-#   --rollback          вернуть выпуск, действовавший до текущего: службы останавливаются, плагин, его конфиг и код
-#                       show-сервиса берутся из того выпуска; запуск — если staging работал или задан --start.
+#   --rollback          вернуть выпуск, действовавший до текущего: службы останавливаются, плагин, его конфиг и
+#                       show-сервис берутся из того выпуска; запуск — если staging работал или задан --start.
 #                       Повторный --rollback возвращает обратно. Порты и режим (systemd или нет) — как при установке
 #   --releases          показать выпуски (текущий отмечен) и выйти
 #   --uninstall         остановить и убрать staging: службы и их юниты, выпуски, Paper, start.sh и stop.sh. Мир,
@@ -80,6 +84,8 @@ PROD_PORT=25565
 PROD_DIR=""
 PAPER_JAR=""
 PLUGIN_JAR=""
+SERVICE=""
+SERVICE_BIN=""
 MEMORY=2G
 CPU_QUOTA=""
 ALLOW_LOW_MEM=0
@@ -94,7 +100,6 @@ ACTION=install
 PURGE=0
 KEEP=5
 BUILD=1
-BUILD_PLUGIN=0
 
 usage() { sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 die() {
@@ -123,6 +128,8 @@ while [ $# -gt 0 ]; do
     --prod-dir) val "$@"; PROD_DIR="$2"; shift 2 ;;
     --paper-jar) val "$@"; PAPER_JAR="$2"; shift 2 ;;
     --plugin-jar) val "$@"; PLUGIN_JAR="$2"; shift 2 ;;
+    --service) val "$@"; SERVICE="$2"; shift 2 ;;
+    --service-bin) val "$@"; SERVICE_BIN="$2"; shift 2 ;;
     --memory) val "$@"; MEMORY="$2"; shift 2 ;;
     --cpu-quota) val "$@"; CPU_QUOTA="$2"; shift 2 ;;
     --allow-low-memory) ALLOW_LOW_MEM=1; shift ;;
@@ -143,6 +150,9 @@ done
 [ "$PURGE" = 0 ] || [ "$ACTION" = uninstall ] || bad "--purge — только вместе с --uninstall"
 [[ "$KEEP" =~ ^[0-9]{1,2}$ ]] && [ "$((10#$KEEP))" -ge 2 ] && [ "$((10#$KEEP))" -le 50 ] || bad "--keep: от 2 до 50 выпусков, получено $KEEP"
 KEEP=$((10#$KEEP))
+case "$SERVICE" in '' | rust | node) ;; *) bad "--service: rust или node, получено $SERVICE" ;; esac
+[ "$SERVICE" != node ] || [ -z "$SERVICE_BIN" ] || bad "--service-bin — бинарник на Rust, а --service node"
+[ "$ACTION" = install ] || [ -z "$SERVICE$SERVICE_BIN" ] || bad "--service и --service-bin — только при установке: --rollback возвращает show-сервис того выпуска"
 
 # общие функции установки: вывод, запись файлов, порты, выпуски, код show-сервиса, env-файлы
 DEPLOY_WHAT=staging
@@ -444,27 +454,8 @@ fi # install: диск, память, ресурсы
 CACHE_PAPER="$ROOT/server-pack/.cache/paper-$PAPER_VERSION-$PAPER_BUILD/$PAPER_NAME"
 paper_ok() { [ -f "$1" ] && [ "$(sha256sum "$1" | awk '{print $1}')" = "$PAPER_SHA256" ]; }
 if [ "$ACTION" = install ]; then
-if [ -n "$PLUGIN_JAR" ]; then
-  [ -f "$PLUGIN_JAR" ] || fail "--plugin-jar: нет файла $PLUGIN_JAR"
-elif PLUGIN_STATE=$("$ROOT/scripts/build-plugin.sh" --check); then
-  PLUGIN_JAR=$PLUGIN_STATE
-elif [ "$BUILD" = 0 ]; then
-  fail "$PLUGIN_STATE: соберите плагин (scripts/build-plugin.sh) или передайте --plugin-jar"
-else
-  # jar нет или он собран не из текущих исходников: соберём сами, от владельца рабочей копии
-  BUILD_PLUGIN=1
-  BUILD_AS=$(stat -c %U "$ROOT/server-pack/paper-plugin")
-  # тот же выбор JDK, что у сборки: JAVA_HOME, если там JDK 21+, иначе javac из PATH (под sudo JAVA_HOME бывает старым)
-  if ! BUILD_JDK=$("$ROOT/scripts/build-plugin.sh" --jdk); then
-    fail "$PLUGIN_STATE, а для сборки $BUILD_JDK — или --plugin-jar"
-  elif [ "$(id -un)" != "$BUILD_AS" ] && { [ "$IS_ROOT" != 1 ] || ! command -v runuser > /dev/null 2>&1; }; then
-    fail "$PLUGIN_STATE, а рабочая копия принадлежит $BUILD_AS: соберите плагин от него (scripts/build-plugin.sh) или --plugin-jar"
-  else
-    note "$PLUGIN_STATE — плагин будет собран: scripts/build-plugin.sh от $BUILD_AS (тесты JUnit, Paper — из той же сборки)"
-    note "сборка: $BUILD_JDK"
-  fi
-fi
-[ -n "$PLUGIN_JAR" ] && [ -f "$PLUGIN_JAR" ] && ok "плагин: $(basename "$PLUGIN_JAR")"
+pick_plugin
+pick_service
 if [ -n "$PAPER_JAR" ]; then
   if [ ! -f "$PAPER_JAR" ]; then
     fail "--paper-jar: нет файла $PAPER_JAR"
@@ -492,7 +483,7 @@ if [ "$ACTION" = rollback ]; then
   if [ -z "$PREV_ID" ]; then
     fail "вернуть некуда: в $REL_DIR нет прежнего выпуска (--releases — список)"
   else
-    ok "откат: ${CUR_ID:-?} → $PREV_ID (плагин $(release_get "$PREV_ID" plugin), коммит $(release_get "$PREV_ID" commit))"
+    ok "откат: ${CUR_ID:-?} → $PREV_ID (плагин $(release_get "$PREV_ID" plugin), show-сервис на $(service_title "$(release_service "$PREV_ID")"), коммит $(release_get "$PREV_ID" commit))"
   fi
 fi
 
@@ -566,24 +557,11 @@ if [ "$ACTION" = uninstall ]; then
   exit 0
 fi
 
-# --- 4. сборка плагина (до любых изменений в staging) и установка
-if [ "$BUILD_PLUGIN" = 1 ]; then
-  say "== сборка плагина из исходников =="
-  if [ "$DRY" = 1 ]; then
-    note "[dry-run] scripts/build-plugin.sh от $BUILD_AS"
-    PLUGIN_JAR="$ROOT/server-pack/paper-plugin/build/libs/MaincraftBridge-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/server-pack/paper-plugin/build.gradle.kts" | head -n 1).jar"
-  else
-    if [ "$(id -un)" = "$BUILD_AS" ]; then
-      "$ROOT/scripts/build-plugin.sh"
-    else
-      # от владельца рабочей копии: build/, .gradle и кеш Paper остаются его, а не root
-      runuser -u "$BUILD_AS" -- env "PATH=$PATH" "$ROOT/scripts/build-plugin.sh"
-    fi
-    PLUGIN_JAR=$("$ROOT/scripts/build-plugin.sh" --check) || die "после сборки плагин не свежий: $PLUGIN_JAR"
-    ok "плагин собран: $(basename "$PLUGIN_JAR")"
-  fi
-  if [ -z "$PAPER_JAR" ] && ! paper_ok "$PREFIX/paper/$PAPER_NAME" && paper_ok "$CACHE_PAPER"; then PAPER_JAR=$CACHE_PAPER; fi
-fi
+# --- 4. сборка (до любых изменений в staging) и установка
+build_plugin
+build_service
+# сборка плагина скачивает и Paper
+if [ -z "$PAPER_JAR" ] && ! paper_ok "$PREFIX/paper/$PAPER_NAME" && paper_ok "$CACHE_PAPER"; then PAPER_JAR=$CACHE_PAPER; fi
 say "== установка в $PREFIX =="
 WAS_INSTALLED=0
 if [ -f "$PREFIX/$MARKER" ]; then WAS_INSTALLED=1; fi
@@ -655,17 +633,7 @@ EOF
 PLUGIN_CFG=$(sed -e "s/^  port: [0-9]*$/  port: $BRIDGE_PORT/" -e 's/^  host: .*$/  host: 127.0.0.1/' -e 's/^mode: .*$/mode: clean/' "$ROOT/server-pack/paper-plugin/src/main/resources/config.yml")
 grep -q "^  port: $BRIDGE_PORT$" <<< "$PLUGIN_CFG" || die "не удалось задать порт моста в config.yml плагина"
 
-# Выпуск: jar плагина, его config.yml и код show-сервиса — модули без тестов и зависимостей (только Node) и скрипты
-# (show_files в deploy-common.sh). Имя выпуска — время UTC и хеш содержимого: тот же код повторно выпуском не становится.
-PLUGIN_BASE=$(basename "$PLUGIN_JAR")
-SHOW_SHA=$(tree_sha "$ROOT")
-if [ "$BUILD_PLUGIN" = 1 ] && [ "$DRY" = 1 ]; then
-  PLUGIN_SHA=planned # jar соберётся заново: каким будет выпуск, до сборки не известно
-else
-  PLUGIN_SHA=$(sha256sum "$PLUGIN_JAR" | cut -d' ' -f1)
-fi
-CFG_SHA=$(printf '%s\n' "$PLUGIN_CFG" | sha256sum | cut -d' ' -f1)
-CONTENT=$(printf '%s %s %s %s\n' "$SHOW_SHA" "$PLUGIN_BASE" "$PLUGIN_SHA" "$CFG_SHA" | sha256sum | cut -c1-12)
+content_of_release "$(printf '%s\n' "$PLUGIN_CFG" | sha256sum | cut -d' ' -f1)"
 
 # установка прежней версией скрипта (код в $PREFIX/show, без выпусков) становится выпуском: к ней вернёт --rollback
 if [ "$WAS_INSTALLED" = 1 ] && [ ! -L "$CURRENT" ] && [ -d "$PREFIX/show/modules" ]; then
@@ -693,32 +661,8 @@ if [ "$WAS_INSTALLED" = 1 ] && [ ! -L "$CURRENT" ] && [ -d "$PREFIX/show/modules
     note "прежний код $PREFIX/show без плагина рядом убран: вернуться к нему нельзя"
   fi
 fi
-CUR_ID=$(current_release)
-REL_ID=$(release_by_content "$CONTENT")
-if [ -n "$REL_ID" ] && [ "$REL_ID" = "$CUR_ID" ]; then
-  REL_ACTION=reinstall
-  note "код тот же, что в текущем выпуске $REL_ID: новый выпуск не нужен, плагин и конфиг ставятся заново"
-elif [ -n "$REL_ID" ]; then
-  REL_ACTION=update
-  note "код тот же, что в выпуске $REL_ID: он и станет текущим"
-else
-  # выпуски упорядочены по времени в имени: двух выпусков в одну секунду не бывает
-  REL_T=$(date -u +%Y%m%dT%H%M%SZ)
-  while [ "$DRY" != 1 ] && compgen -G "$REL_DIR/$REL_T-*" > /dev/null; do
-    sleep 1
-    REL_T=$(date -u +%Y%m%dT%H%M%SZ)
-  done
-  REL_ID="$REL_T-$CONTENT"
-  REL_ACTION=$([ "$WAS_INSTALLED" = 1 ] && echo update || echo install)
-  if [ "$DRY" = 1 ]; then
-    note "[dry-run] выпуск $REL_ID → $REL_DIR/$REL_ID: plugin/$PLUGIN_BASE, plugin/config.yml, show/ — modules/ (без test/ и node_modules/), $(show_scripts); RELEASE"
-    put "$REL_DIR/$REL_ID/plugin/config.yml" 644 <<< "$PLUGIN_CFG"
-  else
-    rm -rf -- "${REL_DIR:?}"/.new.*
-    make_release "$REL_ID"
-    ok "выпуск $REL_ID собран: плагин $PLUGIN_BASE, код show-сервиса $(cut -c1-12 <<< "$SHOW_SHA") (копии сверены по SHA-256)"
-  fi
-fi
+if [ "$DRY" != 1 ]; then upgrade_releases; fi
+choose_release "$WAS_INSTALLED"
 
 # секреты: новые при первой установке, прежние при обновлении; в вывод не попадают
 BRIDGE_SECRET=$(old_secret MAINCRAFT_BRIDGE_SECRET)
@@ -822,9 +766,11 @@ StartLimitBurst=5
 [Service]
 User=$SVC_USER
 Group=$SVC_USER
-# код — из действующего выпуска: $PREFIX/current → releases/<выпуск> (--rollback подменяет ссылку)
+# сервис — из действующего выпуска: $PREFIX/current → releases/<выпуск> (--rollback подменяет ссылку); run запускает
+# его бинарник на Rust или его код на Node.js
 WorkingDirectory=$PREFIX/current/show
-ExecStart=$NODE_BIN $PREFIX/current/show/scripts/show-service.mjs --env $PREFIX/show.env
+Environment=SHOW_DIRECTOR_NODE=$NODE_BIN
+ExecStart=$PREFIX/current/show/run --env $PREFIX/show.env
 Restart=on-failure
 RestartSec=5
 MemoryMax=${SHOW_MAX_MB}M
@@ -865,7 +811,7 @@ if alive paper; then echo "paper уже запущен (PID \$(cat "\$P/run/pape
   echo "paper: PID \$(cat "\$P/run/paper.pid"), лог \$P/logs/paper.log"
 fi
 if alive show; then echo "show уже запущен (PID \$(cat "\$P/run/show.pid"))"; else
-  (cd "\$P/current/show" && lower && exec $LOWER nohup $NODE_BIN "\$P/current/show/scripts/show-service.mjs" --env "\$P/show.env" >> "\$P/logs/show.log" 2>&1 < /dev/null) &
+  (cd "\$P/current/show" && export SHOW_DIRECTOR_NODE=$NODE_BIN && lower && exec $LOWER nohup ./run --env "\$P/show.env" >> "\$P/logs/show.log" 2>&1 < /dev/null) &
   echo \$! > "\$P/run/show.pid"
   echo "show: PID \$(cat "\$P/run/show.pid"), лог \$P/logs/show.log"
 fi
@@ -906,7 +852,7 @@ say "== готово$([ "$DRY" = 1 ] && echo " (dry-run: ничего не из�
 say "  каталог:      $PREFIX (мир world-staging, логи $([ "$SYSTEMD" = 1 ] && echo "journalctl -u $UNIT_PAPER -u $UNIT_SHOW" || echo "$PREFIX/logs"))"
 say "  Minecraft:    ${MC_IP:-0.0.0.0}:$MC_PORT ($([ "$PUBLIC" = 1 ] && echo "online-mode и белый список: /whitelist add <ник> в консоли" || echo "только с этой машины"))"
 say "  мост плагина: ws://127.0.0.1:$BRIDGE_PORT/bridge (режим clean по умолчанию)"
-say "  show-сервис:  http://$HTTP_HOST:$HTTP_PORT (оверлей /overlay, REST /api/v1, WS /api/v1/bridge; docs/WEB_API.md)"
+say "  show-сервис:  http://$HTTP_HOST:$HTTP_PORT, на $(service_title "$SERVICE") (оверлей /overlay, REST /api/v1, WS /api/v1/bridge; docs/WEB_API.md)"
 say "  токен OBS:    sudo sh -c 'set -a; . $PREFIX/show.env; $NODE_BIN $PREFIX/current/show/scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role overlay --ttl 90d --overlay-url http://127.0.0.1:$HTTP_PORT'"
 say "  отзыв токена: номер (jti) строкой в $PREFIX/revoked-tokens — сервис закроет такие соединения сам"
 if [ "$SYSTEMD" = 1 ]; then

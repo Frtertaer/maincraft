@@ -9,7 +9,7 @@ Show-сервис: оверлей для OBS Browser Source, REST и WebSocket �
   --env FILE      файл KEY=value с настройками; переменные окружения процесса сильнее файла
   --host ADDR     адрес HTTP и WS (сильнее SHOW_HTTP_HOST; по умолчанию 127.0.0.1 — наружу через TLS-прокси)
   --port N        порт HTTP и WS (сильнее SHOW_HTTP_PORT; по умолчанию 8790)
-  --version       версия
+  --version       версия и хеш исходников, из которых собрана программа (scripts/build-service.sh)
   -h, --help      эта справка
 
 Главные настройки (все — docs/WEB_API.md, раздел 1):

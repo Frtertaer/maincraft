@@ -20,6 +20,8 @@ use std::time::Duration;
 
 pub const SERVICE_NAME: &str = "maincraft-show";
 pub const SERVICE_VERSION: &str = "0.1.0";
+/// Хеш исходников, из которых собран бинарник: его передаёт сборка `scripts/build-service.sh`.
+pub const SOURCES: Option<&str> = option_env!("MAINCRAFT_SHOW_SOURCES");
 pub const API_PREFIX: &str = "/api/v1";
 pub const BRIDGE_PATH: &str = "/api/v1/bridge";
 /// Команд control.* через REST в секунду на токен.

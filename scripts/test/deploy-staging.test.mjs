@@ -189,11 +189,15 @@ test("systemd: в юнитах потолки памяти и CPU, полови�
     }
     assert.match(p.get("ExecStart"), / -Xms1024M -Xmx2G /);
     assert.equal(s.get("WorkingDirectory"), join(prefix, "current/show"), "код show-сервиса — из действующего выпуска");
-    assert.ok(s.get("ExecStart").includes(` ${join(prefix, "current/show/scripts/show-service.mjs")} --env ${join(prefix, "show.env")}`), s.get("ExecStart"));
+    assert.equal(s.get("ExecStart"), `${join(prefix, "current/show/run")} --env ${join(prefix, "show.env")}`);
+    assert.match(s.get("Environment"), /^SHOW_DIRECTOR_NODE=\/.*node$/, "где Node.js — для кода на Node.js и для Директора");
 
-    // systemd-analyze verify: неизвестный ключ или кривое значение — замечание в выводе
+    // systemd-analyze verify: неизвестный ключ или кривое значение — замечание в выводе. Программу из ExecStart он ищет
+    // на диске, а запуск show-сервиса появляется вместе с выпуском
+    mkdirSync(join(prefix, "current/show"), { recursive: true });
+    writeFileSync(s.get("ExecStart").split(" ")[0], "#!/bin/sh\n", { mode: 0o755 });
     const units = join(dir, "units");
-    spawnSync("mkdir", ["-p", units]);
+    mkdirSync(units);
     writeFileSync(join(units, "show-staging-paper.service"), paper + "\n");
     writeFileSync(join(units, "show-staging-show.service"), show + "\n");
     const v = spawnSync("systemd-analyze", ["verify", "--man=no", "show-staging-paper.service", "show-staging-show.service"], { cwd: units, encoding: "utf8" });
@@ -254,7 +258,7 @@ function jars(dir) {
   // A и B — одно имя файла, разное содержимое (пересобранный плагин той же версии); C — другая версия
   return { A: make("a", "MaincraftBridge-9.9.1.jar", "plugin A"), B: make("b", "MaincraftBridge-9.9.1.jar", "plugin B"), C: make("c", "MaincraftBridge-9.9.2.jar", "plugin C") };
 }
-const installArgs = (prefix) => ["--accept-eula", "--no-systemd", "--prefix", prefix, ...PORTS, "--memory", "768M", "--paper-jar", PAPER_JAR];
+const installArgs = (prefix, service = ["--service", "node"]) => ["--accept-eula", "--no-systemd", "--prefix", prefix, ...PORTS, "--memory", "768M", "--paper-jar", PAPER_JAR, ...service];
 
 test("выпуски: установка, тот же код, обновление, откат туда и обратно, --keep, удаление, повторная установка, --purge", { skip: !LINUX && "только Linux" }, (t) => {
   if (!canInstall(t)) return;
@@ -320,10 +324,20 @@ test("выпуски: установка, тот же код, обновлени
     assert.equal(current(prefix), b);
     assert.equal(plugin(), "plugin B");
 
-    // --keep 2: хранятся два последних, текущий и прежний — всегда; A уходит
-    must([...base, "--plugin-jar", C, "--keep", "2"]);
+    // --keep 2: хранятся два последних, текущий и прежний — всегда; A уходит. Заодно show-сервис меняется на Rust
+    // (бинарник подставной: здесь он не запускается)
+    const bin = join(dir, "maincraft-show");
+    writeFileSync(bin, '#!/bin/sh\necho "maincraft-show 9.9.9 (исходники 0123456789abcdef)"\n', { mode: 0o755 });
+    assert.match(readFileSync(join(prefix, "current/show/run"), "utf8"), /scripts\/show-service\.mjs/);
+    must([...installArgs(prefix, ["--service-bin", bin]), "--plugin-jar", C, "--keep", "2"]);
     const c = current(prefix);
     assert.deepEqual(releases(prefix), [b, c]);
+    assert.equal(kv(join(prefix, "releases", c, "RELEASE")).service, "rust");
+    assert.equal(readFileSync(join(prefix, "current/show/bin/maincraft-show"), "utf8"), readFileSync(bin, "utf8"));
+    assert.match(readFileSync(join(prefix, "current/show/run"), "utf8"), /bin\/maincraft-show/);
+    const services = must(["--releases", "--prefix", prefix]).out;
+    assert.match(services, new RegExp(`\\* ${c} .*show-сервис на Rust`), services);
+    assert.match(services, new RegExp(` ${b} .*show-сервис на Node\\.js`), services);
     assert.deepEqual(pluginJars(prefix), ["MaincraftBridge-9.9.2.jar"], "jar прежней версии убран");
     const history = readFileSync(join(prefix, "releases/HISTORY"), "utf8").trim().split("\n").map((l) => l.split(" ").slice(1).join(" "));
     assert.deepEqual(history, [`install ${a}`, `reinstall ${a}`, `update ${b}`, `rollback ${a}`, `rollback ${b}`, `update ${c}`]);
@@ -373,6 +387,7 @@ test("выпуски: установка прежней версией скри�
     assert.match(out, new RegExp(`сохранена как выпуск ${legacy}`));
     assert.ok(releases(prefix).includes(legacy));
     assert.ok(gone(join(prefix, "show")), "старый код перенесён в выпуск");
+    assert.match(readFileSync(join(prefix, "releases", legacy, "show/run"), "utf8"), /scripts\/show-service\.mjs/, "запуск дописан: юнит и start.sh зовут run");
     assert.equal(readFileSync(join(prefix, "releases", legacy, "show/modules/show-service/src/index.js"), "utf8"), "// old show-service\n");
     assert.deepEqual(pluginJars(prefix), ["MaincraftBridge-9.9.1.jar"]);
 
@@ -398,6 +413,8 @@ test("откат, удаление и список без staging — отказ
     assert.equal(readFileSync(join(prefix, "keep.txt"), "utf8"), "чужое");
     for (const [args, msg] of [
       [["--purge"], /--purge — только вместе с --uninstall/],
+      [["--service", "go"], /--service: rust или node, получено go/],
+      [["--rollback", "--service", "rust"], /--service и --service-bin — только при установке/],
       [["--rollback", "--uninstall"], /--uninstall вместе с --rollback нельзя/],
       [["--keep", "1"], /--keep: от 2 до 50/],
       [["--keep", "x"], /--keep: от 2 до 50/],

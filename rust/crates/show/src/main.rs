@@ -58,10 +58,19 @@ fn main() -> ExitCode {
             Err(why) => fail(&why),
         },
         _ if args.has("version") => {
-            println!("{} {}", config::SERVICE_NAME, config::SERVICE_VERSION);
+            print_version();
             ExitCode::SUCCESS
         }
         _ => serve(&args),
+    }
+}
+
+/// `maincraft-show 0.1.0 (исходники 1a2b…)`; без скобок — собран не `scripts/build-service.sh`.
+fn print_version() {
+    print!("{} {}", config::SERVICE_NAME, config::SERVICE_VERSION);
+    match config::SOURCES {
+        Some(sources) => println!(" (исходники {sources})"),
+        None => println!(),
     }
 }
 

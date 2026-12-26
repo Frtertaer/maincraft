@@ -1,0 +1,22 @@
+name: Show service on Rust
+description: >-
+  Бинарник show-сервиса, собранный заданием service этого же запуска. Живые прогоны берут его из SHOW_SERVICE_BIN
+  (modules/show-service/harness/start.mjs), установка — из --service-bin.
+inputs:
+  tag:
+    description: Хвост имени артефакта у повторов ночного прогона (inputs.tag workflow linux-ci)
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: maincraft-show${{ inputs.tag }}
+        path: ${{ runner.temp }}/show-service
+
+    # артефакты GitHub не хранят право на запуск
+    - shell: bash
+      run: |
+        chmod +x "$RUNNER_TEMP/show-service/maincraft-show"
+        "$RUNNER_TEMP/show-service/maincraft-show" --version
+        echo "SHOW_SERVICE_BIN=$RUNNER_TEMP/show-service/maincraft-show" >> "$GITHUB_ENV"

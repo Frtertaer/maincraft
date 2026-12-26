@@ -3,7 +3,7 @@ name: Nightly — repeats and soak
 # Мигают ли задания CI и держит ли шоу-стек долгий эфир (R1.h, замечание критика раунда 1: коммит прогоняется один
 # раз, и частоту мигания никто не мерил). Раз в сутки весь Linux CI идёт трижды на одном и том же коммите — упало в
 # одном повторе и прошло в другом, значит мигает; рядом — 15 минут Директора на живом Paper с порогами в каждой минуте
-# и проверкой утечек (director-stress --soak). Долю провалов по заданиям считает scripts/ci-flake-rate.mjs; красный —
+# и проверкой утечек (director-stress --soak), через show-сервис на Node.js и на Rust. Долю провалов по заданиям считает scripts/ci-flake-rate.mjs; красный —
 # если упал хоть один повтор.
 #
 # Расписание GitHub запускает только с ветки по умолчанию. До слияния — вручную или меткой nightly на PR (снять и
@@ -37,8 +37,12 @@ jobs:
       tag: -nightly-${{ matrix.attempt }}
 
   soak:
-    name: Director soak — 15 minutes on live Paper 1.21.1
+    name: Director soak — 15 minutes on live Paper 1.21.1 (show service on ${{ matrix.service }})
     if: github.event_name != 'pull_request' || github.event.label.name == 'nightly'
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [node, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -70,6 +74,12 @@ jobs:
       - name: Plugin jar (JUnit runs in the attempts)
         run: scripts/build-plugin.sh --skip-tests
 
+      - name: Show service on Rust
+        if: matrix.service == 'rust'
+        run: |
+          scripts/build-service.sh
+          echo "SHOW_SERVICE_BIN=$(scripts/build-service.sh --check)" >> "$GITHUB_ENV"
+
       - name: director-stress --soak 15
         run: node server-pack/scripts/director-stress.mjs --accept-eula --soak 15 --json "$RUNNER_TEMP/director-soak.json"
 
@@ -77,7 +87,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: director-soak-report
+          name: director-soak-report-${{ matrix.service }}
           path: ${{ runner.temp }}/director-soak.json
           if-no-files-found: ignore
           retention-days: 30

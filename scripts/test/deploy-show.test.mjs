@@ -5,14 +5,15 @@
 // --purge. «Боевой сервер» здесь — процесс Node, который слушает порт из каталога сервера и, как Paper, держит открытыми
 // jar плагина, лежавшие в plugins/ при запуске: скрипт не должен ни остановить его, ни подменить, ни писать в каталог
 // сервера что-то, кроме jar плагина. Настоящий Paper с цепочкой upstream=open проверяется вживую (docs/PROGRESS_CLOUD.md,
-// журнал R1.f).
+// журнал R1.f). Show-сервис на Rust: бинарник из SHOW_SERVICE_BIN, иначе подставной — сценарий, который запускает код
+// на Node.js из того же выпуска.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync, statSync, readlinkSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync, statSync, readlinkSync, symlinkSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { basename, join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -36,6 +37,18 @@ const portOpen = (port) => spawnSync("bash", ["-c", `(exec 3<>/dev/tcp/127.0.0.1
 async function waitPort(port) {
   for (let i = 0; i < 50 && !portOpen(port); i++) await new Promise((res) => setTimeout(res, 100));
 }
+/** Файл с правом на запуск. */
+function script(path, body) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, body);
+  chmodSync(path, 0o755);
+  return path;
+}
+/** Бинарник show-сервиса на Rust: настоящий (SHOW_SERVICE_BIN) или подставной с версией как у настоящего. */
+const serviceBin = (dir, sources = "0123456789abcdef") =>
+  process.env.SHOW_SERVICE_BIN
+    ? resolve(process.env.SHOW_SERVICE_BIN)
+    : script(join(dir, "maincraft-show"), `#!/bin/sh\n[ "$1" = --version ] && { echo "maincraft-show 9.9.9 (исходники ${sources})"; exit 0; }\nexec node "$(dirname "$0")/../scripts/show-service.mjs" "$@"\n`);
 /** «Боевой сервер»: слушает порт из каталога сервера и, как Paper, держит открытыми jar плагина из plugins/. */
 function startServer(prod, env = {}) {
   const { MAINCRAFT_BRIDGE_SECRET: _none, ...base } = process.env;
@@ -103,7 +116,10 @@ test("вход: без --prod-dir, неверные порт, ник, юнит, 
     [["--prod-dir", "/x", "--prod-unit", "a;b"], /--prod-unit: имя юнита/],
     [["--purge"], /--purge — только вместе с --uninstall/],
     [["--check", "--rollback"], /--rollback вместе с --check нельзя/],
-    [["--check", "--plugin-jar", "x.jar"], /--plugin-jar и --streamer — только при установке/],
+    [["--check", "--plugin-jar", "x.jar"], /--plugin-jar, --streamer, --service и --service-bin — только при установке/],
+    [["--rollback", "--service", "rust"], /--service и --service-bin — только при установке/],
+    [["--prod-dir", "/x", "--service", "go"], /--service: rust или node, получено go/],
+    [["--prod-dir", "/x", "--service", "node", "--service-bin", "/x/maincraft-show"], /--service-bin — бинарник на Rust, а --service node/],
     [["--keep", "1"], /--keep: от 2 до 50/],
     [["--bogus"], /неизвестный параметр: --bogus/],
   ]) {
@@ -113,13 +129,13 @@ test("вход: без --prod-dir, неверные порт, ник, юнит, 
   }
   const help = show(["--help"]);
   assert.equal(help.code, 0);
-  for (const p of ["--prod-dir", "--prod-unit", "--check", "--rollback", "--uninstall", "bridge.env"]) assert.ok(help.out.includes(p), `в справке нет ${p}`);
+  for (const p of ["--prod-dir", "--prod-unit", "--service", "--service-bin", "--check", "--rollback", "--uninstall", "bridge.env"]) assert.ok(help.out.includes(p), `в справке нет ${p}`);
 });
 
 test("--dry-run: проверки и план, ничего не пишется; процесс на порту сервера из другого каталога — отказ", { skip: !LINUX && "только Linux" }, async (t) => {
   const f = await fakeProd(t);
   const before = readdirSync(join(f.prod, "plugins")).sort();
-  const r = show(["--no-systemd", "--dry-run", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT), "--plugin-jar", f.jarA, "--streamer", "Streamer"]);
+  const r = show(["--no-systemd", "--dry-run", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT), "--service", "node", "--plugin-jar", f.jarA, "--streamer", "Streamer"]);
   assert.equal(r.code, 0, r.out + r.err);
   assert.match(r.out, new RegExp(`сервер работает: порт ${PROD_PORT}, PID ${f.server.pid}`));
   assert.match(r.out, new RegExp(`порт моста ${BRIDGE_PORT} свободен`), "порт моста — из конфига плагина на сервере");
@@ -167,7 +183,7 @@ test("цикл без systemd: установка рядом с работающ
   const pl = join(f.prod, "plugins");
   const jarsIn = () => readdirSync(pl).filter((n) => n.endsWith(".jar")).sort();
   const other = sha(join(pl, "OtherPlugin.jar"));
-  const base = ["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT)];
+  const base = ["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT), "--service", "node"];
   const must = (args, code = 0) => {
     const r = show(args);
     assert.equal(r.code, code, `${args.join(" ")}\n${r.out}${r.err}`);
@@ -210,7 +226,7 @@ test("цикл без systemd: установка рядом с работающ
   assert.match(r.out, /в plugins\/ — MaincraftBridge-9\.9\.1\.jar из выпуска \S+ \(SHA-256 сверен\)/);
   assert.match(r.out, /запущен без MAINCRAFT_BRIDGE_SECRET/);
   assert.match(r.out, /сервер работает с прежним jar плагина/);
-  assert.match(r.out, /✓ show-сервис работает/);
+  assert.match(r.out, /✓ show-сервис работает, на Node\.js/);
   assert.match(r.out, /цепочка не работает: 3/);
 
   // 2б. владелец перезапускает сервер с bridge.env: сервер — с этим jar и секретом; моста у поддельного сервера нет,
@@ -282,7 +298,7 @@ test("сервер без прежнего плагина, запуск из к�
   const names = Array.from({ length: 14 }, (_, i) => `file-${String(i).padStart(2, "0")}.txt`);
   for (const n of names) writeFileSync(join(cwd, n), n);
   const files = [...names, "sub"].sort();
-  const base = ["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT)];
+  const base = ["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT), "--service", "node"];
   let r = show([...base, "--plugin-jar", f.jarA], undefined, cwd);
   assert.equal(r.code, 0, r.out + r.err);
   assert.deepEqual(readdirSync(cwd).sort(), files, "файлы текущего каталога целы");
@@ -302,4 +318,129 @@ test("сервер без прежнего плагина, запуск из к�
   assert.equal(r.code, 0, r.out + r.err);
   assert.ok(!existsSync(f.prefix));
   assert.deepEqual(readdirSync(cwd).sort(), files);
+});
+
+test("show-сервис на Rust: Node.js → Rust → откат и обратно; обновление остаётся на своей реализации; прежние выпуски без run", { skip: !LINUX && "только Linux" }, async (t) => {
+  const f = await fakeProd(t);
+  const bin = serviceBin(f.dir);
+  const base = ["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT)];
+  const must = (args) => {
+    const r = show(args);
+    assert.equal(r.code, 0, `${args.join(" ")}\n${r.out}${r.err}`);
+    return r;
+  };
+  const release = () => join(f.prefix, "releases", basename(readlinkSync(join(f.prefix, "current"))));
+  const recorded = (dir) => Object.fromEntries(readFileSync(join(dir, "RELEASE"), "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  /** Чем запущен сервис: ./bin/… — бинарник выпуска, ./scripts/… — код на Node.js. */
+  const running = async () => {
+    const pid = readFileSync(join(f.prefix, "run/show.pid"), "utf8").trim();
+    assert.equal(readlinkSync(`/proc/${pid}/cwd`), join(release(), "show"), "сервис — из текущего выпуска");
+    assert.equal((await (await fetch(`http://127.0.0.1:${HTTP_PORT}/api/v1/health`)).json()).service, "maincraft-show");
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("./bin/") ? "rust" : "node";
+  };
+
+  must([...base, "--service", "node", "--plugin-jar", f.jarA]);
+  const onNode = release();
+  assert.equal(recorded(onNode).service, "node");
+  assert.ok(!existsSync(join(onNode, "show/bin")), "в выпуске на Node.js бинарника нет");
+  assert.equal(await running(), "node");
+
+  // без --service обновление остаётся на Node.js: код тот же — и выпуск тот же
+  let r = must([...base, "--plugin-jar", f.jarA]);
+  assert.match(r.out, /show-сервис на Node\.js, как в текущем выпуске \(перейти на Rust — --service rust\)/);
+  assert.match(r.out, /\(reinstall\)/);
+  assert.equal(release(), onNode);
+
+  r = must([...base, "--service-bin", bin, "--plugin-jar", f.jarA]);
+  assert.match(r.out, /реализация show-сервиса сменится: Node\.js → Rust; вернуть — --rollback/);
+  const onRust = release();
+  assert.notEqual(onRust, onNode, "тот же код с другим сервисом — другой выпуск");
+  assert.equal(recorded(onRust).service, "rust");
+  assert.equal(recorded(onRust).service_sha256, sha(bin));
+  assert.equal(sha(join(onRust, "show/bin/maincraft-show")), sha(bin));
+  assert.equal(await running(), "rust");
+  if (!process.env.SHOW_SERVICE_BIN) assert.match(r.out, /бинарник собран не из исходников этой рабочей копии/);
+  assert.match(must(["--releases", "--prefix", f.prefix]).out, /\* \S+ {2}плагин \S+ \(\w+\), show-сервис на Rust/);
+
+  // выпуск прежней версии скрипта: ни run, ни service в RELEASE. Обновление дописывает ему run, откат его запускает
+  rmSync(join(onNode, "show/run"));
+  writeFileSync(join(onNode, "RELEASE"), readFileSync(join(onNode, "RELEASE"), "utf8").replace(/^service.*\n/gm, ""));
+  must([...base, "--service-bin", bin, "--plugin-jar", f.jarA]);
+  assert.equal(release(), onRust);
+  r = must(["--rollback", "--prefix", f.prefix]);
+  assert.match(r.out, /\(show-сервис на Node\.js\)/);
+  assert.equal(release(), onNode);
+  assert.equal(await running(), "node");
+  must(["--rollback", "--prefix", f.prefix]);
+  assert.equal(await running(), "rust");
+  must(["--uninstall", "--purge", "--prefix", f.prefix]);
+});
+
+test("какой show-сервис ставить: свежая сборка, сборка при установке, без Rust — Node.js с причиной; явный --service rust — отказ", { skip: !LINUX && "только Linux" }, async (t) => {
+  const f = await fakeProd(t);
+  const target = join(f.dir, "target");
+  const home = join(f.dir, "home");
+  mkdirSync(home);
+  const noRust = process.env.PATH.split(":").filter((d) => !["cargo", "rustc", "rustup"].some((x) => existsSync(join(d, x)))).join(":");
+  const install = (path, args = []) =>
+    show(["--no-systemd", "--prod-dir", f.prod, "--prefix", f.prefix, "--http-port", String(HTTP_PORT), "--plugin-jar", f.jarA, ...args], { PATH: path, HOME: home, CARGO_HOME: join(home, ".cargo"), CARGO_TARGET_DIR: target });
+  const plan = (path, args = []) => install(path, ["--dry-run", ...args]);
+
+  let r = plan(noRust);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /· show-сервис на Node\.js\. На Rust — нет: сервис на Rust не собран: .*, а собрать нечем: нет Rust: поставить rustup/);
+  r = plan(noRust, ["--service", "rust"]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /✗ show-сервис на Rust: .*собрать нечем.* Или --service-bin FILE, или --service node/);
+  r = plan(noRust, ["--service-bin", join(f.dir, "нет-такого")]);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /✗ show-сервис на Rust: --service-bin: нет файла/);
+  r = plan(noRust, ["--service-bin", f.jarA]);
+  assert.match(r.out, /нет права на запуск \(chmod \+x\)/);
+  r = plan(noRust, ["--service-bin", script(join(f.dir, "чужая-программа"), "#!/bin/sh\necho другая 1.0\n")]);
+  assert.match(r.out, /не запускается на этой машине или это не maincraft-show/);
+
+  // есть чем собрать: сборка — часть установки; --no-build её запрещает
+  for (const tool of ["cargo", "rustc", "rustup", "cc"]) script(join(f.dir, "bin", tool), "#!/bin/sh\nexit 0\n");
+  const withRust = `${join(f.dir, "bin")}:${noRust}`;
+  r = plan(withRust);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /— сервис будет собран: scripts\/build-service\.sh от \S+ \(rustc \S+ \(rustup\)\)/);
+  assert.match(r.out, /\[dry-run\] scripts\/build-service\.sh/);
+  assert.match(r.out, /\[dry-run\] выпуск \S+ → .*, run, bin\/maincraft-show; RELEASE/);
+  r = plan(withRust, ["--no-build"]);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /На Rust — нет: .*сборка выключена \(--no-build\)/);
+
+  // памяти или места мало — сборка забрала бы их у боевого сервера
+  const little = (tool, args, value) => script(join(f.dir, "little", tool), `#!/bin/bash\ncase "$*" in ${args}) echo ${value} ;; *) exec ${spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim()} "$@" ;; esac\n`);
+  little("awk", "*MemAvailable*", 700);
+  r = plan(`${join(f.dir, "little")}:${withRust}`);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /На Rust — нет: .*собирать здесь нельзя: свободно 700 МБ памяти, а сборке нужно 800/);
+  rmSync(join(f.dir, "little/awk"));
+  little("df", "-Pm*", `'- 1M-blocks Used Available\n- 9 9 900'`);
+  r = plan(`${join(f.dir, "little")}:${withRust}`);
+  assert.match(r.out, /На Rust — нет: .*собирать здесь нельзя: свободно 900 МБ на диске, а сборке нужно 1500/);
+
+  // сборка сорвалась (нет сети до crates.io): реализацию не выбирали — ставится Node.js, выбрали Rust — отказ
+  script(join(f.dir, "bin/cargo"), "#!/bin/sh\necho 'error: failed to download from crates.io' >&2\nexit 101\n");
+  r = install(withRust, ["--service", "rust"]);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /show-сервис на Rust не собрался, ничего не изменено/);
+  assert.ok(!existsSync(f.prefix), "каталог шоу-стека не создан");
+  r = install(withRust);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /! show-сервис на Rust не собрался \(причина выше\) — ставится на Node\.js/);
+  assert.match(readFileSync(join(f.prefix, "current/RELEASE"), "utf8"), /^service=node$/m);
+  assert.match(readFileSync(join(f.prefix, "current/show/run"), "utf8"), /show-service\.mjs/);
+  assert.equal(show(["--uninstall", "--purge", "--prefix", f.prefix]).code, 0);
+
+  // собран из этих исходников — берётся без вопросов
+  const sources = spawnSync("bash", [join(ROOT, "scripts/build-service.sh"), "--sources"], { encoding: "utf8" }).stdout.trim();
+  script(join(target, "release/maincraft-show"), `#!/bin/sh\necho "maincraft-show 9.9.9 (исходники ${sources})"\n`);
+  r = plan(noRust);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /✓ show-сервис на Rust: \S+\/target\/release\/maincraft-show/);
+  assert.ok(!existsSync(f.prefix), "каталог шоу-стека не создан");
 });

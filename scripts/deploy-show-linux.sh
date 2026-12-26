@@ -18,8 +18,9 @@
 # <каталог>/bridge.env: права 640, группа — владельца каталога сервера. Передать его серверу:
 #   - сервер под systemd: --prod-unit ИМЯ — дополнение юнита EnvironmentFile=-<каталог>/bridge.env;
 #   - иначе — в скрипте запуска сервера перед java: set -a; . <каталог>/bridge.env; set +a
-# Выпуски — как у staging (deploy-staging-linux.sh): <каталог>/releases/<выпуск> с jar плагина и кодом show-сервиса,
-# ссылка current, журнал releases/HISTORY; тот же код нового выпуска не создаёт, хранятся 5 последних (--keep).
+# Выпуски — как у staging (deploy-staging-linux.sh): <каталог>/releases/<выпуск> с jar плагина и show-сервисом (код, а на
+# Rust — и бинарник), ссылка current, журнал releases/HISTORY; тот же код нового выпуска не создаёт, хранятся 5
+# последних (--keep).
 #
 # Параметры:
 #   --prod-dir DIR      каталог боевого сервера Paper: там plugins/ и server.properties (для установки обязателен)
@@ -31,12 +32,16 @@
 #   --streamer NICK     ник стримера (MAINCRAFT_STREAMER в bridge.env): воздействия бьют только по нему
 #   --plugin-jar FILE   MaincraftBridge-<версия>.jar с плагином внутри (иначе — server-pack/paper-plugin/build/libs; если jar там нет или он
 #                       собран не из текущих исходников, скрипт собирает его сам: scripts/build-plugin.sh)
-#   --no-build          не собирать плагин: без свежего jar (и без --plugin-jar) — отказ
+#   --service rust|node show-сервис на Rust (один бинарник) или на Node.js: API, настройки и файлы состояния у них одни.
+#                       По умолчанию — как в текущем выпуске; новая установка берёт Rust, если бинарник уже собран или
+#                       его есть чем собрать (scripts/build-service.sh), иначе Node.js. ИИ-Директор — всегда на Node.js
+#   --service-bin FILE  готовый бинарник maincraft-show, например из артефактов CI: show-сервис на Rust без сборки
+#   --no-build          ничего не собирать: без свежего jar (и без --plugin-jar) — отказ
 #   --no-systemd        show-сервис без systemd: start.sh и stop.sh в каталоге шоу-стека
 #   --dry-run           ничего не менять: проверки, план и содержимое файлов (без секретов)
 #   --check             проверить цепочку: show-сервис, jar в plugins/, сервер работает с этим jar (Paper держит jar
 #                       загруженного плагина открытым — сверяется по /proc) и с секретом моста этой установки
-#   --rollback          вернуть выпуск, действовавший до текущего (jar в plugins/ и код show-сервиса)
+#   --rollback          вернуть выпуск, действовавший до текущего (jar в plugins/ и show-сервис)
 #   --releases          список выпусков
 #   --uninstall         убрать show-сервис, выпуски и jar плагина из plugins/ (в копию); секреты и состояние остаются
 #   --purge             вместе с --uninstall: каталог шоу-стека целиком и пользователь службы, если его создал скрипт
@@ -56,8 +61,9 @@ HTTP_PORT=""
 HTTP_HOST=""
 STREAMER=""
 PLUGIN_JAR=""
+SERVICE=""
+SERVICE_BIN=""
 BUILD=1
-BUILD_PLUGIN=0
 SYSTEMD=1
 DRY=0
 ACTION=install
@@ -88,6 +94,8 @@ while [ $# -gt 0 ]; do
     --http-host) val "$@"; HTTP_HOST="$2"; shift 2 ;;
     --streamer) val "$@"; STREAMER="$2"; shift 2 ;;
     --plugin-jar) val "$@"; PLUGIN_JAR="$2"; shift 2 ;;
+    --service) val "$@"; SERVICE="$2"; shift 2 ;;
+    --service-bin) val "$@"; SERVICE_BIN="$2"; shift 2 ;;
     --no-build) BUILD=0; shift ;;
     --no-systemd) SYSTEMD=0; shift ;;
     --dry-run) DRY=1; shift ;;
@@ -106,7 +114,9 @@ done
 KEEP=$((10#$KEEP))
 [ -z "$STREAMER" ] || [[ "$STREAMER" =~ ^[A-Za-z0-9_]{3,16}$ ]] || bad "--streamer: ник Minecraft — 3–16 символов A-Z, a-z, 0-9, _"
 [ -z "$PROD_UNIT" ] || [[ "$PROD_UNIT" =~ ^[A-Za-z0-9@._-]+$ ]] || bad "--prod-unit: имя юнита systemd, получено $PROD_UNIT"
-[ "$ACTION" = install ] || [ -z "$PLUGIN_JAR$STREAMER" ] || bad "--plugin-jar и --streamer — только при установке"
+[ "$ACTION" = install ] || [ -z "$PLUGIN_JAR$STREAMER$SERVICE$SERVICE_BIN" ] || bad "--plugin-jar, --streamer, --service и --service-bin — только при установке"
+case "$SERVICE" in '' | rust | node) ;; *) bad "--service: rust или node, получено $SERVICE" ;; esac
+[ "$SERVICE" != node ] || [ -z "$SERVICE_BIN" ] || bad "--service-bin — бинарник на Rust, а --service node"
 
 # общие функции установки (с deploy-staging-linux.sh): вывод, запись файлов, порты, выпуски, код show-сервиса
 DEPLOY_WHAT="шоу-стека"
@@ -394,29 +404,13 @@ if [ "$ACTION" = install ]; then
   else
     fail "порт $HTTP_PORT занят (PID $HPID, $HCWD): --http-port N"
   fi
-  # плагин: --plugin-jar, свежий jar из build/libs или сборка из исходников
-  if [ -n "$PLUGIN_JAR" ]; then
-    if [ -f "$PLUGIN_JAR" ]; then PLUGIN_JAR=$(canon "$PLUGIN_JAR"); else fail "--plugin-jar: нет файла $PLUGIN_JAR"; fi
+  if [ -f "$PLUGIN_JAR" ]; then
+    PLUGIN_JAR=$(canon "$PLUGIN_JAR")
     case "$(basename "$PLUGIN_JAR")" in MaincraftBridge-*.jar) ;; *) fail "--plugin-jar: ожидался MaincraftBridge-<версия>.jar, получено $(basename "$PLUGIN_JAR")" ;; esac
-    if [ -f "$PLUGIN_JAR" ] && ! our_jar "$PLUGIN_JAR"; then fail "--plugin-jar: в $(basename "$PLUGIN_JAR") нет плагина MaincraftBridge ($PLUGIN_CLASS)"; fi
-  elif PLUGIN_STATE=$("$ROOT/scripts/build-plugin.sh" --check); then
-    PLUGIN_JAR=$PLUGIN_STATE
-  elif [ "$BUILD" = 0 ]; then
-    fail "$PLUGIN_STATE: соберите плагин (scripts/build-plugin.sh) или передайте --plugin-jar"
-  else
-    BUILD_PLUGIN=1
-    BUILD_AS=$(stat -c %U "$ROOT/server-pack/paper-plugin")
-    # тот же выбор JDK, что у сборки: JAVA_HOME, если там JDK 21+, иначе javac из PATH (под sudo JAVA_HOME бывает старым)
-    if ! BUILD_JDK=$("$ROOT/scripts/build-plugin.sh" --jdk); then
-      fail "$PLUGIN_STATE, а для сборки $BUILD_JDK — или --plugin-jar"
-    elif [ "$(id -un)" != "$BUILD_AS" ] && { [ "$IS_ROOT" != 1 ] || ! command -v runuser >/dev/null 2>&1; }; then
-      fail "$PLUGIN_STATE, а рабочая копия принадлежит $BUILD_AS: соберите плагин от него (scripts/build-plugin.sh) или --plugin-jar"
-    else
-      note "$PLUGIN_STATE — плагин будет собран: scripts/build-plugin.sh от $BUILD_AS (тесты JUnit, Paper — из той же сборки)"
-      note "сборка: $BUILD_JDK"
-    fi
+    our_jar "$PLUGIN_JAR" || fail "--plugin-jar: в $(basename "$PLUGIN_JAR") нет плагина MaincraftBridge ($PLUGIN_CLASS)"
   fi
-  if [ -n "$PLUGIN_JAR" ] && [ -f "$PLUGIN_JAR" ]; then ok "плагин: $(basename "$PLUGIN_JAR")"; fi
+  pick_plugin
+  pick_service
   PARENT=$(dirname "$PREFIX")
   while [ ! -d "$PARENT" ]; do PARENT=$(dirname "$PARENT"); done
   FREE_KB=$(df -Pk "$PARENT" | awk 'NR==2 {print $4}')
@@ -472,7 +466,7 @@ if [ "$ACTION" = check ]; then
   else
     problem "сервер не запущен (порт $PROD_PORT свободен) или не виден без root"
   fi
-  if show_active; then ok "show-сервис работает"; else problem "show-сервис не запущен: $([ "$SYSTEMD" = 1 ] && echo "systemctl start $UNIT_SHOW" || echo "$PREFIX/start.sh")"; fi
+  if show_active; then ok "show-сервис работает, на $(service_title "$(release_service "$CUR")")"; else problem "show-сервис не запущен: $([ "$SYSTEMD" = 1 ] && echo "systemctl start $UNIT_SHOW" || echo "$PREFIX/start.sh")"; fi
   UP=$(chain_upstream)
   if [ "$UP" = open ]; then ok "цепочка: show-сервис связан с мостом плагина (upstream=open)"; else problem "show-сервис не связан с мостом плагина: upstream=${UP:-нет ответа} на 127.0.0.1:$HTTP_PORT"; fi
   if [ "$PROBLEMS" = 0 ]; then
@@ -483,12 +477,12 @@ if [ "$ACTION" = check ]; then
   exit 1
 fi
 
-# --- откат: jar прежнего выпуска в plugins/ и его код show-сервиса; сервер подхватит jar при перезапуске
+# --- откат: jar прежнего выпуска в plugins/ и его show-сервис; сервер подхватит jar при перезапуске
 if [ "$ACTION" = rollback ]; then
   PREV=$(previous_release)
   CUR=$(current_release)
   [ -n "$PREV" ] || die "вернуть некуда: в $REL_DIR нет прежнего выпуска (--releases — список)"
-  say "== откат: $CUR → $PREV =="
+  say "== откат: $CUR → $PREV (show-сервис на $(service_title "$(release_service "$PREV")")) =="
   activate "$PREV" rollback "$(release_get "$PREV" plugin)"
   restart_show
   report_chain
@@ -563,21 +557,8 @@ if [ "$ACTION" = uninstall ]; then
 fi
 
 # --- установка
-if [ "$BUILD_PLUGIN" = 1 ]; then
-  say "== сборка плагина из исходников =="
-  if [ "$DRY" = 1 ]; then
-    note "[dry-run] scripts/build-plugin.sh от $BUILD_AS"
-    PLUGIN_JAR="$ROOT/server-pack/paper-plugin/build/libs/MaincraftBridge-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/server-pack/paper-plugin/build.gradle.kts" | head -n 1).jar"
-  else
-    if [ "$(id -un)" = "$BUILD_AS" ]; then
-      "$ROOT/scripts/build-plugin.sh"
-    else
-      runuser -u "$BUILD_AS" -- env "PATH=$PATH" "$ROOT/scripts/build-plugin.sh"
-    fi
-    PLUGIN_JAR=$("$ROOT/scripts/build-plugin.sh" --check) || die "после сборки плагин не свежий: $PLUGIN_JAR"
-    ok "плагин собран: $(basename "$PLUGIN_JAR")"
-  fi
-fi
+build_plugin
+build_service
 say "== установка в $PREFIX =="
 OLD_INSTALLED=$(marker_get installed)
 USER_CREATED=$(marker_get user_created)
@@ -587,39 +568,10 @@ if [ "$SYSTEMD" = 1 ] && ! id "$SVC_USER" >/dev/null 2>&1; then
   run useradd --system --home-dir "$PREFIX" --no-create-home --shell /usr/sbin/nologin "$SVC_USER"
   USER_CREATED=1
 fi
-PLUGIN_BASE=$(basename "$PLUGIN_JAR")
-SHOW_SHA=$(tree_sha "$ROOT")
-if [ "$BUILD_PLUGIN" = 1 ] && [ "$DRY" = 1 ]; then
-  PLUGIN_SHA=planned # jar соберётся заново: каким будет выпуск, до сборки не известно
-else
-  PLUGIN_SHA=$(sha256sum "$PLUGIN_JAR" | cut -d' ' -f1)
-fi
 PLUGIN_CFG="" # конфиг плагина принадлежит серверу: в выпуск не входит
-CONTENT=$(printf '%s %s %s\n' "$SHOW_SHA" "$PLUGIN_BASE" "$PLUGIN_SHA" | sha256sum | cut -c1-12)
-CUR_ID=$(current_release)
-REL_ID=$(release_by_content "$CONTENT")
-if [ -n "$REL_ID" ] && [ "$REL_ID" = "$CUR_ID" ]; then
-  REL_ACTION=reinstall
-  note "код тот же, что в текущем выпуске $REL_ID: новый выпуск не нужен"
-elif [ -n "$REL_ID" ]; then
-  REL_ACTION=update
-  note "код тот же, что в выпуске $REL_ID: он и станет текущим"
-else
-  REL_T=$(date -u +%Y%m%dT%H%M%SZ)
-  while [ "$DRY" != 1 ] && compgen -G "$REL_DIR/$REL_T-*" > /dev/null; do
-    sleep 1
-    REL_T=$(date -u +%Y%m%dT%H%M%SZ)
-  done
-  REL_ID="$REL_T-$CONTENT"
-  REL_ACTION=$([ "$INSTALLED" = 1 ] && echo update || echo install)
-  if [ "$DRY" = 1 ]; then
-    note "[dry-run] выпуск $REL_ID → $REL_DIR/$REL_ID: plugin/$PLUGIN_BASE, show/ — modules/ (без test/ и node_modules/), $(show_scripts); RELEASE"
-  else
-    rm -rf -- "${REL_DIR:?}"/.new.*
-    make_release "$REL_ID"
-    ok "выпуск $REL_ID собран: плагин $PLUGIN_BASE, код show-сервиса $(cut -c1-12 <<< "$SHOW_SHA") (копии сверены по SHA-256)"
-  fi
-fi
+content_of_release
+if [ "$DRY" != 1 ]; then upgrade_releases; fi
+choose_release "$INSTALLED"
 
 # секреты: новые при первой установке, прежние при обновлении; в вывод не попадают
 old_in() { [ -f "$PREFIX/$1" ] && sed -n "s/^$2=//p" "$PREFIX/$1" | head -n 1 || true; }
@@ -683,9 +635,11 @@ StartLimitBurst=5
 [Service]
 User=$SVC_USER
 Group=$SVC_USER
-# код — из действующего выпуска: $PREFIX/current → releases/<выпуск> (--rollback подменяет ссылку)
+# сервис — из действующего выпуска: $PREFIX/current → releases/<выпуск> (--rollback подменяет ссылку); run запускает
+# его бинарник на Rust или его код на Node.js
 WorkingDirectory=$PREFIX/current/show
-ExecStart=$NODE_BIN $PREFIX/current/show/scripts/show-service.mjs --env $PREFIX/show.env
+Environment=SHOW_DIRECTOR_NODE=$NODE_BIN
+ExecStart=$PREFIX/current/show/run --env $PREFIX/show.env
 Restart=on-failure
 RestartSec=5
 # сервис уступает серверу Minecraft: потолки памяти и CPU, половинный вес CPU и диска
@@ -722,7 +676,7 @@ else
 set -euo pipefail
 P="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "\$P/run/show.pid" ] && kill -0 "\$(cat "\$P/run/show.pid")" 2>/dev/null; then echo "show уже запущен (PID \$(cat "\$P/run/show.pid"))"; exit 0; fi
-(cd "\$P/current/show" && exec nice -n 5 nohup $NODE_BIN "\$P/current/show/scripts/show-service.mjs" --env "\$P/show.env" >> "\$P/logs/show.log" 2>&1 < /dev/null) &
+(cd "\$P/current/show" && export SHOW_DIRECTOR_NODE=$NODE_BIN && exec nice -n 5 nohup ./run --env "\$P/show.env" >> "\$P/logs/show.log" 2>&1 < /dev/null) &
 echo \$! > "\$P/run/show.pid"
 echo "show: PID \$(cat "\$P/run/show.pid"), лог \$P/logs/show.log"
 EOF
@@ -775,7 +729,7 @@ else
 fi
 say "  после перезапуска сервера: sudo $ROOT/scripts/deploy-show-linux.sh --check --prefix $PREFIX"
 say "  мост плагина: ws://127.0.0.1:$BRIDGE_PORT/bridge (режим clean по умолчанию: /bridge mode show в консоли)"
-say "  show-сервис:  http://$HTTP_HOST:$HTTP_PORT (оверлей /overlay, REST /api/v1, WS /api/v1/bridge; docs/WEB_API.md)"
+say "  show-сервис:  http://$HTTP_HOST:$HTTP_PORT, на $(service_title "$SERVICE") (оверлей /overlay, REST /api/v1, WS /api/v1/bridge; docs/WEB_API.md)"
 say "  токен OBS:    sudo sh -c 'set -a; . $PREFIX/show.env; $NODE_BIN $PREFIX/current/show/scripts/bridge-token.mjs --secret-env SHOW_API_SECRET --role overlay --ttl 90d --overlay-url http://127.0.0.1:$HTTP_PORT'"
 say "  отзыв токена: номер (jti) строкой в $PREFIX/revoked-tokens — сервис закроет такие соединения сам"
 say "  управление:   $([ "$SYSTEMD" = 1 ] && echo "systemctl start|stop|status $UNIT_SHOW" || echo "$PREFIX/start.sh, $PREFIX/stop.sh")"

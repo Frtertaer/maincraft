@@ -3,6 +3,8 @@ name: Linux CI
 # Полная проверка шоу-стека на Linux (M13): модули и инварианты, приложение, плагин (JUnit), живые прогоны на
 # изолированном Paper 1.21.1-133 — paper-it, app-paper (Electron), донаты, стресс Директора, охотники M16,
 # staging (установка, обновление, откат, удаление; без systemd и под systemd) — и оверлей 60 FPS в headless Chromium.
+# Show-сервис есть на Node.js и на Rust (M17): донаты, стресс Директора и оверлей идут через каждый из них, установка
+# переходит с одного на другой и обратно. Бинарник на Rust — один на весь запуск, из задания service.
 #
 # Сервер Minecraft запускается только во временных каталогах, на 127.0.0.1 и случайных портах (staging — 25566,
 # под systemd — 25576 в /opt/show-staging-ci на одноразовой машине CI); порт 25565 и чужие миры не трогаются. Флаг --accept-eula передаёт серверу -Dcom.mojang.eula.agree=true:
@@ -63,6 +65,10 @@ jobs:
         run: |
           npm ci
           npm run lint
+
+      # установка и сборка — на bash; -x: общая библиотека проверяется вместе со скриптом, который её подключает
+      - name: Lint — shellcheck over the shell scripts
+        run: git ls-files -z '*.sh' ':!agent/' | xargs -0 shellcheck -S warning -x
 
       - name: Modules — unit tests
         working-directory: modules
@@ -135,6 +141,58 @@ jobs:
         env:
           SHOW_SERVICE_BIN: ${{ github.workspace }}/rust/target/debug/maincraft-show
         run: node --test "modules/show-service/test/service*.test.mjs" scripts/test/donation-emulator.test.mjs
+
+  # статический (musl) — тот же файл, что ставится на любой Linux x86-64: --service-bin установки, артефакт maincraft-show
+  service:
+    name: Show service on Rust — static binary, service tests and the installer against it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Toolchain from rust/rust-toolchain.toml, musl-gcc
+        run: |
+          (cd rust && rustup toolchain install)
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            rust/target/x86_64-unknown-linux-musl/release
+          key: service-${{ runner.os }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+
+      - name: Build
+        run: |
+          scripts/build-service.sh --static
+          B=$(scripts/build-service.sh --static --check)
+          if readelf -d "$B" | grep NEEDED; then echo "бинарнику нужны внешние библиотеки"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/show-service"
+          cp "$B" "$RUNNER_TEMP/show-service/maincraft-show"
+          echo "SHOW_SERVICE_BIN=$RUNNER_TEMP/show-service/maincraft-show" >> "$GITHUB_ENV"
+
+      - name: Service tests against this binary (REST, WebSocket, donations, moderation, Director process)
+        run: node --test "modules/show-service/test/service*.test.mjs"
+
+      - name: Memory stays flat over two hours of stream traffic (accelerated)
+        run: node --test modules/show-service/test/memory.test.mjs
+
+      - name: Production installer with this binary (Node.js → Rust → rollback, on files and real processes)
+        run: node --test scripts/test/deploy-show.test.mjs
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: maincraft-show${{ inputs.tag }}
+          path: ${{ runner.temp }}/show-service/maincraft-show
+          if-no-files-found: error
+          retention-days: 14
 
   app:
     name: App — typecheck, unit tests, build
@@ -337,8 +395,12 @@ jobs:
           retention-days: 14
 
   donations-e2e:
-    name: Live Paper 1.21.1 — donations webhook → queue → plugin → overlay
-    needs: plugin
+    name: Live Paper 1.21.1 — donations webhook → queue → plugin → overlay (show service on ${{ matrix.service }})
+    needs: [plugin, service]
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [node, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -377,6 +439,11 @@ jobs:
           path: server-pack/.cache
           key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
 
+      - if: matrix.service == 'rust'
+        uses: ./.github/actions/show-service-rust
+        with:
+          tag: ${{ inputs.tag }}
+
       - name: donations-e2e
         run: node server-pack/scripts/donations-e2e.mjs --accept-eula --json "$RUNNER_TEMP/donations-e2e.json"
 
@@ -384,14 +451,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: donations-e2e-report${{ inputs.tag }}
+          name: donations-e2e-report-${{ matrix.service }}${{ inputs.tag }}
           path: ${{ runner.temp }}/donations-e2e.json
           if-no-files-found: ignore
           retention-days: 14
 
   director-stress:
-    name: Live Paper 1.21.1 — Director stress (quick, SHOW MODE)
-    needs: plugin
+    name: Live Paper 1.21.1 — Director stress (quick, SHOW MODE, show service on ${{ matrix.service }})
+    needs: [plugin, service]
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [node, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -424,6 +495,11 @@ jobs:
           path: server-pack/.cache
           key: paper-1.21.1-133-${{ hashFiles('server-pack/scripts/fetch-paper.mjs') }}
 
+      - if: matrix.service == 'rust'
+        uses: ./.github/actions/show-service-rust
+        with:
+          tag: ${{ inputs.tag }}
+
       - name: director-stress --quick (TPS ≥ 19.5, P99 MSPT < 35 ms, 20–30 mobs, System B step p99 < 2 ms, hung LLM scene)
         run: node server-pack/scripts/director-stress.mjs --accept-eula --quick --json "$RUNNER_TEMP/director-stress.json"
 
@@ -431,7 +507,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: director-stress-report${{ inputs.tag }}
+          name: director-stress-report-${{ matrix.service }}${{ inputs.tag }}
           path: ${{ runner.temp }}/director-stress.json
           if-no-files-found: ignore
           retention-days: 14
@@ -484,7 +560,12 @@ jobs:
           retention-days: 14
 
   overlay-bench:
-    name: Overlay 60 FPS in headless Chromium (OBS Browser Source size)
+    name: Overlay 60 FPS in headless Chromium (OBS Browser Source size, show service on ${{ matrix.service }})
+    needs: service
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [node, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -504,6 +585,11 @@ jobs:
       - name: Real-time priority for the host witness
         run: sudo setcap cap_sys_nice+ep "$(readlink -f "$(command -v chrt)")"
 
+      - if: matrix.service == 'rust'
+        uses: ./.github/actions/show-service-rust
+        with:
+          tag: ${{ inputs.tag }}
+
       - name: bench-linux-overlay
         run: scripts/bench-linux-overlay.sh --seconds 20 --json "$RUNNER_TEMP/linux-overlay.json"
 
@@ -511,14 +597,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: linux-overlay-report${{ inputs.tag }}
+          name: linux-overlay-report-${{ matrix.service }}${{ inputs.tag }}
           path: ${{ runner.temp }}/linux-overlay.json
           if-no-files-found: ignore
           retention-days: 14
 
   overlay-colocated:
-    name: Live Paper 1.21.1 — overlay and x264 next to the server (CPU, memory, 60 FPS)
-    needs: plugin
+    name: Live Paper 1.21.1 — overlay and x264 next to the server (CPU, memory, 60 FPS, show service on ${{ matrix.service }})
+    needs: [plugin, service]
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [node, rust]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -563,6 +653,11 @@ jobs:
       - name: Real-time priority for the host witness
         run: sudo setcap cap_sys_nice+ep "$(readlink -f "$(command -v chrt)")"
 
+      - if: matrix.service == 'rust'
+        uses: ./.github/actions/show-service-rust
+        with:
+          tag: ${{ inputs.tag }}
+
       - name: overlay-colocated (TPS ≥ 19.5, P99 MSPT < 35 ms, overlay ≥ 58 FPS with x264 running)
         run: node server-pack/scripts/overlay-colocated.mjs --accept-eula --seconds 20 --json "$RUNNER_TEMP/overlay-colocated.json"
 
@@ -570,14 +665,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: overlay-colocated-report${{ inputs.tag }}
+          name: overlay-colocated-report-${{ matrix.service }}${{ inputs.tag }}
           path: ${{ runner.temp }}/overlay-colocated.json
           if-no-files-found: ignore
           retention-days: 14
 
   staging:
-    name: Staging install, update, rollback and uninstall (no systemd and systemd) next to a stand-in for production
-    needs: plugin
+    name: Staging install, update, rollback and uninstall (no systemd and systemd, show service Node.js ↔ Rust) next to a stand-in for production
+    needs: [plugin, service]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -612,6 +707,10 @@ jobs:
           echo $! > "$RUNNER_TEMP/prod-standin.pid"
           for _ in $(seq 1 50); do (exec 3<>/dev/tcp/127.0.0.1/25565) 2>/dev/null && break; sleep 0.1; done
 
+      - uses: ./.github/actions/show-service-rust
+        with:
+          tag: ${{ inputs.tag }}
+
       - name: Staging script checks (input, low-memory refusal, priorities, units via systemd-analyze, release cycle on files)
         env:
           MAINCRAFT_STAGING_UNITS: "1"
@@ -633,7 +732,7 @@ jobs:
         run: |
           # вывод шага — ещё и в журнал: при провале его хвост станет аннотацией (журнал задания облачной сессии недоступен)
           exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-install.log") 2>&1
-          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G
+          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$RUNNER_TEMP/show-staging" --memory 1G --service node
           J=$(scripts/build-plugin.sh --check)
           test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sha256sum "$RUNNER_TEMP/show-staging/paper/plugins/$(basename "$J")" | cut -d' ' -f1)"
 
@@ -650,7 +749,7 @@ jobs:
           done
           kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
 
-      - name: Update to a rebuilt plugin jar, roll back and forward (staging restarts, chain up after each)
+      - name: Update to a rebuilt plugin jar and to the show service on Rust, roll back and forward (staging restarts, chain up after each)
         run: |
           exec > >(tee -a "$RUNNER_TEMP/staging-logs/step-update.log") 2>&1
           P="$RUNNER_TEMP/show-staging"
@@ -663,13 +762,19 @@ jobs:
           (cd "$RUNNER_TEMP/jar-b" && jar uf "$J" maincraft-ci.txt)
           B="$RUNNER_TEMP/jar-b/$J"
           sha() { sha256sum "$1" | cut -d' ' -f1; }
-          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$P" --memory 1G --plugin-jar "$B"
+          # чем запущен show-сервис: node или maincraft-show
+          on() { basename "$(readlink "/proc/$(cat "$P/run/show.pid")/exe")"; }
+          test "$(on)" = node
+          scripts/deploy-staging-linux.sh --accept-eula --no-systemd --start --prefix "$P" --memory 1G --plugin-jar "$B" --service-bin "$SHOW_SERVICE_BIN"
           test "$(sha "$P/paper/plugins/$J")" = "$(sha "$B")"
+          test "$(on)" = maincraft-show
           scripts/deploy-staging-linux.sh --releases --prefix "$P"
           scripts/deploy-staging-linux.sh --rollback --prefix "$P"
           test "$(sha "$P/paper/plugins/$J")" = "$(sha "$A")"
+          test "$(on)" = node
           scripts/deploy-staging-linux.sh --rollback --prefix "$P"
           test "$(sha "$P/paper/plugins/$J")" = "$(sha "$B")"
+          test "$(on)" = maincraft-show
           cat "$P/releases/HISTORY"
           kill -0 "$(cat "$RUNNER_TEMP/prod-standin.pid")"
 
@@ -701,13 +806,17 @@ jobs:
           J=$(basename "$A")
           B="$RUNNER_TEMP/jar-b/$J"
           sha() { sudo sha256sum "$1" | cut -d' ' -f1; }
-          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$A"
+          on() { basename "$(sudo readlink "/proc/$(systemctl show show-staging-show -p MainPID --value)/exe")"; }
+          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$A" --service-bin "$SHOW_SERVICE_BIN"
           systemctl is-active show-staging-paper show-staging-show
+          test "$(on)" = maincraft-show
           systemctl show show-staging-paper -p User -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust
-          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$B"
+          "${D[@]}" --accept-eula --start --prefix "$SP" "${PORTS[@]}" --plugin-jar "$B" --service node
           test "$(sha "$SP/paper/plugins/$J")" = "$(sha "$B")"
+          test "$(on)" = node
           "${D[@]}" --rollback --prefix "$SP"
           test "$(sha "$SP/paper/plugins/$J")" = "$(sha "$A")"
+          test "$(on)" = maincraft-show
           systemctl is-active show-staging-paper show-staging-show
           "${D[@]}" --releases --prefix "$SP"
           sudo journalctl -u show-staging-paper -u show-staging-show --no-pager 2>&1 | tee "$RUNNER_TEMP/staging-logs/systemd-journal.log" > /dev/null || true
@@ -743,11 +852,11 @@ jobs:
           retention-days: 14
 
   # Установка на боевой сервер (R1.f, scripts/deploy-show-linux.sh). Роль боевого сервера играет настоящий Paper 1.21.1:
-  # служба systemd от своего пользователя, порт 25597 (25565 здесь не используется). Плагин установка собирает сама от
-  # владельца рабочей копии (runuser под sudo); секрет моста серверу — дополнением к его юниту (--prod-unit). Сервер
+  # служба systemd от своего пользователя, порт 25597 (25565 здесь не используется). Плагин и show-сервис на Rust
+  # установка собирает сама от владельца рабочей копии (runuser под sudo); секрет моста серверу — дополнением к его юниту (--prod-unit). Сервер
   # перезапускает «владелец» (systemctl restart), а не скрипт: до перезапуска --check отказывает, после — проходит.
   prod-install:
-    name: Production install next to a real Paper under systemd (--prod-unit, owner restart, --check, update, rollback, purge)
+    name: Production install next to a real Paper under systemd (plugin and Rust service built from source, --prod-unit, owner restart, --check, update, rollback, purge)
     needs: plugin
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -817,7 +926,7 @@ jobs:
           (exec 3<>/dev/tcp/127.0.0.1/25597)
           systemctl show -p MainPID --value mc-prod | tee "$RUNNER_TEMP/prod.pid"
 
-      - name: Install as root with --prod-unit (dry run first; the plugin is built from source as the checkout owner; the server keeps running)
+      - name: Install as root with --prod-unit (dry run first; the plugin and the Rust service are built from source as the checkout owner; the server keeps running)
         run: |
           # вывод шага — ещё и в журнал: при провале его хвост станет аннотацией (журнал задания облачной сессии недоступен)
           exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-install.log") 2>&1
@@ -825,15 +934,20 @@ jobs:
           L="$RUNNER_TEMP/prod-logs"
           "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer --dry-run | tee "$L/dry-run.log"
           grep -q 'плагин будет собран' "$L/dry-run.log"
+          grep -q 'сервис будет собран' "$L/dry-run.log"
           test ! -e /opt/maincraft-show
           "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --streamer Streamer | tee "$L/install.log"
           grep -q 'прежний MaincraftBridge.jar — копия' "$L/install.log"
           test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
           systemctl is-active maincraft-show
           systemctl show maincraft-show -p User -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p OOMScoreAdjust
+          test "$(sudo readlink "/proc/$(systemctl show -p MainPID --value maincraft-show)/exe")" = "$(sudo readlink -f /opt/maincraft-show/current/show/bin/maincraft-show)"
           sudo cat /etc/systemd/system/mc-prod.service.d/maincraft-bridge.conf
           J=$(scripts/build-plugin.sh --check)
+          B=$(scripts/build-service.sh --check)
           test "$(stat -c %U "$J")" = "$(id -un)"
+          test "$(stat -c %U "$B")" = "$(id -un)"
+          test "$(sha256sum "$B" | cut -d' ' -f1)" = "$(sudo sha256sum /opt/maincraft-show/current/show/bin/maincraft-show | cut -d' ' -f1)"
           test "$(sha256sum "$J" | cut -d' ' -f1)" = "$(sudo sha256sum "$PD/plugins/$(basename "$J")" | cut -d' ' -f1)"
           sudo test ! -e "$PD/plugins/MaincraftBridge.jar"
           sudo ls -l "$PD/plugins" /opt/maincraft-show/backup
@@ -858,7 +972,7 @@ jobs:
           grep -q 'цепочка работает' "$L/check-after.log"
           systemctl show -p MainPID --value mc-prod | tee "$RUNNER_TEMP/prod.pid"
 
-      - name: Update to another jar — --check sees the server still on the previous one; --rollback returns to it and --check passes
+      - name: Update to another jar and to the show service on Node.js — --check sees the server still on the previous jar; --rollback returns both and --check passes
         run: |
           exec > >(tee -a "$RUNNER_TEMP/prod-logs/step-update.log") 2>&1
           D=(sudo env "PATH=$PATH" scripts/deploy-show-linux.sh)
@@ -869,7 +983,8 @@ jobs:
           cp "$A" "$RUNNER_TEMP/jar-b/$J"
           echo "prod update check" > "$RUNNER_TEMP/jar-b/maincraft-ci.txt"
           (cd "$RUNNER_TEMP/jar-b" && jar uf "$J" maincraft-ci.txt)
-          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --plugin-jar "$RUNNER_TEMP/jar-b/$J" | tee "$L/update.log"
+          "${D[@]}" --prod-dir "$PD" --prod-unit mc-prod --http-port 8799 --plugin-jar "$RUNNER_TEMP/jar-b/$J" --service node | tee "$L/update.log"
+          grep -q 'реализация show-сервиса сменится: Rust → Node.js' "$L/update.log"
           if "${D[@]}" --check > "$L/check-update.log" 2>&1; then
             cat "$L/check-update.log"
             echo "после обновления без перезапуска сервера --check должен отказать"
@@ -880,6 +995,7 @@ jobs:
           "${D[@]}" --rollback | tee "$L/rollback.log"
           "${D[@]}" --check | tee "$L/check-rollback.log"
           grep -q 'сервер работает с этим jar плагина' "$L/check-rollback.log"
+          grep -q 'show-сервис работает, на Rust' "$L/check-rollback.log"
           "${D[@]}" --releases
           test "$(systemctl show -p MainPID --value mc-prod)" = "$(cat "$RUNNER_TEMP/prod.pid")"
 
