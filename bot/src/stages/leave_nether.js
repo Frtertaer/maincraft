@@ -2,6 +2,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { hot, install, leg, price } from "../nether/roam.js";
 const { Vec3 } = vec3;
 
 export default {
@@ -11,7 +12,18 @@ export default {
   ready: (c) => (c.memory.netherPortal ? true : "no_portal_known"),
   async run(c) {
     const p = c.memory.netherPortal;
-    await c.nav.go(goal.near(p, 2), { timeout: 18000, stall: 2400 });
+    install(c);
+    // on foot while nobody hunts us, through the rock after a threat; every leg decides anew
+    const left = () => { const f = c.nav.feet(); return Math.hypot(f.x - p.x, f.y - p.y, f.z - p.z); };
+    for (let k = 0, bad = 0; left() > 4; k++) {
+      const was = left();
+      await leg(c, goal.near(p, 2), { timeout: 1600, ...(hot(c) ? { mode: "mole" } : { mode: "walk", plan: { extra: price(c, [120, 40]) } }) });
+      c.journal.log("leave", { left: Math.round(left()), pos: c.where(), hp: +c.bot.health.toFixed(1) });
+      bad = was - left() < 6 ? bad + 1 : 0;
+      if (bad >= 4 || k > 30) throw new Fail("no_way_home", `left ${Math.round(left())}`);
+      if (bad) await c.nav.go(goal.away([c.nav.feet()], 16), { mode: "mole", timeout: 500, stall: 200, soft: true, plan: { minY: 34, maxY: 118 } });
+    }
+    c.tube = false;
     const C = c.cells.refresh();
     // the bot's own hut may stand in front of it, so what is not in sight is looked for where it was left
     const b = c.sight.look(["nether_portal"], { radius: 12, limit: 1 })[0] ?? C.find(["nether_portal"], { from: p, radius: 6, limit: 1 })[0];

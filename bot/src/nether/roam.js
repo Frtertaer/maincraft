@@ -361,9 +361,9 @@ export async function repel(c, limit = 100) {
         const x = Math.floor(p.x + (q.position.x - p.x) * k), z = Math.floor(p.z + (q.position.z - p.z) * k), y = Math.floor(p.y + 0.01);
         const firm = !!(C.at(x, y - 1, z) & F.STAND) && !((C.at(x, y, z) | C.at(x, y + 1, z)) & F.LAVA);
         const go = d >= 3.8 && firm;
-        // no way towards it: let it come
-        if (d >= 3.95 && !firm && c.ticks - t0 > 20) await bot.look(bot.entity.yaw, 1.45, true);
-        else await bot.lookAt(q.position.offset(0, 2.55, 0), true);
+        // no way towards it: nothing is won by standing here
+        if (d >= 3.95 && !firm) break;
+        await bot.lookAt(q.position.offset(0, 2.55, 0), true);
         bot.setControlState("forward", go);
         bot.setControlState("jump", go && !!bot.entity.isCollidedHorizontally);
       } else { bot.setControlState("forward", false); bot.setControlState("jump", false); }
@@ -377,8 +377,9 @@ async function stare(c) {
   const t0 = c.ticks, hp = c.bot.health, perch = c.perch;
   let how = "post";
   if (!perch?.raised()) {
-    const gallery = async () => !!perch?.shaft() && (await perch.dig());
-    if (!(await gallery())) await repel(c);
+    const crowd = () => Object.values(c.bot.entities).filter((q) => q.name === "enderman" && q.isValid && c.survive.gap(q) < 8 && screams(c, q)).length > 1;
+    const gallery = async () => !!perch && (perch.shaft() || !!perch.side(c.cells.refresh(), c.nav.feet(), 0)) && (await perch.dig());
+    if (!(await gallery()) && !crowd()) await repel(c);
     const site = perch?.site(1, false); // not a step farther
     if (perch?.up() || (await gallery())) how = "den";
     else if (!site || !(await perch.climb(site, () => repel(c)))) how = (await burrow(c, () => repel(c))) ? "pit" : (await c.nav.bunker()) ? "walls" : "none";

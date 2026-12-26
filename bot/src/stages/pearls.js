@@ -101,12 +101,12 @@ async function hunt(c, perch, wild) {
   let calls = 0, idle = 0;
   while (calls < 24) {
     const enough = pearls(c) + drops.length / 2 >= eyesNeeded(c) + 1;
-    // an angry one that cannot find the way here is no reason to leave the calm ones alone
-    const wild = perch.wild(40);
-    if (!wild.length || idle) {
-      const t = enough ? null : perch.targets(CALL).find((e) => !wild.includes(e));
-      if (t) { calls++; if (!(await perch.provoke(t))) { if (idle) idle++; if (idle >= 3) break; continue; } }
-      else if (!wild.length) break;
+    // one at a time: with two angry ones around a look holds only one of them
+    if (!perch.wild(40).length) {
+      const t = enough ? null : perch.targets(CALL).find((e) => perch.comes(e));
+      if (!t) break;
+      calls++;
+      if (!(await perch.provoke(t))) continue;
     }
     const r = await perch.fight();
     drops.push(...r.drops);

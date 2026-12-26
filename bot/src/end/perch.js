@@ -56,7 +56,43 @@ export class Perch {
       const n = seen.filter((e) => c.act.clearLine(eye, e.position.offset(0, HEAD, 0), null, C)).length;
       if (n || !need) list.push({ x, y, z, top, n, s: Math.hypot(dx, dz) + Math.abs(dy) * 2 + up - Math.min(n, 3) });
     }
-    return list.sort((a, b) => a.s - b.s)[0] ?? null;
+    list.sort((a, b) => a.s - b.s);
+    if (!need) return list[0] ?? null;
+    for (let i = 0, n = 0; i < list.length && n < 8; i++) {
+      const p = list[i];
+      if (list.slice(0, i).some((q) => q.no && Math.hypot(q.x - p.x, q.z - p.z) < 3 && q.y === p.y)) continue; // the same ground as one that was no good
+      n++;
+      const area = this.ground(p);
+      if (seen.some((e) => dist(e.position, new Vec3(p.x, p.y, p.z)) < 34 && this.comes(e, area))) return p;
+      p.no = true;
+    }
+    return null;
+  }
+
+  /**
+   * Ground from which something three blocks tall can walk up to this cell: one step up, three down. Only those who stand
+   * on it come when they are called; the others stay angry somewhere near, and there is no peace any more.
+   */
+  ground(p, far = 32) {
+    const C = this.c.cells.refresh();
+    const fits = (x, y, z) => [0, 1, 2].every((h) => C.at(x, y + h, z) & F.PASS && !(C.at(x, y + h, z) & (F.LAVA | F.WATER))) && !!(C.at(x, y - 1, z) & F.STAND);
+    const seen = new Set(), queue = [];
+    const add = (x, y, z) => { const k = `${x},${y},${z}`; if (!seen.has(k) && fits(x, y, z)) { seen.add(k); queue.push([x, y, z]); } };
+    // the column will stand on the cell itself: its neighbours count
+    for (const [dx, dz] of SIDES) for (const dy of [0, 1, -1]) add(p.x + dx, p.y + dy, p.z + dz);
+    for (let i = 0; i < queue.length && i < 6000; i++) {
+      const [x, y, z] = queue[i];
+      if (Math.abs(x - p.x) > far || Math.abs(z - p.z) > far) continue;
+      for (const [dx, dz] of SIDES) for (let dy = -1; dy <= 3; dy++) add(x + dx, y + dy, z + dz);
+    }
+    return seen;
+  }
+  /** Does it stand on that ground? */
+  comes(e, ground = this.area) {
+    if (!ground) return true;
+    const x = Math.floor(e.position.x), y = Math.floor(e.position.y + 0.1), z = Math.floor(e.position.z);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (const dy of [0, 1, -1]) if (ground.has(`${x + dx},${y + dy},${z + dz}`)) return true;
+    return false;
   }
 
   /** Walk to the site and raise the column. */
@@ -72,9 +108,31 @@ export class Perch {
       if (!r.ok) return this.fail(s);
     }
     c.nav.halt();
+    this.area = this.ground(floor);
     return true;
   }
   fail(s) { this.bad.add(`${s.x},${s.y},${s.z}`); this.top = null; return false; }
+  /** The best side for a gallery of two cells from here; holes in its walls are filled up from inside, at most `max`. */
+  side(C, f, max) {
+    const rock = (x, y, z) => !!(C.at(x, y, z) & F.STAND) && !(C.at(x, y, z) & F.FALL);
+    const plan = ([dx, dz]) => {
+      const holes = [];
+      for (const k of [1, 2]) {
+        const x = f.x + dx * k, z = f.z + dz * k;
+        if (!rock(x, f.y - 1, z) || !rock(x, f.y + 2, z)) return null;
+        for (const y of [f.y, f.y + 1]) {
+          if (C.at(x, y, z) & (F.LAVA | F.WATER) || (rock(x, y, z) && !(C.at(x, y, z) & F.DIG))) return null;
+          for (const [a, b] of [[dz, dx], [-dz, -dx], ...(k === 2 ? [[dx, dz]] : [])]) {
+            if (C.at(x + a, y, z + b) & (F.LAVA | F.WATER)) return null;
+            if (!rock(x + a, y, z + b)) holes.push({ k, p: new Vec3(x + a, y, z + b) });
+          }
+        }
+      }
+      return { dir: [dx, dz], holes };
+    };
+    const best = SIDES.map(plan).filter(Boolean).sort((a, b) => a.holes.length - b.holes.length)[0];
+    return best && best.holes.length <= max ? best : null;
+  }
   /** At the bottom of a hole one block wide that is open above: whoever drops in lands on the bot. */
   shaft() {
     const C = this.c.cells.refresh(), f = this.c.nav.feet();
@@ -97,33 +155,19 @@ export class Perch {
     const { c } = this;
     const no = (why) => { this.why = why; return false; };
     this.why = null;
-    const shaft = this.shaft();
+    // a wall at hand: two cells into it, and they stand outside
+    const C0 = c.cells.refresh(), f0 = c.nav.feet();
+    const beside = !c.nav.sealed() && !!this.side(C0, f0, 0);
+    const shaft = beside || this.shaft();
     if (!shaft && !c.nav.sealed() && !(await burrow(c, () => repel(c)))) return no("burrow");
     if (!shaft) await c.survive.rest({ min: 1, max: 1500, to: 19 });
     const C = c.cells.refresh(), f = c.nav.feet();
-    const rock = (x, y, z) => !!(C.at(x, y, z) & F.STAND) && !(C.at(x, y, z) & F.FALL);
     // the pit itself: open sky above the lid, else nobody can get in
     let lid = f.y + 2;
     while (lid < f.y + 5 && C.at(f.x, lid, f.z) & F.PASS) lid++;
     if (!shaft && (!(C.at(f.x, lid + 1, f.z) & F.PASS) || !(C.at(f.x, lid, f.z) & F.DIG))) return no(`lid ${lid - f.y}`);
-    // holes in the walls of the side gallery are filled up from inside
-    const plan = ([dx, dz]) => {
-      const holes = [];
-      for (const k of [1, 2]) {
-        const x = f.x + dx * k, z = f.z + dz * k;
-        if (!rock(x, f.y - 1, z) || !rock(x, f.y + 2, z)) return null;
-        for (const y of [f.y, f.y + 1]) {
-          if (rock(x, y, z) && !(C.at(x, y, z) & F.DIG)) return null;
-          for (const [a, b] of [[dz, dx], [-dz, -dx], ...(k === 2 ? [[dx, dz]] : [])]) {
-            if (C.at(x + a, y, z + b) & (F.LAVA | F.WATER)) return null;
-            if (!rock(x + a, y, z + b)) holes.push({ k, p: new Vec3(x + a, y, z + b) });
-          }
-        }
-      }
-      return { dir: [dx, dz], holes };
-    };
-    const best = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(plan).filter(Boolean).sort((a, b) => a.holes.length - b.holes.length)[0];
-    if (!best || best.holes.length > 3) return no("sides");
+    const best = this.side(C, f, 3);
+    if (!best) return no("sides");
     const { dir, holes } = best;
     const at = (k, h) => new Vec3(f.x + dir[0] * k, f.y + h, f.z + dir[1] * k);
     for (const k of [1, 2]) {
@@ -230,4 +274,5 @@ export class Perch {
     return best.q;
   }
 }
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
