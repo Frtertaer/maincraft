@@ -28,12 +28,18 @@ export default {
     await stock(c);
     const below = under(c, S);
     if (!below.there() && !(await leg(c, below.goal, { mode: "mole", timeout: 4000, plan: below.plan })) && !below.there()) return true; // the next attempt goes on from here
-    const farm = new Farm(c, S, { need: () => RODS - rodsLike(c) });
+    let farm = null;
+    const gallery = () => leg(c, goal.at(new Vec3(farm.cell.x, farm.cell.low, farm.cell.z)), { mode: "mole", timeout: 5000, plan: { ...below.plan, weight: 1.5, maxNodes: 200000, maxMs: 8000 * c.speed() } });
+    farm = new Farm(c, S, {
+      need: () => RODS - rodsLike(c),
+      leave: async (r) => { await leg(c, goal.away([{ x: S.x, z: S.z }], r), { mode: "mole", timeout: 1500, plan: { cave: 30, openAir: 60, minY: Math.min(33, c.nav.feet().y) } }); if (!c.nav.sealed()) await c.nav.bunker(); },
+      back: async () => { for (let k = 0; k < 3 && !farm.under(); k++) await gallery(); if (!farm.under()) throw new Fail("under_platform", `back at ${c.nav.feet()}`); },
+    });
     const { x, z, low } = farm.cell;
     let end = null;
     try {
       if (!farm.under()) {
-        const ok = await leg(c, goal.at(new Vec3(x, low, z)), { mode: "mole", timeout: 5000, plan: { ...below.plan, weight: 1.5, maxNodes: 200000, maxMs: 8000 * c.speed() } });
+        const ok = await gallery();
         if (!ok && !farm.under()) throw new Fail("under_platform", `at ${c.nav.feet()} to ${x},${low},${z}`);
       }
       c.survive.enabled = false;

@@ -179,7 +179,8 @@ export class Fighter {
 
   face(p) { const q = this.c.bot.entity.position.clone(); q.x = p.x; q.y = p.y; q.z = p.z; this.c.bot.lookAt(q, true); }
 
-  step({ weapon = this.weapon() } = {}) {
+  /** `guest` is a mob in the bot's own column: its bites are worse than any fireball, so it gets the shield and every blow. */
+  step({ weapon = this.weapon(), guest = null } = {}) {
     const c = this.c;
     this.stats.ticks++;
     const shot = this.incoming();
@@ -188,7 +189,7 @@ export class Fighter {
     const t = this.target();
     const melee = look.find((w) => w.d < 2.1);
     const volley = this.volley();
-    const danger = shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
+    const danger = guest ? null : shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
     if (t) {
       this.grip(weapon);
       const left = this.charge() - (c.ticks - this.last);
@@ -203,6 +204,7 @@ export class Fighter {
         return "hit";
       }
       if (danger) { this.face(danger); this.raise(); return "shield"; }
+      if (left > 2 && guest) { this.face(eyeOf(guest)); this.raise(); return "shield"; }
       if (left > 2 && look.length) { const w = melee ?? look[0]; this.face(eyeOf(w.e)); this.raise(); return "shield"; }
       if (left <= 1) this.lower();
       return "wait";

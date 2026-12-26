@@ -18,6 +18,7 @@ import { goal } from "../core/nav.js";
 import { Fail } from "../core/errors.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint, seesMe } from "./rays.js";
+import { starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
 const V = (x, y, z) => new Vec3(x, y, z);
@@ -68,7 +69,9 @@ const GATE = process.env.GATE === "1";
 const STALE = 900; // ticks without a single blow
 
 export class Farm {
-  constructor(c, S, { need = () => 0 } = {}) {
+  constructor(c, S, { need = () => 0, leave = null, back = null } = {}) {
+    this.leave = leave ?? (async () => {}); // (blocks) => out of the masonry and away from the cage
+    this.back = back ?? (async () => {}); // into the gallery again
     this.c = c;
     const all = layouts(c, S);
     this.cell = this.L = all[0];
@@ -147,6 +150,7 @@ export class Farm {
   }
   async sink() {
     const { bot, act } = this.c;
+    await this.column();
     for (let w = 0; w < 60 && this.f.underFire(); w++) { this.f.step(); await this.c.tick(); }
     const { x, z } = this.L;
     const y = this.y;
@@ -207,6 +211,22 @@ export class Farm {
     const out = [];
     for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const y of [low, low + 1, low + 2]) if (!this.solid(S.x + dx, y, S.z + dz)) out.push(`${dx},${y - S.y},${dz}`);
     return out;
+  }
+  /** Blazes that are close enough to the current column to lean over it the moment the floor opens. */
+  zone(r = 3.6) {
+    const { x, y, z } = this.L;
+    return this.f.mobs(/^blaze$/, 9).filter((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < r && e.position.y > y - 1.2 && e.position.y < y + 4);
+  }
+  /** A blaze that sank into the bot's own column takes five points every second: digging down under it is death, the axe is not. */
+  async column() {
+    const c = this.c, me = () => c.bot.entity.position;
+    const inside = () => this.f.mobs(/^blaze$/, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + 2.3);
+    if (!inside()) return false;
+    const hp = c.bot.health, t0 = c.ticks;
+    c.bot.setControlState("jump", false);
+    while (inside() && c.ticks - t0 < 200) { this.f.step({ guest: inside() }); await c.tick(); }
+    c.journal.log("cell", { what: "column", ticks: c.ticks - t0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
+    return true;
   }
   /** Is the bot already in the gallery? */
   under() {
@@ -284,6 +304,7 @@ export class Farm {
     const { S, x, y, z, win } = this.L;
     this.phase = "build";
     this.stats.shells++;
+    c.journal.log("cell", { what: "build", zone: this.zone().length, near: this.f.mobs(/^blaze$/, 14).length, hp: +bot.health.toFixed(1) });
     await this.bar();
     await this.center(0.08);
     if (!this.solid(x, y - 1, z) && this.y < y - 2) { /* the lid is already open */ } else if (this.y < y - 2 && !(await c.act.dig(V(x, y - 1, z)))) throw new Fail("cell_floor");
@@ -293,6 +314,7 @@ export class Farm {
     this.gating = GATE && !this.f.mobs(/^blaze$/, 12).length;
     let jumping = 0, risen = this.y >= y - 1;
     while (c.ticks - t0 < limit) {
+      if (await this.column()) continue;
       if (bot.health < 12.5) return false; // burning goes on for five more hearts on the way down
       if (c.ticks - t0 > 500 || bot.health < 12) this.gating = false;
       if (this.f.douse()) { await c.tick(); continue; }
@@ -514,20 +536,39 @@ export class Farm {
     return this.f.stats.hits - h0;
   }
 
+  /** Out of the cage's hearing (16 blocks) by the bot's own tunnel, a minute of quiet there, and back in one run. */
+  async ebb({ wait = 1100 } = {}) {
+    const c = this.c, { S } = this.L;
+    if (!(await this.duck())) return;
+    const n0 = this.zone(6).length, t0 = c.ticks;
+    this.phase = "ebb";
+    this.c.survive.enabled = true;
+    try {
+      await this.leave(19);
+      const t1 = c.ticks;
+      while (c.ticks - t1 < wait) { if (c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(10); }
+      await this.back();
+    } finally { this.c.survive.enabled = false; c.tube = false; }
+    await this.seal();
+    c.journal.log("cell", { what: "ebb", before: n0, after: this.zone(6).length, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
+  }
+
   /** From the gallery into the current cell. False when the shell could not be raised. */
   async enter() {
     const { x, y, z } = this.L;
     await this.walk(x, z);
     await this.calm();
     if (this.missing().length) {
-      // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out
-      for (let k = 0; k < 4 && this.crowd().length >= 2 && this.c.bot.health > 14; k++) {
+      // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out,
+      // and when that does not help the bot leaves the cage alone until they have scattered
+      for (let k = 0; k < 5 && this.zone().length >= 2; k++) {
         const k0 = this.f.stats.kills;
-        await this.pit({ limit: 500 });
+        if (this.crowd().length && this.c.bot.health > 14 && !this.dry) await this.pit({ limit: 500 });
+        this.dry = this.f.stats.kills === k0;
+        if (this.dry && this.zone().length >= 2) { await this.ebb(); this.dry = false; }
         if (this.c.bot.health < 17) await this.heal();
         await this.walk(x, z);
         await this.calm();
-        if (this.f.stats.kills === k0) break;
       }
       if (!(await this.build())) return false;
       await this.open();
@@ -697,7 +738,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     else if (why === "stale") {
       // the ones that hang behind the wall keep the spawner silent: through a slit, and only then far away and back
       inside = false;
-      if (!(await this.poke()) || ++this.pokes > 6) { await this.duck(); return "stale"; }
+      if (!(await this.poke()) || ++this.pokes > 6) { await this.duck(); await this.seal(); return "stale"; }
       this.blowAt = c.ticks;
     }
     else if (why === "weak") { inside = false; await this.heal(); }
@@ -719,5 +760,7 @@ Farm.prototype.heal = async function heal() {
     if (!this.f.douse()) this.f.step();
     await c.tick(this.f.busy ? 1 : 10);
   }
+  // hearts do not come back any more: home for meat, the cage does not run away
+  if (starving(c, 15)) { c.remember({ supper: true }); await this.seal(); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
 };
 const S0 = (cell) => ({ x: cell.L.S.x + 0.5, y: cell.L.S.y, z: cell.L.S.z + 0.5 });
