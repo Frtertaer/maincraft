@@ -54,6 +54,14 @@ export function install(c) {
       if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
       return;
     }
+    // a ghast by a drop: running over a bridge from it is how one falls. Walls, wait until it looks away, go on between walls
+    if (threat.name === "ghast" && s.ledge() && c.inv.countBlocks() >= 6) {
+      const ok = await hull(c);
+      for (let t = 0, calm = 0; ok && t < 240 && calm < 60; t++) { calm = c.bot.entities[e.id]?.isValid && aims(c, e) ? 0 : calm + 1; await c.tick(); }
+      c.watchedAt = c.ticks + 200;
+      c.journal.log("survive", { what: "walls", mob: "ghast", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (ok) return;
+    }
     // by a drop or lava every blow is a throw: walls first, swords never
     if (threat.name !== "ghast" && s.ledge()) {
       const ok = c.inv.countBlocks() >= 6 && (await hull(c));

@@ -33,6 +33,12 @@ export class Fighter {
     this.onGone = (e) => { if (this.score.has(e.id) && e.position.distanceTo(c.bot.entity.position) < 8) this.stats.kills++; this.score.delete(e.id); this.track.delete(e.id); this.glow?.delete(e.id); };
     this.onHp = () => { const h = c.bot.health; if (h < this.hp - 0.01) {
       this.stats.hurt += this.hp - h;
+      if (this.phase) {
+        // what the farm costs, blow by blow: the phase, the shield, the way it looked and who was near
+        const p = c.bot.entity.position, shot = this.incoming();
+        const way = (q) => `${(q.x - p.x).toFixed(1)}/${(q.y - p.y).toFixed(1)}/${(q.z - p.z).toFixed(1)}`;
+        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
+      }
       this.hurtAt = c.ticks;
       if (this.hp - h > 2 && this.mobs(/^zombified_piglin$/, 2.6).length) this.angry = c.ticks;
     } this.hp = h; };

@@ -64,6 +64,7 @@ export function layouts(c, S) {
  * The farm. `L` is the column the bot works in: the cell, or for a short time the pit in the opposite corner, where the
  * cell's windows do not reach.
  */
+const GATE = process.env.GATE === "1";
 const STALE = 900; // ticks without a single blow
 
 export class Farm {
@@ -74,6 +75,7 @@ export class Farm {
     this.far = all.find((q) => q.x !== all[0].x && q.z !== all[0].z);
     this.need = need; // () => rods still missing
     this.f = new Fighter(c);
+    this.f.phase = () => this.phase ?? "";
     this.pokes = 0;
     this.stats = { trips: 0, shells: 0, ducks: 0, pits: 0, lost: 0 };
   }
@@ -284,8 +286,9 @@ export class Farm {
     if (!this.solid(x, y - 1, z) && this.y < y - 2) { /* the lid is already open */ } else if (this.y < y - 2 && !(await c.act.dig(V(x, y - 1, z)))) throw new Fail("cell_floor");
     if (this.y < y - 2 && !(await this.rise())) throw new Fail("cell_rise");
     const t0 = c.ticks;
-    this.gating = true;
-    let jumping = 0;
+    // a wall in the entrance keeps the walkers out, but it takes ten seconds in full view of the blazes: only when they are away
+    this.gating = GATE && !this.f.mobs(/^blaze$/, 12).length;
+    let jumping = 0, risen = this.y >= y - 1;
     while (c.ticks - t0 < limit) {
       if (bot.health < 12.5) return false; // burning goes on for five more hearts on the way down
       if (c.ticks - t0 > 500 || bot.health < 12) this.gating = false;
@@ -298,6 +301,25 @@ export class Farm {
       // somebody leans over the hole: he gets the sword before anything else
       const blocked = this.gating && walls.length && bot.health > 13 && this.L.gate.some((s) => this.taken(s.x, y, s.z));
       const t = near.length || blocked ? this.f.target() : null;
+      if (!risen && !this.gating) {
+        // from under the floor, where nobody sees the bot: the windows lean on the spawner, the other two walls go up in short
+        // jumps. A blaze needs a second of clear view to shoot, a jump gives it a quarter of that
+        if (t) { bot.setControlState("jump", false); this.f.step(); await c.tick(); continue; }
+        const w = win.find((s) => !this.solid(s.x, y, s.z) && !this.taken(s.x, y, s.z));
+        if (w && bot.entity.onGround) { bot.setControlState("jump", false); this.click(w.x, y, w.z, [S.x - w.x, 0, S.z - w.z]); await c.tick(); continue; }
+        const s = this.L.shut.find((q) => !this.solid(q.x, y, q.z) && !this.taken(q.x, y, q.z));
+        if (s) {
+          bot.setControlState("jump", bot.entity.onGround);
+          if (bot.entity.position.y - (y - 2) > 0.6) this.click(s.x, y, s.z, [0, -1, 0]);
+          await c.tick();
+          continue;
+        }
+        bot.setControlState("jump", false);
+        if ([...win, ...this.L.shut].some((q) => !this.solid(q.x, y, q.z)) || !bot.entity.onGround) { this.f.step(); await c.tick(); continue; }
+        if (!(await this.rise())) throw new Fail("cell_rise");
+        risen = true;
+        continue;
+      }
       if (t || this.f.underFire()) { bot.setControlState("jump", false); jumping = 0; this.f.step(); await c.tick(); continue; }
       if (!high) {
         // eyes just under the floor: the two window cells lean on the spawner, its sides are visible from here
