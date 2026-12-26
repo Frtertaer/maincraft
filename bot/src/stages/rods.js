@@ -28,13 +28,14 @@ export default {
     await shields(c);
     await stock(c);
     const below = under(c, S);
+    // the platform stands on a solid pillar of brick down to the ground: through the pillar nobody sees the bot come
     if (!below.there() && !(await leg(c, below.goal, { mode: "mole", timeout: 4000, plan: below.plan })) && !below.there()) return true; // the next attempt goes on from here
     const farm = new Farm(c, S, { need: () => RODS - rodsLike(c) });
     const { x, z, low } = farm.cell;
     let end = null;
     try {
       if (!farm.under()) {
-        const ok = await leg(c, goal.at(new Vec3(x, low, z)), { mode: "mole", timeout: 5000, plan: { ...below.plan, weight: 1.5, maxNodes: 200000, maxMs: 3000 * c.speed() } });
+        const ok = await leg(c, goal.at(new Vec3(x, low, z)), { mode: "mole", timeout: 5000, plan: { ...below.plan, cave: 50, openAir: 100, weight: 1.5, maxNodes: 200000, maxMs: 3000 * c.speed() } });
         if (!ok && !farm.under()) throw new Fail("under_platform", `at ${c.nav.feet()} to ${x},${low},${z}`);
       }
       c.survive.enabled = false;
