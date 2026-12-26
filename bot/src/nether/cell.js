@@ -64,7 +64,7 @@ export function layouts(c, S) {
  * The farm. `L` is the column the bot works in: the cell, or for a short time the pit in the opposite corner, where the
  * cell's windows do not reach.
  */
-const STALE = 1500; // ticks without a single blow
+const STALE = 900; // ticks without a single blow
 
 export class Farm {
   constructor(c, S, { need = () => 0 } = {}) {
@@ -74,6 +74,7 @@ export class Farm {
     this.far = all.find((q) => q.x !== all[0].x && q.z !== all[0].z);
     this.need = need; // () => rods still missing
     this.f = new Fighter(c);
+    this.pokes = 0;
     this.stats = { trips: 0, shells: 0, ducks: 0, pits: 0, lost: 0 };
   }
   close() { this.f.close(); this.c.nav.halt(); }
@@ -125,6 +126,8 @@ export class Farm {
     const { x, z } = this.L;
     const y = this.y;
     await this.center();
+    // a roof that the bot put over itself on an earlier way out
+    if (y + 2 <= this.L.y && this.solid(x, y + 2, z) && !(await this.c.act.dig(V(x, y + 2, z)))) return false;
     for (let k = 0; k < 6; k++) {
       for (let w = 0; w < 120 && (this.taken(x, y + 1, z) || this.taken(x, y + 2, z)); w++) { this.f.step(); await this.c.tick(); }
       this.f.lower();
@@ -407,6 +410,49 @@ export class Farm {
     }
   }
 
+  /** Blazes that hang close to the outer side of the masonry: out of every window's sight, and yet counted by the spawner. */
+  hangers() {
+    const { S } = this.L;
+    return this.f.mobs(/^blaze$/, 9).map((e) => ({ e, dx: e.position.x - S.x - 0.5, dy: e.position.y - S.y, dz: e.position.z - S.z - 0.5 })).filter((q) => {
+      const a = Math.max(Math.abs(q.dx), Math.abs(q.dz)), b = Math.min(Math.abs(q.dx), Math.abs(q.dz));
+      return a > 2.4 && a < 3.7 && b < 1.6 && q.dy > -3.6 && q.dy < -0.3;
+    });
+  }
+  /** From the gallery through a slit in its wall: strike the ones that hang right behind it. Returns the number of blows. */
+  async poke() {
+    const c = this.c;
+    if (!(await this.duck())) return 0;
+    const { S, low } = this.L;
+    const h0 = this.f.stats.hits, k0 = this.f.stats.kills, hp = c.bot.health;
+    let slits = 0;
+    for (let n = 0; n < 5 && c.bot.health > 13; n++) {
+      const q = this.hangers().filter((w) => (w.e.poked ?? 0) < 2).sort((a, b) => Math.hypot(a.dx, a.dz) - Math.hypot(b.dx, b.dz))[0];
+      if (!q) break;
+      q.e.poked = (q.e.poked ?? 0) + 1;
+      const alongX = Math.abs(q.dx) >= Math.abs(q.dz), one = (v) => Math.max(-1, Math.min(1, Math.round(v)));
+      const ix = S.x + (alongX ? Math.sign(q.dx) : one(q.dx)), iz = S.z + (alongX ? one(q.dz) : Math.sign(q.dz));
+      const wx = ix + (alongX ? Math.sign(q.dx) : 0), wz = iz + (alongX ? 0 : Math.sign(q.dz));
+      if (!(await this.walk(ix, iz, { timeout: 200, soft: true }))) continue;
+      await this.bar();
+      await this.calm();
+      const rows = [low + 1, low + 2].filter((r) => r + 1 > q.e.position.y + 0.2 && r < q.e.position.y + 1.6 && this.solid(wx, r, wz));
+      if (!rows.length) continue;
+      slits++;
+      for (const r of rows) await c.act.dig(V(wx, r, wz));
+      this.phase = "poke";
+      for (let t = 0, idle = 0; t < 200 && idle < 30 && c.bot.health > 10; t++) {
+        idle = this.f.target() ? 0 : idle + 1;
+        if (!this.f.douse()) this.f.step();
+        await c.tick();
+      }
+      this.f.lower();
+      for (const r of rows) for (let k = 0; k < 4 && !this.solid(wx, r, wz); k++) if (!(await c.act.place(V(wx, r, wz)))) { this.f.step(); await c.tick(4); }
+    }
+    this.leaky = true;
+    c.journal.log("cell", { what: "poke", slits, hits: this.f.stats.hits - h0, kills: this.f.stats.kills - k0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
+    return this.f.stats.hits - h0;
+  }
+
   /** From the gallery into the current cell. False when the shell could not be raised. */
   async enter() {
     const { x, y, z } = this.L;
@@ -570,7 +616,12 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
     else if (why === "pit") { await this.pit(); inside = false; }
-    else if (why === "stale") { await this.duck(); return "stale"; }
+    else if (why === "stale") {
+      // the ones that hang behind the wall keep the spawner silent: through a slit, and only then far away and back
+      inside = false;
+      if (!(await this.poke()) || ++this.pokes > 6) { await this.duck(); return "stale"; }
+      this.blowAt = c.ticks;
+    }
     else if (why === "weak") { inside = false; await this.heal(); }
   }
   // leave nothing behind: rods still on the floor are cheap insurance
