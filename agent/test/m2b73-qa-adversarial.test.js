@@ -235,7 +235,7 @@ async function unsafeBanCheck(api, kind) {
 }
 const portalPath = "agent/src/stages/overworld/portal.js";
 const portalShimSrc = () => {
-  const src0 = show("6df3fb3", portalPath), anchor = 'import { executeSpeedrunCastStep } from "./speedrun-cast.js";';
+  const src0 = read(portalPath), anchor = 'import { executeSpeedrunCastStep } from "./speedrun-cast.js";';
   ok(src0.includes(anchor), "portal shim anchor");
   return src0.replace(anchor, 'import * as __qaSr from "./speedrun-cast.js";\nlet __qaSrCalls = 0;\nexport const __qaSrCount = () => __qaSrCalls;\nconst executeSpeedrunCastStep = async () => { __qaSrCalls += 1; return { ok: true, acted: false, done: false, fallback: false, cooled: true, reason: "speedrun-cool", message: "qa-shim" }; };');
 };
@@ -256,7 +256,7 @@ async function portalResume(state) {
 
 // ---- QA-3 mold dig call-site harness ----
 const lavaPath = "agent/src/stages/overworld/lava-mold.js", castPath = "agent/src/stages/overworld/speedrun-cast.js";
-const INT = await load(lavaPath, show("6df3fb3", lavaPath), "export { moldDigSoft, moldDigInterior, moldDigGrade, moldClearPourCell };");
+const INT = await load(lavaPath, read(lavaPath), "export { moldDigSoft, moldDigInterior, moldDigGrade, moldClearPourCell };");
 const digSites = ["soft", "interior", "grade", "clear"], siteBlock = { soft: "short_grass", interior: "stone", grade: "stone", clear: "dirt" };
 const pickItem = (slot, uses, name = "stone_pickaxe") => { const max = name === "iron_pickaxe" ? 250 : 131; return { name, slot, count: 1, maxDurability: max, durabilityUsed: max - uses, used: 0 }; };
 function digBot({ order = [131], onlyIron = false, broken = false, holdIron = true, prevLock = false, throwDig = false, equip = "ok", blockName }) {
@@ -391,7 +391,7 @@ test("[QA-3] mold dig call-sites: most worn tool, lock restore, throw, iron guar
 
 test("[QA-4] in-memory regressions must break the same passing behavioural assertions", async () => {
   await castA1(S); await castA2(S);
-  const castSrc0 = show("6df3fb3", castPath);
+  const castSrc0 = read(castPath);
   const guardLine = '    if (gbPreSpent && botCellKey(bot) !== candKey && altUnbanned()) return { ok: true, acted: false, cooled: false, nostall: true, reason: "speedrun-waypoint", message: "speedrun-cast: waypoint step in progress" };\n';
   const failRe = /if \(!used\.ok\) \{[\s\S]*?\n    \}\n/;
   ok(castSrc0.includes(guardLine) && failRe.test(castSrc0), "cast mutant anchors");
@@ -400,7 +400,7 @@ test("[QA-4] in-memory regressions must break the same passing behavioural asser
   await assert.rejects(castA2(mutCast), /a2|a1 cooled/);
 
   await unsafeBanCheck(M, "preFeet"); await unsafeBanCheck(M, "early");
-  const lavaSrc0 = show("6df3fb3", lavaPath), noteAnchor = "function moldNoteDeferredFailure(ctx, mold, bot) {";
+  const lavaSrc0 = read(lavaPath), noteAnchor = "function moldNoteDeferredFailure(ctx, mold, bot) {";
   ok(lavaSrc0.includes(noteAnchor), "note mutant anchor");
   const mutLava = await load(lavaPath, lavaSrc0.replace(noteAnchor, noteAnchor + " return { n: 0, key: null, banned: false };"));
   await assert.rejects(unsafeBanCheck(mutLava, "preFeet"), /must ban on 4th|mold kept/);
