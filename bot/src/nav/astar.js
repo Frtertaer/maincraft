@@ -87,6 +87,8 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.keep (x,y,z) => bool — клетки, которые нельзя копать (стенки будущего портала)
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
+ * @param opts.spend сколько блоков уходит на клетку моста (с бортами больше одного)
+ * @param opts.diag, opts.jump false — без шагов наискосок и без прыжков через щель (туннель со стенами)
  * @param opts.waterCell надбавка за каждую клетку воды на пути
  * @param opts.extra (x,y,z,grid) => цена клетки по правилам этапа (Нижний мир: лава внизу, пол крепости)
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
@@ -116,6 +118,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const own = opts.own || (() => false);
   const keep = opts.keep || null;
   const extra = opts.extra || null;
+  const spend = opts.spend ?? 1;
   const wade = opts.waterCell ?? 0; // надбавка за клетку воды: в туннеле вода значит затопленную пещеру
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
@@ -310,8 +313,8 @@ export async function findPath(bot, start, goal, opts = {}) {
           if (landed) add(nx, y - d, nz, RUN + 3 + d * 2 + c + alien(nx, y - d, nz, d) + hazard(nx, y - d, nz), M.DROP, i, 0);
         }
         // мост: опоры нет, ставим блок под ноги. По своду пещеры без брони не ходим: внизу ждут
-        if (stock > 0 && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir && !(openAir === Infinity && !own(nx, y - 1, nz))) {
-          add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, 1);
+        if (stock >= spend && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir && !(openAir === Infinity && !own(nx, y - 1, nz))) {
+          add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, spend);
         }
       }
       // --- вверх на блок
@@ -325,7 +328,7 @@ export async function findPath(bot, start, goal, opts = {}) {
         if (u === 0) add(nx, y + 1, nz, 9 + PLACE + hazard(nx, y + 1, nz), M.STEP_PLACE, i, 1);
       }
       // --- прыжок через щель в один или два блока, только над мелким сухим дном
-      if (!wet && c === 0 && !(feet & (F.WATER | F.LOW)) && !(belowF & (F.STAND | F.LAVA | F.HURT)) && g.f(x, y + 2, z) & F.PASS && g.f(nx, y + 2, nz) & F.PASS && slow === 1) {
+      if (opts.jump !== false && !wet && c === 0 && !(feet & (F.WATER | F.LOW)) && !(belowF & (F.STAND | F.LAVA | F.HURT)) && g.f(x, y + 2, z) & F.PASS && g.f(nx, y + 2, nz) & F.PASS && slow === 1) {
         for (let gap = 1; gap <= 2; gap += 1) {
           if (gap === 2 && !(P[i] >= 0 && (T[i] === M.WALK) && X[P[i]] === x - dx && Z[P[i]] === z - dz)) break;
           let safe = true;
@@ -354,7 +357,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     }
 
     // --- диагонали: оба угла свободны
-    if (!wet) {
+    if (!wet && opts.diag !== false) {
       for (const [dx, dz] of DIAGS) {
         const nx = x + dx;
         const nz = z + dz;

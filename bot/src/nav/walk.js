@@ -93,7 +93,8 @@ export class Hands {
         await tick(bot, 2);
       }
       // осыпь падает не сразу
-      await tick(bot, new Grid(bot).f(x, y + 1, z) & F.FALL ? 8 : 1);
+      if (new Grid(bot).f(x, y + 1, z) & F.FALL) await tick(bot, 8);
+      else if (!(new Grid(bot).f(x, y, z) & F.PASS)) await tick(bot);
     }
     return !!(new Grid(bot).f(x, y, z) & F.PASS);
   }
@@ -177,7 +178,16 @@ export class Walker {
     this.bot.look(Math.atan2(-dx, -dz), pitch, true);
   }
 
-  async step(path, i, { guard, sprint }) {
+  /** Один шаг пути. this.hooks (по договору этапа): before(path, i) может остановить шаг причиной, after(path, i) убирает за ним. */
+  async step(path, i, opt) {
+    const why = await this.hooks?.before?.(path, i);
+    if (why) return { ok: false, reason: why };
+    const r = await this._step(path, i, opt);
+    if (r.ok && this.hooks?.after) await this.hooks.after(path, i);
+    return r;
+  }
+
+  async _step(path, i, { guard, sprint }) {
     const bot = this.bot;
     const a = path[i - 1];
     const b = path[i];
@@ -188,6 +198,7 @@ export class Walker {
     const tz = b.z + 0.5;
     const need = this._needs(a, b);
     if (need === null) return { ok: false, reason: "blocked" };
+    if (need.length && b.t === M.WALK) need.push(...this._ahead(path, i, dx, dz));
     if (need.length) {
       // копать и ставить можно только стоя
       stopMoving(bot);
@@ -274,6 +285,26 @@ export class Walker {
       await tick(bot);
     }
     return { ok: false, reason: "stuck" };
+  }
+
+  /**
+   * A straight level tunnel in solid rock: the arm reaches two more steps, so they are dug from the same place and walked in one
+   * go. Only where nothing but rock is around them: no lava, no cave to open into.
+   */
+  _ahead(path, i, dx, dz) {
+    const out = [];
+    const g = new Grid(this.bot), eye = this.bot.entity.position.offset(0, this.bot.entity.eyeHeight, 0);
+    for (let k = 1; k <= 2; k += 1) {
+      const p = path[i + k - 1], q = path[i + k];
+      if (!q || q.t !== M.WALK || q.y !== p.y || Math.sign(q.x - p.x) !== dx || Math.sign(q.z - p.z) !== dz || Math.abs(q.x - p.x) + Math.abs(q.z - p.z) !== 1) break;
+      if (eye.distanceTo(new Vec3(q.x + 0.5, q.y + 0.5, q.z + 0.5)) > 4.3) break;
+      const rock = [[q.x + dx, q.y, q.z + dz], [q.x + dx, q.y + 1, q.z + dz], [q.x + dz, q.y, q.z + dx], [q.x + dz, q.y + 1, q.z + dx], [q.x - dz, q.y, q.z - dx], [q.x - dz, q.y + 1, q.z - dx], [q.x, q.y + 2, q.z], [q.x, q.y, q.z], [q.x, q.y + 1, q.z]];
+      if (rock.some(([x, y, z]) => { const f = g.f(x, y, z); return f & (F.PASS | F.LAVA | F.WATER | F.FALL) || !(f & (F.DIG | F.STAND)); })) break;
+      const more = this._needs(p, q);
+      if (!more?.length) break;
+      out.push(...more);
+    }
+    return out;
   }
 
   _danger(g, x, y, z) {

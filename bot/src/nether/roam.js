@@ -7,44 +7,105 @@
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
-import { MOBS } from "../core/survive.js";
+import { TOOLSTONE } from "../core/inv.js";
+import { MOBS, screams } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
-import { escape, flow, magma } from "./lava.js";
+import { escape, flow, magma, touched } from "./lava.js";
+import { burning, faces, hull, imminent, install as tube, vent, watched } from "./tube.js";
 const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
 const HOT = 700; // ticks underground after a threat
+const RESERVE = 36; // stone for a dozen pickaxes: without one netherrack gives no blocks, and every metre takes four times as long
 
 /** Threats of the Nether on top of the common table; called once per connection. */
 export function install(c) {
   if (c.netherReady) return;
   c.netherReady = true;
+  tube(c);
+  Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" ? RESERVE : 0), configurable: true });
   c.heat = -1e9;
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
-  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 18, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 3 }, blaze: { near: 30, shoots: true } });
+  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 68, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 30, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
-  // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
-  c.bot.on("soundEffectHeard", (name, pos) => { if (/entity[._]blaze[._]/.test(String(name)) && c.dimension === "nether" && !Object.values(c.bot.entities).some((e) => e.name === "blaze" && e.position.distanceTo(pos) < 5 && c.survive.canSee(e))) heed(c, pos, true); });
   const s = c.survive;
+  // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
+  const sounds = c.bot.registry.sounds ?? {};
+  const shift = sounds[0] ? 0 : 1; // the data count sounds from one, the packets from zero
+  c.bot._client.on("sound_effect", (k) => {
+    const name = k.sound?.data?.soundName ?? sounds[(k.sound?.soundId ?? k.soundId) + shift]?.name;
+    if (c.dimension !== "nether" || !/blaze/.test(name ?? "")) return;
+    const pos = new Vec3(k.x / 8, k.y / 8, k.z / 8);
+    if (!Object.values(c.bot.entities).some((e) => e.name === "blaze" && e.position.distanceTo(pos) < 5 && s.canSee(e))) heed(c, pos, true);
+  });
   const usual = s.mob.bind(s);
   s.mob = async (threat) => {
     if (c.dimension !== "nether") return usual(threat);
     const e = c.bot.entities[threat.id];
     if (!e) return;
-    if (threat.name === "blaze" && s.gap(e) > 3) return parry(c);
+    c.met ??= new Map();
+    c.met.set(e.id, (c.met.get(e.id) ?? 0) + 1);
+    if (threat.name === "blaze" && s.gap(e) > 3) {
+      // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
+      const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));
+      c.journal.log("survive", { what: "vent", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (!ok) return parry(c);
+      if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
+      return;
+    }
+    // an enderman that was looked in the eye takes six hearts in three seconds and needs five blows to die: it has no reach into a
+    // closed cell, and in half a minute it forgets
+    if (threat.name === "enderman") {
+      const ok = c.nav.sealed() || (c.inv.countBlocks() >= 4 && (await hull(c)));
+      for (let t = 0; ok && t < 900 && c.bot.entities[e.id]?.isValid && screams(c, e) && s.gap(e) < 20; t++) { if (t % 40 === 0 && c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(); }
+      c.journal.log("survive", { what: "walls", mob: "enderman", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (!ok) await duel(c, 300);
+      if (ok && c.bot.health < 14) await s.rest({ min: 10, max: 900, to: 17 });
+      return;
+    }
+    // a ghast by a drop: running over a bridge from it is how one falls. Back into the own tunnel when its mouth is near, else
+    // walls of stone; wait until it looks away, go on between walls
+    if (threat.name === "ghast" && s.ledge()) {
+      const hp = c.bot.health;
+      let ok = false, how = "tunnel";
+      c.hard = true;
+      try {
+        ok = await backIn(c);
+        if (!ok && c.inv.countBlocks() >= 6) { how = "walls"; ok = await hull(c); }
+        for (let t = 0, calm = 0, h = c.bot.health; ok && t < 400 && calm < 60; t++) {
+          calm = c.bot.entities[e.id]?.isValid && aims(c, e) ? 0 : calm + 1;
+          await c.tick();
+          if (c.bot.health < h - 1) { h = c.bot.health; if (faces(c).length && !(await hull(c))) break; } // a hole in the wall: mend it at once
+          h = Math.max(h, c.bot.health);
+        }
+      } finally { c.hard = false; }
+      c.watchedAt = c.ticks + 200;
+      c.journal.log("survive", { what: how, mob: "ghast", d: threat.d, ok, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (ok) { if (c.bot.health < 14 && !faces(c).length) await s.rest({ min: 10, max: 900, to: 17 }); return; }
+    }
+    // by a drop or lava every blow is a throw: walls first, swords never
+    // with a sword already at the throat the walls come too late: two died laying bricks with a wither skeleton two blocks away. The shield first
+    const close = /^(wither_skeleton|piglin|zombified_piglin|hoglin|magma_cube)$/.test(threat.name) && !archer(e) && s.gap(e) < 3.6 && s.canSee(e) && c.bot.inventory.slots[45]?.name === "shield";
+    if (threat.name !== "ghast" && s.ledge() && !close) {
+      const ok = c.inv.countBlocks() >= 6 && (await hull(c));
+      c.journal.log("survive", { what: "walls", mob: threat.name, d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (ok) { await s.rest({ min: 10, max: 900, to: 16 }); s.mute("mob", 30); c.watchedAt = c.ticks + 200; return; } // out on a bridge there is no rock to retreat through: one fell from seventy blocks on that way
+    }
     const visible = s.hostiles(16).filter((x) => x.e.name !== "ghast" && s.canSee(x.e));
     const brute = visible.some((x) => x.e.name === "piglin_brute");
     // one or two of the ordinary ones that are close anyway: a shield and an axe settle it, turning the back does not
     if (threat.name !== "ghast" && !brute && visible.length <= 2 && c.bot.health >= 9 && s.gap(e) <= 6.5) {
       const r = await duel(c, 260);
+      if (r === "lava") return escape(c);
       if (r === "clear" && threat.name === "blaze" && !c.bot.entities[e.id]) await c.act.collect(c.bot.entity.position.clone(), { radius: 7, names: ["blaze_rod"], timeout: 120 });
       if (r === "clear" && c.bot.health >= 14) return;
     }
     const at = e.position.clone();
-    let ok = await cover(c);
+    const shooter = threat.name === "ghast" || !!MOBS[threat.name]?.shoots || archer(e);
+    let ok = await cover(c, shooter || brute);
     c.journal.log("survive", { what: "cover", mob: threat.name, d: threat.d, crowd: visible.length, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
     if (ok !== true) {
       // a ghast at 40 blocks is not worth a duel, but where there is no rock its fireball goes back to it
@@ -64,12 +125,14 @@ export function install(c) {
     const t = check();
     const lost = hp - c.bot.health;
     hp = c.bot.health;
-    if (t || !s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
+    if (!s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
+    if (touched(c)) return { kind: "lava" }; // before everything else: the feet can be on dry stone while the body burns
+    if (t) return t;
     if ((s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c))) return { kind: "lava", what: "flow" };
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
       const me = c.bot.entity.position;
-      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < 40 && s.canSee(q)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
+      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < (q.name === "ghast" ? 75 : 40) && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
       if (e) return { kind: "mob", name: e.name, id: e.id, d: +e.position.distanceTo(me).toFixed(1), shot: true };
     }
     return null;
@@ -79,9 +142,12 @@ export function install(c) {
   const hostiles = s.hostiles.bind(s);
   s.hostiles = (range) => {
     if (c.dimension !== "nether") return hostiles(range).filter((x) => x.d <= (USUAL[x.e.name] ?? 99));
-    return hostiles(range === undefined ? 60 : range).filter((x) => {
+    return hostiles(range === undefined ? 70 : range).filter((x) => {
       const n = x.e.name;
-      if (n === "piglin") return !gilded(c) && (x.d <= 9 || archer(x.e)); // gold on the feet or the head makes them friendly
+      // the same one for the fourth time: hiding from it settles nothing, the work goes on until it really comes close
+      if ((c.met?.get(x.e.id) ?? 0) > 3 && x.d > 3.4 && /^(piglin|hoglin|magma_cube|wither_skeleton)$/.test(n) && !archer(x.e)) return false;
+      if (n === "piglin") return !gilded(c) && (x.d <= 9 || (archer(x.e) && x.d <= 13)); // gold on the feet or the head makes them friendly
+      if (n === "ghast") return aims(c, x.e); // they float everywhere: only one that shoots at us is worth stopping for
       if (n === "blaze") return x.d < 3.4 || burning(c, x.e) > 34;
       return true;
     });
@@ -99,15 +165,18 @@ export function heed(c, p, heard = false) {
   c.journal.log("fortress", { what: heard ? "heard" : "blaze", at: [at.x, at.y, at.z], from: c.where() });
 }
 
-/** A blaze burns for three seconds before it shoots: until then it is only scenery. Ticks since it lit up, 0 when dark. */
-function burning(c, e) {
-  c.lit ??= new Map();
-  if (!(Number(e.metadata?.[16] ?? 0) & 1)) { c.lit.delete(e.id); return 0; }
-  if (!c.lit.has(e.id)) c.lit.set(e.id, c.ticks);
-  return c.ticks - c.lit.get(e.id) + 1;
+/** The mouth is open or its fireball is already on the way. */
+function aims(c, e) {
+  if (e.metadata?.[16] === true || e.metadata?.[16] === 1) return true;
+  const me = c.bot.entity.position;
+  return Object.values(c.bot.entities).some((q) => {
+    if (q.name !== "fireball") return false;
+    const v = q.velocity, d = q.position.distanceTo(me);
+    return d < 70 && (!v || (v.x === 0 && v.y === 0 && v.z === 0) || (me.x - q.position.x) * v.x + (me.y - q.position.y) * v.y + (me.z - q.position.z) * v.z > 0);
+  });
 }
 /** Three fireballs from afar: stand behind the shield while they come, then five quiet seconds to go on. */
-async function parry(c) {
+export async function parry(c) {
   c.nav.halt();
   const f = new Fighter(c, { targets: /^blaze$/, minor: null });
   const t0 = c.ticks;
@@ -151,6 +220,7 @@ async function duel(c, limit = 300) {
       for (const x of near) names.add(x.e.name);
       unseen = near.length ? 0 : unseen + 1;
       far = near.length && !near.some((x) => c.survive.gap(x.e) < 5) ? far + 1 : 0;
+      if (touched(c)) { res = "lava"; break; }
       if (unseen > 25) { res = "clear"; break; }
       if (far > 50) { res = "far"; break; }
       const did = f.step();
@@ -164,7 +234,7 @@ async function duel(c, limit = 300) {
 }
 
 /** Out of reach the cheapest way: in a tunnel plug its ends, in the open go down into the ground. true, false or "pressed". */
-export async function cover(c) {
+export async function cover(c, run = true) {
   const { cells: C, nav } = c;
   if (nav.sealed() && !pressed(c)) return true;
   if (pressed(c)) return "pressed";
@@ -178,6 +248,7 @@ export async function cover(c) {
   if (pressed(c)) return "pressed";
   C.refresh();
   if (count(nav.feet()) <= 4) return nav.bunker(); // stopped half way down: finish it from here
+  if (!run) return "pressed"; // on foot they are faster: face them
   // a bridge or a thin crust: run to the nearest ground that is deep enough, no farther than a dozen blocks
   const deep = (x, y, z) => { for (let d = 1; d <= 4; d++) { if (!(C.at(x, y - d, z) & F.STAND) || !(C.at(x, y - d, z) & F.DIG)) return false; if (d < 4) for (const [dx, dz] of SIDES) if (C.at(x + dx, y - d, z + dz) & F.LAVA) return false; } return true; };
   const me = nav.feet();
@@ -189,12 +260,33 @@ export async function cover(c) {
   return nav.bunker();
 }
 
-/** From behind the plugs through solid rock, away from what waits outside. Best effort. */
+/** A few steps back into the tunnel the bot came from, where rock is on every side, and a plug behind. False when there is none near. */
+async function backIn(c) {
+  const { nav } = c;
+  const C = c.cells.refresh();
+  const rock = (x, y, z) => !(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA));
+  const inside = (x, y, z) => {
+    if (!nav.isTunnel(x, y, z) || !(C.at(x, y - 1, z) & F.STAND) || !rock(x, y + 2, z)) return false;
+    let own = 0;
+    for (const [dx, dz] of SIDES) {
+      if (rock(x + dx, y, z + dz) && rock(x + dx, y + 1, z + dz) && rock(x + 2 * dx, y, z + 2 * dz) && rock(x + 2 * dx, y + 1, z + 2 * dz)) continue;
+      if (!nav.isTunnel(x + dx, y, z + dz) && !nav.isTunnel(x + dx, y + 1, z + dz)) return false;
+      own++;
+    }
+    return own <= 2;
+  };
+  const f = nav.feet();
+  if (!inside(f.x, f.y, f.z) && !(await nav.go({ h: () => 0, done: inside }, { mode: "walk", timeout: 140, stall: 100, soft: true, plan: { maxNodes: 1500, canDig: false, canPlace: false, extra: (x, y, z) => (Math.abs(x - f.x) + Math.abs(z - f.z) > 14 ? 500 : 0) } }))) return false;
+  return nav.bunker();
+}
+
+/** From behind the plugs through solid rock, away from what waits outside. Best effort: where there is no rock the bot stays. */
 async function retreat(c, from) {
-  const me = c.bot.entity.position;
+  const me = c.bot.entity.position, hp = c.bot.health;
   if (me.distanceTo(from) > 14) return;
-  const near = (id) => Object.values(c.bot.entities).some((e) => MOBS[e.name] && e.name !== "ghast" && c.survive.gap(e) < 3 && c.survive.canSee(e));
-  await c.nav.go(goal.away([{ x: from.x, z: from.z }], 14), { mode: "mole", timeout: 500, stall: 300, soft: true, until: near, plan: { minY: Math.min(33, c.nav.feet().y), maxY: 118, cave: 30, openAir: 60, maxDrop: 2, weight: 1.5, maxNodes: 30000 } });
+  // the alarms are off in here: not a step through open air, and back to them at the first blow
+  const stop = () => c.bot.health < hp - 1.5 || Object.values(c.bot.entities).some((e) => MOBS[e.name] && e.name !== "ghast" && c.survive.gap(e) < 3 && c.survive.canSee(e));
+  await c.nav.go(goal.away([{ x: from.x, z: from.z }], 14), { mode: "mole", timeout: 500, stall: 300, soft: true, until: stop, plan: { minY: Math.min(33, c.nav.feet().y), maxY: 118, cave: 200, openAir: Infinity, maxDrop: 2, weight: 1.5, maxNodes: 30000 } });
 }
 
 /** Three blocks down and a lid overhead: nothing in the Nether digs. False when the ground does not allow it. */
@@ -325,11 +417,13 @@ async function ghast(c, id) {
 }
 
 /** Price of a cell for the navigator. */
-export function price(c) {
+export function price(c, bridge = null) {
   const depth = new Map();
   // bastions are guarded by brutes: two blows and the run is over
   const bastion = [];
   for (const p of c.sight.known(["polished_blackstone_bricks", "gilded_blackstone"], { radius: 90, limit: 4000 })) if (!bastion.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 12)) bastion.push(p);
+  // where blazes live a bridge is the last resort: rock costs nothing but time
+  const [sea, drop] = bridge ?? (hot(c) || c.memory.fort ? [170, 60] : [70, 22]);
   return (x, y, z, g) => {
     let p = y < 38 ? 5 : 0; // the shore of the lava sea
     for (const q of bastion) { const d = Math.hypot(q.x - x, (q.y - y) * 0.7, q.z - z); if (d < 34) p += 5 + (34 - d) * 2; }
@@ -343,17 +437,29 @@ export function price(c) {
         for (let q = y - 2; q > 5; q--) { const f = g.f(x, q, z); if (f & F.LAVA) { d = 1; break; } if (f & F.STAND) { d = y - q > 5 ? 2 : 0; break; } }
         depth.set(k, d);
       }
-      p += d === 1 ? 45 : d === 2 ? 15 : 0;
+      p += d === 1 ? sea : d === 2 ? drop : 0;
     } else if (/^nether_brick/.test(g.name(x, y - 1, z) ?? "")) p += 14; // floors of the fortress are patrolled
     return p;
   };
 }
 
 /** One leg towards a goal. Returns true when the goal or `until` is reached, false when the way ended early. */
-export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {} } = {}) {
+export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {}, rock = false } = {}) {
   const m = mode ?? (hot(c) || WAY === "mole" ? "mole" : "walk");
+  if (digsLeft(c) < 90) await picks(c);
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
-  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: 8, openAir: 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
+  // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
+  c.tube = m === "mole";
+  if (c.tube && watched(c) && faces(c).length) await hull(c);
+  const have = c.inv.countBlocks();
+  const tube = c.tube;
+  if (have < (tube ? (rock ? 36 : 100) : 14)) { await gather(c, tube ? (rock ? 90 : 200) : 64); c.tube = tube; } // `rock`: a way through solid rock gives more than it takes
+  // the walled bridge eats up to seven blocks a metre
+  const poor = have < 60 || hot(c) || !!c.memory.fort || c.stage === "rods"; // and so does one who has just been hunted
+  // with an empty bag there are neither walls nor bridges: one stood at eighty-eight blocks over the ground with none, and fell
+  const spent = () => c.tube && c.inv.countBlocks() < 8;
+  const dry = spent();
+  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until: () => (!dry && spent()) || !!until?.(), plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
 const WAY = process.env.WAY ?? "mole";
 
@@ -375,11 +481,52 @@ export function windows(c, { rock = 5, min = 14 } = {}) {
   }
   return out.sort((a, b) => b.s - a.s);
 }
+/**
+ * Blocks for the pockets: a stretch of new tunnel through solid rock. Cells that are open already give nothing, the bot's
+ * own old galleries least of all, so they cost more than any rock.
+ */
+export async function gather(c, want = 64) {
+  if (digsLeft(c) < 2) return false; // rock broken with bare hands gives nothing
+  c.tube = false; // the walls would eat what the tunnel gives
+  const n0 = c.inv.countBlocks(), t0 = c.ticks;
+  const enough = () => c.inv.countBlocks() >= want;
+  const open = (x, y, z, g) => (g.f(x, y, z) & F.PASS ? 30 : 0) + (g.f(x, y + 1, z) & F.PASS ? 30 : 0) + (g.f(x, y - 1, z) & F.STAND ? 0 : 200);
+  for (let k = 0; k < 6 && !enough(); k++) {
+    const p = c.nav.feet();
+    await c.nav.go(goal.away([{ x: p.x, z: p.z }], 20), { mode: "mole", timeout: 700, stall: 300, soft: true, until: enough, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, weight: 1.5, maxDrop: 3, extra: open } });
+  }
+  c.journal.log("note", { text: `blocks ${n0} to ${c.inv.countBlocks()} in ${c.ticks - t0} ticks` });
+  return enough();
+}
+
+export const digsLeft = (c) => c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i) - 1, 0);
+/** Two sticks, or the wood for them: a single plank left in the bag passed for wood, and four runs dug with bare hands to the end. */
+const handles = (c) => c.inv.has("stick", 2) || c.inv.has(/_planks$/, 2) || c.inv.has(/_log$|^(crimson|warped)_stem$/);
+export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && handles(c) && (c.inv.has("crafting_table") || c.inv.has(/_planks$/, 6) || c.inv.has(/_log$|^(crimson|warped)_stem$/, 2));
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
-export async function picks(c, uses = 150) {
-  const left = c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i), 0);
-  if (left >= uses || !c.act.make) return;
+export async function picks(c, uses = 360) {
+  // three blows instead of four, and no sweep that would anger a zombified piglin
+  const { inv, act } = c, sticks = () => handles(c);
+  // three diamonds from the way to the lava are worth twelve stone pickaxes and dig faster than any of them
+  if (inv.has("diamond", 3) && !inv.has("diamond_pickaxe") && sticks()) {
+    if (!c.nav.sealed()) await c.nav.bunker();
+    const ok = await act.make("diamond_pickaxe", 1);
+    c.journal.log("note", { text: `diamond pickaxe: ${!!ok}` });
+  }
+  // the stone is running out: the iron left over from the kit
+  if (digsLeft(c) < uses && inv.count(TOOLSTONE) < 9 && inv.count("raw_iron") + inv.count("iron_ingot") >= 3 && sticks()) {
+    if (!c.nav.sealed()) await c.nav.bunker();
+    const n = 3 - inv.count("iron_ingot");
+    const ok = (n <= 0 || (await act.smelt("raw_iron", "iron_ingot", n))) && (await act.make("iron_pickaxe", inv.count("iron_pickaxe") + 1));
+    c.journal.log("note", { text: `iron pickaxe from what was left: ${!!ok}` });
+  }
+  const axe = c.inv.items.some((i) => /^(stone|iron|diamond|netherite)_axe$/.test(i.name) && c.inv.usesLeft(i) > 20);
+  if (digsLeft(c) >= uses && axe) return;
+  if (!canMakePick(c)) return;
   if (!c.nav.sealed()) await c.nav.bunker();
-  await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
+  if (c.inv.freeSlots() < 3) await c.inv.tidy({ keepFree: 4 });
+  for (let k = 0; k < 4 && digsLeft(c) < uses && canMakePick(c); k++) if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) break;
+  if (!axe && c.inv.count(TOOLSTONE) >= 9) await c.act.make("stone_axe", c.inv.count("stone_axe") + 1);
+  c.journal.log("note", { text: `pickaxes for ${digsLeft(c)} blocks, stone ${c.inv.count(TOOLSTONE)}` });
 }
 export { hitPoint, Vec3 };

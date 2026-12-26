@@ -1,3 +1,3 @@
-{ "branch": "claude/bot-fresh", "jobs": [
-  { "name": "nether-hc", "from": 4601, "to": 4630, "perMachine": 3, "lanes": 2, "until": "nether", "minutes": 100, "hardcore": true, "note": "v5: the cave price on every step" }
+{ "branch": "claude/bot-rods", "jobs": [
+  { "name": "rods-hc", "from": 5101, "to": 5128, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r7: the weapon always at hand, stone against ghasts and back into the tunnel, up to the cage inside its pillar" }
 ] }

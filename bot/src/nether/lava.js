@@ -73,7 +73,7 @@ function way(c) {
 }
 
 /** Lava in any cell that the body touches: it burns, and no block can be put there while we stand in it. */
-function touched(c) {
+export function touched(c) {
   const C = c.cells, p = c.bot.entity.position;
   const y = Math.floor(p.y + 0.01);
   for (const dx of [-0.3, 0.3]) for (const dz of [-0.3, 0.3]) for (const dy of [0, 1]) if (C.at(Math.floor(p.x + dx), y + dy, Math.floor(p.z + dz)) & F.LAVA) return true;
@@ -85,6 +85,7 @@ export async function escape(c) {
   const { bot, nav, cells: C } = c;
   const t0 = c.ticks, hp = bot.health;
   let n = 0, fail = 0;
+  c.tube = false; // no walls around a cell that burns
   nav.halt();
   while (c.ticks - t0 < 160) {
     const p = bot.entity.position;
@@ -136,5 +137,11 @@ export async function escape(c) {
   }
   nav.halt();
   n += await dam(c);
+  // it runs beside the bot and no block fits: an alarm that changes nothing only stops the way out of here
+  if (!n && !touched(c) && flow(c).length) {
+    const f = nav.feet(), w = c.lavaIdle;
+    c.lavaIdle = { x: f.x, z: f.z, n: w && Math.hypot(w.x - f.x, w.z - f.z) < 7 ? w.n + 1 : 0 };
+    c.survive.mute("lava", 60 * 2 ** Math.min(5, c.lavaIdle.n)); // the longer it changes nothing, the longer the stage gets to walk away
+  }
   c.journal.log("survive", { what: "lava", dams: n, ticks: c.ticks - t0, hurt: +(hp - bot.health).toFixed(1), hp: +bot.health.toFixed(1), at: c.where() });
 }

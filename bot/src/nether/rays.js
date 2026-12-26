@@ -24,7 +24,12 @@ export function clearRay(grid, a, b, { glassy = false } = {}) {
   let ty = sy ? (sy > 0 ? y + 1 - a.y : a.y - y) * tdy : Infinity;
   let tz = sz ? (sz > 0 ? z + 1 - a.z : a.z - z) * tdz : Infinity;
   for (let i = 0; i < 200; i += 1) {
-    const f = grid.f(x, y, z);
+    // doors and trapdoors of the bot's own cell: thin plates, seen exactly as they stand
+    const q = grid.plates?.get(`${x},${y},${z}`);
+    if (q) {
+      if (enter(a, { x: dx, y: dy, z: dz }, { x0: x + q[0], y0: y + q[1], z0: z + q[2], x1: x + q[3], y1: y + q[4], z1: z + q[5] }) !== null) return false;
+    }
+    const f = q ? F.PASS : grid.f(x, y, z);
     if (f & F.STAND) return false;
     if (!glassy && !(f & (F.PASS | F.LAVA | F.HURT | F.VOID | F.LOW))) return false; // fence, bars
     if (x === ex && y === ey && z === ez) return true;

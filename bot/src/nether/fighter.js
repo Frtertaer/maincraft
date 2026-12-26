@@ -18,7 +18,7 @@ const power = (n = "") => { const [t, k] = [n.split("_")[0], n.split("_").pop()]
 const HP = { blaze: 20, piglin: 18, piglin_brute: 60, hoglin: 40, zoglin: 40, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
 
 export class Fighter {
-  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube)$/, shield = SHOOTER } = {}) {
+  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube|piglin|piglin_brute|hoglin)$/, shield = SHOOTER } = {}) {
     this.shield = shield; // whose look brings the shield up
     this.c = c;
     this.targets = targets;
@@ -33,6 +33,12 @@ export class Fighter {
     this.onGone = (e) => { if (this.score.has(e.id) && e.position.distanceTo(c.bot.entity.position) < 8) this.stats.kills++; this.score.delete(e.id); this.track.delete(e.id); this.glow?.delete(e.id); };
     this.onHp = () => { const h = c.bot.health; if (h < this.hp - 0.01) {
       this.stats.hurt += this.hp - h;
+      if (this.phase) {
+        // what the farm costs, blow by blow: the phase, the shield, the way it looked and who was near
+        const p = c.bot.entity.position, shot = this.incoming();
+        const way = (q) => `${(q.x - p.x).toFixed(1)}/${(q.y - p.y).toFixed(1)}/${(q.z - p.z).toFixed(1)}`;
+        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: c.bot.inventory.slots[45]?.name !== "shield" ? -2 : this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
+      }
       this.hurtAt = c.ticks;
       if (this.hp - h > 2 && this.mobs(/^zombified_piglin$/, 2.6).length) this.angry = c.ticks;
     } this.hp = h; };
@@ -43,14 +49,22 @@ export class Fighter {
 
   /** Something needs an answer every tick. */
   get busy() { return this.up || (this.hurtAt && this.c.ticks - this.hurtAt < 60) || !!this.incoming(); }
-  get grid() { return new Grid(this.c.bot); }
+  get bare() { return new Grid(this.c.bot); }
+  /** `plates`: () => Map of the thin things in the way, see nether/hatch.js */
+  get grid() { const g = this.bare; if (this.plates) g.plates = this.plates(); return g; }
   mobs(re, r) {
     const me = this.c.bot.entity.position;
     return Object.values(this.c.bot.entities).filter((e) => e.isValid && re.test(e.name ?? "") && e.position.distanceTo(me) <= r);
   }
 
-  raise() { if (this.up || this.c.bot.inventory.slots[45]?.name !== "shield") return; this.c.bot.activateItem(true); this.up = true; this.upAt = this.c.ticks; }
-  lower() { if (!this.up) return; this.c.bot.deactivateItem(); this.up = false; }
+  /** A shield breaks after some fifty hits: the next one from the bag, without waiting. */
+  rearm() {
+    if (this.arming || this.c.bot.inventory.slots[45]?.name === "shield" || !this.c.inv.find("shield")) return;
+    this.arming = true;
+    this.c.inv.wear().catch(() => {}).finally(() => { this.arming = false; this.last = this.c.ticks; });
+  }
+  raise() { this.rearm(); if (this.up && this.c.bot.inventory.slots[45]?.name !== "shield") this.up = false; if (this.up || this.c.bot.inventory.slots[45]?.name !== "shield") return; this.c.bot.activateItem(true); this.up = true; this.upAt = this.c.ticks; }
+  lower() { if (this.up && this.c.bot.inventory.slots[45]?.name !== "shield") this.up = false; if (!this.up) return; this.c.bot.deactivateItem(); this.up = false; }
 
   /** Take a hotbar item without waiting; false when it is not on the bar. */
   grip(item) {
@@ -59,6 +73,12 @@ export class Fighter {
     if (bot.heldItem?.name === item.name) return true;
     for (let s = 0; s < 9; s++) if (bot.inventory.slots[bot.QUICK_BAR_START + s]?.name === item.name) { bot.setQuickBarSlot(s); this.last = this.c.ticks; return true; }
     return false;
+  }
+  fetch(item) {
+    if (this.fetching) return;
+    this.fetching = true;
+    this.stats.fetched = (this.stats.fetched ?? 0) + 1;
+    this.c.act.hold(item).catch(() => {}).finally(() => { this.fetching = false; this.last = this.c.ticks; });
   }
   charge() {
     const n = this.c.bot.heldItem?.name ?? "";
@@ -75,6 +95,9 @@ export class Fighter {
     const axe = inv.items.filter((i) => /^(netherite|diamond|iron|stone)_axe$/.test(i.name) && inv.usesLeft(i) > 12).sort((a, b) => power(b.name) - power(a.name))[0];
     return axe ?? inv.weapon();
   }
+
+  /** Behind a door every tick in sight counts: four blows of a sword fit in fifty, of an axe only two. */
+  blade() { return ["netherite_sword", "diamond_sword", "iron_sword"].map((n) => this.c.inv.find(n)).find((i) => i && this.c.inv.usesLeft(i) > 6) ?? this.weapon(); }
 
   /** Fire in the bot's own cells is put out with a hand, as a player does. True when it took this tick. */
   douse() {
@@ -165,7 +188,7 @@ export class Fighter {
       if (!major && !minor) continue;
       const p = hitPoint(g, bot, e);
       if (!p) continue;
-      const s = (major ? 0 : 50) - (this.score.get(e.id)?.n ?? 0) * 3 + p.len;
+      const s = (major || p.len < 1.6 ? 0 : 50) - (this.score.get(e.id)?.n ?? 0) * 3 + p.len;
       if (!best || s < best.s) best = { e, p, s };
     }
     return best;
@@ -173,7 +196,19 @@ export class Fighter {
 
   face(p) { const q = this.c.bot.entity.position.clone(); q.x = p.x; q.y = p.y; q.z = p.z; this.c.bot.lookAt(q, true); }
 
-  step({ weapon = this.weapon() } = {}) {
+  /** The blow itself at { e, p }. */
+  strike(t) {
+    const c = this.c;
+    this.face(t.p);
+    const was = this.score.get(t.e.id);
+    this.score.set(t.e.id, { n: (was?.n ?? 0) + 1, dealt: (was?.dealt ?? 0) + this.blow(c.ticks - this.last), t: c.ticks });
+    c.bot.attack(t.e);
+    this.last = c.ticks;
+    this.stats.hits++;
+  }
+
+  /** `guest` is a mob in the bot's own column: its bites are worse than any fireball, so it gets the shield and every blow. */
+  step({ weapon = this.weapon(), guest = null, bite = false } = {}) {
     const c = this.c;
     this.stats.ticks++;
     const shot = this.incoming();
@@ -182,26 +217,29 @@ export class Fighter {
     const t = this.target();
     const melee = look.find((w) => w.d < 2.1);
     const volley = this.volley();
-    const danger = shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
+    const danger = guest ? null : shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
     if (t) {
-      this.grip(weapon);
+      if (weapon && !this.grip(weapon)) {
+        // a blow with a steak in the hand is no blow: fetch the weapon from the bag first
+        this.fetch(weapon);
+        if (danger || look.length) { this.face(danger ?? eyeOf(look[0].e)); this.raise(); return "shield"; }
+        return "wait";
+      }
       const left = this.charge() - (c.ticks - this.last);
       if (this.ready(t.e) && !danger) {
         if (this.up) { this.lower(); return "wait"; } // hand first off the shield, the blow comes next tick
-        this.face(t.p);
-        const was = this.score.get(t.e.id);
-        this.score.set(t.e.id, { n: (was?.n ?? 0) + 1, dealt: (was?.dealt ?? 0) + this.blow(c.ticks - this.last), t: c.ticks });
-        c.bot.attack(t.e);
-        this.last = c.ticks;
-        this.stats.hits++;
+        this.strike(t);
         return "hit";
       }
       if (danger) { this.face(danger); this.raise(); return "shield"; }
+      if (left > 2 && guest) { this.face(eyeOf(guest)); this.raise(); return "shield"; }
+      if (bite && !melee) { if (left > 1) this.lower(); this.face(t.p); return "wait"; } // the shield would cost a tick of every blow
       if (left > 2 && look.length) { const w = melee ?? look[0]; this.face(eyeOf(w.e)); this.raise(); return "shield"; }
       if (left <= 1) this.lower();
       return "wait";
     }
     if (danger) { this.face(danger); this.raise(); return "shield"; }
+    if (bite && !melee) { this.lower(); return "idle"; }
     if (look.length) { this.face(eyeOf(look[0].e)); this.raise(); return "shield"; }
     this.lower();
     return "idle";

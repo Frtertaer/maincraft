@@ -108,7 +108,7 @@ export class Traveller {
         fails += 1;
         if (fails > 12) return { ok: false, reason: "stuck" };
         if (fails % 4 === 3) await this.unstick();
-      }
+      } else await tick(bot); // a hook said no: without a tick the loop would freeze the whole program
     }
     return { ok: false, reason: "timeout" };
   }
@@ -124,7 +124,9 @@ export class Traveller {
     // never towards a drop or lava: a blind jump is how a life ends in the Nether
     const q = bot.entity.position;
     let yaw = null;
-    for (let n = 0; n < 12 && yaw === null; n += 1) {
+    // a wall ahead is no safety either: the body slides along it to the edge beside. With a drop anywhere near only a jump on the spot
+    const near = Array.from({ length: 16 }, (_, k) => (k * Math.PI) / 8).some((a) => [0.8, 1.6, 2.4].some((r) => this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r))));
+    for (let n = 0; n < 12 && yaw === null && !near; n += 1) {
       const a = Math.random() * Math.PI * 2;
       const safe = [0.8, 1.6, 2.4].every((r) => !this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r)));
       if (safe) yaw = a;

@@ -40,7 +40,8 @@ export class Survive {
     const out = [];
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
-      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension !== "overworld" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
+      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension === "end" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
+      if (/^(magma_cube|slime)$/.test(e.name)) e.width = e.height = 0.52 * Math.max(1, Number(e.metadata?.[16] ?? 1)); // the data know only the smallest one
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
     }
@@ -173,6 +174,7 @@ export class Survive {
     const f = this.ctx.nav.feet();
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (let q = 1; q <= 2; q++) {
       const x = f.x + dx * q, z = f.z + dz * q;
+      if (C.at(x, f.y, z) & F.LAVA) return true;
       if (!(C.at(x, f.y, z) & F.PASS)) break;
       let d = 1;
       while (d <= 4 && C.at(x, f.y - d, z) & F.PASS && !(C.at(x, f.y - d, z) & F.WATER)) d++;

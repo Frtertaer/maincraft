@@ -61,6 +61,7 @@ export class Runner {
         await this.breathe();
       } else if (res.more && !s.done(c)) {
         streak.n = 0;
+        if (c.ticks === t0) await this.breathe(); // an attempt that took no time at all must not spin for ever
       } else if (!s.done(c)) {
         // run() came back without its result: a silent failure is still a failure
         r.fails.no_result = (r.fails.no_result ?? 0) + 1;
