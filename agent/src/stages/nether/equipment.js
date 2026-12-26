@@ -6034,6 +6034,11 @@ function mostWornStonePick(bot) {
   return picks[0] || null;
 }
 
+function samePickItem(held, pick) {
+  if (!held || !pick || normalizeName(held.name) !== normalizeName(pick.name) || pickRemainingUses(held) !== pickRemainingUses(pick)) return false;
+  return pick.slot == null || held.slot == null || held.slot === pick.slot;
+}
+
 function stonePickTotalUses(bot) {
   return inventoryItems(bot).reduce(
     (sum, item) => sum + (normalizeName(item?.name) === "stone_pickaxe" ? pickRemainingUses(item) : 0),
@@ -6431,6 +6436,9 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
     // or still be null (never dig into an unknown face).
     const neighborHazard = sixNeighborDigHazard(bot, live);
     if (neighborHazard) return { ok: false, reason: neighborHazard.reason, message: neighborHazard.message };
+    // m2b71: a late water face or a gravity column above is unsafe too.
+    if (blockerNeighbourHazard(bot, live)) return { ok: false, reason: "neighbor-hazard", message: `unsafe liquid neighbour at ${cell.x},${cell.y},${cell.z}` };
+    if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, 1)) return { ok: false, reason: "falling-block", message: `gravity column above dig cell ${cell.x},${cell.y},${cell.z}` };
     // m2k2 #1: one strike helper shared by the target and its single safe
     // blocker. A real face vector is the third dig argument (forceLook stays
     // true); `forceLook === "ignore"` would silently reset the face to TOP.
@@ -6537,7 +6545,7 @@ async function digBlockDirect(bot, ctx, cell, block, options = {}) {
         }
       }
       // m2k11: bounded 3D-raycast corner-peel for each ore block of the vein.
-      // At most 2 expose rocks per ore cell and 6 per vein, strictly stone pick.
+      // At most 3 expose rocks per ore cell and 6 per vein, strictly stone pick.
       if (isOre && options.clearBlocker !== false && options.noCornerPeel !== true) {
         const shared = options.orePeelBudget && typeof options.orePeelBudget === "object" ? options.orePeelBudget : null;
         const budgetRef = shared || { remaining: ORE_CORNER_PEEL_PER_VEIN_MAX, byCell: {} };
@@ -6934,14 +6942,13 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
     };
   }
   const held = bot?.heldItem || null;
-  const heldUses = held ? pickRemainingUses(held) : 0;
-  if (!held || normalizeName(held.name) !== normalizeName(pick.name) || heldUses !== pickRemainingUses(pick)) {
+  if (!samePickItem(held, pick)) {
     const equipped = await runEquipmentAction(bot, ctx, { type: "equip", item: pick.name, destination: "hand" });
     // actions.js equips the first stack matching the name, which can be the
     // worn pick when two stone picks are carried. Verify the exact item and
     // equip the chosen slot directly if the name lookup picked the wrong one.
     const now = bot?.heldItem || null;
-    const exact = now && normalizeName(now.name) === normalizeName(pick.name) && pickRemainingUses(now) === pickRemainingUses(pick);
+    const exact = samePickItem(now, pick);
     if (!exact && typeof bot?.equip === "function" && equipped?.ok !== false) {
       try {
         await controlled(ctx.control, ctx.token, async () => {
@@ -6954,7 +6961,7 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   }
   const seatedNow = bot?.heldItem || null;
   const seatedName = normalizeName(seatedNow?.name);
-  if (!seatedNow || seatedName !== normalizeName(pick.name) || (seatedName === "iron_pickaxe" && (options.stoneOnly === true || requiredPickTierForBlock(name) <= 1))) {
+  if (!samePickItem(seatedNow, pick) || (seatedName === "iron_pickaxe" && (options.stoneOnly === true || requiredPickTierForBlock(name) <= 1))) {
     return { ok: false, reason: "equip-failed", result: blocked(`equip failed: ${pick.name} is not in hand`, { reason: "equip-failed" }), dug: 0, message: `equip failed: ${pick.name} is not in hand` };
   }
   if (typeof bot?.canHarvest === "function" && name) {
@@ -6987,7 +6994,7 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
       // The chosen pick must really be in hand before a direct dig: a failed
       // equip that left the reserved iron pick seated would be the same leak.
       const seated = bot?.heldItem || null;
-      if (!seated || normalizeName(seated.name) !== normalizeName(pick.name)) {
+      if (!samePickItem(seated, pick)) {
         result = { ok: false, message: `equip failed: ${pick.name} is not in hand` };
       } else {
         result = await digBlockDirect(bot, ctx, cell, block, { ...options, timeoutMs: digTimeout });
