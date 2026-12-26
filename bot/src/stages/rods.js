@@ -44,7 +44,9 @@ export default {
       farm.close();
       c.survive.enabled = true;
     }
-    if (end === "stale") await away(c, S);
+    if (end !== "stale") return true;
+    await glean(c, S, below.plan);
+    if (rodsLike(c) < RODS) await away(c, S);
   },
 };
 
@@ -60,6 +62,22 @@ function under(c, S) {
     goal: { h: (x, y, z) => (Math.max(0, flat(x, z) - 24) + Math.max(0, y - low + 1) * 1.5) * 3.6, done: (x, y, z) => flat(x, z) <= 26 && y <= low - 1 && y >= low - 14 },
     plan: { cave: 20, openAir: 25, weight: 2, maxNodes: 120000, extra: (x, y, z, g) => { const d = flat(x, z); return base(x, y, z, g) + (d < 22 && y > low + 1 ? 150 : 0); } },
   };
+}
+
+/** Half of the struck ones die over the edge: their rods lie at the foot of the tower. Worth the way while the cage is silent. */
+async function glean(c, S, plan) {
+  const tried = new Set(), n0 = rodsLike(c), t0 = c.ticks;
+  const lying = () => Object.values(c.bot.entities).filter((e) => e.name === "item" && e.isValid && !tried.has(e.id) && Math.hypot(e.position.x - S.x, e.position.z - S.z) < 15 && Math.abs(e.position.y - S.y) < 22 && c.act.dropName(e) === "blaze_rod");
+  while (rodsLike(c) < RODS && c.ticks - t0 < 4000) {
+    const me = c.bot.entity.position;
+    const e = lying().sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
+    if (!e) break;
+    tried.add(e.id);
+    const p = e.position.floored();
+    await leg(c, goal.near(p, 1.2), { mode: "mole", timeout: 900, until: () => !c.bot.entities[e.id], plan: { ...plan, minY: Math.min(33, p.y) } });
+    await c.tick(12);
+  }
+  if (tried.size) c.journal.log("cell", { what: "glean", tried: tried.size, got: rodsLike(c) - n0, ticks: c.ticks - t0 });
 }
 
 /**
