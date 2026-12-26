@@ -7,6 +7,7 @@
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
+import { TOOLSTONE } from "../core/inv.js";
 import { MOBS } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
@@ -16,12 +17,14 @@ const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
 const HOT = 700; // ticks underground after a threat
+const RESERVE = 36; // stone for a dozen pickaxes: without one netherrack gives no blocks, and every metre takes four times as long
 
 /** Threats of the Nether on top of the common table; called once per connection. */
 export function install(c) {
   if (c.netherReady) return;
   c.netherReady = true;
   tube(c);
+  Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" ? RESERVE : 0), configurable: true });
   c.heat = -1e9;
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
@@ -389,6 +392,7 @@ export function price(c) {
 /** One leg towards a goal. Returns true when the goal or `until` is reached, false when the way ended early. */
 export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {} } = {}) {
   const m = mode ?? (hot(c) || WAY === "mole" ? "mole" : "walk");
+  if (digsLeft(c) < 90) await picks(c);
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
   // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
   c.tube = m === "mole" && (hot(c) || !!c.memory.fort || c.stage === "rods");
@@ -436,15 +440,18 @@ export async function gather(c, want = 64) {
   return enough();
 }
 
+export const digsLeft = (c) => c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i) - 1, 0);
+export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && (c.inv.has("stick", 2) || c.inv.has(/_(log|planks)$|^(crimson|warped)_stem$/));
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
-export async function picks(c, uses = 150) {
-  const left = c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i), 0);
+export async function picks(c, uses = 240) {
   // three blows instead of four, and no sweep that would anger a zombified piglin
   const axe = c.inv.items.some((i) => /^(stone|iron|diamond|netherite)_axe$/.test(i.name) && c.inv.usesLeft(i) > 20);
-  if (left >= uses && axe) return;
-  if (c.inv.count(["cobblestone", "cobbled_deepslate", "blackstone"]) < 6) return;
+  if (digsLeft(c) >= uses && axe) return;
+  if (!canMakePick(c)) return;
   if (!c.nav.sealed()) await c.nav.bunker();
-  if (!axe) await c.act.make("stone_axe", c.inv.count("stone_axe") + 1);
-  if (left < uses) await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
+  if (c.inv.freeSlots() < 3) await c.inv.tidy({ keepFree: 4 });
+  for (let k = 0; k < 3 && digsLeft(c) < uses && canMakePick(c); k++) if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) break;
+  if (!axe && c.inv.count(TOOLSTONE) >= 9) await c.act.make("stone_axe", c.inv.count("stone_axe") + 1);
+  c.journal.log("note", { text: `pickaxes for ${digsLeft(c)} blocks, stone ${c.inv.count(TOOLSTONE)}` });
 }
 export { hitPoint, Vec3 };

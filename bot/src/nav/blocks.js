@@ -194,6 +194,9 @@ export class Tools {
 /** Чем строим: дешёвые твёрдые блоки, которые не осыпаются. */
 export const BUILD = /^(cobblestone|cobbled_deepslate|netherrack|dirt|stone|deepslate|andesite|diorite|granite|tuff|blackstone|basalt|smooth_basalt|end_stone|stone_bricks|nether_bricks|soul_soil|calcite|oak_planks|spruce_planks|birch_planks|jungle_planks|acacia_planks|dark_oak_planks|cherry_planks|mangrove_planks|crimson_planks|warped_planks)$/;
 
+/** bot.reserve: столько камня для кирок в стройку не идёт. */
 export function buildCount(bot) {
-  return bot.inventory.items().reduce((n, i) => n + (BUILD.test(i.name) ? i.count : 0), 0);
+  let n = 0, stone = 0;
+  for (const i of bot.inventory.items()) if (BUILD.test(i.name)) { n += i.count; if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) stone += i.count; }
+  return n - Math.min(bot.reserve ?? 0, stone);
 }

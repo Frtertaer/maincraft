@@ -6,6 +6,7 @@
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { M } from "../nav/astar.js";
+import { canMakePick, digsLeft } from "./roam.js";
 const { Vec3 } = vec3;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const OPEN = F.PASS | F.LOW | F.LAVA;
@@ -99,6 +100,7 @@ export function install(c) {
   trip.plan = (bot, s, goal, o = {}) => plan(bot, s, goal, c.tube && c.dimension === "nether" ? { ...o, diag: false, jump: false } : o);
   w.hooks = {
     async before(path, i) {
+      if (c.dimension === "nether" && c.ticks % 7 === 0 && digsLeft(c) < 6 && canMakePick(c)) return "no-pickaxe";
       if (!c.tube || c.dimension !== "nether") return null;
       const b = path[i];
       const C = c.cells.refresh();

@@ -1,5 +1,6 @@
 /** Inventory questions and choices: counts, best tool, weapon, armour, food. Names only, never numeric ids. */
 const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt", "smooth_basalt", "soul_soil", "nether_bricks"];
+export const TOOLSTONE = ["blackstone", "cobbled_deepslate", "cobblestone"];
 const WOOD = /_(planks|log|wood)$/;
 const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
 const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
@@ -25,8 +26,14 @@ export class Inv {
   has(what, n = 1) { return this.count(what) >= n; }
   find(what) { const m = this.match(what); return this.items.find((i) => m(i.name)) ?? null; }
 
-  fill() { for (const n of FILL) { const it = this.find(n); if (it) return it; } return this.pressed() ? this.find(WOOD) : null; }
-  countBlocks() { return this.count(FILL) + (this.pressed() ? this.count(WOOD) : 0); }
+  /** bot.reserve: so many blocks of tool stone are not for building (a stage sets it where no new stone is to be had). */
+  fill() {
+    const keep = this.ctx.bot.reserve ?? 0;
+    const list = !keep ? FILL : [...FILL.filter((n) => !TOOLSTONE.includes(n)), ...(this.pressed() || this.count(TOOLSTONE) > keep ? TOOLSTONE : [])];
+    for (const n of list) { const it = this.find(n); if (it) return it; }
+    return this.pressed() ? this.find(WOOD) : null;
+  }
+  countBlocks() { return this.pressed() ? this.count(FILL) + this.count(WOOD) : this.count(FILL) - Math.min(this.ctx.bot.reserve ?? 0, this.count(TOOLSTONE)); }
   /** With a mob at the throat logs and planks are walls as good as any. */
   pressed() { return !this.ctx.survive.enabled; }
 
