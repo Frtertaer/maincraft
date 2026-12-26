@@ -8,7 +8,7 @@ import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
 import { TOOLSTONE } from "../core/inv.js";
-import { MOBS } from "../core/survive.js";
+import { MOBS, screams } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
 import { escape, flow, magma, touched } from "./lava.js";
@@ -54,6 +54,16 @@ export function install(c) {
       c.journal.log("survive", { what: "vent", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
       if (!ok) return parry(c);
       if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
+      return;
+    }
+    // an enderman that was looked in the eye takes six hearts in three seconds and needs five blows to die: it has no reach into a
+    // closed cell, and in half a minute it forgets
+    if (threat.name === "enderman") {
+      const ok = c.nav.sealed() || (c.inv.countBlocks() >= 4 && (await hull(c)));
+      for (let t = 0; ok && t < 900 && c.bot.entities[e.id]?.isValid && screams(c, e) && s.gap(e) < 20; t++) { if (t % 40 === 0 && c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(); }
+      c.journal.log("survive", { what: "walls", mob: "enderman", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (!ok) await duel(c, 300);
+      if (ok && c.bot.health < 14) await s.rest({ min: 10, max: 900, to: 17 });
       return;
     }
     // a ghast by a drop: running over a bridge from it is how one falls. Back into the own tunnel when its mouth is near, else

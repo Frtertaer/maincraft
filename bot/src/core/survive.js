@@ -40,7 +40,7 @@ export class Survive {
     const out = [];
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
-      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension !== "overworld" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
+      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension === "end" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
       if (/^(magma_cube|slime)$/.test(e.name)) e.width = e.height = 0.52 * Math.max(1, Number(e.metadata?.[16] ?? 1)); // the data know only the smallest one
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
