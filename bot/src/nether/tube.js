@@ -6,6 +6,7 @@
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { M } from "../nav/astar.js";
+import { TOOLSTONE } from "../core/inv.js";
 import { canMakePick, digsLeft, parry } from "./roam.js";
 const { Vec3 } = vec3;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -157,6 +158,8 @@ export function install(c) {
   w.hooks = {
     async before(path, i) {
       if (c.dimension === "nether" && c.ticks % 7 === 0 && digsLeft(c) < 6 && canMakePick(c)) return "no-pickaxe";
+      // the floor and the rails of a bridge are of stone while there is enough of it: netherrack goes with the first ball of a ghast
+      c.hard = c.dimension === "nether" && path[i].t === M.BRIDGE && c.inv.count(TOOLSTONE) > 48;
       if (!c.tube || c.dimension !== "nether") return null;
       const b = path[i];
       const C = c.cells.refresh();

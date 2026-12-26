@@ -73,13 +73,16 @@ const STALE = 900; // ticks without a single blow
 export class Farm {
   constructor(c, S, { need = () => 0 } = {}) {
     this.c = c;
-    const all = layouts(c, S);
+    // a shell that stands since the last visit is worth more than any view
+    const built = (L) => (L.shut.every((q) => this.solid(q.x, L.y, q.z)) && this.solid(L.x, L.y + 1, L.z) ? 60 : 0);
+    const all = layouts(c, S).map((L) => ({ ...L, score: L.score + built(L) })).sort((p, q) => q.score - p.score);
     this.cell = this.L = all[0];
     this.far = all.find((q) => q.x !== all[0].x && q.z !== all[0].z);
     this.need = need; // () => rods still missing
     this.f = new Fighter(c);
     this.f.phase = () => this.phase ?? "";
     this.pokes = 0;
+    this.naps = 0;
     this.stats = { trips: 0, shells: 0, ducks: 0, pits: 0, lost: 0 };
   }
   close() { this.f.close(); this.c.nav.halt(); }
@@ -681,7 +684,7 @@ export class Farm {
       const did = this.f.douse() ? "wait" : this.f.step();
       quiet = did === "idle" ? quiet + 1 : 0;
       if (did === "hit" || this.blowAt === undefined) this.blowAt = c.ticks;
-      if (did === "hit") lastHit = c.ticks;
+      if (did === "hit") { lastHit = c.ticks; this.naps = 0; }
       // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
       const safe = !this.f.underFire() && !this.f.target();
       if (c.ticks - this.blowAt > STALE && safe) return drops.length && bot.health >= 17 ? "collect" : "stale";
@@ -692,7 +695,7 @@ export class Farm {
       // they look at the bot from where the sword does not reach and shoot now and then: out of sight for a while, they move
       if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
-      if (c.ticks - Math.max(lastHit, t0) > 600 && did !== "hit" && bot.health >= 17 && this.crowd().length >= 2) return "pit";
+      if (c.ticks - Math.max(lastHit, t0) > 600 && did !== "hit" && bot.health >= 17 && this.crowd().length >= (c.ticks - (this.pitAt ?? -1e9) > 2500 ? 1 : 2) && !this.below()) { this.pitAt = c.ticks; return "pit"; }
       // a rod on the floor burns in the first fire that a ball leaves there
       if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500))) && bot.health >= 17 && (!this.below() || drops.some((e) => c.ticks - e.seenAt > 1100))) return "collect";
       if (quiet > 12 && bot.food < 18 && !this.spot && c.inv.food()) { await c.act.eat(); quiet = 0; }
@@ -782,6 +785,13 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
     else if (why === "pit") { await this.pit(); inside = false; if (this.drops().length) await this.collect(); }
+    else if (why === "stale" && this.naps < 3 && (await this.shutter())) {
+      // nobody in reach and nobody new: behind shut windows for a while, they lose interest, drift about and make room for others
+      this.naps++;
+      c.journal.log("cell", { what: "nap", n: this.naps, zone: this.zone(5.5).length });
+      if (!(await this.recover(700))) { inside = false; await this.heal(); }
+      this.blowAt = c.ticks;
+    }
     else if (why === "stale") {
       // the ones that hang behind the wall keep the spawner silent: through a slit, and only then far away and back
       inside = false;

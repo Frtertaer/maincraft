@@ -28,6 +28,8 @@ export class Inv {
 
   /** bot.reserve: so many blocks of tool stone are not for building (a stage sets it where no new stone is to be had). */
   fill() {
+    // against a ghast only stone counts: its ball blows netherrack away, wall and floor alike
+    if (this.ctx.hard && this.count(TOOLSTONE) > 9) return this.find(TOOLSTONE);
     const keep = this.ctx.bot.reserve ?? 0;
     const list = !keep ? FILL : [...FILL.filter((n) => !TOOLSTONE.includes(n)), ...(this.pressed() || this.count(TOOLSTONE) > keep ? TOOLSTONE : [])];
     for (const n of list) { const it = this.find(n); if (it) return it; }

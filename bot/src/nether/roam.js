@@ -56,13 +56,25 @@ export function install(c) {
       if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
       return;
     }
-    // a ghast by a drop: running over a bridge from it is how one falls. Walls, wait until it looks away, go on between walls
-    if (threat.name === "ghast" && s.ledge() && c.inv.countBlocks() >= 6) {
-      const ok = await hull(c);
-      for (let t = 0, calm = 0; ok && t < 240 && calm < 60; t++) { calm = c.bot.entities[e.id]?.isValid && aims(c, e) ? 0 : calm + 1; await c.tick(); }
+    // a ghast by a drop: running over a bridge from it is how one falls. Back into the own tunnel when its mouth is near, else
+    // walls of stone; wait until it looks away, go on between walls
+    if (threat.name === "ghast" && s.ledge()) {
+      const hp = c.bot.health;
+      let ok = false, how = "tunnel";
+      c.hard = true;
+      try {
+        ok = await backIn(c);
+        if (!ok && c.inv.countBlocks() >= 6) { how = "walls"; ok = await hull(c); }
+        for (let t = 0, calm = 0, h = c.bot.health; ok && t < 400 && calm < 60; t++) {
+          calm = c.bot.entities[e.id]?.isValid && aims(c, e) ? 0 : calm + 1;
+          await c.tick();
+          if (c.bot.health < h - 1) { h = c.bot.health; if (faces(c).length && !(await hull(c))) break; } // a hole in the wall: mend it at once
+          h = Math.max(h, c.bot.health);
+        }
+      } finally { c.hard = false; }
       c.watchedAt = c.ticks + 200;
-      c.journal.log("survive", { what: "walls", mob: "ghast", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
-      if (ok) return;
+      c.journal.log("survive", { what: how, mob: "ghast", d: threat.d, ok, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (ok) { if (c.bot.health < 14 && !faces(c).length) await s.rest({ min: 10, max: 900, to: 17 }); return; }
     }
     // by a drop or lava every blow is a throw: walls first, swords never
     if (threat.name !== "ghast" && s.ledge()) {
@@ -233,6 +245,26 @@ export async function cover(c, run = true) {
     if (await burrow(c)) return true;
   }
   if (pressed(c)) return "pressed";
+  return nav.bunker();
+}
+
+/** A few steps back into the tunnel the bot came from, where rock is on every side, and a plug behind. False when there is none near. */
+async function backIn(c) {
+  const { nav } = c;
+  const C = c.cells.refresh();
+  const rock = (x, y, z) => !(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA));
+  const inside = (x, y, z) => {
+    if (!nav.isTunnel(x, y, z) || !(C.at(x, y - 1, z) & F.STAND) || !rock(x, y + 2, z)) return false;
+    let own = 0;
+    for (const [dx, dz] of SIDES) {
+      if (rock(x + dx, y, z + dz) && rock(x + dx, y + 1, z + dz) && rock(x + 2 * dx, y, z + 2 * dz) && rock(x + 2 * dx, y + 1, z + 2 * dz)) continue;
+      if (!nav.isTunnel(x + dx, y, z + dz) && !nav.isTunnel(x + dx, y + 1, z + dz)) return false;
+      own++;
+    }
+    return own <= 2;
+  };
+  const f = nav.feet();
+  if (!inside(f.x, f.y, f.z) && !(await nav.go({ h: () => 0, done: inside }, { mode: "walk", timeout: 140, stall: 100, soft: true, plan: { maxNodes: 1500, canDig: false, canPlace: false, extra: (x, y, z) => (Math.abs(x - f.x) + Math.abs(z - f.z) > 14 ? 500 : 0) } }))) return false;
   return nav.bunker();
 }
 
