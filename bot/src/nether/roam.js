@@ -87,7 +87,9 @@ export function install(c) {
       if (ok) { if (c.bot.health < 14 && !faces(c).length) await s.rest({ min: 10, max: 900, to: 17 }); return; }
     }
     // by a drop or lava every blow is a throw: walls first, swords never
-    if (threat.name !== "ghast" && s.ledge()) {
+    // with a sword already at the throat the walls come too late: two died laying bricks with a wither skeleton two blocks away. The shield first
+    const close = /^(wither_skeleton|piglin|zombified_piglin|hoglin|magma_cube)$/.test(threat.name) && !archer(e) && s.gap(e) < 3.6 && s.canSee(e) && c.bot.inventory.slots[45]?.name === "shield";
+    if (threat.name !== "ghast" && s.ledge() && !close) {
       const ok = c.inv.countBlocks() >= 6 && (await hull(c));
       c.journal.log("survive", { what: "walls", mob: threat.name, d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
       if (ok) { await s.rest({ min: 10, max: 900, to: 16 }); s.mute("mob", 30); c.watchedAt = c.ticks + 200; return; } // out on a bridge there is no rock to retreat through: one fell from seventy blocks on that way
@@ -498,11 +500,13 @@ export async function gather(c, want = 64) {
 }
 
 export const digsLeft = (c) => c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i) - 1, 0);
-export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && (c.inv.has("stick", 2) || c.inv.has(/_(log|planks)$|^(crimson|warped)_stem$/));
+/** Two sticks, or the wood for them: a single plank left in the bag passed for wood, and four runs dug with bare hands to the end. */
+const handles = (c) => c.inv.has("stick", 2) || c.inv.has(/_planks$/, 2) || c.inv.has(/_log$|^(crimson|warped)_stem$/);
+export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && handles(c) && (c.inv.has("crafting_table") || c.inv.has(/_planks$/, 6) || c.inv.has(/_log$|^(crimson|warped)_stem$/, 2));
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
 export async function picks(c, uses = 360) {
   // three blows instead of four, and no sweep that would anger a zombified piglin
-  const { inv, act } = c, sticks = () => inv.has("stick", 2) || inv.has(/_(log|planks)$|^(crimson|warped)_stem$/);
+  const { inv, act } = c, sticks = () => handles(c);
   // three diamonds from the way to the lava are worth twelve stone pickaxes and dig faster than any of them
   if (inv.has("diamond", 3) && !inv.has("diamond_pickaxe") && sticks()) {
     if (!c.nav.sealed()) await c.nav.bunker();

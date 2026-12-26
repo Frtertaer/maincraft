@@ -12,7 +12,7 @@ import leaveNether from "./leave_nether.js";
 export const starving = (c, limit = 12) => c.dimension === "nether" && !!c.memory.netherPortal && !c.memory.netherDone && c.bot.food < 18 && c.bot.health < limit && !c.inv.food();
 
 /** No pickaxe and nothing to make one of: with bare hands a metre of tunnel takes four seconds and gives no block. Five runs spent their last two hours so. */
-export const toolless = (c) => c.dimension === "nether" && !!c.memory.netherPortal && !c.memory.netherDone && !c.memory.spawner && digsLeft(c) < 30 && !canMakePick(c);
+export const toolless = (c) => c.dimension === "nether" && !!c.memory.netherPortal && !c.memory.netherDone && c.inv.count("blaze_rod") < 7 && digsLeft(c) < 30 && !canMakePick(c);
 
 export default {
   name: "supper",
