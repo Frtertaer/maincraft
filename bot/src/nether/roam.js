@@ -432,7 +432,7 @@ export function price(c, bridge = null) {
 }
 
 /** One leg towards a goal. Returns true when the goal or `until` is reached, false when the way ended early. */
-export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {} } = {}) {
+export async function leg(c, target, { timeout = 1600, until = null, mode = null, plan = {}, rock = false } = {}) {
   const m = mode ?? (hot(c) || WAY === "mole" ? "mole" : "walk");
   if (digsLeft(c) < 90) await picks(c);
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
@@ -441,7 +441,8 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   if (c.tube && watched(c) && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
   const tube = c.tube;
-  if (have < (tube ? 100 : 14)) { await gather(c, tube ? 200 : 64); c.tube = tube; } // the walled bridge eats up to seven blocks a metre
+  if (have < (tube ? (rock ? 36 : 100) : 14)) { await gather(c, tube ? (rock ? 90 : 200) : 64); c.tube = tube; } // `rock`: a way through solid rock gives more than it takes
+  // the walled bridge eats up to seven blocks a metre
   const poor = have < 60 || hot(c) || !!c.memory.fort || c.stage === "rods"; // and so does one who has just been hunted
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }

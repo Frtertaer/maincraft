@@ -138,7 +138,7 @@ async function inspect(c, bricks) {
   const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };
   // a cage in the open is seen from a ledge above it; one that is walled in by rock only through a hole beside it
   const target = how === "above" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y, p.z)))) : how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : how === "rail" ? 5 : 8)));
-  const ok = await leg(c, target, how === "above" ? { timeout: 2200, until: found, plan: { cave: 20, openAir: 45, weight: 1.6 } } : { timeout: 1500, until: found });
+  const ok = await leg(c, target, how === "above" ? { timeout: 2200, until: found, rock: true, plan: { cave: 20, openAir: 45, weight: 1.6 } } : { timeout: 1500, until: found });
   if (how === "above" && ok && !found()) {
     for (let t = 0; t < 400 && c.sight.prepare(96); t++) await c.tick();
     await balcony(c, () => { lastLook = -99; return found(); });
@@ -296,7 +296,7 @@ async function explore(c) {
   const fresh = () => { last = -99; return seen(); };
   const far = (p, q) => Math.hypot(p.x - (q?.x ?? 1e9), p.z - (q?.z ?? 1e9));
   const due = () => c.bot.entity.onGround && far(c.nav.feet(), c.looked) >= GLANCE;
-  const ok = due() || (await leg(c, roof(goal.xz(to, 20)), { timeout: 2400, until: () => seen() || due(), plan: { cave: 20, openAir: 45 } }));
+  const ok = due() || (await leg(c, roof(goal.xz(to, 20)), { timeout: 2400, until: () => seen() || due(), rock: true, plan: { cave: 20, openAir: 45 } }));
   const now = c.nav.feet();
   const there = far(now, to) <= 26;
   if (!seen() && (due() || (there && far(now, c.looked) > 20))) {
@@ -344,7 +344,7 @@ async function skylight(c, seen) {
     if (performance.now() - slice > 12) { await c.tick(); C.refresh(); slice = performance.now(); }
   }
   list.sort((a, b) => b.s - a.s);
-  const ok = !!list.length && !!(await leg(c, goal.any(list.slice(0, 8).map((q) => goal.at(new Vec3(q.x, q.y, q.z)))), { timeout: 2000, until: seen, plan: { weight: 1.6 } }));
+  const ok = !!list.length && !!(await leg(c, goal.any(list.slice(0, 8).map((q) => goal.at(new Vec3(q.x, q.y, q.z)))), { timeout: 2000, until: seen, rock: true, plan: { weight: 1.6 } }));
   for (let t = 0; t < 400 && c.sight.prepare(96); t++) await c.tick();
   if (ok && !seen()) await balcony(c, seen);
   const saw = seen();
