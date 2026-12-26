@@ -45,7 +45,7 @@ try {
   const runner = new Runner(c, routeFrom(args.from ?? START[env.LIVE_STAGE]), { until: args.until ?? null });
   const limit = Number(args.minutes ?? 0) * 1200;
   const stop = limit ? new Promise((r) => c.bot.on("physicsTick", () => { if (c.ticks > limit) r({ ok: false, stage: c.stage, reason: "time_limit" }); })) : new Promise(() => {});
-  let res;
+  let res = { ok: false, stage: "spawn", reason: "dead" };
   for (;;) {
     if (!c.dead) res = await Promise.race([runner.run(), stop]);
     if (res.reason !== "dead" || opt.hardcore) break;

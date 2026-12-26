@@ -108,9 +108,12 @@ export class Act {
       bot._client.write("block_dig", { status: 0, location: pos, face: dir, sequence: seq() });
       bot.swingArm();
       if (ticks > 0) {
+        const hp = bot.health;
         try {
           for (const t0 = ctx.ticks; ctx.ticks - t0 < ticks; ) {
             await ctx.tick();
+            // a long dig behind the wall while somebody bites from the back: let go and turn round
+            if (bot.health < hp - 1 && ctx.survive.step === "retreat" && ticks - (ctx.ticks - t0) > 8) { bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 }); return false; }
             if ((ctx.ticks - t0) % 6 === 5) bot.swingArm();
           }
         } catch (e) {
@@ -191,6 +194,9 @@ export class Act {
       if (!(f & (F.REPL | F.LAVA))) { if (f & F.PASS) { if (!(await this.dig(pos, { mustHarvest: true }))) return false; continue; } return true; }
       const it = item ? ctx.inv.find(item) : ctx.inv.fill();
       if (!it) return false;
+      // the server puts no block into a body: asking for it with a zombie in the cell costs two seconds of standing still
+      for (let t = 0; t < (k ? 0 : 3) && this.occupied(pos); t++) await ctx.tick();
+      if (this.occupied(pos)) { this.why = "occupied"; return false; }
       if (!(await this.hold(it))) { await ctx.tick(2); continue; }
       const e = this.eye();
       let ref = null;
@@ -221,6 +227,16 @@ export class Act {
       await ctx.tick(3);
     }
     return false;
+  }
+
+  /** Somebody (a mob, a boat, not a dropped thing) stands in this cell. */
+  occupied(pos) {
+    const { bot } = this;
+    return Object.values(bot.entities).some((e) => {
+      if (e === bot.entity || !e.isValid || /^(item|experience_orb|arrow|spectral_arrow|snowball|egg|ender_pearl|fireball|small_fireball|text_display|item_display|block_display|interaction|marker|area_effect_cloud|item_frame|glow_item_frame|painting|lightning_bolt|falling_block)$/.test(e.name ?? "")) return false;
+      const w = (e.width ?? 0.6) / 2, p = e.position;
+      return Math.abs(p.x - pos.x - 0.5) < 0.5 + w && Math.abs(p.z - pos.z - 0.5) < 0.5 + w && p.y < pos.y + 1 && p.y + (e.height ?? 1.8) > pos.y;
+    });
   }
 
   /** Right click a block (furnace, bed, frame, lever). */

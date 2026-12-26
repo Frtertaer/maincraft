@@ -13,15 +13,18 @@ const rows = [];
 const run = (seed, lane) => new Promise((res) => {
   const p = spawn(`${here}try.sh`, [String(seed), String(Number(a.port ?? 25650) + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
   p.on("exit", () => {
-    let r = {}, deaths = [];
+    let r = {}, deaths = [], close = [];
     try {
       const log = readFileSync(`${root}/${until}-${seed}/journal.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
       r = log.findLast((e) => e.type === "run.end") ?? {};
       deaths = log.filter((e) => e.type === "death").map((e) => `${e.stage}@${e.tick}: ${e.by}`);
+      // near misses tell where the next death will be
+      let stage = "";
+      for (const e of log) { stage = e.stage ?? stage; if (/^(alarm|survive)$/.test(e.type) && e.hp <= 7) { const w = `${stage}: ${e.kind ?? e.what} ${e.name ?? e.mob ?? e.mobs ?? ""}`.trim(); if (!close.some((q) => q.startsWith(w))) close.push(`${w} hp ${e.hp}@${e.tick}`); } }
     } catch (e) { r = { reason: `no_log ${e.message.slice(0, 60)}` }; }
     const at = Object.entries(r.stages ?? {}).map(([k, v]) => `${k} ${v.doneAt ?? "-"}`).join(", ");
     const fails = Object.entries(r.stages ?? {}).flatMap(([k, v]) => Object.entries(v.fails).map(([f, n]) => `${k}:${f}x${n}`)).join(" ");
-    const row = { seed, ok: !!r.ok, stage: r.stage, reason: r.reason ?? "", minutes: +((r.ticks ?? 0) / 1200).toFixed(1), at, deaths, fails, error: r.error?.slice(0, 200) };
+    const row = { seed, ok: !!r.ok, stage: r.stage, reason: r.reason ?? "", minutes: +((r.ticks ?? 0) / 1200).toFixed(1), at, deaths, fails, close: close.slice(0, 8), error: r.error?.slice(0, 200) };
     rows.push(row);
     console.log(JSON.stringify(row));
     if (process.env.GITHUB_ACTIONS) {

@@ -17,7 +17,7 @@ const rest = (c) => (c.memory.noPreyUntil ?? -1) > c.ticks;
 
 export default {
   name: "meals",
-  budget: 9000,
+  budget: 16000, // a night may have to be sat out first
   attempts: 8,
   done: (c) => c.dimension !== "overworld" || !!c.memory.netherDone
     || ((supply(c) >= (openSky(c) && daylight(c) ? FULL : LOW) || rest(c)) && (!raw(c) || (c.rawUntil ?? -1) > c.ticks)),

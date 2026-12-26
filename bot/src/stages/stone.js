@@ -32,7 +32,9 @@ export default {
 async function dig(c, n) {
   const f = c.nav.feet();
   const enough = () => c.inv.count(COBBLE) >= n;
-  const ok = await c.nav.go(goal.y(Math.max(c.cells.grid.minY + 20, f.y - 12)), { mode: "mole", timeout: 2500, until: enough, soft: true });
+  // not below the iron: deeper there are only bigger caves, and bridges over them eat the stone as fast as it comes
+  const down = Math.max(8, f.y - 12);
+  const ok = f.y - down > 2 && await c.nav.go(goal.y(down), { mode: "mole", timeout: 2500, until: enough, soft: true });
   if (enough()) return;
   // at the bottom of the leg, or no way down here: move sideways
   const a = Math.floor(Math.random() * 4) * (Math.PI / 2);
