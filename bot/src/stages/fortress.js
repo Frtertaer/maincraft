@@ -47,9 +47,11 @@ export default {
 
 /** A wide look around: the common scan sees 64 blocks and runs once a second. */
 const CAGE = new Set(["spawner"]);
+const FENCE = new Set(["nether_brick_fence"]);
 const SIGNS = new Set([...BRICK, "polished_blackstone_bricks", "gilded_blackstone"]);
 function look(c) {
   c.sight.scan({ range: 96, rays: 60, only: CAGE }); // one block among thousands of bricks needs its own turn
+  c.sight.scan({ range: 96, rays: 160, only: FENCE });
   c.sight.scan({ range: 96, rays: 700, only: SIGNS });
   const met = (c.metBlazes ??= new Set());
   for (const e of Object.values(c.bot.entities)) if (e.name === "blaze" && !met.has(e.id) && c.survive.canSee(e)) { met.add(e.id); heed(c, e.position); }
@@ -99,7 +101,19 @@ async function inspect(c, bricks) {
   const voices = (m.fort.blazes ?? []).filter((q) => !q.done);
   const crowd = (q) => m.fort.blazes.filter((o) => dist(o, q) < 13).length;
   const closest = (list) => list.sort((p, q) => dist(p, me) - dist(q, me)).slice(0, 1);
-  let goals = closest(voices.filter((q) => crowd(q) >= 3));
+  let goals = [];
+  // a railing under the open sky stands only round the cage: up to a place from which its floor is seen, or right to it
+  const cage = thrones(c).filter((q) => ((m.fort.rails ??= {})[q.key] ?? 0) < 3).sort((p, q) => dist(p, me) - dist(q, me))[0];
+  if (cage) {
+    const n = (m.fort.rails[cage.key] = (m.fort.rails[cage.key] ?? 0) + 1);
+    const floor = [];
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) floor.push({ x: cage.x + dx, y: cage.y - 1, z: cage.z + dz });
+    if (n <= 2) goals = await overlook(c, floor);
+    how = goals.length ? "above" : "rail";
+    if (!goals.length) goals = [cage];
+    c.journal.log("fortress", { what: "rail", at: [cage.x, cage.y, cage.z], fences: cage.n, how });
+  }
+  if (!goals.length) goals = closest(voices.filter((q) => crowd(q) >= 3));
   // from above the cage is seen best, and nobody up there shoots: as long as a balcony shows bricks that were not looked at yet
   if (!goals.length && (m.fort.high ?? 0) < 7 && (goals = await overlook(c, bricks.filter((p) => fresh(p) >= 24))).length) { how = "above"; m.fort.high = (m.fort.high ?? 0) + 1; }
   if (!goals.length && from.length <= 2 && (goals = pick(bricks, 34)).length) { gap = 30; how = "high"; }
@@ -123,7 +137,7 @@ async function inspect(c, bricks) {
   let lastLook = 0;
   const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };
   // a cage in the open is seen from a ledge above it; one that is walled in by rock only through a hole beside it
-  const target = how === "above" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y, p.z)))) : how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
+  const target = how === "above" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y, p.z)))) : how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : how === "rail" ? 5 : 8)));
   const ok = await leg(c, target, how === "above" ? { timeout: 2200, until: found, plan: { cave: 20, openAir: 45, weight: 1.6 } } : { timeout: 1500, until: found });
   if (how === "above" && ok && !found()) {
     for (let t = 0; t < 400 && c.sight.prepare(96); t++) await c.tick();
@@ -140,6 +154,28 @@ async function inspect(c, bricks) {
   c.journal.log("fortress", { what: "look", from: c.where(), how, ok, bricks: bricks.length, gap, cage: found() });
   if (!ok && c.nav.feet().distanceTo(me) < 5) for (const p of goals) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
   return true;
+}
+
+/**
+ * The cage stands on a small platform at the end of a walk, with a railing on three sides. Fences elsewhere in a fortress have a
+ * wall above them or stand one by one between battlements; three in a row under the open air are the railing.
+ */
+function thrones(c) {
+  const C = c.cells.refresh();
+  const list = c.sight.known("nether_brick_fence", { limit: 3000, filter: (p) => !(c.memory.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) });
+  const all = new Set(list.map((p) => `${p.x},${p.y},${p.z}`));
+  const groups = [];
+  for (const p of list) {
+    if (!(C.at(p.x, p.y + 1, p.z) & F.PASS) || ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => all.has(`${p.x + dx},${p.y},${p.z + dz}`))) continue;
+    const g = groups.find((q) => q.some((o) => Math.hypot(o.x - p.x, o.z - p.z) < 5 && Math.abs(o.y - p.y) < 4));
+    if (g) g.push(p); else groups.push([p]);
+  }
+  return groups.filter((g) => g.length >= 3).map((g) => {
+    const mid = (k) => Math.round((Math.min(...g.map((p) => p[k])) + Math.max(...g.map((p) => p[k]))) / 2);
+    const q = { x: mid("x"), y: Math.min(...g.map((p) => p.y)), z: mid("z"), n: g.length };
+    q.key = `${Math.round(q.x / 8)},${Math.round(q.z / 8)}`;
+    return q;
+  });
 }
 
 /** Is there nothing but air between two points? */

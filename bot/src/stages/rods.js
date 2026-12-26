@@ -6,7 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { Farm } from "../nether/cell.js";
-import { install, leg, picks, price } from "../nether/roam.js";
+import { canMakePick, install, leg, picks, price } from "../nether/roam.js";
 const { Vec3 } = vec3;
 
 export const RODS = 7; // 14 powder: 12 eyes for the frame and two to find it
@@ -18,7 +18,7 @@ export default {
   budget: 60000,
   attempts: 20,
   done: (c) => rodsLike(c) >= RODS || !!c.memory.eyesPlaced,
-  ready: (c) => (c.dimension !== "nether" ? "not_in_nether" : !c.memory.spawner ? "no_spawner" : !c.inv.has(/_pickaxe$/) ? "no_pickaxe" : !c.inv.weapon() ? "no_weapon" : true),
+  ready: (c) => (c.dimension !== "nether" ? "not_in_nether" : !c.memory.spawner ? "no_spawner" : !c.inv.has(/_pickaxe$/) ? "no_pickaxe" : !c.inv.weapon() && !canMakePick(c) ? "no_weapon" : true),
 
   async run(c) {
     const S = c.memory.spawner;

@@ -1,3 +1,3 @@
 { "branch": "claude/bot-rods", "jobs": [
-  { "name": "rods-hc", "from": 4901, "to": 4928, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r5: the search under the roof with looks from balconies, spare shields, home for meat, the fight from the pit before the shell" }
+  { "name": "rods-hc", "from": 5001, "to": 5028, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r6: no more freezing under fire, shutters on the cell, the cage found by its railing, balconies over the fortress, wood for pickaxes" }
 ] }

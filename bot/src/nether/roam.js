@@ -46,6 +46,8 @@ export function install(c) {
     if (c.dimension !== "nether") return usual(threat);
     const e = c.bot.entities[threat.id];
     if (!e) return;
+    c.met ??= new Map();
+    c.met.set(e.id, (c.met.get(e.id) ?? 0) + 1);
     if (threat.name === "blaze" && s.gap(e) > 3) {
       // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
       const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));
@@ -118,6 +120,8 @@ export function install(c) {
     if (c.dimension !== "nether") return hostiles(range).filter((x) => x.d <= (USUAL[x.e.name] ?? 99));
     return hostiles(range === undefined ? 70 : range).filter((x) => {
       const n = x.e.name;
+      // the same one for the fourth time: hiding from it settles nothing, the work goes on until it really comes close
+      if ((c.met?.get(x.e.id) ?? 0) > 3 && x.d > 3.4 && /^(piglin|hoglin|magma_cube|wither_skeleton)$/.test(n) && !archer(x.e)) return false;
       if (n === "piglin") return !gilded(c) && (x.d <= 9 || (archer(x.e) && x.d <= 13)); // gold on the feet or the head makes them friendly
       if (n === "ghast") return aims(c, x.e); // they float everywhere: only one that shoots at us is worth stopping for
       if (n === "blaze") return x.d < 3.4 || burning(c, x.e) > 34;

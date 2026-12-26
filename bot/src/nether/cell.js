@@ -213,6 +213,11 @@ export class Farm {
     for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const y of [low, low + 1, low + 2]) if (!this.solid(S.x + dx, y, S.z + dz)) out.push(`${dx},${y - S.y},${dz}`);
     return out;
   }
+  /** Somebody waits in the gallery: the way down through the floor would be under his bites. */
+  below() {
+    const { S, low } = this.L;
+    return this.f.mobs(GUEST, 6).some((e) => Math.max(Math.abs(e.position.x - S.x - 0.5), Math.abs(e.position.z - S.z - 0.5)) < 2.2 && e.position.y > low - 0.6 && e.position.y < low + 1.9);
+  }
   /** Blazes that are close enough to the current column to lean over it the moment the floor opens. */
   zone(r = 3.6) {
     const { x, y, z } = this.L;
@@ -679,7 +684,7 @@ export class Farm {
       if (did === "hit") lastHit = c.ticks;
       // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
       const safe = !this.f.underFire() && !this.f.target();
-      if (c.ticks - this.blowAt > STALE && safe) return drops.length ? "collect" : "stale";
+      if (c.ticks - this.blowAt > STALE && safe) return drops.length && bot.health >= 17 ? "collect" : "stale";
       if (safe && !drops.length && bot.health >= 17 && c.ticks - Math.max(lastHit, t0) > 80 && c.ticks - (this.widerAt ?? -1e9) > 160) {
         this.widerAt = c.ticks;
         if (await this.wider()) { lastHit = this.blowAt = c.ticks; continue; }
@@ -689,7 +694,7 @@ export class Farm {
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
       if (c.ticks - Math.max(lastHit, t0) > 600 && did !== "hit" && bot.health >= 17 && this.crowd().length >= 2) return "pit";
       // a rod on the floor burns in the first fire that a ball leaves there
-      if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500)))) return "collect";
+      if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500))) && bot.health >= 17 && (!this.below() || drops.some((e) => c.ticks - e.seenAt > 1100))) return "collect";
       if (quiet > 12 && bot.food < 18 && !this.spot && c.inv.food()) { await c.act.eat(); quiet = 0; }
       if ((c.ticks - t0) % 400 === 0) c.journal.log("cell", { what: "fight", rods: `${c.inv.count("blaze_rod")}+${drops.length}`, hits: this.f.stats.hits, kills: this.f.stats.kills, seen: this.f.stats.seen, hurt: +this.f.stats.hurt.toFixed(1), hp: +bot.health.toFixed(1), mobs: this.f.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube)$/, 16).map((e) => `${e.name[0]}${(e.position.x - S0(this).x).toFixed(1)}/${(e.position.y - S0(this).y).toFixed(1)}/${(e.position.z - S0(this).z).toFixed(1)}`).join(" ") });
       await c.tick();
@@ -792,6 +797,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
   // leave nothing behind: rods still on the floor are cheap insurance
   if (this.drops().length) await this.collect();
   if (!(await this.duck())) throw new Fail("cell_duck");
+  await this.heal(); // nobody goes on from here with three hearts
   return "enough";
 };
 /** Sit under the closed floor, eat, wait for the hearts. */
