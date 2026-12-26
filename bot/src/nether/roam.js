@@ -454,7 +454,10 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   if (have < (tube ? (rock ? 36 : 100) : 14)) { await gather(c, tube ? (rock ? 90 : 200) : 64); c.tube = tube; } // `rock`: a way through solid rock gives more than it takes
   // the walled bridge eats up to seven blocks a metre
   const poor = have < 60 || hot(c) || !!c.memory.fort || c.stage === "rods"; // and so does one who has just been hunted
-  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
+  // with an empty bag there are neither walls nor bridges: one stood at eighty-eight blocks over the ground with none, and fell
+  const spent = () => c.tube && c.inv.countBlocks() < 8;
+  const dry = spent();
+  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until: () => (!dry && spent()) || !!until?.(), plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
 const WAY = process.env.WAY ?? "mole";
 
