@@ -33,6 +33,7 @@ export default {
     await picks(c, 200);
     await shields(c);
     await stock(c);
+    await room(c, 5);
     await hatches(c);
     await room(c);
     const below = under(c, S);

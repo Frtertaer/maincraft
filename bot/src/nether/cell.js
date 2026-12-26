@@ -241,10 +241,16 @@ export class Farm {
   async column() {
     const c = this.c, me = () => c.bot.entity.position;
     const inside = () => this.f.mobs(GUEST, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + (this.ports().some((q) => q.lid) ? 1.95 : 2.3)); // on a shut hatch it only sits
-    if (!inside()) return false;
+    if (!inside() || c.ticks < (this.notHere ?? 0)) return false;
     const hp = c.bot.health, t0 = c.ticks, who = inside().name;
     c.bot.setControlState("jump", false);
-    while (inside() && c.ticks - t0 < 200) { this.f.step({ guest: inside() }); await c.tick(); }
+    let idle = 0;
+    while (inside() && c.ticks - t0 < 200) {
+      const did = this.f.step({ guest: inside() });
+      idle = did === "idle" ? idle + 1 : 0;
+      if (idle > 12) { this.notHere = c.ticks + 100; return false; } // it leans on the other side of a door
+      await c.tick();
+    }
     c.journal.log("cell", { what: "column", mob: who, ticks: c.ticks - t0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
     return true;
   }

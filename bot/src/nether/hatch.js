@@ -1,16 +1,16 @@
 /**
  * Doors and a trapdoor instead of open windows. A door stands on the bot's side of its cell, so a shut one hides the bot
  * completely. A blaze that sees its prey glows for sixty ticks before the first ball, and one that has not seen it for sixty
- * ticks forgets and starts anew: so the door is open for less than that, four blows of a sword, and shut for a little more.
+ * ticks forgets and starts anew: so the door is shut before anyone has glowed for that long, and stays shut a little longer.
  * No ball ever flies. Through the trapdoor overhead the sword reaches those who sit on the roof and on the railing, where no
  * window ever looked. (A click on a door swings the arm, and the charge of the blow starts from there, as for any player.)
  */
 import vec3 from "vec3";
-import { hitPoint } from "./rays.js";
+import { hitPoint, seesMe } from "./rays.js";
 import { starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
-const OPEN = 54, HIDE = 64; // ticks
+const OPEN = 160, HIDE = 64; // ticks
 const T = 3 / 16;
 // which side of its cell the plate stands on
 const SIDE = { west: [0, 0, 0, T, 1, 1], east: [1 - T, 0, 0, 1, 1, 1], north: [0, 0, 0, 1, 1, T], south: [0, 0, 1 - T, 1, 1, 1] };
@@ -161,6 +161,8 @@ export const Hatch = {
     let best = null;
     for (const q of this.ports()) {
       g.plates = this.plates(q.k);
+      // one that sits right behind the door bites in the very tick it opens
+      if ((!bold || bot.health < 17) && mobs.some((e) => e.name === "blaze" && e.position.distanceTo(p) < 2.1 && seesMe(g, bot, e))) continue;
       for (const [ox, oz] of [[0, 0], [0.17, 0.17], [-0.17, 0.17], [0.17, -0.17], [-0.17, -0.17]]) {
         const a = { x: x + 0.5 + ox, y: p.y + (bot.entity.eyeHeight ?? 1.62), z: z + 0.5 + oz };
         for (const e of mobs) {
@@ -168,7 +170,7 @@ export const Hatch = {
           if (q.lid && over && !bold) continue; // it would sink through the hole onto the head
           const h = hitPoint(g, bot, e, 2.9, a);
           if (!h) continue;
-          const s = h.len + Math.hypot(a.x - p.x, a.z - p.z) - (this.f.score.get(e.id)?.n ?? 0) * 3 + (this.f.targets.test(e.name) ? 0 : 20) + (q.lid ? 0.5 : 0);
+          const s = h.len + Math.hypot(a.x - p.x, a.z - p.z) * 0.5 - (this.f.score.get(e.id)?.n ?? 0) * 3 + (this.f.targets.test(e.name) ? 0 : 20) + (q.lid ? 0.5 : 0);
           if (!best || s < best.s) best = { s, q, e, x: a.x, z: a.z };
         }
       }
@@ -211,7 +213,7 @@ export const Hatch = {
       const old = drops.some((e) => c.ticks - e.seenAt > 500);
       if (drops.length && bot.health >= 16 && (drops.length >= Math.min(missing, 3) || old) && (!this.below() || drops.some((e) => c.ticks - e.seenAt > 1100))) return "collect";
       if (c.ticks - this.blowAt > stale) return drops.length ? "collect" : "stale";
-      if (!plan || c.ticks % 3 === 0 || !bot.entities[plan.e.id]) plan = this.aim(c.ticks - this.blowAt > 400);
+      if (!plan || c.ticks % 3 === 0 || !bot.entities[plan.e.id]) plan = this.aim(c.ticks - this.blowAt > 300);
       const w = f.blade();
       if (w && !f.grip(w)) { f.fetch(w); await c.tick(); continue; }
       if (!plan) { c.nav.halt(); await c.tick(); continue; }
@@ -226,7 +228,7 @@ export const Hatch = {
     await this.close_();
     return "time";
   },
-  /** One door open for OPEN ticks: every blow that fits in, the shield only against those who bite. */
+  /** One door open until somebody in sight has glowed for two seconds: every blow that fits in, the shield only against those who bite. */
   async burst(plan) {
     const c = this.c, f = this.f, h0 = f.stats.hits, k0 = f.stats.kills, hp = c.bot.health, w = f.blade();
     const q = this.ports().find((v) => v.k === plan.q.k);
@@ -241,7 +243,7 @@ export const Hatch = {
       if (f.watchers(16).length) seen = true;
       if (did === "hit") this.blowAt = c.ticks;
       idle = f.target() ? 0 : idle + 1;
-      if (idle > 16) break;
+      if (idle > (seen ? 16 : 40)) break;
       await c.tick();
       if (f.volley()) break;
     }
