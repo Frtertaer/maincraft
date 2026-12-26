@@ -161,15 +161,25 @@ export function nearestSafePassableCell(bot, pos, radius = 3) {
 
 const SCOUT_CARVE_RE = /^(netherrack|basalt|smooth_basalt|blackstone|polished_blackstone|nether_bricks|chiseled_nether_bricks|cracked_nether_bricks)$/, SCOUT_HAZARD_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|gravel|sand|red_sand|suspicious_gravel|suspicious_sand|nether_portal|bedrock|barrier)$/;
 async function carveScoutWall(bot, me, target) {
-  const pick = mostWornStonePick(bot), dx = Math.sign(Number(target.x) - me.x), dz = Math.sign(Number(target.z) - me.z), base = { x: Math.floor(me.x) + dx, y: Math.floor(me.y), z: Math.floor(me.z) + dz }, unsafe = (b) => !b || SCOUT_HAZARD_RE.test(normalizeName(b.name)), beyond = blockAt(bot, base.x + dx, base.y - 1, base.z + dz);
-  if (!pick || (!dx && !dz) || typeof bot?.dig !== "function" || unsafe(beyond) || beyond.boundingBox !== "block") return 0;
-  const had = !!bot._toolLock; bot._toolLock = true; let carved = 0;
-  try { try { await bot.equip?.(pick, "hand"); } catch { return 0; } if (bot.heldItem && normalizeName(bot.heldItem.name) !== "stone_pickaxe") return 0;
-    for (const c of [base, { x: base.x, y: base.y + 1, z: base.z }]) { if (carved >= 2) break; const b = blockAt(bot, c.x, c.y, c.z), floor = blockAt(bot, c.x, c.y - 1, c.z);
-      if (!b || !SCOUT_CARVE_RE.test(normalizeName(b.name)) || unsafe(floor) || floor.boundingBox !== "block" || Math.hypot(c.x + 0.5 - me.x, c.y + 0.5 - (me.y + 1.62), c.z + 0.5 - me.z) > 4.2) continue;
-      if (![[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].every(([ax, ay, az]) => !unsafe(blockAt(bot, c.x + ax, c.y + ay, c.z + az)))) continue;
-      try { await bot.dig(b, true); carved += 1; } catch { /* dig failed */ }
-    }
+  const pick = mostWornStonePick(bot), dx = Math.sign(Number(target.x) - me.x), dz = Math.sign(Number(target.z) - me.z), base = { x: Math.floor(me.x) + dx, y: Math.floor(me.y), z: Math.floor(me.z) + dz }, unsafe = (b) => !b || SCOUT_HAZARD_RE.test(normalizeName(b.name));
+  if (!pick || (!dx && !dz) || typeof bot?.dig !== "function") return 0;
+  const foot = base, head = { x: base.x, y: base.y + 1, z: base.z }, carve = [];
+  for (const c of [foot, head]) {
+    const b = blockAt(bot, c.x, c.y, c.z), name = normalizeName(b?.name), reachable = Math.hypot(c.x + 0.5 - me.x, c.y + 0.5 - (me.y + 1.62), c.z + 0.5 - me.z) <= 4.2;
+    if (!b || !reachable || (!SCOUT_CARVE_RE.test(name) && (b.boundingBox === "block" || unsafe(b)))) return 0;
+    if (SCOUT_CARVE_RE.test(name)) carve.push({ c, b });
+    if (![[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].every(([ax, ay, az]) => !unsafe(blockAt(bot, c.x + ax, c.y + ay, c.z + az)))) return 0;
+  }
+  if (!carve.length) return 0;
+  const floorFoot = blockAt(bot, foot.x, foot.y - 1, foot.z), beyondFloor = blockAt(bot, base.x + dx, foot.y - 1, base.z + dz);
+  const beyondFoot = blockAt(bot, base.x + dx, foot.y, base.z + dz), beyondHead = blockAt(bot, base.x + dx, head.y, base.z + dz);
+  if (unsafe(floorFoot) || floorFoot.boundingBox !== "block" || unsafe(beyondFloor) || beyondFloor.boundingBox !== "block" || unsafe(beyondFoot) || unsafe(beyondHead) || unsafe(blockAt(bot, head.x, head.y + 1, head.z))) return 0;
+  const had = !!bot._toolLock, heldOk = () => { const h = bot.heldItem; return !!h && normalizeName(h.name) === "stone_pickaxe" && Number(h.maxDurability || 0) - Number(h.durabilityUsed || 0) > 0; };
+  bot._toolLock = true; let carved = 0;
+  try {
+    try { await bot.equip?.(pick, "hand"); } catch { return 0; }
+    if (!heldOk()) return 0;
+    for (const { c, b } of carve) { if (!heldOk()) return 0; try { await bot.dig(b, true); carved += 1; } catch { /* dig failed */ } }
     return carved;
   } finally { bot._toolLock = had; }
 }

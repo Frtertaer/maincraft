@@ -4275,7 +4275,7 @@ export class CombatReflex {
     const targetDy = Math.abs(Number(target.position.y) - Number(bot.entity.position.y));
     const magmaFreshHurt = (target.id != null && bot?._lastMobHurt?.id === target.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000) || now - Number(bot?._lastHurtAt || 0) < 1600;
     const magmaSkipInterrupt = tName === "magma_cube" && !magmaFreshHurt && !(dist <= 3.15 && targetDy <= 2.5);
-    const witherNonContactNav = tName === "wither_skeleton" && !this._witherInContact(target, dist) && !this._witherFreshHurt(target, now);
+    const witherNonContactNav = tName === "wither_skeleton" && !this._witherInContact(target, dist) && !this._witherFreshHurt(target, now) && !(dist <= 4.0 && Math.abs(Number(target.position.y) - Number(bot.entity.position.y)) <= 2.0 && this._botHasLos(target.position));
     if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName) && !witherNonContactNav && !magmaSkipInterrupt) {
       if (!split5CooperativeBlaze) {
         try {
