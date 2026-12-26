@@ -15,10 +15,11 @@ const SHOOTER = /^(blaze|skeleton|ghast|piglin|stray)$/;
 
 const DAMAGE = { sword: { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 }, axe: { wooden: 7, golden: 7, stone: 9, iron: 9, diamond: 9, netherite: 10 } };
 const power = (n = "") => { const [t, k] = [n.split("_")[0], n.split("_").pop()]; return DAMAGE[k]?.[t] ?? 2; };
-const HP = { blaze: 20, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
+const HP = { blaze: 20, piglin: 18, piglin_brute: 60, hoglin: 40, zoglin: 40, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
 
 export class Fighter {
-  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube)$/ } = {}) {
+  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube)$/, shield = SHOOTER } = {}) {
+    this.shield = shield; // whose look brings the shield up
     this.c = c;
     this.targets = targets;
     this.minor = minor;
@@ -32,6 +33,12 @@ export class Fighter {
     this.onGone = (e) => { if (this.score.has(e.id) && e.position.distanceTo(c.bot.entity.position) < 8) this.stats.kills++; this.score.delete(e.id); this.track.delete(e.id); this.glow?.delete(e.id); };
     this.onHp = () => { const h = c.bot.health; if (h < this.hp - 0.01) {
       this.stats.hurt += this.hp - h;
+      if (this.phase) {
+        // what the farm costs, blow by blow: the phase, the shield, the way it looked and who was near
+        const p = c.bot.entity.position, shot = this.incoming();
+        const way = (q) => `${(q.x - p.x).toFixed(1)}/${(q.y - p.y).toFixed(1)}/${(q.z - p.z).toFixed(1)}`;
+        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
+      }
       this.hurtAt = c.ticks;
       if (this.hp - h > 2 && this.mobs(/^zombified_piglin$/, 2.6).length) this.angry = c.ticks;
     } this.hp = h; };
@@ -126,7 +133,7 @@ export class Fighter {
     const g = this.grid;
     const { bot } = this.c;
     const me = bot.entity.position;
-    return this.mobs(SHOOTER, r).filter((e) => seesMe(g, bot, e)).map((e) => ({ e, d: e.position.distanceTo(me), hot: e.name === "blaze" && !!(Number(e.metadata?.[16] ?? 0) & 1) })).sort((a, b) => (b.hot - a.hot) * 20 + a.d - b.d);
+    return this.mobs(this.shield, r).filter((e) => seesMe(g, bot, e)).map((e) => ({ e, d: e.position.distanceTo(me), hot: e.name === "blaze" && !!(Number(e.metadata?.[16] ?? 0) & 1) })).sort((a, b) => (b.hot - a.hot) * 20 + a.d - b.d);
   }
 
   /** A blaze glows for three seconds and then lets three fireballs go in one second: that second belongs to the shield. */
@@ -172,7 +179,8 @@ export class Fighter {
 
   face(p) { const q = this.c.bot.entity.position.clone(); q.x = p.x; q.y = p.y; q.z = p.z; this.c.bot.lookAt(q, true); }
 
-  step({ weapon = this.weapon() } = {}) {
+  /** `guest` is a mob in the bot's own column: its bites are worse than any fireball, so it gets the shield and every blow. */
+  step({ weapon = this.weapon(), guest = null } = {}) {
     const c = this.c;
     this.stats.ticks++;
     const shot = this.incoming();
@@ -181,7 +189,7 @@ export class Fighter {
     const t = this.target();
     const melee = look.find((w) => w.d < 2.1);
     const volley = this.volley();
-    const danger = shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
+    const danger = guest ? null : shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
     if (t) {
       this.grip(weapon);
       const left = this.charge() - (c.ticks - this.last);
@@ -196,6 +204,7 @@ export class Fighter {
         return "hit";
       }
       if (danger) { this.face(danger); this.raise(); return "shield"; }
+      if (left > 2 && guest) { this.face(eyeOf(guest)); this.raise(); return "shield"; }
       if (left > 2 && look.length) { const w = melee ?? look[0]; this.face(eyeOf(w.e)); this.raise(); return "shield"; }
       if (left <= 1) this.lower();
       return "wait";

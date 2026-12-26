@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import mineflayer from "mineflayer";
+import { watchLandmarks } from "./landmarks.js";
 import { followServer, watchStalls, getSpeed, wall } from "./warp.js";
 import { Journal } from "./journal.js";
 import { Alarm, Dead, Fail } from "./errors.js";
@@ -39,7 +40,9 @@ export async function connect({ host = "127.0.0.1", port = 25565, username = "Mo
     bot.once("end", (r) => rej(new Error(`end: ${r}`)));
   });
   c.init();
-  await c.chunksLoaded();
+  watchLandmarks(c);
+  c.survive.enabled = false; // nobody to handle an alarm yet, even when the bot joins under water
+  try { await c.chunksLoaded(); } catch (e) { if (!(e instanceof Dead)) throw e; } finally { c.survive.enabled = true; }
   return c;
 }
 
@@ -73,6 +76,8 @@ export class Agent {
     this.mine = new Mine(this);
     bot.on("physicsTick", () => {
       this.ticks++;
+      this.watchFall();
+      this.watchBlows();
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
       const w = this.waiters;
@@ -83,13 +88,37 @@ export class Agent {
     bot.on("death", () => {
       this.stats.deaths++;
       this.dead = true;
-      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths });
+      this.journal.log("death", { pos: this.where(), stage: this.stage, by: this.killer, deaths: this.stats.deaths, trail: (this.trail ?? []).slice(-12), blows: this.blows ?? [] });
       this.wake();
     });
-    bot.on("respawn", () => this.sight.forgetWorld());
+    bot.on("respawn", () => { this.groundY = undefined; this.sight.forgetWorld(); });
     bot.on("messagestr", (m, pos) => { if (m.startsWith(`${bot.username} `)) { this.killer = m; this.journal.log("chat", { text: m }); } });
     bot.on("end", (r) => { this.gone = `end: ${r}`; this.wake(); });
     bot.on("kicked", (r) => { this.gone = `kicked: ${JSON.stringify(r).slice(0, 200)}`; this.wake(); });
+  }
+  /** The last steps and digs, printed when something goes wrong. */
+  track(text) { (this.trail ??= []).push(`${this.ticks} ${text}`); if (this.trail.length > 24) this.trail.shift(); }
+  /** Every loss of health with what was being done and who stood where: the alarms are off inside a fight, so this is the only trace. */
+  watchBlows() {
+    const hp = this.bot.health;
+    if (hp < (this.hpWas ?? 20) - 0.4 && this.bot.entity) {
+      const near = this.survive.hostiles().slice(0, 5).map((x) => `${x.e.name}@${x.d.toFixed(1)}`).join(" ");
+      const held = this.bot.heldItem?.name ?? "";
+      (this.blows ??= []).push(`${this.ticks} ${this.hpWas?.toFixed(1)}>${hp.toFixed(1)} ${this.survive.step ?? this._spending ?? ""} ${held} ${this.where().join(",")} | ${near}`);
+      if (this.blows.length > 12) this.blows.shift();
+    }
+    this.hpWas = hp;
+  }
+  /** A fall deeper than any planned step is written down with what led to it. */
+  watchFall() {
+    const e = this.bot.entity;
+    if (!e) return;
+    if (e.onGround || e.isInWater || e.isInLava || !(this.groundY > -1e8)) { this.groundY = e.position.y; this.falling = false; this.edge = this.where(); return; }
+    if (e.position.y > this.groundY) this.groundY = e.position.y;
+    if (!this.falling && this.groundY - e.position.y > 3.6) {
+      this.falling = true;
+      this.journal.log("fall", { from: this.edge, at: this.where(), stage: this.stage, doing: this._spending, alarms: this.survive.enabled, trail: (this.trail ?? []).slice(-10) });
+    }
   }
   wake() { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
 
@@ -138,8 +167,10 @@ export class Agent {
   }
   async _chunksLoaded() {
     let n = -1, same = 0;
+    const hp = this.bot.health;
     for (let i = 0; i < 300 && same < 3; i += 10) {
       await this.tick(10);
+      if (this.bot.entity.isInLava || this.bot.health < hp) break; // born next to a lava lake: no time to look at the map
       const k = this.bot.world.getColumns().length;
       same = k === n && k > 8 && this.bot.entity.onGround ? same + 1 : 0;
       n = k;

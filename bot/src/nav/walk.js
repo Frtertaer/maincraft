@@ -93,7 +93,8 @@ export class Hands {
         await tick(bot, 2);
       }
       // осыпь падает не сразу
-      await tick(bot, new Grid(bot).f(x, y + 1, z) & F.FALL ? 8 : 1);
+      if (new Grid(bot).f(x, y + 1, z) & F.FALL) await tick(bot, 8);
+      else if (!(new Grid(bot).f(x, y, z) & F.PASS)) await tick(bot);
     }
     return !!(new Grid(bot).f(x, y, z) & F.PASS);
   }
@@ -169,7 +170,7 @@ export class Walker {
     }
   }
 
-  _face(tx, tz, pitch = 0) {
+  _face(tx, tz, pitch = -0.3) { // a little down: a level gaze meets the eyes of every enderman far away
     const p = this.bot.entity.position;
     const dx = tx - p.x;
     const dz = tz - p.z;
@@ -177,16 +178,27 @@ export class Walker {
     this.bot.look(Math.atan2(-dx, -dz), pitch, true);
   }
 
-  async step(path, i, { guard, sprint }) {
+  /** Один шаг пути. this.hooks (по договору этапа): before(path, i) может остановить шаг причиной, after(path, i) убирает за ним. */
+  async step(path, i, opt) {
+    const why = await this.hooks?.before?.(path, i);
+    if (why) return { ok: false, reason: why };
+    const r = await this._step(path, i, opt);
+    if (r.ok && this.hooks?.after) await this.hooks.after(path, i);
+    return r;
+  }
+
+  async _step(path, i, { guard, sprint }) {
     const bot = this.bot;
     const a = path[i - 1];
     const b = path[i];
+    this.onStep?.(a, b);
     const dx = Math.sign(b.x - a.x);
     const dz = Math.sign(b.z - a.z);
     const tx = b.x + 0.5;
     const tz = b.z + 0.5;
     const need = this._needs(a, b);
     if (need === null) return { ok: false, reason: "blocked" };
+    if (need.length && b.t === M.WALK) need.push(...this._ahead(path, i, dx, dz));
     if (need.length) {
       // копать и ставить можно только стоя
       stopMoving(bot);
@@ -216,6 +228,9 @@ export class Walker {
     const straight = next && Math.sign(next.x - b.x) === dx && Math.sign(next.z - b.z) === dz && next.t !== M.BRIDGE && next.t !== M.PILLAR && next.t !== M.DOWN;
     const feetB = grid.feetY(b.x, b.y, b.z);
     const wetB = !!(grid.f(b.x, b.y, b.z) & F.WATER);
+    // мелкая вода с дном под ногами: идём вброд, иначе в низком ходе бот всплывает и упирается головой в притолоку
+    const shallow = (q) => !!(grid.f(q.x, q.y - 1, q.z) & F.STAND) && !(grid.f(q.x, q.y + 1, q.z) & F.WATER);
+    const wade = a.y === b.y && shallow(a) && shallow(b);
     // опасный край за клеткой: лава или глубокий обрыв — не разгоняться
     const edge = !straight && this._danger(grid, b.x + dx, b.y, b.z + dz);
     const deepDrop = b.t === M.DROP && a.y - b.y >= 2;
@@ -238,12 +253,14 @@ export class Walker {
       if (vertOk && (landed || (straight && b.t === M.WALK)) && (dist < tol || (along < 0.1 && dist < 0.5) || (straight && along < 0.35 && dist < 0.75))) return { ok: true };
       if (p.y < Math.min(a.y, b.y) - 1.6 && !inWater) return { ok: false, reason: "fell" };
       if (dist > len + 1.8) return { ok: false, reason: "off" };
-      this._face(tx, tz, inWater ? 0 : -0.1);
+      // угол стены и встречное течение уравновешивают косой ход: сначала встать на линию шага
+      const side = dx && dz ? 0 : dx ? rz : rx;
+      if (inWater && e.isCollidedHorizontally && Math.abs(side) > 0.18) this._face(dx ? p.x : tx, dx ? tz : p.z);
+      else this._face(tx, tz, inWater ? 0 : -0.1);
       bot.setControlState("forward", true);
       const slow = edge && along < 1.0;
       bot.setControlState("sneak", !!(edge === "lava" && along < 0.6 && !inWater && e.onGround && b.t === M.WALK));
-      // бег в воде сервер считает плаванием лёжа: глаза опускаются под поверхность, и бот тонет, хотя физика держит его стоя
-      bot.setControlState("sprint", !!(sprint && !slow && !deepDrop && !inWater && !wetB && (bot.food ?? 20) > 6));
+      bot.setControlState("sprint", !!(sprint && !inWater && !slow && !deepDrop && (bot.food ?? 20) > 6));
       let jump = false;
       if (b.t === M.UP || b.t === M.STEP_PLACE) {
         const rise = feetB - p.y;
@@ -251,8 +268,13 @@ export class Walker {
         else if (rise > 0.6 && e.onGround && along < 1.35 && Math.abs(rx * dz - rz * dx) < 0.45) jump = true;
         else if (rise > 0.3 && !e.onGround) jump = false;
       } else if (inWater) {
-        jump = wetB ? p.y < b.y + 0.35 || b.t === M.SWIM_UP : true;
-        if (b.t === M.SWIM_DOWN) jump = false;
+        // under a lintel two blocks above the floor of the cell a floating head hits the stone: stay low
+        const low = !(grid.f(b.x, b.y + 2, b.z) & F.PASS) || !(grid.f(a.x, a.y + 2, a.z) & F.PASS);
+        jump = wetB ? p.y < b.y + (low ? 0.02 : 0.35) || b.t === M.SWIM_UP : true;
+        if (b.t === M.SWIM_DOWN || wade) jump = false;
+        // the sneak key pulls a swimmer down (goDownInWater of the real client), the physics library does not know it:
+        // without this a block of depth takes 40 ticks of sinking instead of 5
+        if (b.t === M.SWIM_DOWN) { bot.setControlState("sneak", true); e.velocity.y -= 0.04; }
       } else if (b.t === M.WALK && e.isCollidedHorizontally && e.onGround && t > 8 && jumped < 3) {
         jump = true; // порог из полублока или края ковра
         jumped += 1;
@@ -263,6 +285,26 @@ export class Walker {
       await tick(bot);
     }
     return { ok: false, reason: "stuck" };
+  }
+
+  /**
+   * A straight level tunnel in solid rock: the arm reaches two more steps, so they are dug from the same place and walked in one
+   * go. Only where nothing but rock is around them: no lava, no cave to open into.
+   */
+  _ahead(path, i, dx, dz) {
+    const out = [];
+    const g = new Grid(this.bot), eye = this.bot.entity.position.offset(0, this.bot.entity.eyeHeight, 0);
+    for (let k = 1; k <= 2; k += 1) {
+      const p = path[i + k - 1], q = path[i + k];
+      if (!q || q.t !== M.WALK || q.y !== p.y || Math.sign(q.x - p.x) !== dx || Math.sign(q.z - p.z) !== dz || Math.abs(q.x - p.x) + Math.abs(q.z - p.z) !== 1) break;
+      if (eye.distanceTo(new Vec3(q.x + 0.5, q.y + 0.5, q.z + 0.5)) > 4.3) break;
+      const rock = [[q.x + dx, q.y, q.z + dz], [q.x + dx, q.y + 1, q.z + dz], [q.x + dz, q.y, q.z + dx], [q.x + dz, q.y + 1, q.z + dx], [q.x - dz, q.y, q.z - dx], [q.x - dz, q.y + 1, q.z - dx], [q.x, q.y + 2, q.z], [q.x, q.y, q.z], [q.x, q.y + 1, q.z]];
+      if (rock.some(([x, y, z]) => { const f = g.f(x, y, z); return f & (F.PASS | F.LAVA | F.WATER | F.FALL) || !(f & (F.DIG | F.STAND)); })) break;
+      const more = this._needs(p, q);
+      if (!more?.length) break;
+      out.push(...more);
+    }
+    return out;
   }
 
   _danger(g, x, y, z) {
@@ -281,13 +323,21 @@ export class Walker {
   _needs(a, b) {
     const g = new Grid(this.bot);
     const out = [];
-    const want = (x, y, z, head = false) => {
+    const want = (x, y, z) => {
       const f = g.f(x, y, z);
       if (f & (F.LAVA | F.HURT | F.VOID)) return false;
-      if (f & (head ? F.PASS : F.PASS | F.LOW)) return true;
+      if (f & (F.PASS | F.LOW)) return true;
       if (!(f & F.DIG)) return false;
       const n = g.f(x, y + 1, z) | g.f(x + 1, y, z) | g.f(x - 1, y, z) | g.f(x, y, z + 1) | g.f(x, y, z - 1);
       if (n & F.LAVA) return false;
+      out.push({ dig: true, x, y, z });
+      return true;
+    };
+    // низкий блок (кувшинка, ковёр, плита) на уровне головы мешает, как потолок: сломать
+    const above = (x, y, z) => {
+      const f = g.f(x, y, z);
+      if (!(f & F.LOW) || f & F.PASS) return want(x, y, z);
+      if (!(f & F.DIG)) return false;
       out.push({ dig: true, x, y, z });
       return true;
     };
@@ -295,22 +345,25 @@ export class Walker {
     switch (b.t) {
       case M.UP:
       case M.STEP_PLACE:
-        ok = want(a.x, a.y + 2, a.z, true) && want(b.x, b.y + 1, b.z, true) && want(b.x, b.y, b.z);
+        ok = above(a.x, a.y + 2, a.z) && above(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
         if (ok && b.t === M.UP && !(g.f(b.x, b.y - 1, b.z) & F.STAND)) ok = false;
         break;
       case M.WALK:
       case M.BRIDGE:
       case M.SWIM:
-        ok = want(b.x, b.y + 1, b.z, true) && want(b.x, b.y, b.z);
+        ok = above(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
         if (ok && b.t === M.WALK && !(g.f(b.x, b.y - 1, b.z) & F.STAND) && !(g.f(b.x, b.y, b.z) & (F.LOW | F.WATER))) ok = false;
         break;
       case M.DROP:
-        ok = want(b.x, a.y + 1, b.z, true) && want(b.x, a.y, b.z);
+        ok = above(b.x, a.y + 1, b.z) && want(b.x, a.y, b.z);
         for (let y = a.y - 1; ok && y >= b.y; y -= 1) if (!(g.f(b.x, y, b.z) & (F.PASS | F.LOW))) ok = false;
         if (ok && !(g.f(b.x, b.y - 1, b.z) & F.STAND) && !(g.f(b.x, b.y, b.z) & (F.LOW | F.WATER))) ok = false;
         break;
       case M.PILLAR:
-        ok = want(a.x, a.y + 2, a.z, true);
+        ok = above(a.x, a.y + 2, a.z);
+        break;
+      case M.SWIM_UP:
+        ok = above(b.x, b.y + 1, b.z);
         break;
       case M.DIAG:
         ok = g.standable(b.x, b.y, b.z);
@@ -344,7 +397,7 @@ export class Walker {
       const v = Math.hypot(bot.entity.velocity.x, bot.entity.velocity.z);
       if (d < tol && v < 0.05) break;
       this._face(x + 0.5, z + 0.5);
-      bot.setControlState("sneak", true);
+      bot.setControlState("sneak", !bot.entity.isInWater); // крадучись течение не пересилить
       bot.setControlState("forward", d >= tol);
       await tick(bot);
     }

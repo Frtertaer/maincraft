@@ -84,8 +84,11 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.avoid [{x,y,z,r,cost}] — мобы и места, где уже застревали
  * @param opts.weight вес эвристики (1.0 — точно, 1.5 — быстро)
  * @param opts.cave цена вскрыть стенку пещеры, opts.openAir цена клетки чужого воздуха, opts.wet цена копать у воды
+ * @param opts.keep (x,y,z) => bool — клетки, которые нельзя копать (стенки будущего портала)
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
+ * @param opts.spend сколько блоков уходит на клетку моста (с бортами больше одного)
+ * @param opts.diag, opts.jump false — без шагов наискосок и без прыжков через щель (туннель со стенами)
  * @param opts.waterCell надбавка за каждую клетку воды на пути
  * @param opts.extra (x,y,z,grid) => цена клетки по правилам этапа (Нижний мир: лава внизу, пол крепости)
  * @param opts.own (x,y,z) => bool — клетка своего туннеля: за неё cave и openAir не берутся
@@ -110,9 +113,12 @@ export async function findPath(bot, start, goal, opts = {}) {
   const openAir = opts.openAir ?? 0;
   const SWIM = opts.swim ?? SWIM_COST;
   const under = opts.dive ?? 25; // голова под водой: воздух кончается, утопленники рядом; плывём по поверхности
-  const wetDig = opts.wet ?? 40;
+  // кто уже в воде, тому копать у воды не страшно: иначе из подводной ямы не выйти
+  const wetDig = g.f(start.x, start.y, start.z) & F.WATER ? 40 : opts.wet ?? 40;
   const own = opts.own || (() => false);
+  const keep = opts.keep || null;
   const extra = opts.extra || null;
+  const spend = opts.spend ?? 1;
   const wade = opts.waterCell ?? 0; // надбавка за клетку воды: в туннеле вода значит затопленную пещеру
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
@@ -126,18 +132,19 @@ export async function findPath(bot, start, goal, opts = {}) {
 
   const digMemo = new Map();
   // Цена освободить клетку. Infinity — нельзя или опасно.
-  // head: клетка на уровне головы, там мешает и плита, и ковёр, и снег
-  const clear = (x, y, z, head = false) => {
+  const clear = (x, y, z) => {
     const f = g.f(x, y, z);
-    if (f & (head ? F.PASS : F.PASS | F.LOW) && !(f & F.LAVA)) return (f & F.WATER ? 1 : 0) + (openAir && !own(x, y, z) ? openAir : 0);
+    if (f & (F.PASS | F.LOW) && !(f & F.LAVA)) return (f & F.WATER ? 1 : 0) + (openAir && !own(x, y, z) ? openAir : 0);
     if (f & (F.VOID | F.LAVA | F.HURT)) return Infinity;
-    if (!canDig || !(f & F.DIG)) return Infinity;
+    if (!canDig || !(f & F.DIG) || keep?.(x, y, z)) return Infinity;
     const k = key(x, y, z);
     let c = digMemo.get(k);
     if (c !== undefined) return c;
     const a = g.f(x, y + 1, z);
     const sides = g.f(x + 1, y, z) | g.f(x - 1, y, z) | g.f(x, y, z + 1) | g.f(x, y, z - 1);
+    const u = g.f(x, y - 1, z);
     if ((a | sides) & F.LAVA) c = Infinity;
+    else if (u & F.FALL && !(u & F.STAND)) c = Infinity; // на блоке висит сталактит: упадёт вместе с тем, кто копает
     else {
       const b = tools.best(g.state(x, y, z));
       c = (b.ticks + 5) * digK;
@@ -154,6 +161,13 @@ export async function findPath(bot, start, goal, opts = {}) {
       }
     }
     digMemo.set(k, c);
+    return c;
+  };
+  /** Чужая пустота в клетках тела: раньше её брали только прямые шаги, и наискосок пещера была бесплатной. */
+  const alien = (x, y, z, h = 2) => {
+    if (!openAir) return 0;
+    let c = 0;
+    for (let k = 0; k < h; k += 1) if (g.f(x, y + k, z) & (F.PASS | F.LOW) && !own(x, y + k, z)) c += openAir;
     return c;
   };
   const hazard = (x, y, z) => {
@@ -178,6 +192,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const raised = (x, y, z) => !!(g.f(x, y, z) & F.LOW) && g.top(x, y, z) > 0.2;
 
   let best = 0;
+  let far = 0; // просто ближайший к цели: берём его, когда по цене любой шаг кажется хуже места
   let bestScore = Infinity;
   const add = (x, y, z, cost, t, from, placed) => {
     if (!(cost < 1e6) || y < minY || y > maxY || Math.abs(x - start.x) > 1000 || Math.abs(z - start.z) > 1000) return;
@@ -218,6 +233,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       break;
     }
     // край известного: лучший узел тот, от которого ближе всего до цели, с поправкой на пройденное
+    if (H[i] < H[far]) far = i;
     const score = H[i] + G[i] * 0.15;
     if (score < bestScore) {
       bestScore = score;
@@ -251,6 +267,15 @@ export async function findPath(bot, start, goal, opts = {}) {
     const roof = !!(g.f(x, y + 2, z) & F.PASS);
     const grounded = !wet || !!(g.f(x, y - 1, z) & F.STAND);
 
+    // под водой копается впятеро дольше, на плаву ещё впятеро: дешёвый на бумаге ход вверх топил бота
+    const wk = (headWet ? 5 : 1) * (wet && !grounded ? 5 : 1);
+    const cl = wk === 1 ? clear : (a, b, e) => { const v = clear(a, b, e); return g.f(a, b, e) & (F.PASS | F.LOW) ? v : v * wk; };
+    // клетка на уровне головы: кувшинка, ковёр, снег и плита мешают в ней, как потолок
+    const over = (x, y, z) => {
+      const f = g.f(x, y, z);
+      return f & F.LOW && !(f & F.PASS) ? (canDig && f & F.DIG ? 10 : Infinity) : cl(x, y, z);
+    };
+
     for (const [dx, dz] of DIRS) {
       const nx = x + dx;
       const nz = z + dz;
@@ -258,7 +283,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       if (feet & F.VOID) continue;
       const belowF = g.f(nx, y - 1, nz);
       // --- тот же уровень и ниже
-      const c = clear(nx, y, nz) + clear(nx, y + 1, nz, true);
+      const c = cl(nx, y, nz) + over(nx, y + 1, nz);
       if (c < Infinity) {
         if (feet & F.WATER) {
           add(nx, y, nz, SWIM + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
@@ -285,25 +310,25 @@ export async function findPath(bot, start, goal, opts = {}) {
               break;
             }
           }
-          if (landed) add(nx, y - d, nz, RUN + 3 + d * 2 + c + hazard(nx, y - d, nz), M.DROP, i, 0);
+          if (landed) add(nx, y - d, nz, RUN + 3 + d * 2 + c + alien(nx, y - d, nz, d) + hazard(nx, y - d, nz), M.DROP, i, 0);
         }
-        // мост: опоры нет, ставим блок под ноги
-        if (stock > 0 && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir) {
-          add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, 1);
+        // мост: опоры нет, ставим блок под ноги. По своду пещеры без брони не ходим: внизу ждут
+        if (stock >= spend && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir && !(openAir === Infinity && !own(nx, y - 1, nz))) {
+          add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, spend);
         }
       }
       // --- вверх на блок
       const stepF = g.f(nx, y, nz);
       if (stepF & F.STAND) {
-        const u = clear(x, y + 2, z, true) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz, true);
+        const u = over(x, y + 2, z) + cl(nx, y + 1, nz) + over(nx, y + 2, nz);
         if (u < Infinity && !headWet && !(raised(nx, y + 1, nz) && !(g.f(nx, y + 3, nz) & F.PASS))) add(nx, y + 1, nz, (wet ? 14 : 7) + u + hazard(nx, y + 1, nz), M.UP, i, 0);
       } else if (stock > 0 && grounded && !wet && stepF & F.REPL && !(stepF & (F.LAVA | F.WATER)) && belowF & F.STAND) {
         // поставить ступеньку и подняться
-        const u = clear(x, y + 2, z, true) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz, true);
+        const u = over(x, y + 2, z) + cl(nx, y + 1, nz) + over(nx, y + 2, nz);
         if (u === 0) add(nx, y + 1, nz, 9 + PLACE + hazard(nx, y + 1, nz), M.STEP_PLACE, i, 1);
       }
       // --- прыжок через щель в один или два блока, только над мелким сухим дном
-      if (!wet && c === 0 && !(feet & (F.WATER | F.LOW)) && !(belowF & (F.STAND | F.LAVA | F.HURT)) && g.f(x, y + 2, z) & F.PASS && g.f(nx, y + 2, nz) & F.PASS && slow === 1) {
+      if (opts.jump !== false && !wet && c === 0 && !(feet & (F.WATER | F.LOW)) && !(belowF & (F.STAND | F.LAVA | F.HURT)) && g.f(x, y + 2, z) & F.PASS && g.f(nx, y + 2, nz) & F.PASS && slow === 1) {
         for (let gap = 1; gap <= 2; gap += 1) {
           if (gap === 2 && !(P[i] >= 0 && (T[i] === M.WALK) && X[P[i]] === x - dx && Z[P[i]] === z - dz)) break;
           let safe = true;
@@ -322,8 +347,9 @@ export async function findPath(bot, start, goal, opts = {}) {
           }
           const lx = x + dx * (gap + 1), lz = z + dz * (gap + 1);
           if (!safe) break;
-          if (g.standable(lx, y, lz) && !(g.f(lx, y, lz) & F.WATER) && g.f(lx, y + 2, lz) & F.PASS) {
-            add(lx, y, lz, 6 + gap * 4 + hazard(lx, y, lz), M.JUMP, i, 0);
+          // a jump that runs too far or slips off the edge must not end in lava
+          if (!(gap && [[dx, dz], [dz, dx], [-dz, -dx]].some(([ax, az]) => [-1, -2, -3].some((dy) => (g.f(lx + ax, y + dy, lz + az) | g.f(x + dx + (ax === dx ? 0 : ax), y + dy, z + dz + (az === dz ? 0 : az))) & F.LAVA))) && g.standable(lx, y, lz) && !(g.f(lx, y, lz) & F.WATER) && g.f(lx, y + 2, lz) & F.PASS) {
+            add(lx, y, lz, 6 + gap * 4 + alien(lx, y, lz) * (gap + 1) + hazard(lx, y, lz), M.JUMP, i, 0);
             break;
           }
         }
@@ -331,7 +357,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     }
 
     // --- диагонали: оба угла свободны
-    if (!wet) {
+    if (!wet && opts.diag !== false) {
       for (const [dx, dz] of DIAGS) {
         const nx = x + dx;
         const nz = z + dz;
@@ -339,8 +365,8 @@ export async function findPath(bot, start, goal, opts = {}) {
         if (!(a & F.PASS) || !(a1 & F.PASS) || !(b & F.PASS) || !(b1 & F.PASS)) continue;
         if ((high || raised(nx, y, nz)) && !(roof && g.f(nx, y + 2, nz) & F.PASS && g.f(nx, y + 2, z) & F.PASS && g.f(x, y + 2, nz) & F.PASS)) continue;
         if ((a | b | g.f(nx, y - 1, z) | g.f(x, y - 1, nz)) & (F.LAVA | F.WATER | F.HURT)) continue;
-        if (g.standable(nx, y, nz) && !(g.f(nx, y, nz) & F.WATER)) add(nx, y, nz, RUN * 1.4142 * slow + hazard(nx, y, nz), M.DIAG, i, 0);
-        else if (g.f(nx, y, nz) & F.PASS && g.f(nx, y + 1, nz) & F.PASS && g.standable(nx, y - 1, nz) && !(g.f(nx, y - 1, nz) & F.WATER)) add(nx, y - 1, nz, RUN * 1.4142 + 3 + hazard(nx, y - 1, nz), M.DIAG, i, 0);
+        if (g.standable(nx, y, nz) && !(g.f(nx, y, nz) & F.WATER)) add(nx, y, nz, RUN * 1.4142 * slow + alien(nx, y, nz) + alien(nx, y, z) / 2 + alien(x, y, nz) / 2 + hazard(nx, y, nz), M.DIAG, i, 0);
+        else if (g.f(nx, y, nz) & F.PASS && g.f(nx, y + 1, nz) & F.PASS && g.standable(nx, y - 1, nz) && !(g.f(nx, y - 1, nz) & F.WATER)) add(nx, y - 1, nz, RUN * 1.4142 + 3 + alien(nx, y - 1, nz, 3) + alien(nx, y, z) / 2 + alien(x, y, nz) / 2 + hazard(nx, y - 1, nz), M.DIAG, i, 0);
       }
     }
 
@@ -349,15 +375,19 @@ export async function findPath(bot, start, goal, opts = {}) {
       const up = g.f(x, y + 1, z);
       // the head must fit too: under a ceiling the swimmer stays 0.2 below the cell and never arrives
       if (up & F.WATER && g.f(x, y + 2, z) & F.PASS) add(x, y + 1, z, 7, M.SWIM_UP, i, 0);
-      else if (up & (F.PASS | F.DIG)) { /* поверхность */ }
+      else if (up & F.WATER && canDig) {
+        // под потолком: пробить его над головой и всплыть в пролом
+        const u = over(x, y + 2, z);
+        if (u < Infinity) add(x, y + 1, z, 7 + u, M.SWIM_UP, i, 0);
+      }
       if (g.f(x, y - 1, z) & F.WATER) add(x, y - 1, z, 11 + under + wade, M.SWIM_DOWN, i, 0);
     } else {
       const floorF = g.f(x, y - 1, z);
       if (stock > 0 && floorF & F.STAND && !(hereF & F.LOW)) {
-        const u = clear(x, y + 2, z, true);
+        const u = over(x, y + 2, z);
         if (u < Infinity) add(x, y + 1, z, 9 + PLACE + u + hazard(x, y + 1, z), M.PILLAR, i, 1);
       }
-      if (canDig && floorF & F.DIG && !(hereF & F.LOW)) {
+      if (canDig && floorF & F.DIG && !(hereF & F.LOW) && !keep?.(x, y - 1, z)) {
         const sides = g.f(x + 1, y - 1, z) | g.f(x - 1, y - 1, z) | g.f(x, y - 1, z + 1) | g.f(x, y - 1, z - 1);
         if (!(sides & F.LAVA)) {
           let d = 1;
@@ -378,14 +408,14 @@ export async function findPath(bot, start, goal, opts = {}) {
           }
           if (landed) {
             const bt = tools.best(g.state(x, y - 1, z));
-            add(x, y - d, z, (bt.ticks + 6) * digK + d * 2 + (sides & F.WATER ? 40 : 0) + (floorF & F.INFEST ? 150 : 0) + hazard(x, y - d, z), M.DOWN, i, 0);
+            add(x, y - d, z, (bt.ticks + 6) * digK + d * 2 + (sides & F.WATER ? 40 : 0) + (floorF & F.INFEST ? 150 : 0) + alien(x, y - d, z, d - 1) + hazard(x, y - d, z), M.DOWN, i, 0);
           }
         }
       }
     }
   }
 
-  const end = found >= 0 ? found : best;
+  const end = found >= 0 ? found : best || far;
   const path = [];
   for (let i = end; i >= 0; i = P[i]) path.push({ x: X[i], y: Y[i], z: Z[i], t: T[i] });
   path.reverse();

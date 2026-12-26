@@ -1,8 +1,10 @@
 /** Inventory questions and choices: counts, best tool, weapon, armour, food. Names only, never numeric ids. */
-const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt"];
+const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt", "smooth_basalt", "soul_soil", "nether_bricks"];
+export const TOOLSTONE = ["blackstone", "cobbled_deepslate", "cobblestone"];
+const WOOD = /_(planks|log|wood)$/;
 const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
 const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
-const JUNK = /^(gravel|sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|feather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|flint_dup)$/;
+const JUNK = /^(sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|flint_dup)$/;
 const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew", "chorus_fruit", "golden_apple", "enchanted_golden_apple"]);
 
 export class Inv {
@@ -24,8 +26,16 @@ export class Inv {
   has(what, n = 1) { return this.count(what) >= n; }
   find(what) { const m = this.match(what); return this.items.find((i) => m(i.name)) ?? null; }
 
-  fill() { for (const n of FILL) { const it = this.find(n); if (it) return it; } return null; }
-  countBlocks() { return this.count(FILL); }
+  /** bot.reserve: so many blocks of tool stone are not for building (a stage sets it where no new stone is to be had). */
+  fill() {
+    const keep = this.ctx.bot.reserve ?? 0;
+    const list = !keep ? FILL : [...FILL.filter((n) => !TOOLSTONE.includes(n)), ...(this.pressed() || this.count(TOOLSTONE) > keep ? TOOLSTONE : [])];
+    for (const n of list) { const it = this.find(n); if (it) return it; }
+    return this.pressed() ? this.find(WOOD) : null;
+  }
+  countBlocks() { return this.pressed() ? this.count(FILL) + this.count(WOOD) : this.count(FILL) - Math.min(this.ctx.bot.reserve ?? 0, this.count(TOOLSTONE)); }
+  /** With a mob at the throat logs and planks are walls as good as any. */
+  pressed() { return !this.ctx.survive.enabled; }
 
   usesLeft(item) {
     const max = item.maxDurability ?? this.ctx.cells.mc.itemsByName[item.name]?.maxDurability;
@@ -65,7 +75,7 @@ export class Inv {
     return best;
   }
   /** Total nourishment carried, in hunger points. */
-  foodBank() { return this.items.reduce((s, i) => s + (BAD_FOOD.has(i.name) ? 0 : this.foodPoints(i) * i.count), 0); }
+  foodBank({ skip = {} } = {}) { return this.items.reduce((s, i) => s + (BAD_FOOD.has(i.name) || i.name in skip ? 0 : this.foodPoints(i) * i.count), 0); }
 
   /** Put on the best armour and shield. Cheap to call often. */
   async wear({ goldFeet = false } = {}) {
@@ -92,12 +102,19 @@ export class Inv {
     const { bot } = this.ctx;
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
       const fill = this.items.filter((i) => FILL.includes(i.name));
-      const junk = this.items.find((i) => JUNK.test(i.name)) ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
+      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
       if (!junk) return false;
       await this.ctx.quietly("toss", () => bot.tossStack(junk), 40);
       await this.ctx.tick(2);
     }
     return true;
+  }
+  /** Worn stone pickaxes beyond three and stations beyond what is ever used at once. */
+  spare() {
+    const stone = this.items.filter((i) => i.name === "stone_pickaxe").sort((a, b) => this.usesLeft(a) - this.usesLeft(b));
+    if (stone.length > 3) return stone[0];
+    const tables = this.items.filter((i) => i.name === "crafting_table");
+    return tables.length > 1 ? tables[0] : null;
   }
   freeSlots() { return this.ctx.bot.inventory.emptySlotCount(); }
   summary() {

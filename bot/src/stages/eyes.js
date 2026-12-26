@@ -17,6 +17,5 @@ export default {
     const powder = want - eyeStock(c);
     if (c.inv.count("blaze_powder") < powder) await c.act.craft("blaze_powder", powder);
     if (!(await c.act.craft("ender_eye", want)) && !this.done(c)) throw new Fail("eye_craft");
-    if (this.done(c)) c.remember({ eyesPlaced: true }); // the Nether is behind us: rods are not asked for again when an eye breaks
   },
 };

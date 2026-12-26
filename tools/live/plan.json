@@ -1,61 +1,57 @@
 {
  "note": "Правка этого файла и пуш запускают живые прогоны в GitHub Actions, если branch совпадает с именем ветки. Пустой jobs ничего не запускает.",
- "branch": "claude/bot-end-portal",
+ "branch": "claude/bot-rods",
  "jobs": [
   {
-   "name": "portalroom",
+   "name": "way",
    "seeds": [
-    5001,
-    5002,
-    5003,
-    5004,
-    5005,
-    5006,
-    5007,
-    5008,
-    5009,
-    5010
+    3231,
+    3232,
+    3233,
+    3234,
+    3235,
+    3236,
+    3237,
+    3238,
+    3239,
+    3240,
+    3241,
+    3242,
+    3243,
+    3244,
+    3245,
+    3246
    ],
    "perMachine": 2,
    "ref": "",
    "args": {
-    "stage": "portalroom",
-    "minutes": 25,
-    "cmd": "node bot/src/main.js"
+    "stage": "nether",
+    "goal": "rods7",
+    "minutes": 60,
+    "deaths": 1,
+    "cmd": "node bot/src/main.js --until rods"
    }
   },
   {
-   "name": "stronghold",
+   "name": "farm",
    "seeds": [
-    5101,
-    5102,
-    5103,
-    5104,
-    5105,
-    5106
+    3251,
+    3252,
+    3253,
+    3254,
+    3255,
+    3256,
+    3257,
+    3258
    ],
    "perMachine": 2,
    "ref": "",
    "args": {
-    "stage": "stronghold",
-    "minutes": 45,
-    "cmd": "node bot/src/main.js"
-   }
-  },
-  {
-   "name": "old-portalroom",
-   "seeds": [
-    5001,
-    5002,
-    5003,
-    5004
-   ],
-   "perMachine": 2,
-   "ref": "",
-   "args": {
-    "stage": "portalroom",
-    "minutes": 25,
-    "bot": "utility"
+    "stage": "fortress",
+    "goal": "rods7",
+    "minutes": 40,
+    "deaths": 1,
+    "cmd": "node bot/src/main.js --until rods"
    }
   }
  ]

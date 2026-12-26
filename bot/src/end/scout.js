@@ -1,35 +1,42 @@
 /**
- * Looking for a landscape in the Nether: a square spiral around the place of arrival, in the rock, with a window wherever
- * there is a view. One call is one stretch of the way; the caller asks again until `seen` says yes.
+ * Looking for a landscape in the Nether: from stop to stop under the ceiling, in the rock, and at every stop one look down
+ * from the edge of the widest cave around (stages/fortress.js does the same for its own map). One call is one stretch of
+ * the way; the caller asks again until `seen` says yes.
  */
 import { goal } from "../core/nav.js";
-import { corner } from "../stages/fortress.js";
-import { leg, peek, window } from "../nether/roam.js";
+import { leg } from "../nether/roam.js";
+import { roof, skylight } from "../stages/fortress.js";
 
-export async function scout(c, { key, step, seen, limit = 60 }) {
+const CELL = 128, VIEW = 84;
+const far = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
+
+/** @param look () => bool: scan for it and say whether it is in sight; called often, about once a second */
+export async function scout(c, { key, look, limit = 60 }) {
   const m = c.memory;
-  const s = (m[key] ??= { legs: 0 });
-  const st = (c.scouts ??= {})[key] ??= { looked: null, slow: 0 };
-  if (s.legs > limit) return false;
-  const home = m.netherHome ?? m.netherPortal ?? c.nav.feet();
-  if (!m.netherHome) c.remember({ netherHome: { x: home.x, y: home.y, z: home.z } });
-  const w = corner(s.legs);
-  const to = { x: m.netherHome.x + w.x * step, z: m.netherHome.z + w.z * step };
-  const a = c.nav.feet();
-  let last = -99, hit = false;
-  const wide = () => { if (c.ticks - last >= 20) { last = c.ticks; c.sight.scan({ range: 96, rays: 400 }); hit = !!seen(); } return hit; };
-  const view = () => {
-    const p = c.nav.feet();
-    if (st.looked && Math.hypot(p.x - st.looked.x, p.z - st.looked.z) < 18) return false;
-    return c.bot.entity.onGround && !!window(c, { rock: 3, min: 20 });
-  };
-  const ok = await leg(c, goal.xz(to, 24), { timeout: 1800, until: () => wide() || view() });
-  const b = c.nav.feet();
-  if (!hit && view()) {
-    await peek(c, () => { last = -99; return wide(); }, window(c, { rock: 3, min: 20 }));
-    st.looked = { x: b.x, z: b.z };
+  const been = m[key] ?? [];
+  if (been.length > limit) return false;
+  const me = c.nav.feet(), home = m.netherHome ?? me;
+  // the nearest square that no look has covered yet
+  let to = null;
+  const X = Math.floor(me.x / CELL), Z = Math.floor(me.z / CELL);
+  for (let i = X - 5; i <= X + 5; i++) for (let k = Z - 5; k <= Z + 5; k++) {
+    const p = { x: (i + 0.5) * CELL, z: (k + 0.5) * CELL };
+    if (been.some((b) => far(b, p) < VIEW)) continue;
+    const s = far(p, me) + 0.25 * far(p, home);
+    if (!to || s < to.s) to = { ...p, s };
   }
-  st.slow = !hit && Math.hypot(b.x - a.x, b.z - a.z) < 10 ? st.slow + 1 : 0;
-  if (Math.hypot(b.x - to.x, b.z - to.z) <= 26 || st.slow >= 6) { s.legs++; st.slow = 0; c.remember({ [key]: s }); c.journal.log("scout", { what: key, leg: s.legs, ok, pos: c.where() }); }
+  if (!to) return false;
+  let last = 0, hit = false;
+  const see = () => { if (c.ticks - last >= 20) { last = c.ticks; hit = !!look(); } return hit; };
+  const here = () => far(c.nav.feet(), to) <= 40;
+  const ok = here() || (await leg(c, roof(goal.xz(to, 30)), { timeout: 2400, until: () => see() || (c.bot.entity.onGround && !been.some((b) => far(b, c.nav.feet()) < VIEW)) }));
+  if (!hit) hit = await skylight(c, () => { last = -99; return see(); });
+  const p = c.nav.feet();
+  if (!hit) {
+    been.push({ x: p.x, z: p.z });
+    if (!ok && far(p, me) < 16) been.push({ x: Math.round(to.x), z: Math.round(to.z) }); // no way there
+    c.remember({ [key]: been });
+  }
+  c.journal.log("scout", { what: key, stops: been.length, to: [to.x, to.z], ok: !!ok, hit, pos: c.where(), ticks: c.ticks });
   return true;
 }

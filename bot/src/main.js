@@ -38,20 +38,22 @@ const finish = (code, r) => { console.log("RESULT " + JSON.stringify(r)); wall.s
 process.on("unhandledRejection", (e) => journal.log("lib", { what: "unhandled", error: String(e?.stack ?? e).slice(0, 400) }));
 
 try {
-  const c = await connect({ ...opt, journal, memoryFile: out ? `${out}/memory.json` : null, fair: !args.xray });
+  const c = await connect({ ...opt, journal, memoryFile: out ? `${out}/memory.json` : null });
   const outlet = new Outlet(c);
+  if (env.TRACE) globalThis.ctx = c; // debugging: node --inspect, then look at `ctx`
   journal.log("run.start", { version: c.bot.version, pos: c.where() });
   const runner = new Runner(c, routeFrom(args.from ?? START[env.LIVE_STAGE]), { until: args.until ?? null });
   const limit = Number(args.minutes ?? 0) * 1200;
   const stop = limit ? new Promise((r) => c.bot.on("physicsTick", () => { if (c.ticks > limit) r({ ok: false, stage: c.stage, reason: "time_limit" }); })) : new Promise(() => {});
-  let res;
+  let res = { ok: false, stage: "spawn", reason: "dead" };
   for (;;) {
-    res = await Promise.race([runner.run(), stop]);
+    if (!c.dead) res = await Promise.race([runner.run(), stop]);
     if (res.reason !== "dead" || opt.hardcore) break;
     // normal mode: a new life, the runner finds the first stage that is not done any more
-    await new Promise((r) => c.bot.once("spawn", r));
+    if (!(c.bot.health > 0)) await new Promise((r) => c.bot.once("spawn", r));
     c.dead = false;
-    await c.chunksLoaded();
+    c.remember({ kit: false, netherDone: false, foothold: null });
+    try { await c.chunksLoaded(); } catch (e) { if (e?.name !== "Dead" && !c.dead) throw e; } // killed again next to the bed: one more life
   }
   if (res.ok && env.LIVE_OUT) await idle(c); // the stand stops the run itself once it has seen the goal
   const r = { ...res, ticks: c.ticks, deaths: c.stats.deaths, hp: c.bot.health, food: c.bot.food, pos: c.where(), dimension: c.dimension, stages: runner.table, spent: c.spent, inventory: c.inv.summary() };

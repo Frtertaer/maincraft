@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 12 # остальные машины остаются остальным проверкам репозитория
+      max-parallel: 5 # остальные машины остаются другим веткам и обычным проверкам репозитория
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -76,6 +76,13 @@ jobs:
           if [ -n "$REF" ]; then ln -s "$PWD/agent/node_modules" other/agent/node_modules; extra="--agent other/agent"; fi
           node tools/live/run.mjs $ARGS $extra --out out
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The same summary as an annotation: it can be read through the API without downloading the archive
+      - name: Summary as annotation
+        if: always()
+        env:
+          NAME: ${{ matrix.name }}
+        run: node tools/live/annotate.mjs out "$NAME"
 
       - uses: actions/upload-artifact@v4
         if: always()

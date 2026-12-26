@@ -6,7 +6,7 @@
 import vec3 from "vec3";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
-import { angry } from "../core/survive.js";
+import { screams } from "../core/survive.js";
 const { Vec3 } = vec3;
 
 const HEAD = 2.55; // eye height of an enderman
@@ -27,9 +27,9 @@ export class Perch {
 
   /**
    * Floor cell for the column. All floors within two blocks are at most one block above it, most of them level; the
-   * top is four blocks above the highest of them. An enderman must be visible from the top.
+   * top is four blocks above the highest of them. With `need` an enderman must be visible from the top.
    */
-  site(r = 9) {
+  site(r = 9, need = true) {
     const { c } = this;
     const C = c.cells.refresh();
     const f = c.nav.feet();
@@ -54,7 +54,7 @@ export class Perch {
       if (!ok) continue;
       const eye = new Vec3(x + 0.5, top + 1.62, z + 0.5);
       const n = seen.filter((e) => c.act.clearLine(eye, e.position.offset(0, HEAD, 0), null, C)).length;
-      if (n) list.push({ x, y, z, top, n, s: Math.hypot(dx, dz) + Math.abs(dy) * 2 + up - Math.min(n, 3) });
+      if (n || !need) list.push({ x, y, z, top, n, s: Math.hypot(dx, dz) + Math.abs(dy) * 2 + up - Math.min(n, 3) });
     }
     return list.sort((a, b) => a.s - b.s)[0] ?? null;
   }
@@ -76,6 +76,16 @@ export class Perch {
   fail(s) { this.bad.add(`${s.x},${s.y},${s.z}`); this.top = null; return false; }
   up() { return !!this.top && this.c.bot.entity.position.y > this.top.y - 0.3; }
 
+  /** Up here nobody bites: eat and wait for the hearts before going down. */
+  async heal(to = 18) {
+    const { c } = this;
+    for (let t = 0; t < 1200 && this.up() && c.bot.health < to; t += 10) {
+      if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
+      if (c.bot.food < 17 && !c.inv.food()) break;
+      await c.tick(10);
+    }
+  }
+
   /** Dig the column from under the feet: the blocks come along. */
   async down() {
     const { c } = this;
@@ -95,7 +105,7 @@ export class Perch {
     for (let t = 0; t < 60 && e.isValid && !yes; t++) {
       await c.bot.lookAt(e.position.offset(0, HEAD, 0), true);
       await c.tick();
-      yes = angry(c.bot, e);
+      yes = screams(c, e);
       n = t + 1;
       if (t === 30 && !c.act.clearLine(c.act.eye(), e.position.offset(0, HEAD, 0))) break;
     }
@@ -139,7 +149,7 @@ export class Perch {
     return { hits, drops };
   }
   /** Angry ones that are still around. */
-  wild(r = 32) { const { c } = this; const p = c.bot.entity.position; return Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && dist(e.position, p) < r && angry(c.bot, e)); }
+  wild(r = 32) { const { c } = this; const p = c.bot.entity.position; return Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && dist(e.position, p) < r && screams(c, e)); }
   /** Point of the body nearest to the eye. */
   spot(e) {
     const eye = this.c.act.eye();

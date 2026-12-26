@@ -12,10 +12,21 @@ export default {
   async run(c) {
     const p = c.memory.netherPortal;
     await c.nav.go(goal.near(p, 2), { timeout: 18000, stall: 2400 });
-    const b = c.sight.look(["nether_portal"], { radius: 12, limit: 1 })[0];
+    const C = c.cells.refresh();
+    // the bot's own hut may stand in front of it, so what is not in sight is looked for where it was left
+    const b = c.sight.look(["nether_portal"], { radius: 12, limit: 1 })[0] ?? C.find(["nether_portal"], { from: p, radius: 6, limit: 1 })[0];
     if (!b) throw new Fail("portal_gone");
     let y = b.y;
-    while (c.cells.name(b.x, y - 1, b.z) === "nether_portal") y--;
+    while (C.name(b.x, y - 1, b.z) === "nether_portal") y--;
+    const alongX = [1, -1].some((d) => /^(nether_portal|obsidian)$/.test(C.name(b.x + d, y, b.z)));
+    const front = [];
+    for (let d = -1; d <= 1; d++) {
+      const x = b.x + (alongX ? d : 0), z = b.z + (alongX ? 0 : d);
+      if (C.name(x, y, z) === "nether_portal") for (const s of [1, -1]) front.push({ b: { x, z }, at: new Vec3(x + (alongX ? 0 : s), y, z + (alongX ? s : 0)) });
+    }
+    const here = () => { const f = c.nav.feet(); return front.find((q) => q.at.x === f.x && q.at.z === f.z && Math.abs(q.at.y - f.y) <= 1); };
+    if (!here()) await c.nav.go(goal.any(front.map((q) => goal.at(q.at))), { mode: "mole", timeout: 900, soft: true });
+    if (here()) { b.x = here().b.x; b.z = here().b.z; }
     // the portal is not a cell for the navigator: stand in front, then step in
     const { bot } = c;
     c.survive.enabled = false;

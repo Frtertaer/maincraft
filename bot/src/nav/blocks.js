@@ -19,7 +19,7 @@ export const F = {
   INFEST: 2048, // заражённый камень: чешуйницы
 };
 
-const HURT = /^(fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose|magma_block|powder_snow|end_portal|nether_portal|end_gateway)$/;
+const HURT = /^(fire|soul_fire|cactus|sweet_berry_bush|campfire|soul_campfire|wither_rose|magma_block|bubble_column|powder_snow|end_portal|nether_portal|end_gateway)$/;
 const NO_DIG = /^(spawner|trial_spawner|vault|end_portal_frame|obsidian|crying_obsidian|ancient_debris|netherite_block|respawn_anchor|reinforced_deepslate|bedrock|barrier)$/;
 const FALLING = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|anvil|chipped_anvil|damaged_anvil|.*_concrete_powder|pointed_dripstone)$/;
 const REPL = /^(air|cave_air|void_air|water|lava|short_grass|tall_grass|fern|large_fern|dead_bush|seagrass|tall_seagrass|vine|fire|soul_fire|crimson_roots|warped_roots|nether_sprouts|snow|glow_lichen|light|bubble_column|hanging_roots)$/;
@@ -137,7 +137,9 @@ export class Grid {
     if (a & (F.VOID | F.LAVA | F.HURT)) return false;
     if (!(this.f(x, y + 1, z) & F.PASS)) return false;
     if (a & F.LOW) return true;
-    return !!(a & F.PASS) && !!(this.f(x, y - 1, z) & F.STAND);
+    const g = this.f(x, y - 1, z);
+    // песок и гравий над пустотой держатся, пока рядом ничего не тронули, а бот как раз копает рядом
+    return !!(a & F.PASS) && !!(g & F.STAND) && !(g & F.FALL && this.f(x, y - 2, z) & F.PASS);
   }
 
   /** Высота ног, если стоять в этой клетке. */
@@ -192,6 +194,9 @@ export class Tools {
 /** Чем строим: дешёвые твёрдые блоки, которые не осыпаются. */
 export const BUILD = /^(cobblestone|cobbled_deepslate|netherrack|dirt|stone|deepslate|andesite|diorite|granite|tuff|blackstone|basalt|smooth_basalt|end_stone|stone_bricks|nether_bricks|soul_soil|calcite|oak_planks|spruce_planks|birch_planks|jungle_planks|acacia_planks|dark_oak_planks|cherry_planks|mangrove_planks|crimson_planks|warped_planks)$/;
 
+/** bot.reserve: столько камня для кирок в стройку не идёт. */
 export function buildCount(bot) {
-  return bot.inventory.items().reduce((n, i) => n + (BUILD.test(i.name) ? i.count : 0), 0);
+  let n = 0, stone = 0;
+  for (const i of bot.inventory.items()) if (BUILD.test(i.name) && !(bot.reserve && /_planks$/.test(i.name))) { n += i.count; if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) stone += i.count; }
+  return n - Math.min(bot.reserve ?? 0, stone);
 }
