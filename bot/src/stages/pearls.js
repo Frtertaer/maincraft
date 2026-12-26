@@ -117,6 +117,7 @@ async function roam(c, perch) {
   if (!c.nav.sealed()) perch.been.push({ x: f.x, z: f.z });
   c.sight.scan({ range: 64, rays: 200, only: SIGNS });
   const parts = fresh(c);
+  if (!parts.length && c.memory.forest) { parts.push(c.memory.forest); c.remember({ forest: null }); } // seen while the fortress was looked for
   if (!parts.length) return search(c);
   const to = parts[0];
   // far away: through the rock like everywhere in the Nether; inside the forest only endermen live, so walk and look

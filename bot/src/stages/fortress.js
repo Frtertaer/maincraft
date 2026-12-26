@@ -47,10 +47,17 @@ export default {
 
 /** A wide look around: the common scan sees 64 blocks and runs once a second. */
 const CAGE = new Set(["spawner"]);
+const FOREST = new Set(["warped_nylium"]);
 const SIGNS = new Set([...BRICK, "polished_blackstone_bricks", "gilded_blackstone"]);
 function look(c) {
   c.sight.scan({ range: 96, rays: 60, only: CAGE }); // one block among thousands of bricks needs its own turn
   c.sight.scan({ range: 96, rays: 700, only: SIGNS });
+  // the pearls come after the rods: a warped forest seen on the way saves that search
+  if (!c.memory.forest) {
+    c.sight.scan({ range: 96, rays: 80, only: FOREST });
+    const w = c.sight.known("warped_nylium", { limit: 12 });
+    if (w.length >= 8) { c.remember({ forest: { x: w[0].x, y: w[0].y, z: w[0].z } }); c.journal.log("fortress", { what: "forest", at: [w[0].x, w[0].y, w[0].z], from: c.where() }); }
+  }
   const met = (c.metBlazes ??= new Set());
   for (const e of Object.values(c.bot.entities)) if (e.name === "blaze" && !met.has(e.id) && c.survive.canSee(e)) { met.add(e.id); heed(c, e.position); }
   // blazes and wither skeletons live nowhere else
