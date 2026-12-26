@@ -5,6 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { hatches } from "../nether/hatch.js";
 import { Farm } from "../nether/cell.js";
 import { F } from "../core/cells.js";
 import { canMakePick, install, leg, picks, price } from "../nether/roam.js";
@@ -32,6 +33,7 @@ export default {
     await picks(c, 200);
     await shields(c);
     await stock(c);
+    await hatches(c);
     const below = under(c, S);
     // the platform stands on a solid pillar of brick down to the ground: through the pillar nobody sees the bot come
     if (!below.there() && !(await leg(c, below.goal, { mode: "mole", timeout: 4000, plan: below.plan })) && !below.there()) return true; // the next attempt goes on from here
@@ -51,8 +53,8 @@ export default {
       farm.close();
       c.survive.enabled = true;
     }
-    if (end !== "stale") return true;
-    await glean(c, S, below.plan);
+    if (end !== "stale" && end !== "crowd") return true;
+    if (end === "stale") await glean(c, S, below.plan);
     if (rodsLike(c) < RODS) await away(c, S);
   },
 };

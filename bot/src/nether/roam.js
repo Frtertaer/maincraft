@@ -90,7 +90,7 @@ export function install(c) {
     if (threat.name !== "ghast" && s.ledge()) {
       const ok = c.inv.countBlocks() >= 6 && (await hull(c));
       c.journal.log("survive", { what: "walls", mob: threat.name, d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
-      if (ok) { await s.rest({ min: 10, max: 900, to: 16 }); s.mute("mob", 30); return retreat(c, c.bot.entities[threat.id]?.position ?? e.position.clone()); }
+      if (ok) { await s.rest({ min: 10, max: 900, to: 16 }); s.mute("mob", 30); c.watchedAt = c.ticks + 200; return; } // out on a bridge there is no rock to retreat through: one fell from seventy blocks on that way
     }
     const visible = s.hostiles(16).filter((x) => x.e.name !== "ghast" && s.canSee(x.e));
     const brute = visible.some((x) => x.e.name === "piglin_brute");
@@ -481,6 +481,7 @@ export function windows(c, { rock = 5, min = 14 } = {}) {
  * own old galleries least of all, so they cost more than any rock.
  */
 export async function gather(c, want = 64) {
+  if (digsLeft(c) < 2) return false; // rock broken with bare hands gives nothing
   c.tube = false; // the walls would eat what the tunnel gives
   const n0 = c.inv.countBlocks(), t0 = c.ticks;
   const enough = () => c.inv.countBlocks() >= want;

@@ -18,6 +18,7 @@ import { goal } from "../core/nav.js";
 import { Fail } from "../core/errors.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint, seesMe } from "./rays.js";
+import { Hatch } from "./hatch.js";
 import { starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
@@ -81,6 +82,7 @@ export class Farm {
     this.need = need; // () => rods still missing
     this.f = new Fighter(c);
     this.f.phase = () => this.phase ?? "";
+    this.f.plates = () => this.plates();
     this.pokes = 0;
     this.naps = 0;
     this.stats = { trips: 0, shells: 0, ducks: 0, pits: 0, lost: 0 };
@@ -101,7 +103,7 @@ export class Farm {
     const { bot, inv } = this.c;
     this.f.lower();
     // looked up anew for every slot: a swap moves the others about
-    const want = [() => this.f.weapon(), () => inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => b.maxDurability - a.maxDurability)[0], () => this.block(), () => inv.food({ safe: true }), () => inv.find("netherrack")];
+    const want = [() => this.f.weapon(), () => inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => b.maxDurability - a.maxDurability)[0], () => this.block(), () => inv.food({ safe: true }), () => inv.find("netherrack"), () => inv.find(/_door$/), () => inv.find(/_trapdoor$/)];
     const done = new Set();
     for (let i = 0; i < want.length; i++) {
       const it = want[i]();
@@ -238,7 +240,7 @@ export class Farm {
   /** A blaze that sank into the bot's own column takes five points every second: digging down under it is death, the axe is not. */
   async column() {
     const c = this.c, me = () => c.bot.entity.position;
-    const inside = () => this.f.mobs(GUEST, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + 2.3);
+    const inside = () => this.f.mobs(GUEST, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + (this.ports().some((q) => q.lid) ? 1.95 : 2.3)); // on a shut hatch it only sits
     if (!inside()) return false;
     const hp = c.bot.health, t0 = c.ticks, who = inside().name;
     c.bot.setControlState("jump", false);
@@ -441,6 +443,7 @@ export class Farm {
 
   /** Both windows shut from inside: two clicks, and nobody sees the bot any more. Much quicker than the way down through the floor. */
   async shutter() {
+    if (this.ported()) { await this.close_(); return this.y >= this.L.y - 1; }
     const c = this.c, { y, win } = this.L;
     if (this.y < y - 1 || this.missing().length) return false;
     this.phase = "shutter";
@@ -476,6 +479,10 @@ export class Farm {
 
   async open() {
     this.phase = "open";
+    if (this.ported() || this.c.inv.has(/_door$/, 2)) {
+      await this.bar();
+      if (await this.install()) return;
+    }
     // whoever kept his charge shoots at the first glimpse, and a pickaxe in the hand is no shield: after each window a look
     // around with the shield up, and the next one only when nobody is about to let go
     const loaded = () => this.f.underFire() || this.f.watchers(12).some((w) => w.hot && w.d > 2.05);
@@ -640,6 +647,7 @@ export class Farm {
     this.phase = "enter";
     await this.bar();
     for (let i = 0; i < 4 && this.y < y - 1; i++) if (!(await this.rise())) throw new Fail("cell_rise");
+    if (this.ports().length < 4 && this.c.inv.has(this.ported() ? /_(trap)?door$/ : /_door$/)) await this.open();
     return true;
   }
 
@@ -680,6 +688,7 @@ export class Farm {
 
   /** Strike from the windows. Returns "enough" | "collect" | "weak" | "pit" | "time". */
   async fight({ limit = 12000 } = {}) {
+    if (this.ported()) return this.snipe({ limit });
     const c = this.c;
     const { bot } = c;
     this.phase = "fight";
@@ -791,6 +800,8 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     if (!inside) {
       if (this.leaky && this.y <= this.L.low) { this.leaky = false; await this.seal(); }
       if (c.bot.health < 16) { await this.heal(); if (c.bot.health < 12 && ++lost > 6) throw new Fail("farm_weak"); }
+      // five or six at the hole and no walls yet: that killed one run and cost the others twenty hearts' halves. They go when nobody is near
+      if (this.zone().length >= 5 && this.y <= this.L.low && this.missing().length && (c.crowds = (c.crowds ?? 0) + 1) <= 3) { await this.seal(); c.journal.log("cell", { what: "crowd", n: c.crowds, zone: this.zone().length }); return "crowd"; }
       inside = await this.enter();
       if (!inside) { await this.heal(); if (++lost > 8) throw new Fail("farm_shell"); continue; }
       lost = 0;
@@ -823,6 +834,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
   await this.heal(); // nobody goes on from here with three hearts
   return "enough";
 };
+Object.assign(Farm.prototype, Hatch);
 /** Sit under the closed floor, eat, wait for the hearts. */
 Farm.prototype.heal = async function heal() {
   const c = this.c;

@@ -5,11 +5,14 @@
  */
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { install, leg, price } from "../nether/roam.js";
+import { canMakePick, digsLeft, install, leg, price } from "../nether/roam.js";
 import leaveNether from "./leave_nether.js";
 
 /** Nothing to eat and too few hearts to go on. `limit` is higher for those who mean to fight. */
 export const starving = (c, limit = 12) => c.dimension === "nether" && !!c.memory.netherPortal && !c.memory.netherDone && c.bot.food < 18 && c.bot.health < limit && !c.inv.food();
+
+/** No pickaxe and nothing to make one of: with bare hands a metre of tunnel takes four seconds and gives no block. Five runs spent their last two hours so. */
+export const toolless = (c) => c.dimension === "nether" && !!c.memory.netherPortal && !c.memory.netherDone && !c.memory.spawner && digsLeft(c) < 30 && !canMakePick(c);
 
 export default {
   name: "supper",
@@ -18,6 +21,7 @@ export default {
   done(c) {
     if (c.dimension === "overworld" && c.memory.supper) c.remember({ supper: false, packed: false });
     if (c.dimension !== "nether") return true;
+    if (!c.memory.supper && toolless(c)) { c.remember({ supper: true }); c.journal.note(`no pickaxe, wood ${c.inv.count(/_(log|planks|stem)$/)}, stone ${c.inv.count(["cobblestone", "cobbled_deepslate", "blackstone"])}: home for tools`); }
     if (!c.memory.supper && starving(c)) { c.remember({ supper: true }); c.journal.note(`nothing to eat, hp ${c.bot.health.toFixed(1)}, food ${c.bot.food}: home for meat, portal ${JSON.stringify(c.memory.netherPortal)}`); }
     return !c.memory.supper;
   },

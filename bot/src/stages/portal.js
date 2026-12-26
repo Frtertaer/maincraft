@@ -378,6 +378,25 @@ export const nether = {
   },
 };
 
+/** Stone for the pickaxes of a long search: down there is none to be had, and the frame stands in the middle of deepslate. */
+const QUARRY = 200;
+const stones = (c) => c.inv.count(STONES);
+export const quarry = {
+  name: "quarry",
+  budget: 6000,
+  attempts: 4,
+  done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 150 || digsLeft(c) < 20,
+  async run(c) {
+    const f = c.nav.feet(), n0 = stones(c), t0 = c.ticks;
+    if (c.inv.freeSlots() < 4) await c.inv.tidy({ keepFree: 5 });
+    c.quarryDir = (c.quarryDir ?? -1) + 1;
+    const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][c.quarryDir % 4];
+    await c.nav.go(goal.xz({ x: f.x + dx * 40, z: f.z + dz * 40 }, 2), { mode: "mole", timeout: 2600, stall: 600, soft: true, until: () => stones(c) >= QUARRY || digsLeft(c) < 20, plan: { cave: 40, openAir: 60, minY: f.y - 2, maxY: f.y + 6, maxNodes: 40000 } });
+    c.journal.note(`stone for pickaxes: ${n0} to ${stones(c)} in ${c.ticks - t0} ticks`);
+    if (c.quarryDir >= 2 || stones(c) >= 150) c.remember({ quarried: true });
+  },
+};
+
 export const foothold = {
   name: "foothold",
   budget: 6000,
@@ -410,7 +429,7 @@ function nearPortal(c, x, y, z) {
   return false;
 }
 
-export const TO_NETHER = [picks, water, lighter, lava, portal, nether, foothold];
+export const TO_NETHER = [picks, water, lighter, lava, portal, quarry, nether, foothold];
 
 // ---- lava ----------------------------------------------------------------------------------------------------------
 /** Ten still sources close together, all of them seen by the bot. */

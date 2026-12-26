@@ -49,7 +49,9 @@ export class Fighter {
 
   /** Something needs an answer every tick. */
   get busy() { return this.up || (this.hurtAt && this.c.ticks - this.hurtAt < 60) || !!this.incoming(); }
-  get grid() { return new Grid(this.c.bot); }
+  get bare() { return new Grid(this.c.bot); }
+  /** `plates`: () => Map of the thin things in the way, see nether/hatch.js */
+  get grid() { const g = this.bare; if (this.plates) g.plates = this.plates(); return g; }
   mobs(re, r) {
     const me = this.c.bot.entity.position;
     return Object.values(this.c.bot.entities).filter((e) => e.isValid && re.test(e.name ?? "") && e.position.distanceTo(me) <= r);
@@ -93,6 +95,9 @@ export class Fighter {
     const axe = inv.items.filter((i) => /^(netherite|diamond|iron|stone)_axe$/.test(i.name) && inv.usesLeft(i) > 12).sort((a, b) => power(b.name) - power(a.name))[0];
     return axe ?? inv.weapon();
   }
+
+  /** Behind a door every tick in sight counts: four blows of a sword fit in fifty, of an axe only two. */
+  blade() { return ["netherite_sword", "diamond_sword", "iron_sword"].map((n) => this.c.inv.find(n)).find((i) => i && this.c.inv.usesLeft(i) > 6) ?? this.weapon(); }
 
   /** Fire in the bot's own cells is put out with a hand, as a player does. True when it took this tick. */
   douse() {
@@ -191,8 +196,19 @@ export class Fighter {
 
   face(p) { const q = this.c.bot.entity.position.clone(); q.x = p.x; q.y = p.y; q.z = p.z; this.c.bot.lookAt(q, true); }
 
+  /** The blow itself at { e, p }. */
+  strike(t) {
+    const c = this.c;
+    this.face(t.p);
+    const was = this.score.get(t.e.id);
+    this.score.set(t.e.id, { n: (was?.n ?? 0) + 1, dealt: (was?.dealt ?? 0) + this.blow(c.ticks - this.last), t: c.ticks });
+    c.bot.attack(t.e);
+    this.last = c.ticks;
+    this.stats.hits++;
+  }
+
   /** `guest` is a mob in the bot's own column: its bites are worse than any fireball, so it gets the shield and every blow. */
-  step({ weapon = this.weapon(), guest = null } = {}) {
+  step({ weapon = this.weapon(), guest = null, bite = false } = {}) {
     const c = this.c;
     this.stats.ticks++;
     const shot = this.incoming();
@@ -212,21 +228,18 @@ export class Fighter {
       const left = this.charge() - (c.ticks - this.last);
       if (this.ready(t.e) && !danger) {
         if (this.up) { this.lower(); return "wait"; } // hand first off the shield, the blow comes next tick
-        this.face(t.p);
-        const was = this.score.get(t.e.id);
-        this.score.set(t.e.id, { n: (was?.n ?? 0) + 1, dealt: (was?.dealt ?? 0) + this.blow(c.ticks - this.last), t: c.ticks });
-        c.bot.attack(t.e);
-        this.last = c.ticks;
-        this.stats.hits++;
+        this.strike(t);
         return "hit";
       }
       if (danger) { this.face(danger); this.raise(); return "shield"; }
       if (left > 2 && guest) { this.face(eyeOf(guest)); this.raise(); return "shield"; }
+      if (bite && !melee) { if (left > 1) this.lower(); this.face(t.p); return "wait"; } // the shield would cost a tick of every blow
       if (left > 2 && look.length) { const w = melee ?? look[0]; this.face(eyeOf(w.e)); this.raise(); return "shield"; }
       if (left <= 1) this.lower();
       return "wait";
     }
     if (danger) { this.face(danger); this.raise(); return "shield"; }
+    if (bite && !melee) { this.lower(); return "idle"; }
     if (look.length) { this.face(eyeOf(look[0].e)); this.raise(); return "shield"; }
     this.lower();
     return "idle";
