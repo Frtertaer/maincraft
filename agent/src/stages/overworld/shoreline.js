@@ -364,7 +364,7 @@ export function flankHop(bot, course, me, beacon, opts = {}) {
         const cell = dryCell(x, z, hint);
         if (!cell) continue;
         const along = (Number(cell.x) - from.x) * ux + (Number(cell.z) - from.z) * uz;
-        if (along < -0.5) continue;
+        if (along < -0.5 && !water.exhausted) continue;
         const d = dist(cell, goal);
         const score = d + (water.side && sign !== water.side ? 6 : 0) + (along <= 0 ? 8 : 0);
         out.push({ ...cell, step: use, deg, sign, d, along, score });
@@ -634,7 +634,7 @@ export async function bridgeStep(bot, ctx, course, me, beacon, opts = {}) {
     const bStart = bridge?.start;
     const sdx = Number(bdir?.[0]) || 0;
     const sdz = Number(bdir?.[1]) || 0;
-    const along = bridge && bStart ? (from.x - Number(bStart.x)) * sdx + (from.z - Number(bStart.z)) * sdz : 0;
+    const along = bridge && bStart ? (from.x - Number(bStart.x) - 0.5) * sdx + (from.z - Number(bStart.z) - 0.5) * sdz : 0;
     const farDot = bridge?.farBank && bStart
       ? (Number(bridge.farBank.x) - Number(bStart.x)) * sdx + (Number(bridge.farBank.z) - Number(bStart.z)) * sdz
       : Infinity;
@@ -664,15 +664,21 @@ export async function bridgeStep(bot, ctx, course, me, beacon, opts = {}) {
   const item = bridgeItem(bot);
   if (!item) return { ok: false, reason: "no-bridge-material" };
   const face = new Vec3(sx, 0, sz);
+  const shielded = () => bot?._combatReflex?._blocking === true || (bot?.usingHeldItem === true && normalizeName(bot?.inventory?.slots?.[45]?.name || "") === "shield");
+  const wasShielded = shielded();
+  let outcome = null;
   try {
-    await controlled(ctx?.control, ctx?.token, async () => {
+    outcome = await controlled(ctx?.control, ctx?.token, async () => {
       await bot.equip?.(item, "hand");
       await bot.lookAt?.(new Vec3(target.x + 0.5, plan.waterY + 0.5, target.z + 0.5), true).catch(() => {});
+      if (!wasShielded && shielded()) return { ok: false, reason: "shield-raised", deferred: true };
       await bot.placeBlock?.(ref, face);
+      return null;
     });
   } catch (err) {
     return { ok: false, reason: "place-failed", message: err?.message || String(err) };
   }
+  if (outcome?.deferred) return outcome;
   const placed = blockAt(bot, target.x, plan.waterY, target.z);
   if (!placed || placed.boundingBox !== "block" || fluidName(placed.name)) {
     return { ok: false, reason: "place-unconfirmed" };

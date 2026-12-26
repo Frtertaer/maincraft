@@ -1483,6 +1483,15 @@ async function digCraftTableNiche(bot, ctx, digOptions = null) {
     if (!craftNicheDiggable(footBlock) && !craftNicheDiggable(headBlock)) continue;
     const below = blockAt(bot, foot.x, foot.y - 1, foot.z);
     if (!isSolidCraftSupport(below)) continue;
+    if ([foot, head].some((cell) => {
+      const block = blockAt(bot, cell.x, cell.y, cell.z);
+      if (!block || blockerNeighbourHazard(bot, block)) return true;
+      if (hasGravityOverhead(bot, cell.x, cell.y, cell.z, cell.y === feet.y ? 2 : 1)) return true;
+      return SIX_NEIGHBOR_DIRS.some(([dx, dy, dz]) => {
+        const neighbour = blockAt(bot, cell.x + dx, cell.y + dy, cell.z + dz);
+        return !neighbour || isGravityBlock(neighbour);
+      });
+    })) continue;
     const dug = await digTunnelTarget(bot, ctx, foot, nestedOptions);
     if (!dug?.ok) continue;
     const opened = blockAtPosition(bot, foot);
@@ -1525,7 +1534,7 @@ function findCraftRelocationCell(bot, memory) {
 
 async function relocateCraftNeighbor(bot, ctx, feet, why) {
   let tried = 0; const cells = []; for (const r of [1, 2]) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1, -1]) { const cell = { x: feet.x + dx * r, y: feet.y + dy, z: feet.z + dz * r }; if (dryCraftStandCell(bot, cell)) cells.push(cell); }
-  for (const cell of cells) { if (tried >= 2 || gotoBudgetLeft(ctx) <= 0) break; tried += 1; const moved = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 1, timeoutMs: 5000, allowWet: false })); const end = flooredEntityPosition(bot?.entity?.position); if (moved?.ok === true && end && end.x === cell.x && end.y === cell.y && end.z === cell.z) return { ok: true, target: cell, shifted: Math.hypot(cell.x - feet.x, cell.y - feet.y, cell.z - feet.z), message: `${why} — relocate-for-craft adjacent dry cell ${cell.x},${cell.y},${cell.z}` }; }
+  for (const cell of cells) { if (tried >= 2 || !supplyGotoBudget(ctx)) break; tried += 1; const moved = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5, range: 1, timeoutMs: 5000, allowWet: false })); const end = flooredEntityPosition(bot?.entity?.position); if (moved?.ok === true && end && end.x === cell.x && end.y === cell.y && end.z === cell.z) return { ok: true, target: cell, shifted: Math.hypot(cell.x - feet.x, cell.y - feet.y, cell.z - feet.z), message: `${why} — relocate-for-craft adjacent dry cell ${cell.x},${cell.y},${cell.z}` }; }
   const stone = mostWornStonePick(bot); if (!stone) return null;
   const hadLock = !!bot._toolLock; bot._toolLock = true;
   try { const equipped = await runEquipmentAction(bot, ctx, { type: "equip", item: "stone_pickaxe", destination: "hand" }).catch(() => null); if (!samePickItem(bot?.heldItem, stone) && typeof bot?.equip === "function" && equipped?.ok !== false) await bot.equip(stone, "hand").catch(() => {}); if (!samePickItem(bot?.heldItem, stone)) return null; const niche = await digCraftTableNiche(bot, ctx, { stoneOnly: true }); return niche ? { ok: true, target: niche, shifted: 0, niche: true, message: `${why} — relocate-for-craft stone-pickaxe niche at ${niche.x},${niche.y},${niche.z} (0 iron_pickaxe hits)` } : null; } finally { bot._toolLock = hadLock; }
@@ -1544,7 +1553,7 @@ async function relocateForCraft(bot, ctx, memory, why = "craft cell unusable") {
   const safe = findCraftRelocationCell(bot, memory);
   const target = safe || { x: feet.x + dir[0] * 5, y: feet.y + 1, z: feet.z + dir[1] * 5, blind: true };
   const start = bot?.entity?.position;
-  const moved = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, {
+  const moved = supplyGotoBudget(ctx) ? await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, {
     type: "goto",
     x: target.x + 0.5,
     y: target.y,
@@ -1552,7 +1561,7 @@ async function relocateForCraft(bot, ctx, memory, why = "craft cell unusable") {
     range: 1,
     timeoutMs: 9000,
     allowWet: true,
-  }));
+  })) : { ok: false, message: "relocate goto budget spent" };
   const end = bot?.entity?.position;
   const shifted = start && end ? Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z) : 0;
   if (!moved?.ok || (shifted < 1 && !target.blind)) {
@@ -7106,7 +7115,8 @@ export async function ensurePortalPickaxe(bot, ctx, { onSurface = false, require
   if (stonePickCraftPossible(bot)) {
     const crafted = await ensureStonePickaxeStep(bot, ctx, need);
     if (crafted && crafted.status !== "blocked") {
-      if (!shieldUp) await equipCheapestPickaxe(bot, ctx);
+      const shieldNow = bot?._combatReflex?._blocking === true || (bot?.usingHeldItem === true && normalizeName(bot?.inventory?.slots?.[45]?.name || "") === "shield");
+      if (!shieldNow) await equipCheapestPickaxe(bot, ctx);
       return crafted;
     }
     if (crafted?.status === "blocked" && !working.length && require) return crafted;

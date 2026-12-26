@@ -7399,6 +7399,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z),
             rayBanned: (deg) => descentRayBanned(course, at, deg, beacon.key),
           });
+          if (hop && water.exhausted && (hop.side === water.visitedSide || Math.hypot(hop.x + 0.5 - at.x, hop.z + 0.5 - at.z) < 3)) {
+            ctx.log?.(`[scout] no path x2 -> shoreline descent ${hop.x},${hop.y},${hop.z} deg=${hop.deg} skipped (passed shore side or sub-3m nudge)`);
+            hop = null;
+          }
           if (hop) ctx.log?.(`[scout] no path x2 -> shoreline descent ${hop.x},${hop.y},${hop.z} deg=${hop.deg} step=${hop.step} toward ${beacon.x},${beacon.z}`);
         }
         if (!hop) hop = shorelineFlankHop(bot, course, at, beacon, {
@@ -7420,6 +7424,7 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             minCobble: SHORELINE_BRIDGE_MIN_COBBLE,
             maxWidth: 28,
           });
+          if (bridged?.deferred) return waiting(`lava beacon ${beacon.key} causeway step deferred (${bridged.reason}) — not placing a block (${countAny(bot, COBBLE_RE)} cobble)`, { reason: "seek-lava-pool", expectedWait: true });
           const wideFlank = state._portalLavaBeacon ? fanHop(bot, course, at, beacon, BEACON_WIDE_DEG, BEACON_WIDE_STEPS, false, beaconRelaxSince(state)) : null;
           if (bridged?.reason === "no-narrow-strip" && !bridgeActive && !(wideFlank && dist(wideFlank, beacon) < dist(at, beacon) - 2)) {
             const bans = state._bridgeLaunchBans || (state._bridgeLaunchBans = {});
@@ -7494,9 +7499,9 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             if (activeNow && water.bridge && typeof water.bridge === "object") {
               const bw = water.bridge, why = bridged.message || bridged.reason, fails = (Number(bw.consecutiveFails) || 0) + 1;
               bw.consecutiveFails = fails; ctx.log?.(`[bridge] place-failed ${beacon.key} causeway step (${bridged.reason}: ${why}) ${fails}/3`);
-              if (fails <= 3) {
+              if (fails < 3) {
                 const lcb = bw.lastConfirmedBlock, cur = posOf(bot?.entity?.position) || at;
-                if (lcb && Math.hypot(Number(cur.x) - Number(lcb.x), Number(cur.z) - Number(lcb.z)) > 0.9 && budgetLeft() >= 1 && spendGotoBudget(gotoBudget)) {
+                if (lcb && Math.hypot(Number(cur.x) - (Number(lcb.x) + 0.5), Number(cur.z) - (Number(lcb.z) + 0.5)) > 0.9 && budgetLeft() >= 1 && spendGotoBudget(gotoBudget)) {
                   const back = await scoutGoto(bot, ctx, { x: Number(lcb.x) + 0.5, y: Number(lcb.y), z: Number(lcb.z) + 0.5, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS) });
                   if (back?.ok !== false && !feetInWater(bot)) return acted(`lava beacon ${beacon.key} causeway recovery: back on lastConfirmedBlock ${Math.round(lcb.x)},${Math.round(lcb.y)},${Math.round(lcb.z)} after ${bridged.reason} (${fails}/3)`, { reason: "seek-lava-pool" });
                 }
@@ -7600,9 +7605,10 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           );
         }
         const wst = waterState(course, beacon.key);
-        if (!Number.isFinite(wst.bestBeaconDist)) wst.bestBeaconDist = Infinity; if (!Number.isFinite(wst.stagnantMeters)) wst.stagnantMeters = 0;
-        const improved = left <= wst.bestBeaconDist - 2, lateralHop = hop.descent === true || Math.abs(Number(hop.deg) || 0) >= 30;
-        if (improved) wst.bestBeaconDist = left; if (lateralHop && movedFromAt >= 3) wst.stagnantMeters += movedFromAt;
+        const baseBest = Number.isFinite(wst.bestBeaconDist) ? wst.bestBeaconDist : before;
+        if (!Number.isFinite(wst.stagnantMeters)) wst.stagnantMeters = 0;
+        const improved = left <= baseBest - 2, lateralHop = hop.descent === true || Math.abs(Number(hop.deg) || 0) >= 30;
+        if (!Number.isFinite(wst.bestBeaconDist) || improved) wst.bestBeaconDist = left; if (lateralHop && movedFromAt >= 3) wst.stagnantMeters += movedFromAt;
         if (before - left >= 2) {
           // m2j5: a hop that really closed the lake distance breaks the useless
           // lateral streak. Three flanks followed by a 15.93m approach and one
@@ -7655,7 +7661,12 @@ async function seekLavaStep(bot, ctx, opts = {}) {
                 ctx.log?.(`[pool] far beacon ${beacon.key} 48m stagnation without a bridge start — switching shore side ${prevSide > 0 ? "left" : "right"} -> ${wst.side > 0 ? "left" : "right"} (${prevSide > 0 ? "left" : "right"} sector recorded, beacon kept)`);
                 return acted(`lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: 48m lateral stagnation without a bridge start — switching the shore flank to the ${wst.side > 0 ? "left" : "right"} side (passed sector recorded, beacon un-banned)`, { reason: "seek-lava-pool" });
               }
-              return acted(`lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: 48m stagnation on the second shore side and no bridge start — beacon kept`, { reason: "seek-lava-pool" });
+              wst.exhausted = true;
+              const bx = Math.floor(Number(after.x)), by = Math.floor(Number(after.y)), bz = Math.floor(Number(after.z));
+              course.hops = course.hops && typeof course.hops === "object" ? course.hops : Object.create(null);
+              for (let dx = -2; dx <= 2; dx += 1) for (let dz = -12; dz <= 12; dz += 1) course.hops[`${bx + dx},${by},${bz + dz}`] = Date.now() + SCOUT_FAIL_TTL_MS;
+              ctx.log?.(`[pool] far beacon ${beacon.key} 48m stagnation on the second shore side and no bridge start — local bank segment banned, beacon kept`);
+              return acted(`lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: 48m stagnation on the second shore side and no bridge start — local bank segment banned, beacon kept`, { reason: "seek-lava-pool" });
             }
             return acted(
               `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: shoreline flank ${hop.deg}° to ${hop.x},${hop.y},${hop.z} moved ${Math.round(movedFromAt)}m (${Math.round(left)}m left, water still blocks the direct ray)`,
