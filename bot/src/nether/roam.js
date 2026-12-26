@@ -11,6 +11,7 @@ import { TOOLSTONE } from "../core/inv.js";
 import { MOBS, screams } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
+import { empty, mark } from "./trace.js";
 import { escape, flow, magma, touched } from "./lava.js";
 import { burning, faces, hull, imminent, install as tube, vent, watched } from "./tube.js";
 const { Vec3 } = vec3;
@@ -26,6 +27,12 @@ export function install(c) {
   tube(c);
   Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" ? RESERVE : 0), configurable: true });
   c.heat = -1e9;
+  // breadcrumbs for the way home
+  c.bot.on("physicsTick", () => {
+    if (c.ticks % 10 || c.dimension !== "nether" || !c.bot.entity?.onGround) return;
+    const t = (c.memory.trace ??= empty());
+    if (mark(t, c.nav.feet()) && c.ticks - (c.traceSaved ?? -1e9) > 200) { c.traceSaved = c.ticks; c.remember({ trace: t }); }
+  });
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
@@ -63,6 +70,9 @@ export function install(c) {
     }
     // a ghast by a drop: running over a bridge from it is how one falls. Walls, wait until it looks away, go on between walls
     if (threat.name === "ghast" && s.ledge() && c.inv.countBlocks() >= 6) {
+      // walls of netherrack do not hold a fireball and the bridge does not either: the first answer is the ball itself
+      await ghast(c, threat.id);
+      if (!c.bot.entities[e.id]?.isValid || !aims(c, e)) return;
       const ok = await hull(c);
       for (let t = 0, calm = 0; ok && t < 240 && calm < 60; t++) { calm = c.bot.entities[e.id]?.isValid && aims(c, e) ? 0 : calm + 1; await c.tick(); }
       c.watchedAt = c.ticks + 200;

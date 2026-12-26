@@ -3,7 +3,11 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { hot, install, leg, price } from "../nether/roam.js";
+import { route } from "../nether/trace.js";
 const { Vec3 } = vec3;
+
+/** On foot or as a mole; `sea` is the price of a step over the lava sea. */
+const way = (c, sea, plan) => ({ mode: hot(c) ? "mole" : "walk", plan: { ...plan, extra: price(c, [sea, sea / 4]) } });
 
 export default {
   name: "leave_nether",
@@ -15,9 +19,17 @@ export default {
     install(c);
     // on foot while nobody hunts us, through the rock after a threat; every leg decides anew
     const left = () => { const f = c.nav.feet(); return Math.hypot(f.x - p.x, f.y - p.y, f.z - p.z); };
+    const dense = { weight: 2, maxNodes: 150000 };
     for (let k = 0, bad = 0; left() > 4; k++) {
       const was = left();
-      await leg(c, goal.near(p, 2), { timeout: 1600, ...(hot(c) ? { mode: "mole" } : { mode: "walk", plan: { extra: price(c, [120, 40]) } }) });
+      // where the bot walked before there is ground, whatever lies between here and there
+      const known = route(c.memory.trace, c.nav.feet(), p);
+      if (known.length > 1 && bad < 2) {
+        for (const q of known) if (!(await leg(c, goal.near(q, 1.5), { timeout: 500, ...way(c, 200, {}) }))) break;
+        c.journal.log("leave", { what: "trace", nodes: known.length, left: Math.round(left()), pos: c.where(), hp: +c.bot.health.toFixed(1) });
+        if (left() < was - 6) continue;
+      }
+      await leg(c, goal.near(p, 2), { timeout: 1600, ...way(c, 500, dense) });
       c.journal.log("leave", { left: Math.round(left()), pos: c.where(), hp: +c.bot.health.toFixed(1) });
       bad = was - left() < 6 ? bad + 1 : 0;
       if (bad >= 4 || k > 30) throw new Fail("no_way_home", `left ${Math.round(left())}`);
