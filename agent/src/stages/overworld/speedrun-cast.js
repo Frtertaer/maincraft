@@ -444,14 +444,14 @@ async function useAt(bot, sc, stands, item, aim, ctx, runAction, bfs, opts = {})
   const rRef = opts.ref || aim?.rayRef, rTgt = opts.target || aim?.rayTarget; let list = stands;
   if (rRef && rTgt && (item === "lava_bucket" || item === "water_bucket")) { const scored = stands.map((s) => ({ s, m: hasRayMargin(bot, s?.cell || s, rRef, rTgt, aim) ? 1 : 0 })), picked = item === "lava_bucket" ? scored.filter((x) => x.m === 1) : scored.slice().sort((a, b) => b.m - a.m); list = picked.map((x) => x.s); if (!list.length) return { ok: false, message: "speedrun-cast: no safe pour stand", reason: "ray-blocked" }; }
   if (aim && rRef && rTgt) { aim.rayRef = rRef; aim.rayTarget = rTgt; aim.rayItem = item; }
-  for (const s of list.slice(0, 3)) {
+  let reachReason = null; for (const s of list.slice(0, 3)) {
     const reach = await reachStand(bot, sc, s.cell, runAction, ctx, bfs); if (reach.reason === "speedrun-lava") return reach;
-    if (reach.budget) return { ok: false, nostall: true, reason: reach.reason || "speedrun-budget", message: reach.message }; if (!reach.ok) continue;
+    if (reach.budget) return { ok: false, nostall: true, reason: reach.reason || "speedrun-budget", message: reach.message }; if (!reach.ok) { reachReason = reach.reason || reach.message; continue; }
     if (item && (!(await equipItem(bot, item)) || heldName(bot) !== item)) return { ok: false, message: `cannot equip ${item}` };
     const act = await clickUseItem(bot, aim, ctx); if (act.reason === "speedrun-lava") return act; if (act.reason === "ray-blocked") continue;
     if (!act.ok) return { ok: false, message: act.message }; return { ok: true, stand: s.cell };
   }
-  return { ok: false, message: "stand unreachable" };
+  return { ok: false, message: "stand unreachable", reachReason };
 } const _useAt = useAt;
 async function digSolidSafe(bot, cell) {
   const b = blockAt(bot, cell.x, cell.y, cell.z); if (!b || AIR_RE.test(bname(b)) || !isSolid(b)) return { ok: true, already: true };
@@ -728,8 +728,17 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
   const fail = (message) => { if (!sc.site) st._speedrunCast = null; return { ok: false, acted: false, unavailable: true, message }; };
   if (!rimCells.length) return fail("speedrun-cast: no dry rim in lava reach");
   if (!picks.length) return fail("speedrun-cast: no reachable border face to cool");
+  const standBanned = (p) => Number(sc.standBans?.[p?.stand?.key || keyOf(p?.stand?.x, p?.stand?.y, p?.stand?.z)]) > Date.now();
   for (let i = 0; i < 2 && !pick; i += 1) { const cand = picks[Math.min(i, picks.length - 1)], tgt = { x: cand.border.x, y: cand.border.y + 1, z: cand.border.z }, tKey = `${tgt.x},${tgt.y},${tgt.z}`; beforeObs = obsidianKeysAt(bot, tgt.x, tgt.y - 1, tgt.z, 6);
-    const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, bfs, { ref: cand.border, target: tgt }); if (used.reason === "speedrun-lava" || isLavaHazardNow(bot)) return lavaAbort(); if (used.nostall) return { ok: true, acted: true, cooled: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return fail(`speedrun-cast: ${used.message}`);
+    if (standBanned(cand)) continue;
+    const candKey = cand.stand?.key || keyOf(cand.stand.x, cand.stand.y, cand.stand.z), gbPre = ctx?.gotoBudget, gbPreSpent = gbPre && typeof gbPre === "object" && Number(gbPre.count ?? gbPre.used ?? 0) >= Math.min(2, Number(gbPre.max ?? 2)), altUnbanned = () => picks.some((p) => p !== cand && !standBanned(p));
+    if (gbPreSpent && botCellKey(bot) !== candKey && altUnbanned()) return { ok: true, acted: false, cooled: false, nostall: true, reason: "speedrun-waypoint", message: "speedrun-cast: waypoint step in progress" };
+    const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, bfs, { ref: cand.border, target: tgt }); if (used.reason === "speedrun-lava" || isLavaHazardNow(bot)) return lavaAbort(); if (used.nostall) return { ok: true, acted: true, cooled: false, nostall: true, reason: used.reason, message: used.message };
+    if (!used.ok) {
+      const bannedNow = standBanned(cand), liveAlt = bannedNow && altUnbanned();
+      if (liveAlt) { const gbNow = ctx?.gotoBudget, spent = gbNow && typeof gbNow === "object" && Number(gbNow.count ?? gbNow.used ?? 0) >= Math.min(2, Number(gbNow.max ?? 2)); if (!spent) continue; return { ok: true, acted: false, cooled: false, nostall: true, reason: "speedrun-waypoint", message: "speedrun-cast: waypoint step in progress" }; }
+      return fail(`speedrun-cast: ${used.message}`);
+    }
     if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { spread = await waitCoolSpread(bot, tgt, beforeObs, ctx); pick = cand; target = tgt; break; }
     let invWater = itemCount(bot, "water_bucket"), pending = false;
     if (invWater >= preWater && invWater >= 1) { if (await waitWaterSource(bot, tgt, ctx, 1200, 120)) { pick = cand; target = tgt; break; } invWater = itemCount(bot, "water_bucket"); pending = invWater < preWater; }
@@ -756,7 +765,7 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
       if (picks.length === 1 && invWater >= 1 && i + 1 < 2) continue;
       if (!isWaterSource(blockAt(bot, tgt.x, tgt.y, tgt.z))) return fail("speedrun-cast: cool water did not land"); pick = cand; target = tgt; break; }
   }
-  if (!pick) return fail("speedrun-cast: cool water did not land");
+  if (!pick) return fail(picks.every(standBanned) ? "speedrun-cast: stand unreachable" : "speedrun-cast: cool water did not land");
   if (!spread) spread = await waitCoolSpread(bot, target, beforeObs, ctx);
   const stop = (r) => r?.nostall ? (r.reason === "speedrun-lava" || isLavaHazardNow(bot) ? lavaAbort() : { ok: true, acted: false, fallback: false, nostall: true, reason: r.reason, message: r.message }) : null;
   let recovered = false; const tryScoop = async () => { if (!(itemCount(bot, "bucket") > 0) || !(await equipItem(bot, "bucket")) || heldName(bot) !== "bucket") return { acted: false }; return scoopTry(bot, target, ctx); };

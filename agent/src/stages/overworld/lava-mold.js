@@ -1436,6 +1436,29 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
   };
 }
 
+function moldSafeDigTool(bot) {
+  for (const name of ["stone_pickaxe", "wooden_pickaxe", "golden_pickaxe", "copper_pickaxe", "diamond_pickaxe", "netherite_pickaxe", "stone_shovel", "wooden_shovel", "golden_shovel", "copper_shovel"]) {
+    const stack = moldItems(bot).filter((it) => normalizeName(it?.name) === name && (Number(it.count) || 0) > 0).sort((a, b) => (Number(b.durabilityUsed) || Number(b.uses) || 0) - (Number(a.durabilityUsed) || Number(a.uses) || 0))[0];
+    if (stack) return stack;
+  }
+  return null;
+}
+async function moldSafeDig(bot, block) {
+  const prev = !!bot?._toolLock;
+  try {
+    bot._toolLock = true;
+    if (moldHeldName(bot) === "iron_pickaxe") { const safe = moldSafeDigTool(bot); if (safe && typeof bot?.equip === "function") { try { await bot.equip(safe); } catch { /* keep hold */ } } }
+    if (moldHeldName(bot) === "iron_pickaxe") return { ok: false, why: "iron_pickaxe held" };
+    if (typeof bot?.dig !== "function") return { ok: false, why: "bot cannot dig" };
+    await bot.dig(block, true);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, why: err?.message || "dig threw" };
+  } finally {
+    bot._toolLock = prev;
+  }
+}
+
 async function moldDigSoft(bot, cell) {
   const b = blockAt(bot, cell.x, cell.y, cell.z);
   if (moldAir(b)) return true;
@@ -1445,12 +1468,8 @@ async function moldDigSoft(bot, cell) {
   } catch {
     /* dig still attempted */
   }
-  try {
-    if (typeof bot.dig === "function") await bot.dig(b, true);
-    else return false;
-  } catch {
-    return false;
-  }
+  const dg = await moldSafeDig(bot, b);
+  if (!dg.ok) return false;
   return moldAir(blockAt(bot, cell.x, cell.y, cell.z));
 }
 
@@ -1464,12 +1483,8 @@ async function moldDigInterior(bot, cell, ctx = null, options = null) {
   } catch {
     /* dig still attempted */
   }
-  try {
-    if (typeof bot.dig === "function") await bot.dig(b, true);
-    else return false;
-  } catch {
-    return false;
-  }
+  const dg = await moldSafeDig(bot, b);
+  if (!dg.ok) return false;
   return moldAir(blockAt(bot, cell.x, cell.y, cell.z));
 }
 
@@ -2484,6 +2499,22 @@ function moldResetIdle(ctx) {
   const state = ctx?.state;
   if (state && typeof state === "object" && state._lavaMoldIdle) delete state._lavaMoldIdle;
 }
+function moldProgressSignature(bot, mold) {
+  return `${Number(mold?.i) || 0}:${Number(mold?.built) || 0}:${Number(mold?.dug) || 0}:${Number(mold?.wet) || 0}:${Number(mold?.pit) || 0}:${(mold?.placed || []).length}:${(mold?.scooped || []).length}:${moldRingObsidianCount(bot, mold)}`;
+}
+function moldNoteDeferredFailure(ctx, mold, bot) {
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null, key = moldSiteKey(mold);
+  if (!state || !key) return { n: 0, key: null, banned: false };
+  const sig = moldProgressSignature(bot, mold), fails = state._lavaMoldDeferredFails && typeof state._lavaMoldDeferredFails === "object" ? state._lavaMoldDeferredFails : (state._lavaMoldDeferredFails = {}), sigs = state._lavaMoldDeferredSig && typeof state._lavaMoldDeferredSig === "object" ? state._lavaMoldDeferredSig : (state._lavaMoldDeferredSig = {});
+  const n = (sigs[key] === sig ? (Number(fails[key]) || 0) : 0) + 1;
+  sigs[key] = sig; fails[key] = n;
+  if (n >= 4) { banMoldSite(state, mold); delete fails[key]; delete sigs[key]; delete state._lavaMold; delete state._lavaMoldIdle; return { n, key, banned: true }; }
+  return { n, key, banned: false };
+}
+function moldResetDeferredFailures(ctx, mold) {
+  const state = ctx?.state, key = moldSiteKey(mold);
+  if (state && typeof state === "object" && key) { if (state._lavaMoldDeferredFails) delete state._lavaMoldDeferredFails[key]; if (state._lavaMoldDeferredSig) delete state._lavaMoldDeferredSig[key]; }
+}
 
 function moldWorkStance(bot, mold, options = {}, { allowFrame = false } = {}) {
   const candidates = moldStanceCandidates(mold, { planned: false, bot });
@@ -2674,12 +2705,8 @@ async function moldDigGrade(bot, cell, ctx = null, options = null) {
   } catch {
     /* dig still attempted */
   }
-  try {
-    if (typeof bot.dig !== "function") return { ok: false, why: "bot cannot dig" };
-    await bot.dig(live, true);
-  } catch (err) {
-    return { ok: false, why: err?.message || "grading dig threw" };
-  }
+  const dg = await moldSafeDig(bot, live);
+  if (!dg.ok) return { ok: false, why: dg.why || "grading dig threw" };
   return moldAir(blockAt(bot, cell.x, cell.y, cell.z))
     ? { ok: true }
     : { ok: false, why: `grading dig did not clear ${name}` };
@@ -3050,10 +3077,11 @@ async function moldClearPourCell(bot, ctx, cell, existing, options) {
   if (!(await moldEquip(bot, "stone_pickaxe", ctx, options))) return { ok: false, fail: "no stone_pickaxe for pour-cell clear" };
   try {
     await bot.lookAt?.(moldCenter(cell), true);
-    await bot.dig(existing, true);
   } catch (err) {
     return { ok: false, fail: err?.message || "pour-cell dig threw" };
   }
+  const dg = await moldSafeDig(bot, existing);
+  if (!dg.ok) return { ok: false, fail: dg.why || "pour-cell dig threw" };
   if (moldAir(blockAt(bot, cell.x, cell.y, cell.z))) {
     if (state) delete state[key];
     return { ok: true };
@@ -4196,7 +4224,7 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   const urgentLava = () => moldInLavaContact(bot) || Number(bot?.health ?? 20) <= 14 || Number(bot?.health ?? 20) <= hpStart - 4;
   if (urgentLava()) { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return evac; }
   const preFeet = moldFeet(bot);
-  if (preFeet && !moldLocalFootingSafe(bot, preFeet)) { const rec = await moldRecoverDryFooting(bot, ctx, state._lavaMold || null, options, move); if (rec.unsafeEdge) return { ok: false, deferred: true, reason: "unsafe-route", message: rec.why, unsafeEdge: rec.unsafeEdge }; if (rec.moved) return { ok: true, deferred: true, message: rec.message, i: Number(state._lavaMold?.i) || 0, wet: Number(state._lavaMold?.wet) || 0, pit: Number(state._lavaMold?.pit) || 0 }; }
+  if (preFeet && !moldLocalFootingSafe(bot, preFeet)) { const rec = await moldRecoverDryFooting(bot, ctx, state._lavaMold || null, options, move); if (rec.unsafeEdge) { const lm = state._lavaMold; if (lm && moldRingObsidianCount(bot, lm) === 0) { const note = moldNoteDeferredFailure(ctx, lm, bot); if (note.banned) return { ok: true, banned: true, deferred: true, reason: "unsafe-route", message: `lava mold: site ${note.key} unsafe-route stalled ${note.n}x (${rec.why || "unsafe route"}) — banned`, unsafeEdge: rec.unsafeEdge, i: Number(lm.i) || 0, wet: Number(lm.wet) || 0, pit: Number(lm.pit) || 0 }; } return { ok: false, deferred: true, reason: "unsafe-route", message: rec.why, unsafeEdge: rec.unsafeEdge }; } if (rec.moved) return { ok: true, deferred: true, message: rec.message, i: Number(state._lavaMold?.i) || 0, wet: Number(state._lavaMold?.wet) || 0, pit: Number(state._lavaMold?.pit) || 0 }; }
   const startPos = bot?.entity?.position ? { x: Number(bot.entity.position.x), y: Number(bot.entity.position.y), z: Number(bot.entity.position.z) } : null;
   let mold = state._lavaMold;
   if (mold && mold.v !== 2) {
@@ -4335,10 +4363,10 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
     return { ok: true, lit: { position: new Vec3(litCell.x, litCell.y, litCell.z) }, mold: summaryMold, message: "lava mold complete", i: mold.steps.length, wet: mold.wet, pit: mold.pit, scooped: mold.scooped };
   }
   const step = mold.steps[mold.i];
-  const progressMark = () => `${Number(mold.i) || 0}:${Number(mold.built) || 0}:${Number(mold.dug) || 0}:${Number(mold.wet) || 0}:${Number(mold.pit) || 0}:${(mold.placed || []).length}:${(mold.scooped || []).length}`;
+  const progressMark = () => moldProgressSignature(bot, mold);
   const progressBefore = progressMark();
   const noteProgress = () => {
-    if (progressMark() !== progressBefore) moldResetStepFails(ctx, mold);
+    if (progressMark() !== progressBefore) { moldResetStepFails(ctx, mold); moldResetDeferredFailures(ctx, mold); }
   };
   let result;
   try {
@@ -4389,7 +4417,13 @@ export async function executeLavaMoldStep(bot, ctx = {}, options = {}) {
   if (!result) result = { ok: false, fail: "step produced no result" };
   if (urgentLava() && result?.reason !== "unsafe-route") { const evac = await moldLavaEvacuate(bot, ctx, move); if (evac) return { ...evac, i: Number(mold.i) || 0, wet: Number(mold.wet) || 0, pit: Number(mold.pit) || 0 }; }
   noteProgress();
-  if (result.ok === false && result.reason === "unsafe-route") return { ok: true, deferred: true, reason: "unsafe-route", message: result.why || "unsafe route", unsafeEdge: result.unsafeEdge, i: Number(mold?.i) || 0, wet: Number(mold?.wet) || 0, pit: Number(mold?.pit) || 0 };
+  if (result.ok === false && result.reason === "unsafe-route") {
+    if (progressMark() === progressBefore && moldRingObsidianCount(bot, mold) === 0) {
+      const note = moldNoteDeferredFailure(ctx, mold, bot);
+      if (note.banned) return { ok: true, banned: true, deferred: true, reason: "unsafe-route", message: `lava mold: site ${note.key} unsafe-route stalled ${note.n}x (${result.why || "unsafe route"}) — banned`, unsafeEdge: result.unsafeEdge, i: Number(mold?.i) || 0, wet: Number(mold?.wet) || 0, pit: Number(mold?.pit) || 0 };
+    }
+    return { ok: true, deferred: true, reason: "unsafe-route", message: result.why || "unsafe route", unsafeEdge: result.unsafeEdge, i: Number(mold?.i) || 0, wet: Number(mold?.wet) || 0, pit: Number(mold?.pit) || 0 };
+  }
   if (result.ok === false && result.needsWater) {
     moldCommit(ctx, mold);
     return {
