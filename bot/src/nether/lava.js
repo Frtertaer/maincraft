@@ -137,5 +137,7 @@ export async function escape(c) {
   }
   nav.halt();
   n += await dam(c);
+  // it runs beside the bot and no block fits: an alarm that changes nothing only stops the way out of here
+  if (!n && !touched(c) && flow(c).length) c.survive.mute("lava", 60);
   c.journal.log("survive", { what: "lava", dams: n, ticks: c.ticks - t0, hurt: +(hp - bot.health).toFixed(1), hp: +bot.health.toFixed(1), at: c.where() });
 }

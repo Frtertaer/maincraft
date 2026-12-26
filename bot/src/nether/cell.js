@@ -541,13 +541,16 @@ export class Farm {
       if (missing <= 0) { c.nav.halt(); return "enough"; }
       const drops = this.drops();
       for (const e of drops) e.seenAt ??= c.ticks;
-      if (bot.health < 8) return "weak";
+      if (bot.health < 12.5) return "weak"; // one hit and the fire after it take eight
       const did = this.f.douse() ? "wait" : this.f.step();
       quiet = did === "idle" ? quiet + 1 : 0;
       if (did === "hit" || this.blowAt === undefined) this.blowAt = c.ticks;
       if (did === "hit") lastHit = c.ticks;
       // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
-      if (c.ticks - this.blowAt > STALE && quiet > 20) return drops.length ? "collect" : "stale";
+      const safe = !this.f.underFire() && !this.f.target();
+      if (c.ticks - this.blowAt > STALE && safe) return drops.length ? "collect" : "stale";
+      // they look at the bot from where the sword does not reach and shoot now and then: out of sight for a while, they move
+      if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
       if (c.ticks - lastHit > 160 && did !== "hit" && this.crowd().length >= 2) return "pit";
       if (drops.length && did !== "hit" && (drops.length >= missing || drops.length >= 4 || drops.some((e) => c.ticks - e.seenAt > 2400))) return "collect";
@@ -645,6 +648,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
       this.blowAt = c.ticks;
     }
     else if (why === "weak") { inside = false; await this.heal(); }
+    else if (why === "hide") { inside = false; await this.duck(); for (let t = 0; t < 140; t++) if (!(await this.repel())) await c.tick(); }
   }
   // leave nothing behind: rods still on the floor are cheap insurance
   if (this.drops().length) await this.collect();
