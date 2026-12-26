@@ -104,7 +104,8 @@ const SCOUT_MEMORY_LIMIT = 256;
 // pathfinder timeout on nearly every beat of run #11. The course now walks a
 // single 14-18m hop per beat and only re-centres the ladder on real progress.
 const SCOUT_ANCHOR_DRIFT = 24;
-const SCOUT_APPROACH_MAX = 20;
+const SCOUT_APPROACH_MAX = 12;
+const SCOUT_APPROACH_HANDOFF = 20;
 const SCOUT_POOL_APPROACH_FAILS = 2;
 const SCOUT_HEADING_HOLD = 3;
 // m2i: a hurt with a phantom 1-2m away was read as "ranged defense" and each
@@ -3830,7 +3831,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
     const farBeacon = ctx.state?._portalLavaBeacon;
     const beaconPending = farBeacon && (String(farBeacon.key) === String(pool?.key) || Math.hypot(Number(farBeacon.x) - Number(goal.x), Number(farBeacon.z) - Number(goal.z)) <= FAR_LAVA_POOL_BAN_RADIUS) && Math.hypot(Number(nowPos.x) - Number(farBeacon.x), Number(nowPos.z) - Number(farBeacon.z)) > FAR_LAVA_ARRIVE_RANGE;
     if (before > SCOUT_APPROACH_MAX || beaconPending) {
-      if (beaconPending && before <= SCOUT_APPROACH_MAX) return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
+      if (beaconPending && before <= SCOUT_APPROACH_HANDOFF) return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
       // m2j8: the far beacon already owns this exact mirror from >20m and its
       // straight ray is real water. A 20m approach hop toward a shore across
       // the bay is water, not a dead pool; counting it banned the lake and
@@ -3844,13 +3845,13 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
       }
       const approachCourse = ctx.state?._portalLavaCourse || {};
-      const approachMax = scoutHillMode(approachCourse, nowPos, goal) ? 12 : SCOUT_APPROACH_MAX;
+      const approachMax = scoutHillMode(approachCourse, nowPos, goal) ? 12 : before <= SCOUT_APPROACH_HANDOFF ? SCOUT_APPROACH_MAX : SCOUT_APPROACH_HANDOFF;
       const hop = approachHopTarget(bot, nowPos, goal, approachMax);
       // m2j8: no dry 20m hop toward the shore is water (or a cliff), not a dead
       // pool. Counting it would ban the mirror and silently drop the far beacon
       // that is still driving the dry shoreline route. The seek step below owns
       // the water obstacle via the flank/bridge.
-      if (!hop) {
+      if (!hop && before > SCOUT_APPROACH_HANDOFF) {
         return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
       }
       // m2j5: the shore approach draws from the stage-wide two-goto budget; the
@@ -3861,7 +3862,7 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         await scoutGoto(bot, ctx, { x: hop.x, y: hop.y, z: hop.z, range: 2, timeoutMs: SCOUT_TIMEOUT_MS }).catch(() => null);
         const afterPos = posOf(bot?.entity?.position) || nowPos;
         const after = Math.hypot(Number(afterPos.x) - Number(goal.x), Number(afterPos.z) - Number(goal.z));
-        if (Number.isFinite(after) && after < before - 1) {
+        if (Number.isFinite(after) && before - after >= 0.5) {
           clearPoolApproachFailure(ctx.state, pool);
           return acted(
             `approaching accessible lava shore ${goal.x},${goal.y},${goal.z} — dry hop to ${hop.x},${hop.y},${hop.z} (${Math.round(after)}m left, ${pool.accessible}/${pool.count} sources scoopable)`,
@@ -3870,13 +3871,13 @@ async function runLavaMold(bot, ctx, pool, { active = false, gotoBudget = null }
         }
       }
       const failure = notePoolApproachFailure(ctx.state, pool);
-      if (failure.ban) banPool(ctx.state, pool, 60000, { approachOnly: true });
+      const handoff = before <= SCOUT_APPROACH_HANDOFF && (!hop || failure.fails >= SCOUT_POOL_APPROACH_FAILS);
+      if (failure.ban && !handoff) banPool(ctx.state, pool, 60000, { approachOnly: true });
       ctx.log?.(
-        `[pool] approach ${failure.key} failed ${failure.fails}/${SCOUT_POOL_APPROACH_FAILS}${failure.ban ? " — banned" : " — rotating"}`
+        `[pool] approach ${failure.key} failed ${failure.fails}/${SCOUT_POOL_APPROACH_FAILS}${handoff ? " — handing off to speedrun-cast" : failure.ban ? " — banned" : " — rotating"}`
       );
-      // The approach hop above already spent one goto; the same budget object
-      // carries the remaining allowance into the seek step.
-      return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
+      if (handoff) clearPoolApproachFailure(ctx.state, pool);
+      else return await seekLavaStep(bot, ctx, { maxAttempts: 1, gotoBudget });
     }
   }
   const contract = castKitStatus(bot);

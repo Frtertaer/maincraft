@@ -1218,8 +1218,10 @@ async function main() {
     // hand the tick to burrowForNight (its portal-ready branch runs legacy
     // phaseDiamond descent legs), even when portalPrepReady is false because
     // the bot is wounded. Run 180726 leaked 308.8s of phaseDiamond this way.
+    const nightPackFoes = night && (bot.health ?? 20) <= 10 ? Object.values(bot.entities || {}).filter((e) => e?.position && e !== bot.entity && /zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(String(e.name || "")) && e.position.distanceTo(bot.entity.position) <= 12) : [];
+    const nightPack = nightPackFoes.length >= 2 || nightPackFoes.some((e) => /zombie|skeleton|stray|bogged|husk|drowned/.test(String(e.name || "")));
     const utilityNightPlannerWork =
-      !defenseEmergency &&
+      (!defenseEmergency || nightPack) &&
       (utilityOwnsUndergroundPrep(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
         utilityOwnsPortalPipeline(utilityPlanner, { useUtilityPlanner, state, phase: utilityPhase, bot }) ||
         (useUtilityPlanner && state.plannerModuleOwned === true && utilityPhase === "diamond" && nightWork));
@@ -1334,6 +1336,12 @@ async function main() {
         log("[gov] wet while eating — shelter aborted");
         continue;
       }
+      const hostilesNear = Object.values(bot.entities || {}).filter((e) => e?.position && e !== bot.entity && /zombie|skeleton|creeper|spider|witch|pillager|stray|husk|drowned/.test(String(e.name || "")) && e.position.distanceTo(bot.entity.position) <= 10).length;
+      let burrowT = null, burrowRet;
+      if (hostilesNear > 0) {
+        combat.setMode("auto");
+        log(`[gov] shelter deferred — ${hostilesNear} hostiles within 10m; combat stays active`);
+      } else {
       // Two instant burrow aborts already spent this cell. Keep walking
       // until the cooldown ends — calling burrow again puts the fuse back
       // on the same creeper.
@@ -1368,14 +1376,14 @@ async function main() {
       // Four seconds of sprint before the hole is how the dawn pack caught
       // the unarmed bot. Dig first when something is already in range.
       if (!packClose && !night) await sprintAway(bot, 4000);
-      const burrowT = Date.now();
-      let burrowRet;
+      burrowT = Date.now();
       try {
         // Daytime burrowForNight returns instantly unless force is set, so
         // every dawn death "sheltered" by sprinting into the same zombie.
         burrowRet = await Promise.race([runStep(bot, () => burrowForNight(bot, mcData, log, !night, 0, state)), connLost()]);
       } catch (err) {
         log(`shelter fail ${err?.message || err}`);
+      }
       }
       if (connectionDead) continue; // socket died mid-shelter — skip fail-recovery on a dead lane
       // run_20261120_044809: a fast TRUE return is a finished work leg
@@ -1476,7 +1484,7 @@ async function main() {
       combat.setMode("auto");
       const stillHigh = readRisk(bot, state)?.risk?.level === "high";
       const stillNight = (bot.time?.timeOfDay ?? 0) >= 12541 && (bot.time?.timeOfDay ?? 0) <= 23458;
-      if (!sheetFrame() && ((stillNight && !nightWork) || stillHigh || ((bot.health ?? 20) <= 6 && foeNear()))) {
+      if (hostilesNear === 0 && !sheetFrame() && ((stillNight && !nightWork) || stillHigh || ((bot.health ?? 20) <= 6 && foeNear()))) {
         // hunkered for the night: the FIRST sealed-night wait is exempt from
         // the stall watchdog and restarts the split-1 clock on hole exit
         if (stillNight && !nightWork) {

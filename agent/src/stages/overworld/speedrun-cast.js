@@ -702,9 +702,9 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
   if (isLavaHazardNow(bot)) return lavaAbort(); const st = state && typeof state === "object" ? state : null, sources = lavaSourcesOf(bot, pool);
   if (!st || !bot?.entity?.position || sources.length < 14) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: lake too small to cool" }; if (typeof bot.activateItem !== "function" || typeof bot.equip !== "function" || (typeof bot.lookAt !== "function" && typeof bot.look !== "function")) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: missing bot primitives" };
   if (itemCount(bot, "water_bucket") < 1) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no water_bucket for pad cooling" };
-  const lakeY = lakeYOf(sources), lavaAtLake = sources.filter((s) => s.y === lakeY); let bfs = speedrunBfsReachable(bot, bot.entity.position, 420); if (!bfs.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no reachable rim" };
+  const lakeY = lakeYOf(sources), lavaAtLake = sources.filter((s) => s.y === lakeY); let bfsCap = 420, bfs = speedrunBfsReachable(bot, bot.entity.position, 420); if (!bfs.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no reachable rim" };
   const cellsOf = (m) => [...m.keys()].map((k) => k.split(",").map(Number)), rimOf = (cs) => cs.filter(([x, y, z]) => { const eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false); return lavaAtLake.some((s) => { const c = cellVec(s); return eye.distanceTo(c) <= SPEEDRUN_REACH + 1e-9 && rayClear(bot, eye, c, s.key, { stopFluid: true }); }); }); let cells = cellsOf(bfs), rimCells = rimOf(cells);
-  if (!rimCells.length && bfs.truncated) for (const cap of [900, 1800]) { bfs = speedrunBfsReachable(bot, bot.entity.position, cap); cells = cellsOf(bfs); rimCells = rimOf(cells); if (rimCells.length || !bfs.truncated) break; }
+  if (!rimCells.length && bfs.truncated) for (const cap of [900, 1800]) { bfsCap = cap; bfs = speedrunBfsReachable(bot, bot.entity.position, cap); cells = cellsOf(bfs); rimCells = rimOf(cells); if (rimCells.length || !bfs.truncated) break; }
   if (!rimCells.length) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no dry rim in lava reach" };
   const borders = new Map();
   for (const s of lavaAtLake) for (const [dx, dz] of DIRS4) for (const by of [lakeY, lakeY + 1]) {
@@ -715,12 +715,18 @@ export async function coolStarterPadStep(bot, state, pool, ctx = {}, runAction =
   }
   if (!borders.size) return { ok: false, acted: false, unavailable: true, message: "speedrun-cast: no solid lake border to cool" };
   const list = [...borders.values()].sort((a, b) => (b.edge - a.edge) || (a.y - b.y) || a.key.localeCompare(b.key)), poolKey = pool?.key || `${Math.round(pool?.pos?.x ?? 0)},${Math.round(pool?.pos?.y ?? 0)},${Math.round(pool?.pos?.z ?? 0)}`, sc = ensureCastState(st, poolKey, bot);
-  let pick = null, target = null, spread = null, beforeObs = new Set(); const picks = [];
-  for (const border of list) {
+  let pick = null, target = null, spread = null, beforeObs = new Set();
+  const collectPicks = () => { const out = []; for (const border of list) {
     const options = [], tgt = { x: border.x, y: border.y + 1, z: border.z }; for (const [x, y, z] of rimCells) { if ((x === border.x && y === border.y + 1 && z === border.z) || Number(sc.standBans?.[keyOf(x, y, z)]) > Date.now()) continue; const eye = eyeVec({ x: x + 0.5, y, z: z + 0.5 }, bot, false), d = eye.distanceTo(border.face); if (eye.y <= border.face.y || d > SPEEDRUN_REACH + 1e-9 || !rayClear(bot, eye, border.face, border.key) || !rayHitsTopFace(bot, eye, border, border.face) || !pickVisibleWaterAim(bot, eye, tgt)) continue; options.push({ cell: { x, y, z, key: keyOf(x, y, z) }, d }); }
-    if (options.length) { options.sort((a, b) => (a.d - b.d) || a.cell.key.localeCompare(b.cell.key)); picks.push({ border, stand: options[0].cell }); if (picks.length >= 2) break; }
+    if (options.length) { options.sort((a, b) => (a.d - b.d) || a.cell.key.localeCompare(b.cell.key)); out.push({ border, stand: options[0].cell }); if (out.length >= 2) break; }
+  } return out; };
+  let picks = collectPicks();
+  for (const cap of picks.length || !bfs.truncated ? [] : [900, 1800]) {
+    if (cap <= bfsCap) continue; bfsCap = cap; bfs = speedrunBfsReachable(bot, bot.entity.position, cap); cells = cellsOf(bfs); rimCells = rimOf(cells); picks = collectPicks();
+    if (picks.length || !bfs.truncated) break;
   }
   const fail = (message) => { if (!sc.site) st._speedrunCast = null; return { ok: false, acted: false, unavailable: true, message }; };
+  if (!rimCells.length) return fail("speedrun-cast: no dry rim in lava reach");
   if (!picks.length) return fail("speedrun-cast: no reachable border face to cool");
   for (let i = 0; i < 2 && !pick; i += 1) { const cand = picks[Math.min(i, picks.length - 1)], tgt = { x: cand.border.x, y: cand.border.y + 1, z: cand.border.z }, tKey = `${tgt.x},${tgt.y},${tgt.z}`; beforeObs = obsidianKeysAt(bot, tgt.x, tgt.y - 1, tgt.z, 6);
     const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, bfs, { ref: cand.border, target: tgt }); if (used.reason === "speedrun-lava" || isLavaHazardNow(bot)) return lavaAbort(); if (used.nostall) return { ok: true, acted: true, cooled: false, nostall: true, reason: used.reason, message: used.message }; if (!used.ok) return fail(`speedrun-cast: ${used.message}`);
