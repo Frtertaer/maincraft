@@ -129,7 +129,8 @@ export function createNetherExpeditionStage() {
           // the nearby netherrack shelves first; only a real core deficit
           // (armor/shield/food) may route the bot back through the portal.
           if (/gold-shortage/.test(String(equipment.reason || ""))) {
-            return await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500 });
+            const forcedRelocate = state._forceTunnelRelocate === true || state.memory?._forceTunnelRelocate === true;
+            return await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500, forcedRelocate, snapshot });
           }
           if (needsOverworldResupply(snapshot)) {
             return await travelStep(bot, ctx, "resupply");

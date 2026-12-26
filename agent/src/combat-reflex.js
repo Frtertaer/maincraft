@@ -1351,7 +1351,8 @@ export class CombatReflex {
           }
           const hurtByThis = bot?._lastMobHurt?.id === e.id && Date.now() - Number(bot?._lastMobHurt?.at || 0) < 5000;
           const freshHurt = hurtByThis || (d <= 3.5 && Date.now() - Number(bot?._lastHurtAt || 0) < 1600);
-          const activeMelee = eName === "magma_cube" || (eName === "piglin" && this._isHostile(e)) || hurtByThis;
+          const magmaContact = eName === "magma_cube" && d <= 3.15 && dy <= 2.5;
+          const activeMelee = magmaContact || (eName === "piglin" && this._isHostile(e)) || hurtByThis;
           const closeMeleeContact = NETHER_MELEE_THREATS.has(eName) && d <= 3.5 && dy <= 2.4 && (freshHurt || activeMelee);
           if (!closeMeleeContact) {
             if (d > 8) {
@@ -4272,8 +4273,10 @@ export class CombatReflex {
     const split5PassiveFarmBlaze = tName === "blaze" && !split5CooperativeBlaze && (bot._split5BlazeFarmUntil || 0) > now;
     const closeInterruptRange = tName === "blaze" ? 6 : 5;
     const targetDy = Math.abs(Number(target.position.y) - Number(bot.entity.position.y));
+    const magmaFreshHurt = (target.id != null && bot?._lastMobHurt?.id === target.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000) || now - Number(bot?._lastHurtAt || 0) < 1600;
+    const magmaSkipInterrupt = tName === "magma_cube" && !magmaFreshHurt && !(dist <= 3.15 && targetDy <= 2.5);
     const witherNonContactNav = tName === "wither_skeleton" && !this._witherInContact(target, dist) && !this._witherFreshHurt(target, now);
-    if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName) && !witherNonContactNav) {
+    if (this._inNether() && dist <= closeInterruptRange && /^(piglin|piglin_brute|wither_skeleton|blaze|hoglin|zoglin|magma_cube)$/.test(tName) && !witherNonContactNav && !magmaSkipInterrupt) {
       if (!split5CooperativeBlaze) {
         try {
           bot.pathfinder?.setGoal(null);

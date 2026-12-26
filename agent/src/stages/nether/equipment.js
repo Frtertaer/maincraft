@@ -644,7 +644,7 @@ function hostileNearOre(bot, block, radius = 6) {
   for (const entity of Object.values(bot?.entities || {})) {
     if (!entity?.position || entity === bot?.entity || entity.isValid === false) continue;
     if (!/^(zombie|zombified_piglin|piglin|piglin_brute|skeleton|wither_skeleton|blaze|ghast|magma_cube|hoglin|zoglin)$/i.test(normalizeName(entity.name))) continue;
-    const from = me || p;
+    const from = p || me;
     if (Math.hypot(entity.position.x - from.x, entity.position.y - from.y, entity.position.z - from.z) <= radius) return true;
   }
   return false;
@@ -732,6 +732,36 @@ export function findSafeGoldOre(bot, maxDistance = 32, state = null) {
     state,
     (hit) => validSafeOre(bot, GOLD_ORE_RE, hit) && safeGoldOreCell(bot, hit)
   );
+}
+
+const GOLD_APPROACH_MAX_FAILS = 2;
+function goldOreSafeStand(bot, cell) {
+  const foot = blockAt(bot, cell.x, cell.y, cell.z), head = blockAt(bot, cell.x, cell.y + 1, cell.z), floor = blockAt(bot, cell.x, cell.y - 1, cell.z);
+  const bad = (b) => !b || PROBE_UNSAFE_RE.test(normalizeName(b.name)) || normalizeName(b.name) === "nether_portal";
+  return !!foot && !!head && !!floor && foot.boundingBox !== "block" && head.boundingBox !== "block" && floor.boundingBox === "block" && !bad(foot) && !bad(head) && !bad(floor) && !FALLING_BLOCK_RE.test(normalizeName(floor.name));
+}
+async function approachExposedGoldOre(bot, ctx, ore) {
+  const p = ore?.position, cell = p ? { x: Math.floor(Number(p.x)), y: Math.floor(Number(p.y)), z: Math.floor(Number(p.z)) } : null, d0 = cell ? cellCenterDistance(bot, cell) : Infinity;
+  if (!cell || ![cell.x, cell.y, cell.z].every(Number.isFinite) || d0 <= MINE_REACH + APPROACH_TUNNEL_REACH_SLACK) return null;
+  const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null, key = caveTargetKey(cell), rec = state ? (state._goldOreApproach && typeof state._goldOreApproach === "object" ? state._goldOreApproach : (state._goldOreApproach = { key, n: 0 })) : null;
+  if (rec && rec.key !== key) { rec.key = key; rec.n = 0; }
+  const fail = (why) => {
+    if (rec) rec.n = (Number(rec.n) || 0) + 1;
+    if (rec && rec.n >= GOLD_APPROACH_MAX_FAILS && state) { blacklistOreVein(bot, state, ore, GOLD_ORE_RE); banOreFailCell(bot, state, cell); rec.key = null; rec.n = 0; return blocked(`gold ore approach failed: ${why}; vein blacklisted`, { reason: "gold-shortage" }); }
+    return blocked(`gold ore approach failed: ${why}`, { reason: "gold-shortage" });
+  };
+  const me = flooredEntityPosition(bot?.entity?.position);
+  if (!me) return fail("no position");
+  const dx = cell.x - me.x, dz = cell.z - me.z, h = Math.max(0.01, Math.hypot(dx, dz)), eyeH = Number(bot?.entity?.eyeHeight) > 0 ? Number(bot.entity.eyeHeight) : EYE_HEIGHT;
+  let stand = null; for (let s = Math.min(10, Math.max(1, h - MINE_REACH + 0.5)); s >= 1 && !stand; s -= 1) for (const yy of [me.y, me.y + 1, me.y - 1, me.y + 2, me.y - 2]) {
+    const cand = { x: Math.floor(me.x + (dx / h) * s), y: yy, z: Math.floor(me.z + (dz / h) * s) };
+    if (goldOreSafeStand(bot, cand) && Math.hypot(cell.x + 0.5 - (cand.x + 0.5), cell.y + 0.5 - (cand.y + eyeH), cell.z + 0.5 - (cand.z + 0.5)) < d0 - 0.5) { stand = cand; break; }
+  }
+  if (!stand || !supplyGotoBudget(ctx)) return fail(stand ? "goto budget spent" : "no safe dry stand toward the ore");
+  const moved = await withoutPathDigging(bot, () => runEquipmentAction(bot, ctx, { type: "goto", x: stand.x + 0.5, y: stand.y, z: stand.z + 0.5, range: 1.5, timeoutMs: 12000, allowWet: false })).catch(() => null);
+  const d1 = cellCenterDistance(bot, cell);
+  if (moved?.ok && d1 < d0 - 0.5) { if (rec) { rec.key = key; rec.n = 0; } if (state) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; } return acted(`approached nether_gold_ore at ${cell.x},${cell.y},${cell.z} (${d0.toFixed(1)}m -> ${d1.toFixed(1)}m)`, { phase: "nether_prep", reason: "gold-ore-approach" }); }
+  return fail(moved?.message || "no path");
 }
 
 export function findSafeCoalOre(bot, maxDistance = 32, state = null) {
@@ -6047,7 +6077,7 @@ function bestStonePick(bot) {
   return picks[0] || null;
 }
 
-function mostWornStonePick(bot) {
+export function mostWornStonePick(bot) {
   const picks = inventoryItems(bot).filter((item) => normalizeName(item?.name) === "stone_pickaxe" && pickRemainingUses(item) > 0);
   picks.sort((a, b) => pickRemainingUses(a) - pickRemainingUses(b) || (a?.slot ?? 0) - (b?.slot ?? 0));
   return picks[0] || null;
@@ -8240,7 +8270,11 @@ export async function equipmentStep(bot, ctx) {
     }
     if (missingGold && count(snapshot, bot, "gold_ingot") < GOLD_HELMET_INGOT_COST) {
       const ore = findSafeGoldOre(bot, 32, ctx.state);
-      if (ore?.position) return await mineOreStep(bot, ctx, ore, "nether_gold_ore");
+      if (ore?.position) {
+        const approach = await approachExposedGoldOre(bot, ctx, ore);
+        if (approach) return approach;
+        return await mineOreStep(bot, ctx, ore, "nether_gold_ore");
+      }
       return blocked("gold helmet missing and no safe gold ore", { reason: "gold-shortage" });
     }
     return blocked(`expedition kit incomplete: ${before.missing.join("+")}`, { reason: "kit-shortage" });
