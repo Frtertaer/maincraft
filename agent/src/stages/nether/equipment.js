@@ -926,7 +926,7 @@ const NEARBY_ORE_RE = /^(iron_ore|deepslate_iron_ore|coal_ore|deepslate_coal_ore
 // bounded per ore cell and per vein, the ore dig timeout is sized for the
 // vanilla ~1.15s iron cut instead of 12s, and a failed coordinate is banned
 // briefly so the same blocked cell is never retried in a loop.
-const ORE_CORNER_PEEL_PER_ORE_MAX = 2;
+const ORE_CORNER_PEEL_PER_ORE_MAX = ORE_APPROACH_MAX_BLOCKERS;
 const ORE_CORNER_PEEL_PER_VEIN_MAX = 6;
 const ORE_FAIL_BAN_TTL_MS = 170000;
 const ORE_FAIL_BAN_MAX = 256;
@@ -2929,10 +2929,11 @@ async function mineIronOreVeinStep(bot, ctx, ore) {
         break;
       }
       // m2b7: first cannot-reach/no-route refusal books the whole 26-connected vein.
+      // m2b71: no-visible-face is cell-local (another side of the vein can still open).
       banOreFailCell(bot, ctx?.state, targetCell);
       bannedAny = true;
       failure = dug?.message || "no route";
-      blacklistIronOreVein(bot, ctx?.state, ore);
+      if (dug?.reason !== "no-visible-face") blacklistIronOreVein(bot, ctx?.state, ore);
       noteOreRouteFailure(ctx?.state, ore.position);
       failureBooked = true;
       break;
@@ -6027,6 +6028,12 @@ function bestStonePick(bot) {
   return picks[0] || null;
 }
 
+function mostWornStonePick(bot) {
+  const picks = inventoryItems(bot).filter((item) => normalizeName(item?.name) === "stone_pickaxe" && pickRemainingUses(item) > 0);
+  picks.sort((a, b) => pickRemainingUses(a) - pickRemainingUses(b) || (a?.slot ?? 0) - (b?.slot ?? 0));
+  return picks[0] || null;
+}
+
 function stonePickTotalUses(bot) {
   return inventoryItems(bot).reduce(
     (sum, item) => sum + (normalizeName(item?.name) === "stone_pickaxe" ? pickRemainingUses(item) : 0),
@@ -6873,7 +6880,8 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   const skipRecraft = options.skipPickaxeRecraft === true;
   let pick = null;
   if (ordinary) {
-    const stone = bestStonePick(bot);
+    const bestStone = bestStonePick(bot);
+    const stone = mostWornStonePick(bot) || bestStone;
     if (skipRecraft) {
       // The craft-niche dig uses whatever stone pick is still aboard (the
       // 1..12-use remainder covers the 2 niche cells) and never falls back to
@@ -6888,13 +6896,13 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
           message: "no pickaxe for the crafting-table niche",
         };
       }
-    } else if (!stone || pickRemainingUses(stone) <= 12) {
+    } else if (!bestStone || pickRemainingUses(bestStone) <= 12) {
       const depth = Math.max(0, Number(options.depth) || 0);
       const crafted = await ensureStonePickaxeStep(bot, ctx, IRON_PICK_RESERVE_USES, { stoneOnly: true, depth });
       if (crafted) {
         return { ok: false, reason: "pick-recraft", result: crafted, dug: 0, message: crafted.message || "stone pick recrafted" };
       }
-      if (!stone) {
+      if (!bestStone) {
         // No stone and no materials is the only case where the iron pick may
         // touch ordinary rock; with materials present the craft above owns it.
         pick = stonePickCraftPossible(bot) || (options.stoneOnly === true && typeof bot?.dig === "function") ? null : pickaxeForBlock(inventoryItems(bot), name);
@@ -6927,13 +6935,13 @@ export async function guardedDig(bot, ctx, cell, options = {}) {
   }
   const held = bot?.heldItem || null;
   const heldUses = held ? pickRemainingUses(held) : 0;
-  if (!held || normalizeName(held.name) !== normalizeName(pick.name) || heldUses < pickRemainingUses(pick)) {
+  if (!held || normalizeName(held.name) !== normalizeName(pick.name) || heldUses !== pickRemainingUses(pick)) {
     const equipped = await runEquipmentAction(bot, ctx, { type: "equip", item: pick.name, destination: "hand" });
     // actions.js equips the first stack matching the name, which can be the
     // worn pick when two stone picks are carried. Verify the exact item and
     // equip the chosen slot directly if the name lookup picked the wrong one.
     const now = bot?.heldItem || null;
-    const exact = now && normalizeName(now.name) === normalizeName(pick.name) && pickRemainingUses(now) >= pickRemainingUses(pick);
+    const exact = now && normalizeName(now.name) === normalizeName(pick.name) && pickRemainingUses(now) === pickRemainingUses(pick);
     if (!exact && typeof bot?.equip === "function" && equipped?.ok !== false) {
       try {
         await controlled(ctx.control, ctx.token, async () => {
