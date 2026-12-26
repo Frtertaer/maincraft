@@ -12,6 +12,7 @@ import { BOAT, boatTrip, launchSpot } from "../end/boat.js";
 import { Explorer } from "../end/explore.js";
 import { missing, ring } from "../end/frames.js";
 import { campTime, nightCamp } from "../end/camp.js";
+import { ascend, openSky } from "../core/camp.js";
 import { column, dry, dryNear } from "../end/ground.js";
 import { seaShaft } from "../end/dive.js";
 import { ensurePick, outfit } from "../end/kit.js";
@@ -30,6 +31,9 @@ export default {
 
   async run(c) {
     if (saw(c)) return;
+    // the eyes are followed over the surface: from a cave it would be a tunnel of two thousand blocks
+    const est0 = c.memory.stronghold;
+    if ((!est0 || flat(c.nav.feet(), est0) > 130) && !openSky(c) && !(await ascend(c))) throw new Fail("no_way_up");
     // the way may cross a sea: the boat and the shovel are made while there is firm ground for the table
     await outfit(c);
     if (!c.memory.stronghold) await locate(c);
