@@ -52,16 +52,23 @@ async function search(c) {
 }
 
 async function hunt(c, perch) {
-  const site = perch.site();
+  let site = perch.site();
+  if (!site) {
+    // rough ground here: closer to the one in sight there may be a better place
+    const t = perch.targets()[0].position;
+    await c.nav.go(goal.near(new Vec3(Math.floor(t.x), Math.floor(t.y), Math.floor(t.z)), 7), { timeout: 240, stall: 120, soft: true, plan: OPEN, until: () => c.ticks % 20 === 0 && !!(site = perch.site()) });
+    c.nav.halt();
+    site = perch.site();
+  }
   if (!site || !(await perch.climb(site))) {
     c.journal.log("pearls", { what: site ? "no_climb" : "no_site", pos: c.where() });
-    perch.shy = c.ticks + 300; // walk on for a while before the next try
+    perch.shy = c.ticks + 120; // walk on for a while before the next try
     return roam(c, perch);
   }
   const drops = [];
   c.survive.perched = true;
   try {
-    let calls = 0;
+    let calls = 0, idle = 0;
     while (pearls(c) + drops.length / 2 < eyesNeeded(c) + 2 && calls < 24) {
       if (!perch.wild().length) {
         const t = perch.targets()[0];
@@ -73,12 +80,15 @@ async function hunt(c, perch) {
       drops.push(...r.drops);
       c.journal.log("pearls", { what: "fight", hits: r.hits, killed: r.drops.length, kills: perch.kills, hp: +c.bot.health.toFixed(1), pos: c.where() });
       if (!perch.up()) break;
-      if (!r.hits && calls > 6) break;
+      // angry and still away: it lost us or cannot get here
+      if (r.hits) idle = 0;
+      else if (++idle >= 2) { for (const e of perch.wild(80)) perch.skip.set(e.id, c.ticks + 2400); break; }
     }
     // nobody angry may be waiting below
     if (perch.wild(24).length) await perch.fight({ patience: 300 });
   } finally { c.survive.perched = false; }
   await perch.down();
+  if (!drops.length) { perch.shy = c.ticks + 200; perch.been.push({ x: c.nav.feet().x, z: c.nav.feet().z }); } // nobody came: not from here
   for (const p of drops) await c.act.collect(p, { radius: 5, names: "ender_pearl", timeout: 120 });
   c.journal.log("pearls", { what: "bag", pearls: pearls(c), kills: perch.kills, pos: c.where() });
 }

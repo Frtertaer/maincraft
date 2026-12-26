@@ -281,10 +281,10 @@ export class Walker {
   _needs(a, b) {
     const g = new Grid(this.bot);
     const out = [];
-    const want = (x, y, z) => {
+    const want = (x, y, z, head = false) => {
       const f = g.f(x, y, z);
       if (f & (F.LAVA | F.HURT | F.VOID)) return false;
-      if (f & (F.PASS | F.LOW)) return true;
+      if (f & (head ? F.PASS : F.PASS | F.LOW)) return true;
       if (!(f & F.DIG)) return false;
       const n = g.f(x, y + 1, z) | g.f(x + 1, y, z) | g.f(x - 1, y, z) | g.f(x, y, z + 1) | g.f(x, y, z - 1);
       if (n & F.LAVA) return false;
@@ -295,22 +295,22 @@ export class Walker {
     switch (b.t) {
       case M.UP:
       case M.STEP_PLACE:
-        ok = want(a.x, a.y + 2, a.z) && want(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
+        ok = want(a.x, a.y + 2, a.z, true) && want(b.x, b.y + 1, b.z, true) && want(b.x, b.y, b.z);
         if (ok && b.t === M.UP && !(g.f(b.x, b.y - 1, b.z) & F.STAND)) ok = false;
         break;
       case M.WALK:
       case M.BRIDGE:
       case M.SWIM:
-        ok = want(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
+        ok = want(b.x, b.y + 1, b.z, true) && want(b.x, b.y, b.z);
         if (ok && b.t === M.WALK && !(g.f(b.x, b.y - 1, b.z) & F.STAND) && !(g.f(b.x, b.y, b.z) & (F.LOW | F.WATER))) ok = false;
         break;
       case M.DROP:
-        ok = want(b.x, a.y + 1, b.z) && want(b.x, a.y, b.z);
+        ok = want(b.x, a.y + 1, b.z, true) && want(b.x, a.y, b.z);
         for (let y = a.y - 1; ok && y >= b.y; y -= 1) if (!(g.f(b.x, y, b.z) & (F.PASS | F.LOW))) ok = false;
         if (ok && !(g.f(b.x, b.y - 1, b.z) & F.STAND) && !(g.f(b.x, b.y, b.z) & (F.LOW | F.WATER))) ok = false;
         break;
       case M.PILLAR:
-        ok = want(a.x, a.y + 2, a.z);
+        ok = want(a.x, a.y + 2, a.z, true);
         break;
       case M.DIAG:
         ok = g.standable(b.x, b.y, b.z);

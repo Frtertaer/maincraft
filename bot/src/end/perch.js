@@ -1,7 +1,7 @@
 /**
- * Endermen from a post. The bot stands on a column of three blocks: an enderman is 2.9 tall and its arms do not reach up,
- * so nobody around the foot can touch it, while the sword reaches three blocks down to their heads. Three blocks and
- * three seconds per post, so the post goes where an enderman was seen, not the other way round.
+ * Endermen from a post. The bot stands on a column of four blocks: an enderman is 2.9 tall and its arms do not reach up,
+ * so nobody around the foot can touch it, while the sword reaches three blocks down to their heads. Four blocks and
+ * four seconds per post, so the post goes where an enderman was seen, not the other way round.
  */
 import vec3 from "vec3";
 import { goal } from "../core/nav.js";
@@ -10,7 +10,7 @@ import { angry } from "../core/survive.js";
 const { Vec3 } = vec3;
 
 const HEAD = 2.55; // eye height of an enderman
-const TALL = 3;
+const TALL = 4; // three is enough for one that stands still, but a blow throws it a block up and its arms with it
 const cl = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export class Perch {
@@ -27,14 +27,15 @@ export class Perch {
 
   /**
    * Floor cell for the column. All floors within two blocks are at most one block above it, most of them level; the
-   * top is three blocks above the highest of them. An enderman must be visible from the top.
+   * top is four blocks above the highest of them. An enderman must be visible from the top.
    */
-  site(r = 7) {
+  site(r = 9) {
     const { c } = this;
     const C = c.cells.refresh();
     const f = c.nav.feet();
     const seen = Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && dist(e.position, c.bot.entity.position) < 60);
-    const floor = (x, y, z) => { for (let h = 3; h >= -3; h--) if (C.at(x, y + h - 1, z) & F.STAND && C.at(x, y + h, z) & F.PASS && C.at(x, y + h + 1, z) & F.PASS) return h; return null; };
+    // every ledge from which arms could reach the top counts, up to five blocks above the foot
+    const floor = (x, y, z) => { for (let h = 6; h >= -3; h--) if (C.at(x, y + h - 1, z) & F.STAND && C.at(x, y + h, z) & F.PASS && C.at(x, y + h + 1, z) & F.PASS) return h; return null; };
     const list = [];
     for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) for (let dy = -3; dy <= 3; dy++) {
       const x = f.x + dx, y = f.y + dy, z = f.z + dz;
@@ -90,13 +91,15 @@ export class Perch {
   /** Look one in the eyes until it screams, then look away: it freezes while it is stared at. */
   async provoke(e) {
     const { c } = this;
-    let yes = false;
+    let yes = false, d = dist(e.position, c.bot.entity.position), n = 0;
     for (let t = 0; t < 60 && e.isValid && !yes; t++) {
       await c.bot.lookAt(e.position.offset(0, HEAD, 0), true);
       await c.tick();
       yes = angry(c.bot, e);
+      n = t + 1;
       if (t === 30 && !c.act.clearLine(c.act.eye(), e.position.offset(0, HEAD, 0))) break;
     }
+    c.journal.log("perch", { what: "stare", id: e.id, d: Math.round(d), ticks: n, yes, valid: e.isValid, line: e.isValid && c.act.clearLine(c.act.eye(), e.position.offset(0, HEAD, 0)) });
     if (!yes) this.skip.set(e.id, c.ticks + 200);
     await this.away();
     return yes;

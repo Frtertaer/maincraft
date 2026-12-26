@@ -124,7 +124,8 @@ export class Survive {
     const pack = this.hostiles(9).filter((x) => !x.k.shoots && this.canSee(x.e)).length;
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
     // a shooter that is not in reach only gets free shots at a shield: break the line of sight
-    if ((k.flee || k.blast || pack > this.courage() || (k.shoots && (this.gap(e) > 4 || !this.courage()))) && c.inv.countBlocks() >= 4) {
+    const inside = this.gap(e) < 1.6 && c.nav.sealed(); // walled in together: a wall helps nobody now
+    if (!inside && (k.flee || k.blast || pack > this.courage() || (k.shoots && (this.gap(e) > 4 || !this.courage()))) && c.inv.countBlocks() >= 4) {
       if (await this.fort(e)) { await this.rest({ min: 60, max: 900 }); this.mute("mob", 40); return; }
     }
     await this.fight(e, k);

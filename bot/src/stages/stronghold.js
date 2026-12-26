@@ -8,12 +8,13 @@ import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
 import { anchor, decide, pickEye, throwEye } from "../end/rays.js";
-import { BOAT, boatTrip, ensureBoat, launchSpot } from "../end/boat.js";
+import { BOAT, boatTrip, launchSpot } from "../end/boat.js";
 import { Explorer } from "../end/explore.js";
 import { missing, ring } from "../end/frames.js";
 import { campTime, nightCamp } from "../end/camp.js";
 import { column, dry, dryNear } from "../end/ground.js";
-import { ensurePick } from "../end/kit.js";
+import { seaShaft } from "../end/dive.js";
+import { ensurePick, outfit } from "../end/kit.js";
 const { Vec3 } = vec3;
 
 /** Blocks that only a stronghold is made of, at the place the eyes point to. */
@@ -29,8 +30,8 @@ export default {
 
   async run(c) {
     if (saw(c)) return;
-    // the way may cross a sea: the boat is made while there is firm ground for the table
-    if (!c.inv.has(BOAT) && c.nav.feet().y > 50 && c.bot.entity.onGround && !c.bot.entity.isInWater && (c.boatTry ?? -1e9) < c.ticks - 6000) { c.boatTry = c.ticks; await ensureBoat(c); }
+    // the way may cross a sea: the boat and the shovel are made while there is firm ground for the table
+    await outfit(c);
     if (!c.memory.stronghold) await locate(c);
     const est = c.memory.stronghold;
     if (!est) return true; // one more ray
@@ -123,15 +124,10 @@ async function search(c, est) {
     const f = c.nav.feet();
     const t = x.next(f);
     if (k % 25 === 24) c.journal.log("end", { what: "explore", step: k + 1, air: x.air.size, pos: c.where(), to: t && [t.x, t.y, t.z], d: t?.d });
-    if (!t) {
-      // a floor in sight with no walkable way to it: dig or climb down there
-      const isle = x.islands(f)[0];
-      if (!isle) break;
-      x.gaveUp(isle);
-      await c.nav.go(goal.near(isle, 0), { timeout: 900, stall: 300, soft: true, until: () => saw(c), plan: { maxNodes: 30000 } });
-      continue;
-    }
-    if (t.d > 0) await follow(c, t.way(), watch);
+    if (!t) break;
+    if (!t.far) { if (t.d > 0) await follow(c, t.way(), watch); }
+    // a part of the building with no seen way to it: dig or climb there; not reached twice is given up
+    else if (!(await c.nav.go(goal.near(t, 0), { timeout: 1500, stall: 400, soft: true, until: watch, plan: { maxNodes: 40000 } }))) x.spent(t, 1);
     x.look();
     c.sight.scan();
     if (saw(c)) return;
@@ -166,7 +162,7 @@ async function probe(c, x) {
     if (!w) return false;
     x.holes.push(w);
     await ensurePick(c);
-    if (!(await follow(c, x.route(w)))) continue;
+    if (!(await (w.way ? follow(c, w.way()) : c.nav.go(goal.at(new Vec3(w.x, w.y, w.z)), { timeout: 1500, stall: 400, soft: true, plan: { maxNodes: 40000 } })))) continue;
     for (let n = 1; n <= 4; n++) {
       const p = new Vec3(w.x + w.dx * n, w.y + 1, w.z + w.dz * n);
       if (c.cells.is(p, F.PASS)) {
@@ -197,17 +193,25 @@ async function fromShore(c, at, inside) {
   const C = c.cells.refresh();
   const f = c.nav.feet();
   if (f.y < 45 || dry(C, at.x, at.z, 1, 3)) return;
+  const plan = { weight: 1.5, maxNodes: 60000, wet: 300, swim: 60, dive: 60 };
+  const way = { done: (a, b, d) => flat({ x: a, z: d }, at) < 3, h: (a, b, d) => flat({ x: a, z: d }, at) * 9 };
   const p = dryNear(c, at);
-  if (!p) return;
+  if (!p) {
+    if (await seaShaft(c, at)) {
+      const y0 = c.nav.feet().y - 8;
+      await c.nav.go({ done: (a, b) => b <= y0, h: (a, b) => (b - y0) * 12 }, { timeout: 1200, stall: 600, soft: true, until: inside, plan });
+      await c.nav.go({ done: way.done, h: (a, b, d) => way.h(a, b, d) + Math.max(0, b - y0) * 30 }, { timeout: 6000, stall: 1200, soft: true, until: inside, plan });
+    }
+    return;
+  }
   // the lowest sea bed on the line, with four blocks of rock over the head
   let y = 50;
   const n = Math.ceil(flat(p, at) / 3) + 1;
   for (let i = 0; i <= n; i++) { const q = column(C, Math.round(p.x + ((at.x - p.x) * i) / n), Math.round(p.z + ((at.z - p.z) * i) / n)); if (q) y = Math.min(y, q.bed - 6); }
   c.journal.log("end", { what: "shore", at: [p.x, p.y, p.z], depth: y, far: Math.round(flat(p, at)) });
-  const plan = { weight: 1.5, maxNodes: 60000, wet: 300, swim: 60, dive: 60 };
   await c.nav.go(goal.near(p, 1), { timeout: 3600, stall: 900, soft: true });
   await c.nav.go({ done: (a, b, d) => b <= y && flat({ x: a, z: d }, p) < 6, h: (a, b, d) => Math.max(0, b - y) * 12 + Math.max(0, flat({ x: a, z: d }, p) - 3) * 14 }, { timeout: 3600, stall: 900, soft: true, until: inside, plan });
-  await c.nav.go({ done: (a, b, d) => flat({ x: a, z: d }, at) < 3, h: (a, b, d) => flat({ x: a, z: d }, at) * 9 + Math.max(0, b - y) * 30 }, { timeout: 6000, stall: 1200, soft: true, until: inside, plan });
+  await c.nav.go({ done: way.done, h: (a, b, d) => way.h(a, b, d) + Math.max(0, b - y) * 30 }, { timeout: 6000, stall: 1200, soft: true, until: inside, plan });
 }
 
 /** Straight down from the staircase chunk until there is a room to stand in. */

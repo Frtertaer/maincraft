@@ -29,7 +29,7 @@ export async function scout(c, { key, step, seen, limit = 60 }) {
     await peek(c, () => { last = -99; return wide(); }, window(c, { rock: 3, min: 20 }));
     st.looked = { x: b.x, z: b.z };
   }
-  st.slow = Math.hypot(b.x - a.x, b.z - a.z) < 10 ? st.slow + 1 : 0;
+  st.slow = !hit && Math.hypot(b.x - a.x, b.z - a.z) < 10 ? st.slow + 1 : 0;
   if (Math.hypot(b.x - to.x, b.z - to.z) <= 26 || st.slow >= 6) { s.legs++; st.slow = 0; c.remember({ [key]: s }); c.journal.log("scout", { what: key, leg: s.legs, ok, pos: c.where() }); }
   return true;
 }

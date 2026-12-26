@@ -96,105 +96,114 @@ export class Explorer {
     return false;
   }
   /** Walkable cells of the building that were seen from here: how much of it is open to us. */
-  rooms() { let n = 0; for (const k of this.air) { const p = un(k); if (this.walk(p.x, p.y, p.z) && this.home.test(this.solid.get(key(p.x, p.y - 1, p.z)) ?? "")) n++; } return n; }
+  rooms() { let n = 0; for (const _ of this.floors()) n++; return n; }
 
   /**
-   * Walk the seen cells outward from the feet and return the best place to open more: {x, y, z, open, door, d}.
-   * The first one met is the nearest; a few more steps are allowed for a wider opening.
+   * The best place to open more: {x, y, z, open, door, d, way, far}. First everything that can be walked to over seen
+   * cells: the nearest one, a few more steps are allowed for a wider opening. When that part is done, the other seen
+   * parts of the building: rooms below a hole, behind a gap or left behind after a climb. Those are `far`: no seen way.
    */
   next(from) {
     this.c.cells.refresh();
-    const q = [{ x: from.x, y: from.y, z: from.z, d: 0 }];
-    const seen = new Set([key(from.x, from.y, from.z)]);
+    const seen = new Set();
+    const near = this.part(from, seen, null);
+    this.reach = seen;
+    if (near) return near;
+    let best = null;
+    for (const [k, p] of this.floors()) {
+      if (seen.has(k)) continue;
+      const b = this.part(p, seen, from);
+      if (b && (!best || b.score < best.score)) best = b;
+    }
+    if (best) best.far = true;
+    return best;
+  }
+  /** Seen walkable cells on the building's own floor. */
+  *floors() { for (const k of this.air) { const p = un(k); if (this.walk(p.x, p.y, p.z) && this.home.test(this.solid.get(key(p.x, p.y - 1, p.z)) ?? "")) yield [k, p]; } }
+
+  /** One connected part, from a cell of it. With `from` the straight distance counts, else the walk. */
+  part(start, seen, from) {
+    const q = [{ x: start.x, y: start.y, z: start.z, d: 0 }];
+    seen.add(key(start.x, start.y, start.z));
+    const see = from ? (x, y, z) => this.known(x, y, z) : (x, y, z) => this.aim(x, y, z);
     let best = null;
     for (let i = 0; i < q.length && i < 30000; i++) {
       const p = q[i];
-      if (best && p.d - 8 > best.score) break; // 8 is the largest discount below
-      const k = key(p.x, p.y, p.z);
-      const wasted = this.duds.get(k) ?? 0;
+      if (!from && best && p.d - 8 > best.score) break; // 8 is the largest discount below
+      const wasted = this.duds.get(key(p.x, p.y, p.z)) ?? 0;
       let open = 0, door = null;
       for (const [dx, dz] of DIRS) {
         const nx = p.x + dx, nz = p.z + dz;
-        const a = this.aim(nx, p.y, nz), b = this.aim(nx, p.y + 1, nz);
+        const a = see(nx, p.y, nz), b = see(nx, p.y + 1, nz);
         if (!a || !b) open++;
         else if (this.sawAir(nx, p.y, nz) && this.sawAir(nx, p.y + 1, nz)) {
           // nothing under the opening yet: steps down or a floor out of sight
           let y = p.y - 1;
-          while (y >= p.y - 3 && this.aim(nx, y, nz) && this.sawAir(nx, y, nz)) y--;
+          while (y >= p.y - 3 && see(nx, y, nz) && this.sawAir(nx, y, nz)) y--;
           if (y >= p.y - 3 && !this.known(nx, y, nz)) open++;
         }
         const s = this.solid.get(key(nx, p.y, nz));
-        if (s && this.door.test(s)) door = new Vec3(nx, p.y, nz);
-        for (const y of [p.y, p.y + 1, p.y - 1, p.y - 2, p.y - 3]) {
-          const nk = key(nx, y, nz);
-          if (seen.has(nk) || !this.walk(nx, y, nz)) continue;
-          if (y > p.y && !this.sawAir(p.x, p.y + 2, p.z)) continue;
-          if (y < p.y && !this.sawAir(nx, p.y + 1, nz)) continue;
-          seen.add(nk);
-          q.push({ x: nx, y, z: nz, d: p.d + 1 + Math.abs(y - p.y), up: i });
-          break;
-        }
+        if (s && this.door.test(s) && !this.sawAir(nx, p.y, nz)) door = new Vec3(nx, p.y, nz);
+        this.step(q, i, p, nx, nz, seen);
       }
       if ((open || door) && wasted < 2 && this.indoors(p.x, p.y, p.z)) {
         // a cave that cuts into the building is looked at last
         const wild = this.home.test(this.solid.get(key(p.x, p.y - 1, p.z)) ?? this.c.cells.name(p.x, p.y, p.z)) ? 0 : 40;
-        const score = p.d + wild + wasted * 12 - Math.min(open, 3) * 2 - (door ? 2 : 0);
-        if (!best || score < best.score) best = { x: p.x, y: p.y, z: p.z, open, door, d: p.d, score, i };
+        const d = from ? Math.abs(p.x - from.x) + Math.abs(p.y - from.y) * 2 + Math.abs(p.z - from.z) : p.d;
+        const score = d + wild + wasted * 12 - Math.min(open, 3) * 2 - (door ? 2 : 0);
+        if (!best || score < best.score) best = { x: p.x, y: p.y, z: p.z, open, door, d, score, i };
       }
     }
-    this.reach = seen;
     if (best) best.way = (step) => trail(q, best.i, step);
     return best;
   }
-  /** Floors of the building that were seen but have no seen way to them from the last next(): the shaft came down beside or above a room. */
-  islands(from) {
-    this.tried ??= new Set();
-    const out = [];
-    for (const k of this.air) {
-      if (this.reach?.has(k)) continue;
-      const p = un(k);
-      if (!this.walk(p.x, p.y, p.z) || !this.home.test(this.solid.get(key(p.x, p.y - 1, p.z)) ?? "") || this.tried.has(key(p.x >> 2, p.y >> 2, p.z >> 2))) continue;
-      out.push({ ...p, d: Math.abs(p.x - from.x) + Math.abs(p.y - from.y) + Math.abs(p.z - from.z) });
+  step(q, i, p, nx, nz, seen) {
+    for (const y of [p.y, p.y + 1, p.y - 1, p.y - 2, p.y - 3]) {
+      const nk = key(nx, y, nz);
+      if (seen.has(nk) || !this.walk(nx, y, nz)) continue;
+      if (y > p.y && !this.sawAir(p.x, p.y + 2, p.z)) continue;
+      if (y < p.y && !this.sawAir(nx, p.y + 1, nz)) continue;
+      seen.add(nk);
+      q.push({ x: nx, y, z: nz, d: p.d + 1 + Math.abs(y - p.y), up: i });
+      break;
     }
-    return out.sort((a, b) => a.d - b.d);
   }
-  gaveUp(p) { this.tried.add(key(p.x >> 2, p.y >> 2, p.z >> 2)); }
+
   /**
-   * Walls worth a hole, best first: {x, y, z, dx, dz}. The five-way crossing of a stronghold often opens its doorway in
-   * the wrong place, so the next corridor starts right behind a blank wall of the same room, a few blocks from a doorway
-   * that ends in plain stone. Those walls go first, then the rest, three blocks apart.
+   * Walls worth a hole, best first: {x, y, z, dx, dz, way}. The five-way crossing of a stronghold often opens its doorway
+   * in the wrong place, so the next corridor starts right behind a blank wall of the same room, a few blocks from a doorway
+   * that ends in plain stone. Those walls go first, then the rest, three blocks apart. `way` is null in parts with no seen way.
    */
   walls(from) {
-    const q = [{ x: from.x, y: from.y, z: from.z, d: 0 }];
-    const seen = new Set([key(from.x, from.y, from.z)]);
+    const seen = new Set();
     const list = [], dead = [];
     const name = (x, y, z) => this.solid.get(key(x, y, z));
-    for (let i = 0; i < q.length && i < 30000; i++) {
-      const p = q[i];
-      for (const [dx, dz] of DIRS) {
-        const nx = p.x + dx, nz = p.z + dz;
-        const a = name(nx, p.y, nz), b = name(nx, p.y + 1, nz);
-        if (a && b && this.indoors(p.x, p.y, p.z)) {
-          if (this.home.test(b)) { if (!this.known(nx + dx, p.y + 1, nz + dz)) list.push({ ...p, dx, dz, i }); } else if (!this.home.test(a)) dead.push({ ...p, dx, dz });
-        }
-        for (const y of [p.y, p.y + 1, p.y - 1, p.y - 2, p.y - 3]) {
-          const nk = key(nx, y, nz);
-          if (seen.has(nk) || !this.walk(nx, y, nz)) continue;
-          seen.add(nk);
-          q.push({ x: nx, y, z: nz, d: p.d + 1, up: i });
-          break;
+    const flood = (start, main) => {
+      const q = [{ x: start.x, y: start.y, z: start.z, d: 0 }];
+      seen.add(key(start.x, start.y, start.z));
+      for (let i = 0; i < q.length && i < 30000; i++) {
+        const p = q[i];
+        const d = main ? p.d : 30 + 2 * (Math.abs(p.x - from.x) + Math.abs(p.y - from.y) + Math.abs(p.z - from.z));
+        for (const [dx, dz] of DIRS) {
+          const nx = p.x + dx, nz = p.z + dz;
+          const a = name(nx, p.y, nz), b = name(nx, p.y + 1, nz);
+          if (a && b && this.indoors(p.x, p.y, p.z)) {
+            const w = { x: p.x, y: p.y, z: p.z, dx, dz, d, way: main ? (step) => trail(q, i, step) : null };
+            if (this.home.test(b)) { if (!this.known(nx + dx, p.y + 1, nz + dz)) list.push(w); } else if (!this.home.test(a)) dead.push(w);
+          }
+          this.step(q, i, p, nx, nz, seen);
         }
       }
-    }
+    };
+    flood(from, true);
+    for (const [k, p] of this.floors()) if (!seen.has(k)) flood(p, false);
     for (const w of list) {
       // the same wall as a dead doorway: same direction, same line, within the length of a crossing
       const twin = dead.some((e) => e.dx === w.dx && e.dz === w.dz && Math.abs((e.x - w.x) * w.dx + (e.z - w.z) * w.dz) <= 2 && Math.abs((e.x - w.x) * w.dz + (e.z - w.z) * w.dx) <= 9 && Math.abs(e.y - w.y) <= 6);
       w.score = w.d + (twin ? 0 : 200);
     }
-    list.sort((a, b) => a.score - b.score);
     this.holes ??= [];
-    this.route = (w, step) => trail(q, w.i, step);
-    return list.filter((w) => !this.holes.some((h) => h.dx === w.dx && h.dz === w.dz && Math.abs(h.x - w.x) + Math.abs(h.z - w.z) < 3 && Math.abs(h.y - w.y) < 3));
+    return list.sort((a, b) => a.score - b.score).filter((w) => !this.holes.some((h) => h.dx === w.dx && h.dz === w.dz && Math.abs(h.x - w.x) + Math.abs(h.z - w.z) < 3 && Math.abs(h.y - w.y) < 2));
   }
 
   /** We stood there and looked: cells around it that are still "open" will not open by standing there again. */

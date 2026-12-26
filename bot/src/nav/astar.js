@@ -126,9 +126,10 @@ export async function findPath(bot, start, goal, opts = {}) {
 
   const digMemo = new Map();
   // Цена освободить клетку. Infinity — нельзя или опасно.
-  const clear = (x, y, z) => {
+  // head: клетка на уровне головы, там мешает и плита, и ковёр, и снег
+  const clear = (x, y, z, head = false) => {
     const f = g.f(x, y, z);
-    if (f & (F.PASS | F.LOW) && !(f & F.LAVA)) return (f & F.WATER ? 1 : 0) + (openAir && !own(x, y, z) ? openAir : 0);
+    if (f & (head ? F.PASS : F.PASS | F.LOW) && !(f & F.LAVA)) return (f & F.WATER ? 1 : 0) + (openAir && !own(x, y, z) ? openAir : 0);
     if (f & (F.VOID | F.LAVA | F.HURT)) return Infinity;
     if (!canDig || !(f & F.DIG)) return Infinity;
     const k = key(x, y, z);
@@ -257,7 +258,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       if (feet & F.VOID) continue;
       const belowF = g.f(nx, y - 1, nz);
       // --- тот же уровень и ниже
-      const c = clear(nx, y, nz) + clear(nx, y + 1, nz);
+      const c = clear(nx, y, nz) + clear(nx, y + 1, nz, true);
       if (c < Infinity) {
         if (feet & F.WATER) {
           add(nx, y, nz, SWIM + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
@@ -294,11 +295,11 @@ export async function findPath(bot, start, goal, opts = {}) {
       // --- вверх на блок
       const stepF = g.f(nx, y, nz);
       if (stepF & F.STAND) {
-        const u = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
+        const u = clear(x, y + 2, z, true) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz, true);
         if (u < Infinity && !headWet && !(raised(nx, y + 1, nz) && !(g.f(nx, y + 3, nz) & F.PASS))) add(nx, y + 1, nz, (wet ? 14 : 7) + u + hazard(nx, y + 1, nz), M.UP, i, 0);
       } else if (stock > 0 && grounded && !wet && stepF & F.REPL && !(stepF & (F.LAVA | F.WATER)) && belowF & F.STAND) {
         // поставить ступеньку и подняться
-        const u = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
+        const u = clear(x, y + 2, z, true) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz, true);
         if (u === 0) add(nx, y + 1, nz, 9 + PLACE + hazard(nx, y + 1, nz), M.STEP_PLACE, i, 1);
       }
       // --- прыжок через щель в один или два блока, только над мелким сухим дном
@@ -353,7 +354,7 @@ export async function findPath(bot, start, goal, opts = {}) {
     } else {
       const floorF = g.f(x, y - 1, z);
       if (stock > 0 && floorF & F.STAND && !(hereF & F.LOW)) {
-        const u = clear(x, y + 2, z);
+        const u = clear(x, y + 2, z, true);
         if (u < Infinity) add(x, y + 1, z, 9 + PLACE + u + hazard(x, y + 1, z), M.PILLAR, i, 1);
       }
       if (canDig && floorF & F.DIG && !(hereF & F.LOW)) {
