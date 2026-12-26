@@ -12,6 +12,7 @@ import { goal } from "../core/nav.js";
 import { Perch } from "../end/perch.js";
 import { clearOf, scout } from "../end/scout.js";
 import { burrow, install, leg, picks } from "../nether/roam.js";
+import { room } from "../end/kit.js";
 import { eyesNeeded, eyeStock } from "./eyes.js";
 const { Vec3 } = vec3;
 
@@ -61,19 +62,6 @@ const fresh = (c, radius) => {
 async function search(c) {
   const look = () => { c.sight.scan({ range: 96, rays: 500, only: SIGNS }); return fresh(c).length >= 8 || c.perch.targets(CALL).length > 0; };
   if (!(await scout(c, { key: "forestStops", look }))) throw new Fail("no_forest");
-}
-
-/** A full bag picks up no pearls. What the route needs no more goes first, then the rock beyond three stacks. */
-const TRASH = /^(.*_wool|sandstone|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|wooden_.*|stone_(sword|shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|bone|magma_cream)$/; // feathers, flint, string and arrows are for the bow (archer.js)
-async function room(c, free = 3) {
-  const { inv, bot } = c;
-  for (let k = 0; k < 24 && inv.freeSlots() < free; k++) {
-    const rock = inv.items.filter((i) => i.name === "netherrack");
-    const i = inv.items.find((i) => TRASH.test(i.name)) ?? (rock.length > 3 ? rock.sort((a, b) => a.count - b.count)[0] : null);
-    if (!i) { await inv.tidy({ keepFree: free }); break; }
-    await c.quietly("toss", () => bot.tossStack(i), 40);
-    await c.tick(2);
-  }
 }
 
 async function hunt(c, perch, wild) {

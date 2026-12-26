@@ -16,6 +16,8 @@ import { ascend, openSky } from "../core/camp.js";
 import { column, dry, dryNear } from "../end/ground.js";
 import { seaShaft } from "../end/dive.js";
 import { ensurePick, outfit } from "../end/kit.js";
+import { daylight, kill, nearest } from "./hunt.js";
+import { cook } from "./stone.js";
 const { Vec3 } = vec3;
 
 /** Blocks that only a stronghold is made of, at the place the eyes point to. */
@@ -89,15 +91,26 @@ async function travel(c, to) {
   const target = goal.xz(to, 5);
   while (flat(c.nav.feet(), to) > 6) {
     if (campTime(c)) await nightCamp(c);
+    if (meal(c)) { await dine(c); continue; }
     if (c.inv.has(BOAT) && (c.noBoatUntil ?? 0) < c.ticks && launchSpot(c)) {
       const n = await boatTrip(c, target);
       if (n < 20) c.noBoatUntil = c.ticks + 600;
       else continue;
     }
-    const r = await c.nav.go(target, { timeout: 24000, stall: 2400, soft: true, until: () => campTime(c) || (c.ticks % 20 === 0 && c.inv.has(BOAT) && (c.noBoatUntil ?? 0) < c.ticks && bay(c, target)) });
+    const r = await c.nav.go(target, { timeout: 24000, stall: 2400, soft: true, until: () => campTime(c) || (c.ticks % 20 === 10 && meal(c)) || (c.ticks % 20 === 0 && c.inv.has(BOAT) && (c.noBoatUntil ?? 0) < c.ticks && bay(c, target)) });
     if (!r) throw new Fail("nav_far", `left ${Math.round(flat(c.nav.feet(), to))}`);
     if (saw(c)) return;
   }
+}
+/** Two thousand blocks at a run eat two full stomachs: whatever grazes by the way goes along, cooked. */
+const RAW = /^(beef|porkchop|mutton|chicken|rabbit)$/;
+const meal = (c) => c.inv.foodBank() < 24 && c.ticks > (c.dineAfter ?? 0) && daylight(c) && openSky(c) && (c.inv.count(RAW) >= 6 || (c.inv.has(RAW) && c.bot.food < 8) || !!nearest(c));
+async function dine(c) {
+  try {
+    for (let k = 0; k < 6 && c.inv.count(RAW) < 6; k++) { const p = nearest(c); if (!p) break; await kill(c, p); }
+    if (c.inv.has(RAW) && (c.inv.count(RAW) >= 4 || c.bot.food < 12)) await cook(c, { keep: 1 });
+  } catch (e) { if (!(e instanceof Fail)) throw e; c.journal.note(`dine: ${e.reason} ${e.detail ?? ""}`); c.dineAfter = c.ticks + 400; }
+  c.journal.log("end", { what: "dine", food: c.bot.food, bank: c.inv.foodBank(), raw: c.inv.count(RAW), pos: c.where() });
 }
 /** Open water ahead, towards the goal: worth getting the boat out. */
 function bay(c, target) {

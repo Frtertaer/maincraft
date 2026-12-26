@@ -23,3 +23,16 @@ export async function ensurePick(c, least = 100) {
   if (!ok) c.noPickUntil = c.ticks + 1200;
   return left() > 0;
 }
+
+/** A full bag picks up nothing, neither pearls nor logs. What the route needs no more goes first, then the rock beyond `rock` stacks. */
+const TRASH = /^(.*_wool|sandstone|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|wooden_.*|stone_(sword|shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|bone|magma_cream)$/; // feathers, flint, string and arrows are for the bow (archer.js)
+export async function room(c, free = 3, rock = 3) {
+  const { inv, bot } = c;
+  for (let k = 0; k < 24 && inv.freeSlots() < free; k++) {
+    const pile = inv.items.filter((i) => i.name === "netherrack" || i.name === "nether_bricks");
+    const i = inv.items.find((i) => TRASH.test(i.name)) ?? (pile.length > rock ? pile.sort((a, b) => a.count - b.count)[0] : null);
+    if (!i) { await inv.tidy({ keepFree: free }); break; }
+    await c.quietly("toss", () => bot.tossStack(i), 40);
+    await c.tick(2);
+  }
+}

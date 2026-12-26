@@ -3,6 +3,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { hot, install, leg, price } from "../nether/roam.js";
+import { room } from "../end/kit.js";
 import { route } from "../nether/trace.js";
 const { Vec3 } = vec3;
 
@@ -67,5 +68,6 @@ export default {
     } finally { c.survive.enabled = true; c.nav.halt(); }
     if (c.dimension === "nether") throw new Fail("portal_step", new Vec3(b.x, y, b.z).toString());
     await c.chunksLoaded();
+    await room(c, 14, 2); // the overworld fills the bag anew: logs, meat, string
   },
 };

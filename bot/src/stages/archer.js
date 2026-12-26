@@ -48,7 +48,7 @@ export default {
     if (!bow(c) && !need.string) { if (!(await c.act.make("stick", 3)) || !(await c.act.make("bow"))) return tree(c); return true; }
     const ready = Math.min(need.batches, c.inv.count("flint"), c.inv.count("feather"));
     if (ready && (ready === need.batches || !need.string)) {
-      if (!(await c.act.make("stick", ready)) || !(await c.act.craft("arrow", c.inv.count("arrow") + ready * 4))) return tree(c);
+      if (!(await c.act.make("stick", ready)) || !(await c.act.make("arrow", c.inv.count("arrow") + ready * 4))) return tree(c);
       return true;
     }
     if (c.inv.has(RAW) && meat(c) >= NEED.food) { try { await cook(c, { keep: 1 }); } catch (e) { if (e.reason !== "no_fuel") throw e; return tree(c); } return true; }
