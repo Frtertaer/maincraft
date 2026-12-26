@@ -12,7 +12,7 @@ import { MOBS } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
 import { escape, flow, magma, touched } from "./lava.js";
-import { burning, faces, hull, install as tube, shut } from "./tube.js";
+import { burning, faces, hull, install as tube, shut, watched } from "./tube.js";
 const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
@@ -396,7 +396,7 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
   // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
   c.tube = m === "mole" && (hot(c) || !!c.memory.fort || c.stage === "rods");
-  if (c.tube && faces(c).length) await hull(c);
+  if (c.tube && watched(c) && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
   const tube = c.tube;
   if (have < (tube ? 70 : 14)) { await gather(c, tube ? 130 : 64); c.tube = tube; } // the walled bridge eats up to seven blocks a metre

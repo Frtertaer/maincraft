@@ -197,6 +197,6 @@ export const BUILD = /^(cobblestone|cobbled_deepslate|netherrack|dirt|stone|deep
 /** bot.reserve: столько камня для кирок в стройку не идёт. */
 export function buildCount(bot) {
   let n = 0, stone = 0;
-  for (const i of bot.inventory.items()) if (BUILD.test(i.name)) { n += i.count; if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) stone += i.count; }
+  for (const i of bot.inventory.items()) if (BUILD.test(i.name) && !(bot.reserve && /_planks$/.test(i.name))) { n += i.count; if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) stone += i.count; }
   return n - Math.min(bot.reserve ?? 0, stone);
 }

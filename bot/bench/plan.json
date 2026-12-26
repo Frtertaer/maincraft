@@ -1,4 +1,3 @@
 { "branch": "claude/bot-rods", "jobs": [
-  { "name": "rods-hc", "from": 4601, "to": 4624, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true },
-  { "name": "rods", "from": 4651, "to": 4662, "perMachine": 3, "lanes": 2, "until": "rods", "minutes": 240, "note": "r2" }
+  { "name": "rods-hc", "from": 4701, "to": 4728, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r3: stone kept for pickaxes, walled bridges, looks from the walks" }
 ] }

@@ -92,12 +92,17 @@ async function inspect(c, bricks) {
     return out;
   };
   const near = (list, gap) => list.filter((p) => fresh(p) >= gap).sort((p, q) => dist(p, me) - dist(q, me)).slice(0, 12);
-  // order: where blazes were seen or heard; one look at the whole from a height; then along the walls, nearest first
+  // order: where several blazes were seen or heard (a single one may have wandered off from anywhere, the fortress itself
+  // breeds them too); one look at the whole from a height; from the middle of the walks, longest view first; along the walls
   let gap = 0, how = "blaze";
-  let goals = (m.fort.blazes ?? []).filter((q) => !q.done);
-  if (goals.length) goals = [goals.sort((p, q) => dist(p, me) - dist(q, me))[0]];
-  else if (from.length <= 2 && (goals = pick(bricks, 34)).length) { gap = 30; how = "high"; }
-  else for (gap of [22, 14]) { how = "along"; goals = near(bricks, gap); if (goals.length) break; }
+  const voices = (m.fort.blazes ?? []).filter((q) => !q.done);
+  const crowd = (q) => m.fort.blazes.filter((o) => dist(o, q) < 13).length;
+  const closest = (list) => list.sort((p, q) => dist(p, me) - dist(q, me)).slice(0, 1);
+  let goals = closest(voices.filter((q) => crowd(q) >= 3));
+  if (!goals.length && from.length <= 2 && (goals = pick(bricks, 34)).length) { gap = 30; how = "high"; }
+  if (!goals.length && (goals = walks(bricks, from, me)).length) how = "walk";
+  if (!goals.length) for (gap of [22, 14]) { how = "along"; goals = near(bricks, gap); if (goals.length) break; }
+  if (!goals.length && (goals = closest(voices)).length) how = "blaze";
   if (!goals.length) {
     how = "ring";
     // nothing new in sight: go round the seen part, near ring first
@@ -115,15 +120,33 @@ async function inspect(c, bricks) {
   let lastLook = 0;
   const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };
   // a cage in the open is seen from a ledge above it; one that is walled in by rock only through a hole beside it
-  const target = how === "high" ? vantage(c, goals, from, gap) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
+  const target = how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
   const ok = await leg(c, target, { timeout: 1500, until: found });
   const again = () => { lastLook = -99; return found(); };
   if (!found() && how === "high" && !(m.fort.blazes ?? []).length) await balcony(c, again); // not under fire
-  if (!found()) await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: 3 }));
+  if (!found()) await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: how === "walk" ? 5 : 3 }));
   if (how === "blaze") { goals[0].tries = (goals[0].tries ?? 0) + 1; goals[0].done = ok || goals[0].tries >= 2; }
   c.journal.log("fortress", { what: "look", from: c.where(), how, ok, bricks: bricks.length, gap, cage: found() });
   if (!ok && c.nav.feet().distanceTo(me) < 5) for (const p of goals) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
   return true;
+}
+
+/**
+ * Places on the walks from which much of them is seen: a hut of the bot's own blocks with a hole on each side. The cage
+ * stands at the end of a branch, a few steps over the floor, in line with the walk. Only floors that were seen count.
+ */
+function walks(bricks, from, me) {
+  const floor = new Set(), all = new Set(bricks.map((p) => `${p.x},${p.y},${p.z}`));
+  for (const p of bricks) if (!all.has(`${p.x},${p.y + 1},${p.z}`)) floor.add(`${p.x},${p.y},${p.z}`);
+  const run = (p, dx, dz) => { let n = 0, miss = 0; for (let k = 1; k <= 40 && miss < 3; k++) if (floor.has(`${p.x + dx * k},${p.y},${p.z + dz * k}`)) { n = k; miss = 0; } else miss++; return n; };
+  const out = [];
+  for (const p of bricks) {
+    if (!floor.has(`${p.x},${p.y},${p.z}`) || from.some((q) => Math.hypot(p.x - q.x, p.z - q.z) < 15 && Math.abs(p.y - q.y) < 9)) continue;
+    const r = [run(p, 1, 0), run(p, -1, 0), run(p, 0, 1), run(p, 0, -1)];
+    if (Math.min(...r) < 1 || Math.max(r[0] + r[1], r[2] + r[3]) < 9) continue; // the middle of a walk, not its edge
+    out.push({ p, s: r[0] + r[1] + r[2] + r[3] - dist(p, me) * 0.7 });
+  }
+  return out.sort((a, b) => b.s - a.s).slice(0, 4).map((q) => q.p);
 }
 
 /** Cells at the edge of open space, higher than the bricks and not far from them. */

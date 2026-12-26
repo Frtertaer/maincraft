@@ -87,6 +87,7 @@ const breathe = () => new Promise((r) => setImmediate(r));
  * @param opts.keep (x,y,z) => bool — клетки, которые нельзя копать (стенки будущего портала)
  * @param opts.swim цена клетки вплавь, opts.dive добавка, когда голова под водой
  * @param opts.guard () => string|null — пока ищем путь, игра идёт: угроза прерывает поиск
+ * @param opts.spend сколько блоков уходит на клетку моста (с бортами больше одного)
  * @param opts.diag, opts.jump false — без шагов наискосок и без прыжков через щель (туннель со стенами)
  * @param opts.waterCell надбавка за каждую клетку воды на пути
  * @param opts.extra (x,y,z,grid) => цена клетки по правилам этапа (Нижний мир: лава внизу, пол крепости)
@@ -117,6 +118,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   const own = opts.own || (() => false);
   const keep = opts.keep || null;
   const extra = opts.extra || null;
+  const spend = opts.spend ?? 1;
   const wade = opts.waterCell ?? 0; // надбавка за клетку воды: в туннеле вода значит затопленную пещеру
   const nether = /nether/.test(String(bot.game?.dimension || ""));
 
@@ -311,8 +313,8 @@ export async function findPath(bot, start, goal, opts = {}) {
           if (landed) add(nx, y - d, nz, RUN + 3 + d * 2 + c + alien(nx, y - d, nz, d) + hazard(nx, y - d, nz), M.DROP, i, 0);
         }
         // мост: опоры нет, ставим блок под ноги. По своду пещеры без брони не ходим: внизу ждут
-        if (stock > 0 && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir && !(openAir === Infinity && !own(nx, y - 1, nz))) {
-          add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, 1);
+        if (stock >= spend && !wet && grounded && !(belowF & F.STAND) && !(feet & (F.WATER | F.LOW)) && belowF & F.REPL && c < 1 + 2 * openAir && !(openAir === Infinity && !own(nx, y - 1, nz))) {
+          add(nx, y, nz, PLACE + RUN * 2 + hazard(nx, y, nz) * 0.4, M.BRIDGE, i, spend);
         }
       }
       // --- вверх на блок

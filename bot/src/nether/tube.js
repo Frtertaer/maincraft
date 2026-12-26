@@ -1,7 +1,7 @@
 /**
- * A tunnel that goes on where the rock ends. Every cell the bot steps into over open ground, lava or the void gets its
- * sides and its roof at once, so nothing sees the bot but through the front, and a hit from the front throws it back
- * into the tunnel, not off a bridge. Works as two hooks of the walker (before and after a step).
+ * A tunnel that goes on where the rock ends. Over a drop or lava every step gets rails: a block on each side at the height of
+ * the feet, a blow does not throw the bot over that. While blazes see it, the cell gets its walls and its roof as well, so
+ * nothing sees the bot but through the front. Works as two hooks of the walker (before and after a step).
  */
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
@@ -77,9 +77,38 @@ export async function hull(c, keep = [], at = null) {
       }
     }
     list = faces(c, f, keep);
-    if (list.length) c.journal.log("survive", { what: "hull", left: list.map((q) => [q.x - f.x, q.y - f.y, q.z - f.z].join("/")).join(" "), blocks: c.inv.countBlocks(), at: c.where() });
+    if (list.length) c.journal.log("survive", { what: "hull", left: list.map((q) => `${[q.x - f.x, q.y - f.y, q.z - f.z].join("/")}:${c.cells.name(q.x, q.y, q.z)}`).join(" "), blocks: c.inv.countBlocks(), at: c.where() });
     return list.length === 0;
   } finally { survive.enabled = was; }
+}
+
+/** Is there a fall or lava beside the cell (next to it, one step out)? */
+function brink(C, x, y, z) {
+  if (C.at(x, y, z) & F.LAVA) return true;
+  if (!(C.at(x, y, z) & OPEN)) return false;
+  for (let d = 1; d <= 4; d++) { const q = C.at(x, y - d, z); if (q & F.LAVA) return true; if (!(q & OPEN)) return false; }
+  return true;
+}
+/** Blocks at the height of the feet on the sides where a blow would throw the bot down. */
+async function rails(c, b, keep) {
+  const { act, nav, bot, survive } = c;
+  const C = c.cells.refresh();
+  const skip = new Set(keep.map((k) => k.join()));
+  const list = SIDES.map(([dx, dz]) => new Vec3(b.x + dx, b.y, b.z + dz)).filter((q) => !skip.has(`${q.x},${q.y},${q.z}`) && brink(C, q.x, q.y, q.z));
+  if (!list.length) return;
+  const was = survive.enabled;
+  survive.enabled = false;
+  try {
+    nav.halt();
+    const f = nav.feet();
+    if ((f.x !== b.x || f.z !== b.z) && (f.y !== b.y || !(await nav.trip.walker.center(b.x, b.z, 0.19, 30)))) return;
+    for (const q of list) if (!(await act.place(q, { tries: 1 })) && (await act.place(q.offset(0, -1, 0), { tries: 1 }))) await act.place(q, { tries: 1 });
+  } finally { survive.enabled = was; }
+}
+/** Blazes that see us now or did a moment ago. */
+export function watched(c) {
+  if (blazes(c, 34).some((e) => c.survive.canSee(e))) c.watchedAt = c.ticks;
+  return c.ticks - (c.watchedAt ?? -1e9) < 160;
 }
 
 /** Shut the cell and sit out the volley. */
@@ -97,7 +126,7 @@ export function install(c) {
   const trip = c.nav.trip;
   const plan = trip.plan.bind(trip);
   // walls stand at the corners: no steps across them, no leaps
-  trip.plan = (bot, s, goal, o = {}) => plan(bot, s, goal, c.tube && c.dimension === "nether" ? { ...o, diag: false, jump: false } : o);
+  trip.plan = (bot, s, goal, o = {}) => plan(bot, s, goal, c.tube && c.dimension === "nether" ? { ...o, diag: false, jump: false, spend: 4 } : o);
   w.hooks = {
     async before(path, i) {
       if (c.dimension === "nether" && c.ticks % 7 === 0 && digsLeft(c) < 6 && canMakePick(c)) return "no-pickaxe";
@@ -115,7 +144,7 @@ export function install(c) {
     async after(path, i) {
       if (!c.tube || c.dimension !== "nether" || c.inv.countBlocks() < 3) return;
       const a = path[i - 1], b = path[i], n = path[i + 1];
-      if (b.t === M.JUMP || b.t === M.DIAG) { await hull(c, n ? [[n.x, n.y, n.z], [n.x, n.y + 1, n.z]] : [], b); return; }
+      if (b.t === M.JUMP || b.t === M.DIAG) { if (watched(c)) await hull(c, n ? [[n.x, n.y, n.z], [n.x, n.y + 1, n.z]] : [], b); return; }
       const keep = [];
       if (a.x !== b.x || a.z !== b.z) {
         if (a.y >= b.y) keep.push([a.x, b.y + 1, a.z]);
@@ -126,6 +155,7 @@ export function install(c) {
         if (n.y > b.y) keep.push([b.x, b.y + 2, b.z]);
         if (n.y < b.y) keep.push([n.x, b.y, n.z], [n.x, b.y + 1, n.z]);
       }
+      if (!watched(c)) return rails(c, b, keep);
       if (faces(c, b, keep).length) await hull(c, keep, b);
     },
   };
