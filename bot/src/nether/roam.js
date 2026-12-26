@@ -29,7 +29,7 @@ export function install(c) {
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
-  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 56, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 30, shoots: true } });
+  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 68, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 30, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   const s = c.survive;
   // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
@@ -106,7 +106,7 @@ export function install(c) {
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
       const me = c.bot.entity.position;
-      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < 40 && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
+      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < (q.name === "ghast" ? 75 : 40) && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
       if (e) return { kind: "mob", name: e.name, id: e.id, d: +e.position.distanceTo(me).toFixed(1), shot: true };
     }
     return null;
@@ -116,7 +116,7 @@ export function install(c) {
   const hostiles = s.hostiles.bind(s);
   s.hostiles = (range) => {
     if (c.dimension !== "nether") return hostiles(range).filter((x) => x.d <= (USUAL[x.e.name] ?? 99));
-    return hostiles(range === undefined ? 60 : range).filter((x) => {
+    return hostiles(range === undefined ? 70 : range).filter((x) => {
       const n = x.e.name;
       if (n === "piglin") return !gilded(c) && (x.d <= 9 || (archer(x.e) && x.d <= 13)); // gold on the feet or the head makes them friendly
       if (n === "ghast") return aims(c, x.e); // they float everywhere: only one that shoots at us is worth stopping for
@@ -144,7 +144,7 @@ function aims(c, e) {
   return Object.values(c.bot.entities).some((q) => {
     if (q.name !== "fireball") return false;
     const v = q.velocity, d = q.position.distanceTo(me);
-    return d < 45 && (!v || (v.x === 0 && v.y === 0 && v.z === 0) || (me.x - q.position.x) * v.x + (me.y - q.position.y) * v.y + (me.z - q.position.z) * v.z > 0);
+    return d < 70 && (!v || (v.x === 0 && v.y === 0 && v.z === 0) || (me.x - q.position.x) * v.x + (me.y - q.position.y) * v.y + (me.z - q.position.z) * v.z > 0);
   });
 }
 /** Three fireballs from afar: stand behind the shield while they come, then five quiet seconds to go on. */
@@ -401,12 +401,12 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   if (digsLeft(c) < 90) await picks(c);
   const lim = { minY: Math.min(33, c.nav.feet().y), maxY: 118, extra: price(c), maxDrop: 3 };
   // every window, wall and bridge costs blocks, solid rock gives two a metre: short of them the way keeps to the rock
-  c.tube = m === "mole" && (hot(c) || !!c.memory.fort || c.stage === "rods");
+  c.tube = m === "mole";
   if (c.tube && watched(c) && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
   const tube = c.tube;
   if (have < (tube ? 100 : 14)) { await gather(c, tube ? 200 : 64); c.tube = tube; } // the walled bridge eats up to seven blocks a metre
-  const poor = have < 60 || c.tube || hot(c); // and so does one who has just been hunted
+  const poor = have < 60 || hot(c) || !!c.memory.fort || c.stage === "rods"; // and so does one who has just been hunted
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
 const WAY = process.env.WAY ?? "mole";
