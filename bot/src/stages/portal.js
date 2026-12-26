@@ -390,8 +390,12 @@ export const quarry = {
     const f = c.nav.feet(), n0 = stones(c), t0 = c.ticks;
     if (c.inv.freeSlots() < 4) await c.inv.tidy({ keepFree: 5 });
     c.quarryDir = (c.quarryDir ?? -1) + 1;
-    const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][c.quarryDir % 4];
-    await c.nav.go(goal.xz({ x: f.x + dx * 40, z: f.z + dz * 40 }, 2), { mode: "mole", timeout: 2600, stall: 600, soft: true, until: () => stones(c) >= QUARRY || digsLeft(c) < 20, plan: { cave: 40, openAir: 60, minY: f.y - 2, maxY: f.y + 6, maxNodes: 40000 } });
+    // through solid rock only: a walk along a cave gives nothing and its bridges eat what there was
+    const open = (x, y, z, g) => (g.f(x, y, z) & F.PASS ? 30 : 0) + (g.f(x, y + 1, z) & F.PASS ? 30 : 0) + (g.f(x, y - 1, z) & F.STAND ? 0 : 200);
+    for (let k = 0; k < 4 && stones(c) < QUARRY && digsLeft(c) >= 20; k++) {
+      const p = c.nav.feet();
+      await c.nav.go(goal.away([{ x: p.x, z: p.z }], 16), { mode: "mole", timeout: 900, stall: 400, soft: true, until: () => stones(c) >= QUARRY || digsLeft(c) < 20, plan: { cave: 60, openAir: 80, weight: 1.5, maxDrop: 2, minY: f.y - 2, maxY: f.y + 6, maxNodes: 40000, extra: open } });
+    }
     c.journal.note(`stone for pickaxes: ${n0} to ${stones(c)} in ${c.ticks - t0} ticks`);
     if (c.quarryDir >= 2 || stones(c) >= 150) c.remember({ quarried: true });
   },

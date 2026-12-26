@@ -264,6 +264,9 @@ export const Hatch = {
       if (idle > (seen ? 16 : 40)) break;
       await c.tick();
       if (f.volley()) break;
+      // somebody has come within its bite, and neither the blow nor the shield is ready: the door is quicker
+      const near = f.watchers(3).find((v) => v.e.name === "blaze" && v.d < 2.1);
+      if (near && !(f.up && c.ticks - f.upAt >= 5) && !f.ready(near.e)) break;
     }
     f.lower();
     await this.close_();
