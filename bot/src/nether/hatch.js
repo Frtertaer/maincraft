@@ -161,7 +161,7 @@ export const Hatch = {
     for (const q of this.ports()) {
       g.plates = this.plates(q.k);
       // one that sits right behind the door bites in the very tick it opens
-      if ((!bold || bot.health < 17) && mobs.some((e) => e.name === "blaze" && e.position.distanceTo(p) < 2.1 && seesMe(g, bot, e))) continue;
+      if ((!bold || bot.health < 17) && mobs.some((e) => e.name === "blaze" && e.position.distanceTo(p) < 2.2 && (q.lid ? seesMe(g, bot, e) : (e.position.x - x - 0.5) * q.dx + (e.position.z - z - 0.5) * q.dz > 0.45))) continue;
       for (const [ox, oz] of [[0, 0], [0.17, 0.17], [-0.17, 0.17], [0.17, -0.17], [-0.17, -0.17]]) {
         const a = { x: x + 0.5 + ox, y: p.y + (bot.entity.eyeHeight ?? 1.62), z: z + 0.5 + oz };
         for (const e of mobs) {
