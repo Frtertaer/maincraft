@@ -353,6 +353,7 @@ export function flankHop(bot, course, me, beacon, opts = {}) {
     for (const deg of SHORELINE_FLANK_DEG) {
       const sign = deg > 0 ? 1 : -1;
       if (strictSide && water.side && sign !== water.side) continue;
+      if (water.visitedSide === sign) continue;
       if (banned(deg)) continue;
       const angle = base + (deg * Math.PI) / 180;
       for (const step of SHORELINE_FLANK_STEPS) {
@@ -383,8 +384,8 @@ export function flankHop(bot, course, me, beacon, opts = {}) {
     }
   }
   if (!best) return null;
-  const previousBest = Number(water.bestDist);
-  if (!Number.isFinite(previousBest) || best.d < previousBest - 1) {
+  const previousBest = Number.isFinite(water.bestDist) ? water.bestDist : Infinity;
+  if (best.d <= previousBest - 2) {
     water.bestDist = best.d;
     water.flankMeters = 0;
   }
@@ -618,16 +619,32 @@ export async function bridgeStep(bot, ctx, course, me, beacon, opts = {}) {
     preferDir: water.bridge && Array.isArray(water.bridge.dir) ? water.bridge.dir : null,
   });
   if (!plan) {
-    // Only the cell(s) ahead, toward the beacon, can prove the far bank. A dry
-    // neighbour behind the bot is the causeway it already walked.
-    const forward = Array.isArray(water.bridge?.dir)
-      ? [water.bridge.dir]
-      : BUCKET_DIRS.filter(([sx, sz]) => sx * (Number(beacon.x) - from.x) + sz * (Number(beacon.z) - from.z) > 0);
-    const aheadDry = forward.some(([sx, sz]) => {
-      const v = surfaceColumn(bot, feet.x + sx, feet.z + sz, hint);
-      return !!v && !v.water && !v.fluid;
-    });
-    if (aheadDry && water.bridge) {
+    // m2b72: only the far side of the water proves the crossing. The launch
+    // bank or a dry neighbour behind it (dot <= 0 or zero placed blocks) is
+    // never a far bank.
+    const bridge = water.bridge && typeof water.bridge === "object" ? water.bridge : null;
+    const bdir = Array.isArray(bridge?.dir) ? bridge.dir : (bridge?.dir ? [bridge.dir.dx, bridge.dir.dz] : null);
+    const forward = (bdir
+      ? [bdir]
+      : BUCKET_DIRS.filter(([sx, sz]) => sx * (Number(beacon.x) - from.x) + sz * (Number(beacon.z) - from.z) > 0))
+      .find(([sx, sz]) => {
+        const v = surfaceColumn(bot, feet.x + sx, feet.z + sz, hint);
+        return !!v && !v.water && !v.fluid;
+      });
+    const bStart = bridge?.start;
+    const sdx = Number(bdir?.[0]) || 0;
+    const sdz = Number(bdir?.[1]) || 0;
+    const along = bridge && bStart ? (from.x - Number(bStart.x)) * sdx + (from.z - Number(bStart.z)) * sdz : 0;
+    const farDot = bridge?.farBank && bStart
+      ? (Number(bridge.farBank.x) - Number(bStart.x)) * sdx + (Number(bridge.farBank.z) - Number(bStart.z)) * sdz
+      : Infinity;
+    const spanW = Number(bridge?.waterWidth ?? bridge?.span ?? 0);
+    const atFar = !!bridge?.farBank && Math.floor(from.x) === Math.floor(Number(bridge.farBank.x)) && Math.floor(from.z) === Math.floor(Number(bridge.farBank.z));
+    const crossed = !!bridge && Number(bridge.placedCount ?? bridge.placed ?? 0) > 0 && along > 0
+      && (atFar || along >= farDot - 1.01 || (spanW > 0 && along >= spanW - 0.5));
+    const floor = blockAt(bot, feet.x, feet.y - 1, feet.z);
+    const dryFloor = !!floor && floor.boundingBox === "block" && !fluidName(floor.name) && !WATER_RE.test(normalizeName(floor.name));
+    if (crossed && dryFloor && (forward || atFar)) {
       water.bridge = null;
       return { ok: true, done: true, reason: "far-bank" };
     }
@@ -660,11 +677,27 @@ export async function bridgeStep(bot, ctx, course, me, beacon, opts = {}) {
   if (!placed || placed.boundingBox !== "block" || fluidName(placed.name)) {
     return { ok: false, reason: "place-unconfirmed" };
   }
-  water.bridge = water.bridge && typeof water.bridge === "object" ? water.bridge : { key: beacon.key };
+  water.bridge = water.bridge && typeof water.bridge === "object" ? water.bridge : {
+    key: beacon.key,
+    start: { x: feet.x, y: feet.y, z: feet.z },
+    dir: plan.dir,
+    lastConfirmedBlock: { x: feet.x, y: feet.y, z: feet.z },
+    farBank: { x: plan.far.x, y: plan.far.y, z: plan.far.z },
+    placed: 0,
+    placedCount: 0,
+    consecutiveFails: 0,
+    waterWidth: plan.width,
+    waterY: plan.waterY,
+  };
   water.bridge.key = beacon.key;
-  water.bridge.placed = (Number(water.bridge.placed) || 0) + 1;
-  water.bridge.waterY = plan.waterY;
   water.bridge.dir = plan.dir;
+  if (!water.bridge.farBank) water.bridge.farBank = { x: plan.far.x, y: plan.far.y, z: plan.far.z };
+  if (!(Number(water.bridge.waterWidth) > 0)) water.bridge.waterWidth = plan.width;
+  water.bridge.placed = (Number(water.bridge.placed) || 0) + 1;
+  water.bridge.placedCount = (Number(water.bridge.placedCount) || 0) + 1;
+  water.bridge.lastConfirmedBlock = { x: target.x, y: plan.waterY + 1, z: target.z };
+  water.bridge.consecutiveFails = 0;
+  water.bridge.waterY = plan.waterY;
   return {
     ok: true,
     placed: true,

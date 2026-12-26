@@ -40,7 +40,7 @@ import {
   paceHop as shorelinePaceHop,
   shoreDescentHop,
   sectorWaterCovered,
-  SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
+  SHORELINE_BRIDGE_MIN_COBBLE, SHORELINE_FLANK_BUDGET_M, SHORELINE_HILL_STEPS, SHORELINE_SECTOR_FAIL_LIMIT, SHORELINE_WATER_TTL_MS,
   findBridgeLaunchPlan, surfaceColumn, terrainScore, waterlineExitHop, waterState,
 } from "./shoreline.js";
 import { executeSpeedrunCastStep } from "./speedrun-cast.js";
@@ -7386,12 +7386,14 @@ async function seekLavaStep(bot, ctx, opts = {}) {
       let hop = null;
       let waterMode = false;
       let crossed = false;
-      if (ray.blocked || shoreHandoff) {
+      const budgetLeft = () => (gotoBudget ? Math.max(0, Number(gotoBudget.max ?? 2) - Number(gotoBudget.count ?? gotoBudget.used ?? 0)) : 2);
+      if (ray.blocked || shoreHandoff || Number(course?.beaconWater?.bridge?.placed) > 0) {
         // m2j8: the confirmed beacon's straight ray is real water. Lock one
         // bank (Bug2), walk it in dry hops, and only a stalled flank hands the
         // crossing to the dry cobble causeway. No silent beaconHop=null.
         waterMode = true;
         const water = waterState(course, beacon.key);
+        if (!Number.isFinite(water.bestBeaconDist)) water.bestBeaconDist = Infinity; if (!Number.isFinite(water.stagnantMeters)) water.stagnantMeters = 0;
         if (beacon.shoreOnly === true || course.shoreHandoff === beacon.key || (shoreHandoff && !ray.blocked)) {
           hop = shoreDescentHop(bot, at, beacon, {
             banned: (x, z) => scoutHopBanned(course, x, Math.floor(at.y), z),
@@ -7408,8 +7410,12 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked at ${ray.at?.x ?? Math.round(at.x)},${ray.at?.z ?? Math.round(at.z)} -> flank ${hop.deg}° at ${Math.round(hop.step)}m (shore side ${hop.side > 0 ? "left" : "right"}${water.locked ? ", locked" : ""}${hop.stalled ? ", bridge next" : ""})`);
         }
         const bridgeActive = !!(water.bridge && typeof water.bridge === "object" && Number(water.bridge.placed) > 0);
-        if (bridgeActive || !hop || hop.stalled) {
+        const stagnantBridge = Number(water.stagnantMeters) >= SHORELINE_FLANK_BUDGET_M && (!hop || dist(at, beacon) >= Number(hop.d ?? dist(at, beacon)) - 2);
+        if (bridgeActive || !hop || hop.stalled || stagnantBridge) {
           for (let bridgeTries = 0; bridgeTries < 2; bridgeTries += 1) {
+          const activeNow = !!(water.bridge && typeof water.bridge === "object" && Number(water.bridge.placed) > 0);
+          const shieldUp = bot?._combatReflex?._blocking === true || (bot?.usingHeldItem === true && normalizeName(bot?.inventory?.slots?.[45]?.name || "") === "shield");
+          if (budgetLeft() < 1 || shieldUp || !footingSafe(bot)) { if (activeNow) return waiting(`lava beacon ${beacon.key} causeway step deferred (${budgetLeft() < 1 ? `goto budget spent ${gotoBudget?.used ?? gotoBudget?.count ?? 0}/${gotoBudget?.max ?? 2}` : shieldUp ? "shield raised" : "unsafe footing"}) — not placing a block (${countAny(bot, COBBLE_RE)} cobble)`, { reason: "seek-lava-pool", expectedWait: true }); break; }
           const bridged = await shorelineBridgeStep(bot, ctx, course, posOf(bot?.entity?.position) || at, beacon, {
             minCobble: SHORELINE_BRIDGE_MIN_COBBLE,
             maxWidth: 28,
@@ -7443,7 +7449,6 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             if (!spendGotoBudget(gotoBudget)) {
               return blocked(`lava beacon bridge hop budget spent (${gotoBudget.used}/${gotoBudget.max} gotos)`, { reason: "seek-lava-pool" });
             }
-            await equipCheapestPickaxe(bot, ctx);
             const before = dist(at, beacon);
             const walked = await scoutGoto(bot, ctx, { x: bridged.hop.x, y: bridged.hop.y, z: bridged.hop.z, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS) });
             const after = posOf(bot?.entity?.position) || at;
@@ -7486,7 +7491,21 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             }
             continue;
           } else if (bridged) {
-            ctx.log?.(`[pool] far beacon ${beacon.key} beaconHop=null water-blocked -> ${hop ? "bridge not ready, keeping the shore flank" : "no dry flank and no bridge"} (${bridged.reason}${bridged.need ? `, need ${bridged.need} cobble` : ""})`);
+            if (activeNow && water.bridge && typeof water.bridge === "object") {
+              const bw = water.bridge, why = bridged.message || bridged.reason, fails = (Number(bw.consecutiveFails) || 0) + 1;
+              bw.consecutiveFails = fails; ctx.log?.(`[bridge] place-failed ${beacon.key} causeway step (${bridged.reason}: ${why}) ${fails}/3`);
+              if (fails <= 3) {
+                const lcb = bw.lastConfirmedBlock, cur = posOf(bot?.entity?.position) || at;
+                if (lcb && Math.hypot(Number(cur.x) - Number(lcb.x), Number(cur.z) - Number(lcb.z)) > 0.9 && budgetLeft() >= 1 && spendGotoBudget(gotoBudget)) {
+                  const back = await scoutGoto(bot, ctx, { x: Number(lcb.x) + 0.5, y: Number(lcb.y), z: Number(lcb.z) + 0.5, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS) });
+                  if (back?.ok !== false && !feetInWater(bot)) return acted(`lava beacon ${beacon.key} causeway recovery: back on lastConfirmedBlock ${Math.round(lcb.x)},${Math.round(lcb.y)},${Math.round(lcb.z)} after ${bridged.reason} (${fails}/3)`, { reason: "seek-lava-pool" });
+                }
+                return waiting(`lava beacon ${beacon.key} causeway step deferred (${bridged.reason}: ${why}) — keeping the active bridge (${fails}/3)`, { reason: "seek-lava-pool", expectedWait: true });
+              }
+              bw.consecutiveFails = 0; water.bridge = null; ctx.log?.(`[pool] far beacon ${beacon.key} causeway reset safely after ${fails} step failures — re-planning from the bank`);
+              return acted(`lava beacon ${beacon.key} causeway reset after ${fails} step failures — re-planning from the bank`, { reason: "seek-lava-pool" });
+            }
+            ctx.log?.(bridged.reason === "place-failed" ? `[bridge] place-failed ${beacon.key}: ${bridged.message || bridged.reason}` : `[pool] far beacon ${beacon.key} beaconHop=null water-blocked -> ${hop ? "bridge not ready, keeping the shore flank" : "no dry flank and no bridge"} (${bridged.reason}${bridged.need ? `, need ${bridged.need} cobble` : ""})`);
             break;
           }
           }
@@ -7523,7 +7542,6 @@ async function seekLavaStep(bot, ctx, opts = {}) {
           return blocked(`lava beacon hop budget spent (${gotoBudget.used}/${gotoBudget.max} gotos)`, { reason: "seek-lava-pool" });
         }
         const before = dist(at, beacon);
-        await equipCheapestPickaxe(bot, ctx);
         const hpStart = Number(bot.health);
         let result = { ok: false, message: "no dry beacon hop" };
         const hopStart = performance.now();
@@ -7581,12 +7599,15 @@ async function seekLavaStep(bot, ctx, opts = {}) {
             { reason: "seek-lava-pool" }
           );
         }
+        const wst = waterState(course, beacon.key);
+        if (!Number.isFinite(wst.bestBeaconDist)) wst.bestBeaconDist = Infinity; if (!Number.isFinite(wst.stagnantMeters)) wst.stagnantMeters = 0;
+        const improved = left <= wst.bestBeaconDist - 2, lateralHop = hop.descent === true || Math.abs(Number(hop.deg) || 0) >= 30;
+        if (improved) wst.bestBeaconDist = left; if (lateralHop && movedFromAt >= 3) wst.stagnantMeters += movedFromAt;
         if (before - left >= 2) {
           // m2j5: a hop that really closed the lake distance breaks the useless
           // lateral streak. Three flanks followed by a 15.93m approach and one
           // more flank must leave fails at zero.
-          beacon.fails = 0;
-          beacon.lateralStreak = 0;
+          if (improved) { beacon.fails = 0; beacon.lateralStreak = 0; }
           deleteBeaconEmpty(course, beacon.key);
           if (!waterMode && Math.abs(Number(hop.deg) || 0) < 30) {
             const same = course.beaconPace && String(course.beaconPace.key) === String(beacon.key);
@@ -7617,10 +7638,25 @@ async function seekLavaStep(bot, ctx, opts = {}) {
         if (lateral && movedEnough) {
           deleteBeaconEmpty(course, beacon.key);
           if (waterMode) {
-            // m2j8: a locked shoreline detour is the route, not a useless
-            // flank. Only a hop with no real movement may count as a fail.
-            beacon.fails = 0;
-            beacon.lateralStreak = 0;
+            if (improved) { beacon.fails = 0; beacon.lateralStreak = 0; }
+            if (!improved && wst.stagnantMeters >= SHORELINE_FLANK_BUDGET_M) {
+              wst.stagnantMeters = 0;
+              const bBans = state._bridgeLaunchBans || (state._bridgeLaunchBans = {});
+              const launch = findBridgeLaunchPlan(bot, after, beacon, { maxWidth: 28, isBanned: (x, z) => Number(bBans[`${x},${z}`]) > Date.now(), waterY: ray.at?.y });
+              if (launch && launch.dist <= 0.5) { wst.stalled = true; return acted(`lava beacon ${beacon.key} 48m stagnation at the bridge start ${launch.launch.x},${launch.launch.y},${launch.launch.z} — crossing the water next`, { reason: "seek-lava-pool" }); }
+              if (launch && budgetLeft() >= 1 && spendGotoBudget(gotoBudget)) {
+                const walked = await scoutGoto(bot, ctx, { x: launch.launch.x + 0.5, y: launch.launch.y, z: launch.launch.z + 0.5, range: 0.7, timeoutMs: Math.min(6000, SCOUT_TIMEOUT_MS) });
+                return acted(`lava beacon ${beacon.key} 48m stagnation — dry bridge start approach ${launch.launch.x},${launch.launch.y},${launch.launch.z} (${Math.round(launch.dist)}m, dry far bank ${launch.plan.far.x},${launch.plan.far.z})${walked?.ok === false ? ` (${walked.message || "no route"})` : ""}`, { reason: "seek-lava-pool" });
+              }
+              if (launch) return waiting(`lava beacon ${beacon.key} 48m stagnation — bridge start ${launch.launch.x},${launch.launch.y},${launch.launch.z} waits for the next beat budget`, { reason: "seek-lava-pool", expectedWait: true });
+              if (!wst.sideSwitched) {
+                const prevSide = Number(wst.side) || hop.side || 1;
+                wst.visitedSide = prevSide; wst.side = -prevSide; wst.sideSwitched = true; wst.locked = true; wst.stuck = 0; wst.stagnantMeters = 0;
+                ctx.log?.(`[pool] far beacon ${beacon.key} 48m stagnation without a bridge start — switching shore side ${prevSide > 0 ? "left" : "right"} -> ${wst.side > 0 ? "left" : "right"} (${prevSide > 0 ? "left" : "right"} sector recorded, beacon kept)`);
+                return acted(`lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: 48m lateral stagnation without a bridge start — switching the shore flank to the ${wst.side > 0 ? "left" : "right"} side (passed sector recorded, beacon un-banned)`, { reason: "seek-lava-pool" });
+              }
+              return acted(`lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: 48m stagnation on the second shore side and no bridge start — beacon kept`, { reason: "seek-lava-pool" });
+            }
             return acted(
               `lava beacon ${beacon.count} sources at ${beacon.x},${beacon.y},${beacon.z}: shoreline flank ${hop.deg}° to ${hop.x},${hop.y},${hop.z} moved ${Math.round(movedFromAt)}m (${Math.round(left)}m left, water still blocks the direct ray)`,
               { reason: "seek-lava-pool" }
