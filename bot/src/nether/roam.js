@@ -47,6 +47,12 @@ export function install(c) {
     const e = c.bot.entities[threat.id];
     if (!e) return;
     if (threat.name === "enderman") return stare(c);
+    // on a post or in a den with an angry enderman outside: whatever else is there, the way down is worse
+    if (c.perch?.up() && c.perch.wild(40).length) {
+      c.journal.log("survive", { what: "stay", mob: threat.name, d: threat.d, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (threat.name === "ghast") await ghast(c, threat.id);
+      return s.mute("mob", 40);
+    }
     if (threat.name === "blaze" && s.gap(e) > 3) {
       // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
       const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));

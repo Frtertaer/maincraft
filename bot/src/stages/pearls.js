@@ -64,7 +64,7 @@ async function search(c) {
 }
 
 /** A full bag picks up no pearls. What the route needs no more goes first, then the rock beyond three stacks. */
-const TRASH = /^(.*_wool|sandstone|feather|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|gravel|flint|wooden_.*|stone_(sword|shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|string|bone|arrow|magma_cream)$/;
+const TRASH = /^(.*_wool|sandstone|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|wooden_.*|stone_(sword|shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|bone|magma_cream)$/; // feathers, flint, string and arrows are for the bow (archer.js)
 async function room(c, free = 3) {
   const { inv, bot } = c;
   for (let k = 0; k < 24 && inv.freeSlots() < free; k++) {
