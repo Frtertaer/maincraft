@@ -264,7 +264,8 @@ async function skylight(c, seen) {
     if (performance.now() - slice > 12) { await c.tick(); C.refresh(); slice = performance.now(); }
   }
   list.sort((a, b) => b.s - a.s);
-  const ok = !!list.length && !!(await leg(c, goal.any(list.slice(0, 8).map((q) => goal.at(new Vec3(q.x, q.y, q.z)))), { timeout: 1200, until: seen, plan: { weight: 1.6 } }));
+  const ok = !!list.length && !!(await leg(c, goal.any(list.slice(0, 8).map((q) => goal.at(new Vec3(q.x, q.y, q.z)))), { timeout: 2000, until: seen, plan: { weight: 1.6 } }));
+  for (let t = 0; t < 400 && c.sight.prepare(96); t++) await c.tick();
   if (ok && !seen()) await balcony(c, seen);
   const saw = seen();
   c.journal.log("fortress", { what: "skylight", ok, saw, places: list.length, from: c.where(), ticks: c.ticks - t0 });

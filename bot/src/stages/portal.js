@@ -73,12 +73,14 @@ function rockAt(C, p, dig) {
 }
 
 /** Closest place in solid rock where the whole shape fits, a few steps away from the lake. */
-function pickSite(c, near, lake) {
+function pickSite(c, near, lake, wide = false) {
   const C = c.cells.refresh();
   const cand = [];
-  for (let dx = -16; dx <= 16; dx++) for (let dz = -16; dz <= 16; dz++) for (let dy = -3; dy <= 10; dy++) {
-    const d = Math.hypot(dx, dz) + Math.abs(dy) * 1.5;
-    if (d < 4 || d > 20) continue;
+  // a lake on a mountain side has caves and air all around: then the rock deeper down and farther off will do
+  const R = wide ? 34 : 16, low = wide ? -32 : -3, step = wide ? 2 : 1;
+  for (let dx = -R; dx <= R; dx += step) for (let dz = -R; dz <= R; dz += step) for (let dy = low; dy <= 10; dy += step) {
+    const d = Math.hypot(dx, dz) + Math.abs(dy) * (wide ? 1 : 1.5);
+    if (d < 4 || d > (wide ? 44 : 20)) continue;
     cand.push([d, near.x + dx, near.y + dy, near.z + dz]);
   }
   cand.sort((a, b) => a[0] - b[0]);
@@ -94,7 +96,7 @@ function pickSite(c, near, lake) {
     }
   }
   c.journal.log("note", { text: `no solid rock for the frame, ${tested} places looked at` });
-  return null;
+  return wide ? null : pickSite(c, near, lake, true);
 }
 
 const isObsidian = (c, p) => c.cells.nameAt(p) === "obsidian";
