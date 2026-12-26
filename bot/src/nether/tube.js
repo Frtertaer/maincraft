@@ -26,6 +26,13 @@ export function volley(c) {
   return Object.values(c.bot.entities).some((e) => /fireball$/.test(e.name ?? "") && e.position.distanceTo(me) < 22 && (!e.velocity || (me.x - e.position.x) * e.velocity.x + (me.y - e.position.y) * e.velocity.y + (me.z - e.position.z) * e.velocity.z >= 0));
 }
 
+/** The first ball of a volley leaves in half a second, or is already on its way. */
+export function imminent(c) {
+  if (blazes(c, 34).some((e) => burning(c, e) > 46 && c.survive.canSee(e))) return true;
+  const me = c.bot.entity.position;
+  return Object.values(c.bot.entities).some((e) => e.name === "small_fireball" && e.position.distanceTo(me) < 14 && (!e.velocity || (me.x - e.position.x) * e.velocity.x + (me.y - e.position.y) * e.velocity.y + (me.z - e.position.z) * e.velocity.z > 0));
+}
+
 /** Open cells around the cell `f`: sides at both heights and the one over the head. */
 export function faces(c, f = c.nav.feet(), keep = []) {
   const C = c.cells.refresh();
@@ -61,6 +68,7 @@ export async function hull(c, keep = [], at = null) {
     const rank = (q) => (foe ? -((q.x - f.x) * Math.sign(foe.x - p.x) * Math.min(3, Math.abs(foe.x - p.x)) + (q.z - f.z) * Math.sign(foe.z - p.z) * Math.min(3, Math.abs(foe.z - p.z))) : 0) + (q.y - f.y) * 0.01 + (q.y === f.y + 2 ? 1 : 0);
     list.sort((a, b) => rank(a) - rank(b));
     for (const q of list) {
+      if (list.length > 2 && imminent(c)) return false; // no time for walls: the shield first
       if (!(c.cells.refresh().at(q.x, q.y, q.z) & OPEN)) continue;
       if (await act.place(q, { tries: 1 })) continue;
       if (q.y === f.y) await nav.plug(q); // over a drop: lay its foot first

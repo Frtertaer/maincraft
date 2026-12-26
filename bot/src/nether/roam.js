@@ -12,7 +12,7 @@ import { MOBS } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
 import { escape, flow, magma, touched } from "./lava.js";
-import { burning, faces, hull, install as tube, vent, watched } from "./tube.js";
+import { burning, faces, hull, imminent, install as tube, vent, watched } from "./tube.js";
 const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
@@ -48,7 +48,7 @@ export function install(c) {
     if (!e) return;
     if (threat.name === "blaze" && s.gap(e) > 3) {
       // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
-      const ok = c.inv.countBlocks() >= 4 && (await vent(c));
+      const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));
       c.journal.log("survive", { what: "vent", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
       if (!ok) return parry(c);
       if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
