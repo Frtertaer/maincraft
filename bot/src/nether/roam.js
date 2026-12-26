@@ -46,7 +46,7 @@ export function install(c) {
     if (c.dimension !== "nether") return usual(threat);
     const e = c.bot.entities[threat.id];
     if (!e) return;
-    if (threat.name === "enderman") return stare(c, e);
+    if (threat.name === "enderman") return stare(c);
     if (threat.name === "blaze" && s.gap(e) > 3) {
       // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
       const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));
@@ -103,7 +103,7 @@ export function install(c) {
     if (!s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
     if (touched(c)) return { kind: "lava" }; // before everything else: the feet can be on dry stone while the body burns
     if (t) return t;
-    if ((s.cool.get("mob") ?? -1) <= c.ticks && !c.perch?.up() && exposed(c)) { const e = angry(c); if (e) return { kind: "mob", name: "enderman", id: e.id, d: +e.position.distanceTo(c.bot.entity.position).toFixed(1) }; }
+    if ((s.cool.get("mob") ?? -1) <= c.ticks && !c.perch?.up() && !c.perch?.raised() && exposed(c)) { const e = angry(c, 5.5); if (e) return { kind: "mob", name: "enderman", id: e.id, d: +e.position.distanceTo(c.bot.entity.position).toFixed(1) }; }
     if ((s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c))) return { kind: "lava", what: "flow" };
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
@@ -244,7 +244,7 @@ async function retreat(c, from) {
 }
 
 /** Three blocks down and a lid overhead: nothing in the Nether digs. False when the ground does not allow it. */
-export async function burrow(c) {
+export async function burrow(c, calm = async () => {}) {
   const { cells: C, act, nav, bot } = c;
   await nav.settle();
   const f = nav.feet();
@@ -255,6 +255,7 @@ export async function burrow(c) {
   }
   await nav.center();
   for (let d = 1; d <= 3; d++) {
+    await calm();
     if (pressed(c)) return false;
     if (!(await act.dig(new Vec3(f.x, f.y - d, f.z)))) return false;
     for (let w = 0; w < 14 && !(bot.entity.onGround && bot.entity.position.y < f.y - d + 0.1); w++) await c.tick();
@@ -335,7 +336,7 @@ export async function balcony(c, look) {
 }
 
 /** The nearest enderman that is after us. */
-const angry = (c) => Object.values(c.bot.entities).filter((q) => q.name === "enderman" && q.isValid && c.survive.gap(q) < 4 && screams(c, q) && c.survive.canSee(q)).sort((a, b) => c.survive.gap(a) - c.survive.gap(b))[0];
+const angry = (c, r = 4) => Object.values(c.bot.entities).filter((q) => q.name === "enderman" && q.isValid && c.survive.gap(q) < r && screams(c, q) && c.survive.canSee(q)).sort((a, b) => c.survive.gap(a) - c.survive.gap(b))[0];
 /** Is there room for something three blocks tall within reach of its arms? */
 function exposed(c) {
   const C = c.cells, f = c.nav.feet();
@@ -344,21 +345,46 @@ function exposed(c) {
 }
 
 /**
- * An angry enderman at arm's length: it freezes while it is looked in the eyes and jumps away when that happens from less than
- * four blocks. The seconds until it is back are enough for a hole with a lid.
+ * An angry enderman nearby. Looked in the eyes it stands still, and from less than four blocks it jumps away. So the eyes
+ * stay on it while the feet close the gap: it never gets to strike. The seconds until it is back are enough for a post or
+ * a hole.
  */
-async function stare(c, e) {
+export async function repel(c, limit = 100) {
+  const { bot } = c, t0 = c.ticks;
+  try {
+    for (let calm = 0; calm < 2 && c.ticks - t0 < limit;) {
+      const q = angry(c, 5.5);
+      calm = q ? 0 : calm + 1;
+      if (q) {
+        const p = bot.entity.position, d = q.position.distanceTo(p);
+        const C = c.cells.refresh(), k = 0.8 / Math.max(0.1, Math.hypot(q.position.x - p.x, q.position.z - p.z));
+        const x = Math.floor(p.x + (q.position.x - p.x) * k), z = Math.floor(p.z + (q.position.z - p.z) * k), y = Math.floor(p.y + 0.01);
+        const firm = !!(C.at(x, y - 1, z) & F.STAND) && !((C.at(x, y, z) | C.at(x, y + 1, z)) & F.LAVA);
+        const go = d >= 3.8 && firm;
+        // no way towards it: let it come
+        if (d >= 3.95 && !firm && c.ticks - t0 > 20) await bot.look(bot.entity.yaw, 1.45, true);
+        else await bot.lookAt(q.position.offset(0, 2.55, 0), true);
+        bot.setControlState("forward", go);
+        bot.setControlState("jump", go && !!bot.entity.isCollidedHorizontally);
+      } else { bot.setControlState("forward", false); bot.setControlState("jump", false); }
+      if (q || calm < 2) await c.tick();
+    }
+  } finally { c.nav.halt(); }
+  return !angry(c, 5);
+}
+async function stare(c) {
   c.nav.halt();
-  const t0 = c.ticks, hp = c.bot.health;
-  for (let t = 0, calm = 0; t < 60 && calm < 3; t++) {
-    const q = angry(c);
-    calm = q ? 0 : calm + 1;
-    if (q) await c.bot.lookAt(q.position.offset(0, 2.55, 0), true);
-    await c.tick();
+  const t0 = c.ticks, hp = c.bot.health, perch = c.perch;
+  let how = "post";
+  if (!perch?.raised()) {
+    const gallery = async () => !!perch?.shaft() && (await perch.dig());
+    if (!(await gallery())) await repel(c);
+    const site = perch?.site(1, false); // not a step farther
+    if (perch?.up() || (await gallery())) how = "den";
+    else if (!site || !(await perch.climb(site, () => repel(c)))) how = (await burrow(c, () => repel(c))) ? "pit" : (await c.nav.bunker()) ? "walls" : "none";
   }
-  const ok = (await burrow(c)) || (await c.nav.bunker());
-  c.journal.log("survive", { what: "stare", mob: "enderman", ok, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), ticks: c.ticks - t0, at: c.where() });
-  if (ok) await c.survive.rest({ min: 10, max: 1500, to: 19 });
+  c.journal.log("survive", { what: "stare", mob: "enderman", how, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), ticks: c.ticks - t0, at: c.where() });
+  if (how === "post") { await perch.heal(19); c.survive.mute("mob", 20); } else if (how === "pit" || how === "walls") await c.survive.rest({ min: 10, max: 1500, to: 19 });
 }
 
 /** Stand still, face the ghast and return its fireballs. Ends when it is dead, gone or out of sight for a while. */

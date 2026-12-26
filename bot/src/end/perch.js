@@ -7,7 +7,7 @@ import vec3 from "vec3";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
 import { screams } from "../core/survive.js";
-import { burrow } from "../nether/roam.js";
+import { burrow, repel } from "../nether/roam.js";
 const { Vec3 } = vec3;
 
 const HEAD = 2.55; // eye height of an enderman
@@ -60,13 +60,14 @@ export class Perch {
   }
 
   /** Walk to the site and raise the column. */
-  async climb(s) {
+  async climb(s, calm = async () => {}) {
     const { c } = this;
     const floor = new Vec3(s.x, s.y, s.z);
     this.top = new Vec3(s.x, s.top, s.z);
     this.foot = floor;
     if (!(await c.nav.go(goal.at(floor), { timeout: 500, stall: 200, soft: true }))) return this.fail(s);
     for (let y = s.y; y < s.top; y++) {
+      await calm();
       const r = await c.nav.trip.walker._pillar({ x: s.x, y, z: s.z }, { x: s.x, y: y + 1, z: s.z }, () => c.nav.guard());
       if (!r.ok) return this.fail(s);
     }
@@ -74,6 +75,13 @@ export class Perch {
     return true;
   }
   fail(s) { this.bad.add(`${s.x},${s.y},${s.z}`); this.top = null; return false; }
+  /** At the bottom of a hole one block wide that is open above: whoever drops in lands on the bot. */
+  shaft() {
+    const C = this.c.cells.refresh(), f = this.c.nav.feet();
+    return !!(C.at(f.x, f.y + 2, f.z) & F.PASS) && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => [0, 1].every((h) => !(C.at(f.x + dx, f.y + h, f.z + dz) & F.PASS)));
+  }
+  /** On top of a finished post. */
+  raised() { const p = this.c.bot.entity.position; return !!this.top && Math.hypot(p.x - this.top.x - 0.5, p.z - this.top.z - 0.5) < 0.8 && p.y > this.top.y - 0.3; }
   up() {
     const p = this.c.bot.entity.position;
     if (this.den) return Math.hypot(p.x - this.den.x - 0.5, p.z - this.den.z - 0.5) < 0.6 && Math.abs(p.y - this.den.y) < 0.6;
@@ -89,14 +97,15 @@ export class Perch {
     const { c } = this;
     const no = (why) => { this.why = why; return false; };
     this.why = null;
-    if (!c.nav.sealed() && !(await burrow(c))) return no("burrow");
-    await c.survive.rest({ min: 1, max: 1500, to: 19 });
+    const shaft = this.shaft();
+    if (!shaft && !c.nav.sealed() && !(await burrow(c, () => repel(c)))) return no("burrow");
+    if (!shaft) await c.survive.rest({ min: 1, max: 1500, to: 19 });
     const C = c.cells.refresh(), f = c.nav.feet();
     const rock = (x, y, z) => !!(C.at(x, y, z) & F.STAND) && !(C.at(x, y, z) & F.FALL);
     // the pit itself: open sky above the lid, else nobody can get in
     let lid = f.y + 2;
     while (lid < f.y + 5 && C.at(f.x, lid, f.z) & F.PASS) lid++;
-    if (!(C.at(f.x, lid + 1, f.z) & F.PASS) || !(C.at(f.x, lid, f.z) & F.DIG)) return no(`lid ${lid - f.y}`);
+    if (!shaft && (!(C.at(f.x, lid + 1, f.z) & F.PASS) || !(C.at(f.x, lid, f.z) & F.DIG))) return no(`lid ${lid - f.y}`);
     // holes in the walls of the side gallery are filled up from inside
     const plan = ([dx, dz]) => {
       const holes = [];
@@ -114,7 +123,7 @@ export class Perch {
       return { dir: [dx, dz], holes };
     };
     const best = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(plan).filter(Boolean).sort((a, b) => a.holes.length - b.holes.length)[0];
-    if (!best || best.holes.length > 6) return no("sides");
+    if (!best || best.holes.length > 3) return no("sides");
     const { dir, holes } = best;
     const at = (k, h) => new Vec3(f.x + dir[0] * k, f.y + h, f.z + dir[1] * k);
     for (const k of [1, 2]) {
@@ -122,7 +131,7 @@ export class Perch {
       for (const q of holes.filter((q) => q.k === k).sort((a, b) => a.p.y - b.p.y)) if (!(await c.act.place(q.p))) return no("wall");
     }
     if (!(await c.nav.go(goal.at(at(1, 0)), { timeout: 60, stall: 40, soft: true, plan: { canDig: false } }))) return no("step");
-    if (!(await c.act.dig(new Vec3(f.x, lid, f.z)))) return no("open");
+    if (!shaft && !(await c.act.dig(new Vec3(f.x, lid, f.z)))) return no("open");
     await c.nav.go(goal.at(at(2, 0)), { timeout: 60, stall: 40, soft: true, plan: { canDig: false } });
     await c.nav.center();
     this.den = at(2, 0);
@@ -146,6 +155,7 @@ export class Perch {
     if (!this.top) return;
     const { x, z } = this.top;
     for (let y = this.top.y - 1; y >= this.foot.y; y--) {
+      if (y < this.top.y - 2) await repel(c);
       await c.act.dig(new Vec3(x, y, z));
       for (let t = 0; t < 12 && !(c.bot.entity.onGround && c.bot.entity.position.y < y + 0.1); t++) await c.tick();
     }

@@ -59,22 +59,38 @@ async function search(c) {
   if (!(await scout(c, { key: "forestStops", look }))) throw new Fail("no_forest");
 }
 
+/** A full bag picks up no pearls. What the route needs no more goes first, then the rock beyond three stacks. */
+const TRASH = /^(.*_wool|sandstone|feather|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|gravel|flint|wooden_.*|stone_(sword|shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|string|bone|arrow|magma_cream)$/;
+async function room(c, free = 3) {
+  const { inv, bot } = c;
+  for (let k = 0; k < 24 && inv.freeSlots() < free; k++) {
+    const rock = inv.items.filter((i) => i.name === "netherrack");
+    const i = inv.items.find((i) => TRASH.test(i.name)) ?? (rock.length > 3 ? rock.sort((a, b) => a.count - b.count)[0] : null);
+    if (!i) { await inv.tidy({ keepFree: free }); break; }
+    await c.quietly("toss", () => bot.tossStack(i), 40);
+    await c.tick(2);
+  }
+}
+
 async function hunt(c, perch, wild) {
   c.tube = false;
-  if (wild && (c.nav.sealed() || perch.wild(14).length)) return den(c, perch); // no time for a post any more
-  let site = perch.site(9, !wild);
-  if (!site && !wild) {
-    // rough ground here: closer to the one in sight there may be a better place
-    const t = perch.targets(CALL)[0].position;
-    await c.nav.go(goal.near(new Vec3(Math.floor(t.x), Math.floor(t.y), Math.floor(t.z)), 7), { timeout: 240, stall: 120, soft: true, plan: OPEN, until: () => perch.wild(24).length > 0 || (c.ticks % 20 === 0 && !!(site = perch.site())) });
-    c.nav.halt();
-    site = perch.site();
-  }
-  if (!site || !(await perch.climb(site))) {
-    c.journal.log("pearls", { what: site ? "no_climb" : "no_site", wild: perch.wild(24).length, pos: c.where() });
-    if (perch.wild(24).length) return den(c, perch);
-    perch.shy = c.ticks + 120; // walk on for a while before the next try
-    return roam(c, perch);
+  if (!wild) await room(c);
+  if (!perch.raised()) {
+    if (wild && (c.nav.sealed() || perch.wild(14).length)) return den(c, perch); // no time for a post any more
+    let site = perch.site(9, !wild);
+    if (!site && !wild) {
+      // rough ground here: closer to the one in sight there may be a better place
+      const t = perch.targets(CALL)[0].position;
+      await c.nav.go(goal.near(new Vec3(Math.floor(t.x), Math.floor(t.y), Math.floor(t.z)), 7), { timeout: 240, stall: 120, soft: true, plan: OPEN, until: () => perch.wild(24).length > 0 || (c.ticks % 20 === 0 && !!(site = perch.site())) });
+      c.nav.halt();
+      site = perch.site();
+    }
+    if (!site || !(await perch.climb(site))) {
+      c.journal.log("pearls", { what: site ? "no_climb" : "no_site", wild: perch.wild(24).length, pos: c.where() });
+      if (perch.wild(24).length) return den(c, perch);
+      perch.shy = c.ticks + 120; // walk on for a while before the next try
+      return roam(c, perch);
+    }
   }
   const drops = [];
   let calls = 0, idle = 0;
@@ -104,6 +120,7 @@ async function hunt(c, perch, wild) {
 }
 async function pick(c, drops) {
   if (!drops.length) return;
+  await room(c, 1);
   const me = c.bot.entity.position, lying = Object.values(c.bot.entities).filter((e) => e.name === "item").map((e) => `${c.act.dropName(e)}@${e.position.minus(me).floored()}`);
   for (const p of drops) await c.act.collect(p, { radius: 5, names: "ender_pearl", timeout: 120 });
   c.journal.log("pearls", { what: "bag", pearls: pearls(c), lying, kills: c.perch.kills, pos: c.where() });
@@ -112,7 +129,7 @@ async function pick(c, drops) {
 /** Angry ones around and no post: wait for them in a den. */
 async function den(c, perch) {
   const from = c.nav.feet(), hp = c.bot.health;
-  let ok = await perch.dig();
+  let ok = perch.up() || (await perch.dig());
   if (!ok && /lid|sides|burrow/.test(perch.why)) {
     // deep in the rock or on a thin crust: to the nearest open ground that is thick enough
     const C = c.cells.refresh();
@@ -140,7 +157,9 @@ async function hide(c, perch) {
   const ok = (await burrow(c)) || (await c.nav.bunker());
   const from = Object.values(perch.wild(40)).map((e) => e.position.clone());
   await c.survive.rest({ min: 20, max: 1200, to: 18 });
-  await c.nav.go(goal.away(from.length ? from : [f], 26), { mode: "mole", timeout: 1600, stall: 500, soft: true, plan: { minY: Math.min(33, f.y), maxY: 118, cave: 30, openAir: 60, maxDrop: 2, weight: 1.5, maxNodes: 40000 } });
+  // only through the rock: in the open it is faster than anyone
+  const plan = { minY: Math.min(33, f.y), maxY: 118, cave: 200, openAir: Infinity, maxDrop: 2, weight: 1.5, maxNodes: 60000 };
+  await c.nav.go(goal.away(from.length ? from : [f], 26), { mode: "mole", timeout: 1600, stall: 500, soft: true, plan });
   c.journal.log("pearls", { what: "hide", ok, lost: +(hp - c.bot.health).toFixed(1), wild: from.length, from: [f.x, f.y, f.z], pos: c.where() });
   perch.been.push({ x: f.x, z: f.z });
 }
@@ -154,6 +173,7 @@ async function roam(c, perch) {
   const lost = Object.values(c.bot.entities).find((e) => e.name === "item" && c.act.dropName(e) === "ender_pearl" && !lying.has(e.id) && e.position.distanceTo(c.bot.entity.position) < 32 && c.act.clearLine(c.act.eye(), e.position.offset(0, 0.3, 0)));
   if (lost) {
     lying.add(lost.id);
+    await room(c);
     await leg(c, goal.near(lost.position.floored(), 2), { timeout: 600, mode: "walk", plan: OPEN, until: () => perch.wild(20).length > 0 });
     await c.act.collect(lost.position.clone(), { radius: 5, names: "ender_pearl", timeout: 200 });
     c.journal.log("pearls", { what: "found", pearls: pearls(c), pos: c.where() });
