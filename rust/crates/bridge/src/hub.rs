@@ -129,12 +129,13 @@ pub struct Session {
     bucket: Bucket,
 }
 
-/// Сообщение потока: seq, канал, тип, готовый текст, тик публикации.
+/// Сообщение потока: seq, канал, тип, готовый текст, тик публикации. Кольца держат тысячи таких текстов, поэтому
+/// `Box<str>`: у `String` из `format!` запас вдвое больше самого текста.
 pub struct Item {
     pub seq: u64,
     pub ch: &'static str,
     pub t: String,
-    pub text: String,
+    pub text: Box<str>,
     pub tick: u64,
 }
 
@@ -623,8 +624,7 @@ impl BridgeHub {
         );
         self.direct(id, "welcome", Value::Object(w), Some(welcome_tick));
         if !replay.is_empty() {
-            let items: Vec<(u64, &str)> =
-                replay.iter().map(|it| (it.seq, it.text.as_str())).collect();
+            let items: Vec<(u64, &str)> = replay.iter().map(|it| (it.seq, &*it.text)).collect();
             self.send(id, &items);
             self.stats.replayed += replay.len() as u64;
         }
@@ -698,7 +698,7 @@ impl BridgeHub {
             seq,
             ch,
             t: t.to_string(),
-            text,
+            text: text.into_boxed_str(),
             tick: self.tick,
         });
         ring.items.push_back(item.clone());
@@ -775,7 +775,7 @@ impl BridgeHub {
                 }
                 (wants_world, congested, c.need_keyframe, c.lagging)
             };
-            let mut items: Vec<(u64, String)> = Vec::new();
+            let mut items: Vec<(u64, &str)> = Vec::new();
             {
                 let c = self.clients.get(&id).expect("клиент");
                 for it in &outbox {
@@ -788,14 +788,14 @@ impl BridgeHub {
                         }
                         continue;
                     }
-                    items.push((it.seq, it.text.clone()));
+                    items.push((it.seq, &it.text));
                 }
             }
             if wants_world && !congested && (need_kf || periodic) {
                 if kf_items.is_none() {
                     kf_items = Some(self.keyframe_items());
                 }
-                items.extend(kf_items.iter().flatten().cloned());
+                items.extend(kf_items.iter().flatten().map(|(s, t)| (*s, t.as_str())));
                 let c = self.clients.get_mut(&id).expect("клиент");
                 c.need_keyframe = false;
                 c.lagging = false;
@@ -804,8 +804,7 @@ impl BridgeHub {
             let seq = self.seq;
             self.clients.get_mut(&id).expect("клиент").last_seq = seq;
             if !items.is_empty() {
-                let refs: Vec<(u64, &str)> = items.iter().map(|(s, t)| (*s, t.as_str())).collect();
-                self.send(id, &refs);
+                self.send(id, &items);
             }
         }
         self.flushed_seq = self.seq;

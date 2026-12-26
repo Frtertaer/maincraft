@@ -1,0 +1,18 @@
+{
+  "service": "rust",
+  "viewers": 100,
+  "seconds": 15,
+  "messagesPerS": 2232,
+  "cpuPercentOfCore": 2.67,
+  "memoryMiB": {
+    "rss": 10,
+    "pss": 8
+  },
+  "latencyMs": {
+    "p50": 1.98,
+    "p99": 3.8,
+    "max": 4.4,
+    "n": 3000
+  },
+  "reconnects": 0
+}
