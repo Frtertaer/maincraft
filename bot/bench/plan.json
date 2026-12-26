@@ -1,3 +1,3 @@
 { "branch": "claude/bot-rods", "jobs": [
-  { "name": "rods-hc", "from": 5001, "to": 5028, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r6: no more freezing under fire, shutters on the cell, the cage found by its railing, balconies over the fortress, wood for pickaxes" }
+  { "name": "rods-hc", "from": 5101, "to": 5128, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r7: the weapon always at hand, stone against ghasts and back into the tunnel, up to the cage inside its pillar" }
 ] }
