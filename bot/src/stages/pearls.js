@@ -110,7 +110,7 @@ async function hunt(c, perch, wild) {
     }
     const r = await perch.fight();
     drops.push(...r.drops);
-    c.journal.log("pearls", { what: "fight", hits: r.hits, killed: r.drops.length, kills: perch.kills, hp: +c.bot.health.toFixed(1), pos: c.where() });
+    c.journal.log("pearls", { what: "fight", hits: r.hits, killed: r.drops.length, kills: perch.kills, hp: +c.bot.health.toFixed(1), pos: c.where(), wild: perch.wild(40).map((e) => `${e.position.minus(c.bot.entity.position).floored()} on ${c.cells.name(Math.floor(e.position.x), Math.floor(e.position.y - 0.5), Math.floor(e.position.z))}`) });
     if (!perch.up()) break;
     // angry and still away: it cannot get here
     if (r.hits) idle = 0;
