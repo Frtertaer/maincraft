@@ -435,12 +435,45 @@ export class Farm {
     }
   }
 
+  /**
+   * An outer wall of the cell taken away for a few blows: for a blaze that sits on the fence or hovers just behind it, where the
+   * two windows do not look. Returns true when a blow was struck.
+   */
+  async wider() {
+    const c = this.c, { bot } = c;
+    const { x, y, z, shut } = this.L;
+    const eye = { x: x + 0.5, y: y + 0.62, z: z + 0.5 };
+    const near = this.f.mobs(/^blaze$/, 5);
+    for (const s of shut) {
+      if (!this.solid(s.x, y, s.z)) continue;
+      const hit = near.some((e) => {
+        const ax = (e.position.x - eye.x) * s.dx + (e.position.z - eye.z) * s.dz, side = Math.abs((e.position.x - eye.x) * s.dz) + Math.abs((e.position.z - eye.z) * s.dx);
+        if (ax < 1.2 || ax > 3.2 || side - 0.3 > ax * 0.35) return false;
+        const r = 1.5 / ax, lo = (e.position.y - eye.y) * r, hi = (e.position.y + 1.8 - eye.y) * r;
+        return hi > -0.5 && lo < 0.3;
+      });
+      if (!hit) continue;
+      const h0 = this.f.stats.hits;
+      await c.act.dig(V(s.x, y, s.z));
+      for (let t = 0, idle = 0; t < 140 && idle < 24 && bot.health > 12.5; t++) {
+        idle = this.f.target() ? 0 : idle + 1;
+        if (!this.f.douse()) this.f.step();
+        await c.tick();
+      }
+      this.f.lower();
+      for (let k = 0; k < 8 && !this.solid(s.x, y, s.z); k++) { if (this.taken(s.x, y, s.z)) { this.f.step(); await c.tick(3); } else if (!(await c.act.place(V(s.x, y, s.z), { tries: 1 }))) await c.tick(2); }
+      this.stats.wide = (this.stats.wide ?? 0) + 1;
+      if (this.f.stats.hits > h0) return true;
+    }
+    return false;
+  }
+
   /** Blazes that hang close to the outer side of the masonry: out of every window's sight, and yet counted by the spawner. */
   hangers() {
     const { S } = this.L;
     return this.f.mobs(/^blaze$/, 9).map((e) => ({ e, dx: e.position.x - S.x - 0.5, dy: e.position.y - S.y, dz: e.position.z - S.z - 0.5 })).filter((q) => {
       const a = Math.max(Math.abs(q.dx), Math.abs(q.dz)), b = Math.min(Math.abs(q.dx), Math.abs(q.dz));
-      return a > 2.4 && a < 3.7 && b < 1.6 && q.dy > -3.6 && q.dy < -0.3;
+      return a > 2.4 && a < 4.1 && b < 1.7 && q.dy > -6 && q.dy < 0.1; // they bob up and down, sooner or later past the slit
     });
   }
   /** From the gallery through a slit in its wall: strike the ones that hang right behind it. Returns the number of blows. */
@@ -460,12 +493,12 @@ export class Farm {
       if (!(await this.walk(ix, iz, { timeout: 200, soft: true }))) continue;
       await this.bar();
       await this.calm();
-      const rows = [low + 1, low + 2].filter((r) => r + 1 > q.e.position.y + 0.2 && r < q.e.position.y + 1.6 && this.solid(wx, r, wz));
+      const rows = [low + 1, low + 2].filter((r) => this.solid(wx, r, wz));
       if (!rows.length) continue;
       slits++;
       for (const r of rows) await c.act.dig(V(wx, r, wz));
       this.phase = "poke";
-      for (let t = 0, idle = 0; t < 200 && idle < 30 && c.bot.health > 10; t++) {
+      for (let t = 0, idle = 0; t < 260 && idle < 90 && c.bot.health > 12.5 && c.bot.entities[q.e.id]; t++) {
         idle = this.f.target() ? 0 : idle + 1;
         if (!this.f.douse()) this.f.step();
         await c.tick();
@@ -552,6 +585,10 @@ export class Farm {
       // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
       const safe = !this.f.underFire() && !this.f.target();
       if (c.ticks - this.blowAt > STALE && safe) return drops.length ? "collect" : "stale";
+      if (safe && !drops.length && c.ticks - Math.max(lastHit, t0) > 80 && c.ticks - (this.widerAt ?? -1e9) > 160) {
+        this.widerAt = c.ticks;
+        if (await this.wider()) { lastHit = this.blowAt = c.ticks; continue; }
+      }
       // they look at the bot from where the sword does not reach and shoot now and then: out of sight for a while, they move
       if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
