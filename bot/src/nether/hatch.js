@@ -1,16 +1,15 @@
 /**
  * Doors and a trapdoor instead of open windows. A door stands on the bot's side of its cell, so a shut one hides the bot
- * completely. A blaze that sees its prey glows for sixty ticks before the first ball, and one that has not seen it for sixty
- * ticks forgets and starts anew: so the door is shut before anyone has glowed for that long, and stays shut a little longer.
- * No ball ever flies. Through the trapdoor overhead the sword reaches those who sit on the roof and on the railing, where no
- * window ever looked. (A click on a door swings the arm, and the charge of the blow starts from there, as for any player.)
+ * completely. A blaze that sees its prey glows for sixty ticks before the first ball: the door is shut before that. Through
+ * the trapdoor overhead the sword reaches those who sit on the roof and on the railing, where no window ever looked.
+ * (A click on a door swings the arm, and the charge of the blow starts from there, as for any player.)
  */
 import vec3 from "vec3";
 import { hitPoint, seesMe } from "./rays.js";
 import { starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
-const OPEN = 160, HIDE = 64; // ticks
+const OPEN = 160; // ticks
 const T = 3 / 16;
 // which side of its cell the plate stands on
 const SIDE = { west: [0, 0, 0, T, 1, 1], east: [1 - T, 0, 0, 1, 1, 1], north: [0, 0, 0, 1, 1, T], south: [0, 0, 1 - T, 1, 1, 1] };
@@ -218,9 +217,12 @@ export const Hatch = {
       if (w && !f.grip(w)) { f.fetch(w); await c.tick(); continue; }
       if (!plan) { c.nav.halt(); await c.tick(); continue; }
       const left = this.shift(plan), shot = f.incoming();
-      // whoever still glows has not forgotten yet
-      const glows = f.mobs(/^blaze$/, 12).some((e) => Number(e.metadata?.[16] ?? 0) & 1);
-      if (left > 0.1 || (shot && shot.eta < 8) || c.ticks - (this.shutAt ?? -1e9) < HIDE || (glows && c.ticks - (this.shutAt ?? -1e9) < 200)) { await c.tick(); continue; }
+      if (left > 0.1 || (shot && shot.eta < 6)) { await c.tick(); continue; }
+      // the ones that are loaded and would see the bot now: they shoot at the first glimpse
+      const g = f.bare;
+      g.plates = this.plates(plan.q.k);
+      const loaded = f.mobs(/^blaze$/, 20).some((e) => Number(e.metadata?.[16] ?? 0) & 1 && seesMe(g, bot, e));
+      if (loaded) { c.nav.halt(); await this.glimpse(plan.q.k); continue; }
       c.nav.halt();
       await this.burst(plan);
       plan = null;
@@ -228,6 +230,22 @@ export const Hatch = {
     await this.close_();
     return "time";
   },
+  /**
+   * A struck blaze remembers for fifteen seconds and all its kin with it, loaded and ready. It lets one ball go at every
+   * glimpse, three in all, and then rests for five seconds. So it gets its glimpses, two ticks each, and the balls get the door.
+   */
+  async glimpse(k) {
+    const c = this.c;
+    if (c.ticks - (this.peekAt ?? -1e9) < 14) { await c.tick(); return; }
+    const q = this.ports().find((v) => v.k === k);
+    if (!q) return;
+    this.peekAt = c.ticks;
+    this.stats.peeks = (this.stats.peeks ?? 0) + 1;
+    this.toggle(q, true);
+    await c.tick(2);
+    await this.close_();
+  },
+
   /** One door open until somebody in sight has glowed for two seconds: every blow that fits in, the shield only against those who bite. */
   async burst(plan) {
     const c = this.c, f = this.f, h0 = f.stats.hits, k0 = f.stats.kills, hp = c.bot.health, w = f.blade();
@@ -249,7 +267,6 @@ export const Hatch = {
     }
     f.lower();
     await this.close_();
-    if (seen) this.shutAt = c.ticks;
     this.stats.bursts = (this.stats.bursts ?? 0) + 1;
     if (f.stats.hits === h0) this.blanks = (this.blanks ?? 0) + 1;
     c.journal.log("cell", { what: "burst", at: q.lid ? "lid" : `${q.x - this.L.x},${q.z - this.L.z}`, ticks: c.ticks - t0, hits: f.stats.hits - h0, kills: f.stats.kills - k0, lost: +(hp - c.bot.health).toFixed(1), near: f.mobs(/^blaze$/, 6).length });
