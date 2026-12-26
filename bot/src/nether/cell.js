@@ -168,8 +168,11 @@ export class Farm {
     const { x, y, z, win, shut } = this.L;
     const out = [];
     for (const s of [...win, ...shut]) if (!this.solid(s.x, y, s.z)) out.push({ s, y, row: 0 });
-    for (const s of [...win, ...shut]) if (!this.solid(s.x, y + 1, s.z)) out.push({ s, y: y + 1, row: 1 });
-    if (!this.solid(x, y + 1, z)) out.push({ s: { x, z }, y: y + 1, row: 2 });
+    // the head stays below the lid, so over the walls one block is enough: the lid leans on it
+    if (!this.solid(x, y + 1, z)) {
+      if (![...win, ...shut].some((s) => this.solid(s.x, y + 1, s.z))) out.push({ s: shut.find((q) => !this.taken(q.x, y + 1, q.z)) ?? shut[0], y: y + 1, row: 1 });
+      out.push({ s: { x, z }, y: y + 1, row: 2 });
+    }
     // the gate goes up before the walls hide it; never waited for
     if (this.gating) {
       const g = this.L.gate.filter((s) => !this.taken(s.x, y, s.z) && !this.taken(s.x, y + 1, s.z));
@@ -270,7 +273,7 @@ export class Farm {
   missing() {
     const { x, y, z, win, shut } = this.L;
     const out = shut.filter((s) => !this.solid(s.x, y, s.z)).map((s) => [s.x, y, s.z]);
-    for (const s of [...win, ...shut, { x, z }]) if (!this.solid(s.x, y + 1, s.z)) out.push([s.x, y + 1, s.z]);
+    if (!this.solid(x, y + 1, z)) out.push([x, y + 1, z]);
     return out;
   }
 
@@ -348,7 +351,7 @@ export class Farm {
         bot.setControlState("jump", bot.entity.onGround);
         jumping = 1;
         const p = upper.find((q) => !this.taken(q.s.x, y + 1, q.s.z));
-        if (h > 0.6 && p) this.click(p.s.x, y + 1, p.s.z, [0, -1, 0]);
+        if (h > 0.5 && p) this.click(p.s.x, y + 1, p.s.z, [0, -1, 0]);
         else if (!p) this.f.step();
         await c.tick();
         continue;
