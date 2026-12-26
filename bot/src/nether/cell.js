@@ -69,9 +69,7 @@ const GATE = process.env.GATE === "1";
 const STALE = 900; // ticks without a single blow
 
 export class Farm {
-  constructor(c, S, { need = () => 0, leave = null, back = null } = {}) {
-    this.leave = leave ?? (async () => {}); // (blocks) => out of the masonry and away from the cage
-    this.back = back ?? (async () => {}); // into the gallery again
+  constructor(c, S, { need = () => 0 } = {}) {
     this.c = c;
     const all = layouts(c, S);
     this.cell = this.L = all[0];
@@ -263,9 +261,23 @@ export class Farm {
     return closed;
   }
 
+  /** The bot's own blocks left in a column of the gallery, after a way down that was cut short: out with them. */
+  async clear(x, z) {
+    const { S, low } = this.L;
+    const full = () => [low + 1, low].filter((y) => this.solid(x, y, z));
+    const f = this.c.nav.feet();
+    if (!full().length || (f.x === x && f.z === z) || Math.abs(x - S.x) > 1 || Math.abs(z - S.z) > 1) return;
+    if (Math.abs(f.x - x) + Math.abs(f.z - z) !== 1) {
+      const side = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => ({ x: x + dx, z: z + dz })).filter((q) => Math.abs(q.x - S.x) <= 1 && Math.abs(q.z - S.z) <= 1 && !this.solid(q.x, low, q.z) && !this.solid(q.x, low + 1, q.z));
+      if (side.length) await this.c.nav.go(goal.any(side.map((q) => goal.at(V(q.x, low, q.z)))), { timeout: 200, plan: { minY: low, maxY: low }, soft: true });
+    }
+    for (const y of full()) await this.c.act.dig(V(x, y, z));
+  }
+
   /** Walk in the gallery, fighting whoever is met. */
   async walk(x, z, { timeout = 400, soft = false } = {}) {
     const { low } = this.L;
+    await this.clear(x, z);
     for (let k = 0; k < 6; k++) {
       await this.repel();
       const ok = await this.c.nav.go(goal.at(V(x, low, z)), { timeout, plan: { minY: low, maxY: low }, soft: true, until: () => !!this.intruder() });
@@ -409,7 +421,16 @@ export class Farm {
 
   async open() {
     this.phase = "open";
-    for (const w of this.L.win) if (this.solid(w.x, this.L.y, w.z) && !(await this.c.act.dig(V(w.x, this.L.y, w.z)))) throw new Fail("cell_window");
+    // whoever kept his charge shoots at the first glimpse, and a pickaxe in the hand is no shield: after each window a look
+    // around with the shield up, and the next one only when nobody is about to let go
+    const loaded = () => this.f.underFire() || this.f.watchers(12).some((w) => w.hot && w.d > 2.05);
+    for (const w of this.L.win) {
+      if (!this.solid(w.x, this.L.y, w.z)) continue;
+      for (let t = 0; t < 160 && loaded(); t++) { this.f.step(); await this.c.tick(); }
+      this.f.lower();
+      if (!(await this.c.act.dig(V(w.x, this.L.y, w.z)))) throw new Fail("cell_window");
+      for (let t = 0; t < 8 || (t < 120 && loaded()); t++) { this.f.step(); await this.c.tick(); }
+    }
   }
 
   // ---- the farm ----------------------------------------------------------------------------------------------------
@@ -446,7 +467,7 @@ export class Farm {
       if (this.y < y - 2 && !(await this.rise())) return;
       const t0 = c.ticks;
       let idle = 0;
-      while (c.ticks - t0 < limit && idle < 50 && c.bot.health >= 10) {
+      while (c.ticks - t0 < limit && idle < 50 && c.bot.health >= 12.5) {
         idle = this.f.target() ? 0 : idle + 1;
         if (!this.f.douse()) this.f.step();
         await c.tick();
@@ -536,40 +557,26 @@ export class Farm {
     return this.f.stats.hits - h0;
   }
 
-  /** Out of the cage's hearing (16 blocks) by the bot's own tunnel, a minute of quiet there, and back in one run. */
-  async ebb({ wait = 1100 } = {}) {
-    const c = this.c, { S } = this.L;
-    if (!(await this.duck())) return;
-    const n0 = this.zone(6).length, t0 = c.ticks;
-    this.phase = "ebb";
-    this.c.survive.enabled = true;
-    try {
-      await this.leave(19);
-      const t1 = c.ticks;
-      while (c.ticks - t1 < wait) { if (c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(10); }
-      await this.back();
-    } finally { this.c.survive.enabled = false; c.tube = false; }
-    await this.seal();
-    c.journal.log("cell", { what: "ebb", before: n0, after: this.zone(6).length, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
-  }
-
   /** From the gallery into the current cell. False when the shell could not be raised. */
   async enter() {
     const { x, y, z } = this.L;
     await this.walk(x, z);
     await this.calm();
     if (this.missing().length) {
-      // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out,
-      // and when that does not help the bot leaves the cage alone until they have scattered
-      for (let k = 0; k < 5 && this.zone().length >= 2; k++) {
+      // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out
+      for (let k = 0; k < 6 && this.need() > 0 && this.zone().length >= 2 && this.crowd().length; k++) {
+        if (this.c.bot.health < 17) await this.heal();
+        if (this.c.bot.health < 15) break;
         const k0 = this.f.stats.kills;
-        if (this.crowd().length && this.c.bot.health > 14 && !this.dry) await this.pit({ limit: 500 });
-        this.dry = this.f.stats.kills === k0;
-        if (this.dry && this.zone().length >= 2) { await this.ebb(); this.dry = false; }
+        await this.pit({ limit: 500 });
+        const got = this.f.stats.kills - k0;
+        if (this.drops().length) await this.collect(); // a rod in the fire does not last
         if (this.c.bot.health < 17) await this.heal();
         await this.walk(x, z);
         await this.calm();
+        if (!got) break;
       }
+      if (this.need() <= 0) return true;
       if (!(await this.build())) return false;
       await this.open();
       return true;
@@ -638,14 +645,14 @@ export class Farm {
       // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
       const safe = !this.f.underFire() && !this.f.target();
       if (c.ticks - this.blowAt > STALE && safe) return drops.length ? "collect" : "stale";
-      if (safe && !drops.length && c.ticks - Math.max(lastHit, t0) > 80 && c.ticks - (this.widerAt ?? -1e9) > 160) {
+      if (safe && !drops.length && bot.health >= 17 && c.ticks - Math.max(lastHit, t0) > 80 && c.ticks - (this.widerAt ?? -1e9) > 160) {
         this.widerAt = c.ticks;
         if (await this.wider()) { lastHit = this.blowAt = c.ticks; continue; }
       }
       // they look at the bot from where the sword does not reach and shoot now and then: out of sight for a while, they move
       if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
-      if (c.ticks - lastHit > 160 && did !== "hit" && this.crowd().length >= 2) return "pit";
+      if (c.ticks - lastHit > 160 && did !== "hit" && bot.health >= 17 && this.crowd().length >= 2) return "pit";
       // a rod on the floor burns in the first fire that a ball leaves there
       if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500)))) return "collect";
       if (quiet > 12 && bot.food < 18 && !this.spot && c.inv.food()) { await c.act.eat(); quiet = 0; }
@@ -734,7 +741,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     }
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
-    else if (why === "pit") { await this.pit(); inside = false; }
+    else if (why === "pit") { await this.pit(); inside = false; if (this.drops().length) await this.collect(); }
     else if (why === "stale") {
       // the ones that hang behind the wall keep the spawner silent: through a slit, and only then far away and back
       inside = false;

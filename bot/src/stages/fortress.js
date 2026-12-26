@@ -5,6 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { F } from "../core/cells.js";
 import { balcony, heed, install, ledge, leg, peek, picks, windows } from "../nether/roam.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
@@ -197,7 +198,12 @@ function next(c) {
   return best;
 }
 
-/** No bricks in sight: from stop to stop, square after square. */
+/**
+ * No bricks in sight: from stop to stop, square after square, under the very roof of the Nether. Up there the rock is solid: no
+ * bridges, no ghasts, no lava lakes, and one iron or stone blow a block. To look around the bot comes down to the ceiling of the
+ * nearest cave, and from there it sees more than from any tunnel at the height of the fortress.
+ */
+const ROOF = 112, GLANCE = 84; // blocks between two looks on the way
 async function explore(c) {
   const m = c.memory;
   const to = next(c);
@@ -207,27 +213,60 @@ async function explore(c) {
   // a bastion on the way changes the plan
   const taken = (m.bastions ?? []).length;
   const seen = () => { if (c.ticks - last >= 20) { last = c.ticks; look(c); if (bastions(c).size > taken) return true; } return c.sight.known(BRICK, { limit: 12, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) }).length >= 6 || !!m.fortHint; };
-  // out of the tunnel a window every 20 blocks or so, wherever there is something to look at
-  const lookout = () => {
-    const p = c.nav.feet();
-    if (Math.hypot(p.x - (c.looked?.x ?? 1e9), p.z - (c.looked?.z ?? 1e9)) < 18 || !c.bot.entity.onGround) return false;
-    return windows(c, { rock: 3, min: 20 }).length > 0;
-  };
-  const ok = await leg(c, level(goal.xz(to, 24)), { timeout: 1800, until: () => seen() || lookout() });
+  const fresh = () => { last = -99; return seen(); };
+  const far = (p, q) => Math.hypot(p.x - (q?.x ?? 1e9), p.z - (q?.z ?? 1e9));
+  const due = () => c.bot.entity.onGround && far(c.nav.feet(), c.looked) >= GLANCE;
+  const ok = due() || (await leg(c, roof(goal.xz(to, 20)), { timeout: 2400, until: () => seen() || due() }));
   const now = c.nav.feet();
-  if (!seen() && lookout()) {
-    await peek(c, () => { last = -99; return seen(); }, windows(c, { rock: 3, min: 20 }).slice(0, 2));
+  const there = far(now, to) <= 26;
+  if (!seen() && (due() || (there && far(now, c.looked) > 20))) {
+    const saw = await skylight(c, fresh);
     c.looked = { x: now.x, z: now.z };
-    if (Math.hypot(now.x - to.x, now.z - to.z) > 26) return true;
+    if (!saw && !there) return true;
   }
   if (c.legKey !== to.key) { c.legKey = to.key; c.legTicks = 0; }
-  c.legTicks = (c.legTicks ?? 0) + (Math.hypot(now.x - me.x, now.z - me.z) < 24 ? 1 : 0);
-  if (seen() || Math.hypot(now.x - to.x, now.z - to.z) <= 26 || c.legTicks >= 4) {
+  c.legTicks = (c.legTicks ?? 0) + (far(now, me) < 24 ? 1 : 0);
+  if (seen() || there || c.legTicks >= 5) {
     if (!seen()) c.remember({ stops: [...(m.stops ?? []), to.key] });
     c.legTicks = 0;
   }
-  if (!ok) c.journal.log("fortress", { what: "leg", n: m.stops?.length ?? 0, to: [to.x, to.z], left: Math.round(Math.hypot(now.x - to.x, now.z - to.z)) });
+  if (!ok) c.journal.log("fortress", { what: "leg", n: m.stops?.length ?? 0, to: [to.x, to.z], left: Math.round(far(now, to)) });
   return true;
 }
-/** Fortresses stand at 48 to 75: from the caves by the lava sea they are not seen, so the way goes at their height. */
-const level = (g) => ({ done: g.done, h: (x, y, z) => g.h(x, y, z) + Math.max(0, Math.abs(y - 72) - 9) * 8 });
+const roof = (g) => ({ done: g.done, h: (x, y, z) => g.h(x, y, z) + Math.max(0, Math.abs(y - ROOF) - 4) * 8 });
+
+/** Down to the ceiling of a cave with a wide view and out to its edge for one look. True when there was something to see. */
+async function skylight(c, seen) {
+  const C = c.cells.refresh(), f = c.nav.feet(), t0 = c.ticks;
+  // rays from the edge: twelve ways round, level and down; a pocket in the rock shows nothing
+  const wide = (x, y, z, side) => {
+    let sum = 0;
+    for (const a of [-1.2, -0.6, 0, 0.6, 1.2]) for (const d of [0, 0.35, 0.8]) {
+      const yaw = Math.atan2(side.dz, side.dx) + a, X = Math.cos(yaw), Z = Math.sin(yaw);
+      let k = 1;
+      for (; k < 56; k += 1.5) if (!(C.at(Math.floor(x + 0.5 + side.dx * (side.n + 0.6) + X * k), Math.floor(y + 1.6 - d * k), Math.floor(z + 0.5 + side.dz * (side.n + 0.6) + Z * k)) & F.PASS)) break;
+      sum += k;
+    }
+    return sum / 15;
+  };
+  // every second cell within forty blocks where a bot could stand in the rock a step from open depth
+  const list = [];
+  let slice = performance.now();
+  for (let dx = -40; dx <= 40; dx += 2) {
+    for (let dz = -40; dz <= 40; dz += 2) {
+      if (Math.hypot(dx, dz) > 40) continue;
+      for (let y = 104; y >= 64; y -= 2) {
+        const x = f.x + dx, z = f.z + dz;
+        if (!(C.at(x, y - 1, z) & F.STAND) || !(C.at(x, y, z) & (F.DIG | F.PASS)) || C.at(x, y, z) & F.LAVA) continue;
+        for (const s of ledge(C, x, y, z)) { const w = wide(x, y, z, s); if (w >= 13) list.push({ x, y, z, s: w - Math.hypot(dx, dz) * 0.3 - Math.abs(f.y - y) * 0.35 }); }
+      }
+    }
+    if (performance.now() - slice > 12) { await c.tick(); C.refresh(); slice = performance.now(); }
+  }
+  list.sort((a, b) => b.s - a.s);
+  const ok = !!list.length && !!(await leg(c, goal.any(list.slice(0, 8).map((q) => goal.at(new Vec3(q.x, q.y, q.z)))), { timeout: 1200, until: seen, plan: { weight: 1.6 } }));
+  if (ok && !seen()) await balcony(c, seen);
+  const saw = seen();
+  c.journal.log("fortress", { what: "skylight", ok, saw, places: list.length, from: c.where(), ticks: c.ticks - t0 });
+  return saw;
+}

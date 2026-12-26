@@ -449,14 +449,14 @@ export async function gather(c, want = 64) {
 export const digsLeft = (c) => c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i) - 1, 0);
 export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && (c.inv.has("stick", 2) || c.inv.has(/_(log|planks)$|^(crimson|warped)_stem$/));
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
-export async function picks(c, uses = 240) {
+export async function picks(c, uses = 360) {
   // three blows instead of four, and no sweep that would anger a zombified piglin
   const axe = c.inv.items.some((i) => /^(stone|iron|diamond|netherite)_axe$/.test(i.name) && c.inv.usesLeft(i) > 20);
   if (digsLeft(c) >= uses && axe) return;
   if (!canMakePick(c)) return;
   if (!c.nav.sealed()) await c.nav.bunker();
   if (c.inv.freeSlots() < 3) await c.inv.tidy({ keepFree: 4 });
-  for (let k = 0; k < 3 && digsLeft(c) < uses && canMakePick(c); k++) if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) break;
+  for (let k = 0; k < 4 && digsLeft(c) < uses && canMakePick(c); k++) if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) break;
   if (!axe && c.inv.count(TOOLSTONE) >= 9) await c.act.make("stone_axe", c.inv.count("stone_axe") + 1);
   c.journal.log("note", { text: `pickaxes for ${digsLeft(c)} blocks, stone ${c.inv.count(TOOLSTONE)}` });
 }
