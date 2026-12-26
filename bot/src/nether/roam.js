@@ -50,7 +50,7 @@ export function install(c) {
       if (faces(c).length <= 4 || again) {
         const ok = await shut(c);
         c.journal.log("survive", { what: "shut", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
-        if (ok) return;
+        if (ok) { if (c.bot.health < 14) await s.rest({ min: 10, max: 1200, to: 18 }); return; } // under fire with half the hearts nobody goes on
       }
       return parry(c);
     }
@@ -419,15 +419,21 @@ export function windows(c, { rock = 5, min = 14 } = {}) {
   }
   return out.sort((a, b) => b.s - a.s);
 }
-/** Blocks for the pockets: a stretch of tunnel through solid rock. */
+/**
+ * Blocks for the pockets: a stretch of new tunnel through solid rock. Cells that are open already give nothing, the bot's
+ * own old galleries least of all, so they cost more than any rock.
+ */
 export async function gather(c, want = 64) {
   c.tube = false; // the walls would eat what the tunnel gives
-  for (let k = 0; k < 5 && c.inv.countBlocks() < want; k++) {
+  const n0 = c.inv.countBlocks(), t0 = c.ticks;
+  const enough = () => c.inv.countBlocks() >= want;
+  const open = (x, y, z, g) => (g.f(x, y, z) & F.PASS ? 30 : 0) + (g.f(x, y + 1, z) & F.PASS ? 30 : 0) + (g.f(x, y - 1, z) & F.STAND ? 0 : 200);
+  for (let k = 0; k < 6 && !enough(); k++) {
     const p = c.nav.feet();
-    await c.nav.go(goal.away([{ x: p.x, z: p.z }], 12), { mode: "mole", timeout: 400, stall: 200, soft: true, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, weight: 2, maxDrop: 3 } });
+    await c.nav.go(goal.away([{ x: p.x, z: p.z }], 20), { mode: "mole", timeout: 700, stall: 300, soft: true, until: enough, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, weight: 1.5, maxDrop: 3, extra: open } });
   }
-  c.journal.log("note", { text: `blocks ${c.inv.countBlocks()}` });
-  return c.inv.countBlocks() >= want;
+  c.journal.log("note", { text: `blocks ${n0} to ${c.inv.countBlocks()} in ${c.ticks - t0} ticks` });
+  return enough();
 }
 
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */

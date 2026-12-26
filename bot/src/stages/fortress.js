@@ -35,7 +35,7 @@ export default {
     const bricks = c.sight.known(BRICK, { limit: 4000, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) });
     if (bricks.length >= 6) return inspect(c, bricks);
     if (m.fort) { // the bricks were seen before a break: back to them
-      const y = m.fort.from.at(-1)?.y ?? 66;
+      const y = m.fort.y ?? 66;
       if (Math.hypot(here.x - m.fort.x, here.z - m.fort.z) > 34) return leg(c, goal.near(new Vec3(m.fort.x, y, m.fort.z), 24), { timeout: 2500 });
       return inspect(c, [{ x: m.fort.x, y, z: m.fort.z }, ...bricks]);
     }
@@ -78,7 +78,7 @@ function bricksAround(c, p) {
 /** Walk along the fortress: always to the seen bricks that are farthest from every place already looked from. */
 async function inspect(c, bricks) {
   const m = c.memory;
-  if (!m.fort) { c.remember({ fort: { x: bricks[0].x, z: bricks[0].z, from: [] } }); c.journal.log("fortress", { what: "seen", at: [bricks[0].x, bricks[0].y, bricks[0].z], from: c.where() }); }
+  if (!m.fort) { c.remember({ fort: { x: bricks[0].x, y: bricks[0].y, z: bricks[0].z, from: [] } }); c.journal.log("fortress", { what: "seen", at: [bricks[0].x, bricks[0].y, bricks[0].z], from: c.where() }); }
   const from = m.fort.from;
   const me = c.nav.feet();
   from.push({ x: me.x, y: me.y, z: me.z });

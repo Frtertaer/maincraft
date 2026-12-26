@@ -36,14 +36,21 @@ export function faces(c, f = c.nav.feet(), keep = []) {
 }
 
 /** Close them, the side of the nearest enemy first. True when nothing is left open. */
-export async function hull(c, keep = []) {
+export async function hull(c, keep = [], at = null) {
   const { act, nav, bot, survive } = c;
+  if (!c.inv.countBlocks()) return faces(c, nav.feet(), keep).length === 0;
   const was = survive.enabled;
   survive.enabled = false; // a half built wall is worse than a late answer
   try {
     nav.halt();
     for (let t = 0; t < 8 && !bot.entity.onGround; t++) await c.tick();
-    const f = nav.feet();
+    let f = nav.feet();
+    // at a run the body slides on into the next cell: the walls belong to the cell of the step, or they stand in the way
+    if (at && (f.x !== at.x || f.z !== at.z)) {
+      if (f.y !== at.y || !(await nav.trip.walker.center(at.x, at.z, 0.19, 30))) return false;
+      f = nav.feet();
+      if (f.x !== at.x || f.z !== at.z) return false;
+    }
     let list = faces(c, f, keep);
     if (!list.length) return true;
     const p = bot.entity.position;
@@ -104,9 +111,9 @@ export function install(c) {
       return "shut";
     },
     async after(path, i) {
-      if (!c.tube || c.dimension !== "nether") return;
+      if (!c.tube || c.dimension !== "nether" || c.inv.countBlocks() < 3) return;
       const a = path[i - 1], b = path[i], n = path[i + 1];
-      if (b.t === M.JUMP || b.t === M.DIAG) { await hull(c, n ? [[n.x, n.y, n.z], [n.x, n.y + 1, n.z]] : []); return; }
+      if (b.t === M.JUMP || b.t === M.DIAG) { await hull(c, n ? [[n.x, n.y, n.z], [n.x, n.y + 1, n.z]] : [], b); return; }
       const keep = [];
       if (a.x !== b.x || a.z !== b.z) {
         if (a.y >= b.y) keep.push([a.x, b.y + 1, a.z]);
@@ -117,7 +124,7 @@ export function install(c) {
         if (n.y > b.y) keep.push([b.x, b.y + 2, b.z]);
         if (n.y < b.y) keep.push([n.x, b.y, n.z], [n.x, b.y + 1, n.z]);
       }
-      if (faces(c, b, keep).length) await hull(c, keep);
+      if (faces(c, b, keep).length) await hull(c, keep, b);
     },
   };
 }
