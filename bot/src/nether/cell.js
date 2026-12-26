@@ -66,6 +66,8 @@ export function layouts(c, S) {
  * cell's windows do not reach.
  */
 const GATE = process.env.GATE === "1";
+const GUEST = /^(blaze|piglin|piglin_brute|wither_skeleton|skeleton|magma_cube|hoglin)$/; // who falls into an open hole
+const PIT_FIRST = process.env.PIT_FIRST !== "0";
 const STALE = 900; // ticks without a single blow
 
 export class Farm {
@@ -218,12 +220,12 @@ export class Farm {
   /** A blaze that sank into the bot's own column takes five points every second: digging down under it is death, the axe is not. */
   async column() {
     const c = this.c, me = () => c.bot.entity.position;
-    const inside = () => this.f.mobs(/^blaze$/, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + 2.3);
+    const inside = () => this.f.mobs(GUEST, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + 2.3);
     if (!inside()) return false;
-    const hp = c.bot.health, t0 = c.ticks;
+    const hp = c.bot.health, t0 = c.ticks, who = inside().name;
     c.bot.setControlState("jump", false);
     while (inside() && c.ticks - t0 < 200) { this.f.step({ guest: inside() }); await c.tick(); }
-    c.journal.log("cell", { what: "column", ticks: c.ticks - t0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
+    c.journal.log("cell", { what: "column", mob: who, ticks: c.ticks - t0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
     return true;
   }
   /** Is the bot already in the gallery? */
@@ -564,7 +566,7 @@ export class Farm {
     await this.calm();
     if (this.missing().length) {
       // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out
-      for (let k = 0; k < 6 && this.need() > 0 && this.zone().length >= 2 && this.crowd().length; k++) {
+      for (let k = 0; PIT_FIRST && k < 6 && this.need() > 0 && this.zone().length >= 2 && this.crowd().length; k++) {
         if (this.c.bot.health < 17) await this.heal();
         if (this.c.bot.health < 15) break;
         const k0 = this.f.stats.kills;

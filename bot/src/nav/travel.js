@@ -108,7 +108,7 @@ export class Traveller {
         fails += 1;
         if (fails > 12) return { ok: false, reason: "stuck" };
         if (fails % 4 === 3) await this.unstick();
-      }
+      } else await tick(bot); // a hook said no: without a tick the loop would freeze the whole program
     }
     return { ok: false, reason: "timeout" };
   }

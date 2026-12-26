@@ -18,7 +18,7 @@ const power = (n = "") => { const [t, k] = [n.split("_")[0], n.split("_").pop()]
 const HP = { blaze: 20, piglin: 18, piglin_brute: 60, hoglin: 40, zoglin: 40, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
 
 export class Fighter {
-  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube)$/, shield = SHOOTER } = {}) {
+  constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube|piglin|piglin_brute|hoglin)$/, shield = SHOOTER } = {}) {
     this.shield = shield; // whose look brings the shield up
     this.c = c;
     this.targets = targets;
@@ -177,7 +177,7 @@ export class Fighter {
       if (!major && !minor) continue;
       const p = hitPoint(g, bot, e);
       if (!p) continue;
-      const s = (major ? 0 : 50) - (this.score.get(e.id)?.n ?? 0) * 3 + p.len;
+      const s = (major || p.len < 1.6 ? 0 : 50) - (this.score.get(e.id)?.n ?? 0) * 3 + p.len;
       if (!best || s < best.s) best = { e, p, s };
     }
     return best;

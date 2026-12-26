@@ -163,7 +163,8 @@ export function install(c) {
       const bare = path[i].t === M.BRIDGE || (C.at(b.x, b.y, b.z) | C.at(b.x, b.y + 1, b.z)) & F.PASS;
       if (path[i].t === M.BRIDGE && c.inv.countBlocks() < 9) return "no-blocks"; // enough to close the cell we stand in, not for one more
       if (!bare || !volley(c)) return null;
-      await vent(c);
+      if (!(await vent(c))) await parry(c); // no time for walls: the shield
+      await c.tick();
       return "shut";
     },
     async after(path, i) {

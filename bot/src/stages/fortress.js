@@ -100,6 +100,8 @@ async function inspect(c, bricks) {
   const crowd = (q) => m.fort.blazes.filter((o) => dist(o, q) < 13).length;
   const closest = (list) => list.sort((p, q) => dist(p, me) - dist(q, me)).slice(0, 1);
   let goals = closest(voices.filter((q) => crowd(q) >= 3));
+  // from above the cage is seen best, and nobody up there shoots: as long as a balcony shows bricks that were not looked at yet
+  if (!goals.length && (m.fort.high ?? 0) < 7 && (goals = await overlook(c, bricks.filter((p) => fresh(p) >= 24))).length) { how = "above"; m.fort.high = (m.fort.high ?? 0) + 1; }
   if (!goals.length && from.length <= 2 && (goals = pick(bricks, 34)).length) { gap = 30; how = "high"; }
   if (!goals.length && (goals = walks(bricks, from, me)).length) how = "walk";
   if (!goals.length) for (gap of [22, 14]) { how = "along"; goals = near(bricks, gap); if (goals.length) break; }
@@ -113,23 +115,65 @@ async function inspect(c, bricks) {
     const next = ring.filter((p) => from.every((q) => Math.hypot(p.x - q.x, p.z - q.z) > 18)).sort((a, b) => a.r - b.r || Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0];
     if (next) goals.push(next);
   }
-  if (!goals.length || from.length > 45) {
-    c.journal.log("fortress", { what: "empty", looks: from.length });
+  if (!goals.length || from.filter((q) => !q.seen).length > 45) {
+    c.journal.log("fortress", { what: "empty", looks: from.filter((q) => !q.seen).length });
     c.remember({ emptyForts: [...(m.emptyForts ?? []), { x: m.fort.x, z: m.fort.z }], fort: null, fortHint: null });
     return true;
   }
   let lastLook = 0;
   const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };
   // a cage in the open is seen from a ledge above it; one that is walled in by rock only through a hole beside it
-  const target = how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
-  const ok = await leg(c, target, { timeout: 1500, until: found });
+  const target = how === "above" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y, p.z)))) : how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
+  const ok = await leg(c, target, how === "above" ? { timeout: 2200, until: found, plan: { cave: 20, openAir: 45, weight: 1.6 } } : { timeout: 1500, until: found });
+  if (how === "above" && ok && !found()) {
+    for (let t = 0; t < 400 && c.sight.prepare(96); t++) await c.tick();
+    await balcony(c, () => { lastLook = -99; return found(); });
+    // what is seen from up here is looked at: the next balcony is for the rest
+    const eye = c.act.eye();
+    for (const p of bricks) if (fresh(p) >= 16 && Math.hypot(p.x - eye.x, p.z - eye.z) < 60 && clear(c.cells, eye, p)) from.push({ x: p.x, y: p.y, z: p.z, seen: true });
+    c.remember({ fort: m.fort });
+  }
   const again = () => { lastLook = -99; return found(); };
   if (!found() && how === "high" && !(m.fort.blazes ?? []).length) await balcony(c, again); // not under fire
-  if (!found()) await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: how === "walk" ? 5 : 3 }));
+  if (!found() && how !== "above") await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: how === "walk" ? 5 : 3 }));
   if (how === "blaze") { goals[0].tries = (goals[0].tries ?? 0) + 1; goals[0].done = ok || goals[0].tries >= 2; }
   c.journal.log("fortress", { what: "look", from: c.where(), how, ok, bricks: bricks.length, gap, cage: found() });
   if (!ok && c.nav.feet().distanceTo(me) < 5) for (const p of goals) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
   return true;
+}
+
+/** Is there nothing but air between two points? */
+function clear(C, a, b) {
+  const dx = b.x + 0.5 - a.x, dy = b.y + 1.4 - a.y, dz = b.z + 0.5 - a.z, n = Math.ceil(Math.hypot(dx, dy, dz) / 0.7);
+  for (let k = 1; k < n; k++) if (!(C.at(Math.floor(a.x + (dx * k) / n), Math.floor(a.y + (dy * k) / n), Math.floor(a.z + (dz * k) / n)) & F.PASS)) return false;
+  return true;
+}
+
+/** Edges of the rock high over the bricks from which most of the ones not looked at yet lie in the open. */
+async function overlook(c, bricks) {
+  if (bricks.length < 4) return [];
+  const C = c.cells.refresh(), me = c.nav.feet();
+  const top = bricks.filter((p) => C.at(p.x, p.y + 1, p.z) & F.PASS);
+  if (top.length < 4) return [];
+  const sample = [];
+  for (let k = 0; k < 40; k++) sample.push(top[Math.floor((k * top.length) / 40)]);
+  const near = sample.sort((a, b) => dist(a, me) - dist(b, me))[Math.floor(sample.length / 3)];
+  const list = [];
+  let slice = performance.now();
+  for (let dx = -45; dx <= 45; dx += 3) {
+    for (let dz = -45; dz <= 45; dz += 3) for (let y = Math.max(near.y + 7, 60); y <= 104; y += 3) {
+      const x = near.x + dx, z = near.z + dz;
+      if (!(C.at(x, y - 1, z) & F.STAND) || !(C.at(x, y, z) & (F.DIG | F.PASS)) || C.at(x, y, z) & F.LAVA) continue;
+      for (const s of ledge(C, x, y, z)) {
+        const eye = { x: x + 0.5 + s.dx * (s.n + 0.6), y: y + 1.6, z: z + 0.5 + s.dz * (s.n + 0.6) };
+        let n = 0;
+        for (const p of sample) if (Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z) < 70 && clear(C, eye, p)) n++;
+        if (n >= 5) list.push({ x, y, z, s: n - Math.hypot(x - me.x, z - me.z) * 0.12 - Math.abs(y - me.y) * 0.12 });
+      }
+    }
+    if (performance.now() - slice > 12) { await c.tick(); C.refresh(); slice = performance.now(); }
+  }
+  return list.sort((a, b) => b.s - a.s).slice(0, 6);
 }
 
 /**
