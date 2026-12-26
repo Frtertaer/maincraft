@@ -319,6 +319,9 @@ export class Farm {
         }
         bot.setControlState("jump", false);
         if ([...win, ...this.L.shut].some((q) => !this.solid(q.x, y, q.z)) || !bot.entity.onGround) { this.f.step(); await c.tick(); continue; }
+        // the walls stand, the lid is still to come, and over it the near ones reach the bot: let them drift away first
+        if (this.f.mobs(/^blaze$/, 8).some((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < 2.7 && e.position.y > y - 1 && e.position.y < y + 3) && (this.lidWait = (this.lidWait ?? 0) + 1) < 260) { this.f.step(); await c.tick(); continue; }
+        this.lidWait = 0;
         if (!(await this.rise())) throw new Fail("cell_rise");
         risen = true;
         continue;
@@ -517,6 +520,15 @@ export class Farm {
     await this.walk(x, z);
     await this.calm();
     if (this.missing().length) {
+      // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out
+      for (let k = 0; k < 4 && this.crowd().length >= 2 && this.c.bot.health > 14; k++) {
+        const k0 = this.f.stats.kills;
+        await this.pit({ limit: 500 });
+        if (this.c.bot.health < 17) await this.heal();
+        await this.walk(x, z);
+        await this.calm();
+        if (this.f.stats.kills === k0) break;
+      }
       if (!(await this.build())) return false;
       await this.open();
       return true;
