@@ -3,7 +3,8 @@
  * Варден вживую: тактика (modules/warden-killer/tactic — тот же код, что подключает агент) против настоящего
  * Вардена на Paper 1.21.1-133 и тот же бой в симуляторе на той же арене.
  *
- *   node server-pack/scripts/warden-live.mjs --accept-eula [--seeds val83,val1,val19,val0] [--json <файл>] [--keep]
+ *   node server-pack/scripts/warden-live.mjs --accept-eula [--engine js|wasm] [--seeds val83,val1,val19,val0]
+ *       [--json <файл>] [--keep]
  *
  * --accept-eula обязателен (https://aka.ms/MinecraftEULA). Сервер изолирован, как в paper-it.mjs: временный
  * каталог, 127.0.0.1, случайные порты, плоский мир; 25565 запрещён.
@@ -299,10 +300,10 @@ function usesSummary(olog) {
   return { activate: byItem, releases: olog.releases, throwOrders: olog.throwOrders.slice(0, 12), throwOrderCount: olog.throwOrders.length };
 }
 
-export async function simReference(seed, origin, params) {
+export async function simReference(seed, origin, params, engine) {
   const bot = new SimBot({ seed, offset: origin });
   const olog = { throwOrders: [], uses: [], releases: 0 };
-  const tactic = new WardenTactic(bot, { warmup: "none", params, adapterFactory: loggedAdapter(olog) });
+  const tactic = new WardenTactic(bot, { engine, warmup: "none", params, adapterFactory: loggedAdapter(olog) });
   const unlog = logUses(bot, olog, () => bot.tickNo);
   // злость глазами клиента — как в живом журнале: метаданные Вардена (синхронизация раз в 20 тиков), отсчёт с начала боя
   let st = 0;
@@ -349,15 +350,17 @@ export async function simReference(seed, origin, params) {
  * @param {number[]} o.origin мировая точка клетки (0,0,0) арены
  * @param {Array} [o.feed] лента сообщений моста (warden.state — взгляд сервера)
  * @param {number} [o.maxTicks] предел боя
+ * @param {"js"|"wasm"} [o.engine] движок тактики; по умолчанию — какой у WardenTactic
  * @param {(line: string) => void} [o.log]
  */
-export async function runLiveFight({ server, bot, seed, origin, feed = null, maxTicks = 6000, params, log = console.log }) {
+export async function runLiveFight({ server, bot, seed, origin, feed = null, maxTicks = 6000, params, engine, log = console.log }) {
   const ep = new Episode({ seed });
   const world = ep.arena.world;
   const lo = ep.loadout;
   const out = { seed, tier: ep.tier, difficulty: ep.difficulty, origin, arena: { size: [world.sx, world.sy, world.sz], meta: ep.arena.meta } };
   const olog = { throwOrders: [], uses: [], releases: 0 };
-  const tactic = new WardenTactic(bot, { params, maxTicks, adapterFactory: loggedAdapter(olog) });
+  const tactic = new WardenTactic(bot, { engine, params, maxTicks, adapterFactory: loggedAdapter(olog) });
+  out.engine = tactic.engine;
   out.prepare = await tactic.prepare();
   out.potionWire = potionWireCheck(bot); // true — клиент разбирает зелья 1.21.1 (patchMinecraftData до createBot)
   for (const c of FIGHT_GAMERULES) server.command(c);
@@ -487,7 +490,7 @@ export async function runLiveFight({ server, bot, seed, origin, feed = null, max
     adapter: r.adapter,
     hpTrace: trace.hp,
   };
-  out.sim = await simReference(seed, origin, tactic.params);
+  out.sim = await simReference(seed, origin, tactic.params, engine);
   out.divergence = {
     sameOutcome: out.live.outcome === out.sim.outcome,
     samePlanType: out.live.plan.type === out.sim.plan.type,
@@ -524,6 +527,7 @@ async function main() {
     process.exit(2);
   }
   const seeds = (opt("seeds") ?? DEFAULT_SEEDS.join(",")).split(",").filter(Boolean);
+  const engine = opt("engine") ?? undefined;
   const keep = args.includes("--keep");
   const jsonOut = opt("json");
   const paper = await paperBuild();
@@ -557,12 +561,12 @@ async function main() {
     bot = await connectBot(mcPort, { spawns: [], gone: [], chat: [] });
     for (let i = 0; i < seeds.length; i++) {
       console.log(`бой ${i + 1}/${seeds.length}: ${seeds[i]}`);
-      const f = await runLiveFight({ server, bot, seed: seeds[i], origin: [1000 + i * 256, 0, 1000], feed });
+      const f = await runLiveFight({ server, bot, seed: seeds[i], origin: [1000 + i * 256, 0, 1000], feed, engine });
       fights.push(f);
       const L = f.live;
       const S = f.sim;
       console.log(
-        `  живой: ${L.outcome} за ${L.ticks} тиков (${L.wallS} с), план ${L.plan.type}, попаданий ${L.hits}, урон боту ${L.damageTaken}, p99 тика ${L.timing?.p99} мс | симулятор: ${S.outcome} за ${S.ticks}, план ${S.plan.type}, попаданий ${S.arrowsHit}, урон ${S.damageTaken}`,
+        `  живой (${f.engine}): ${L.outcome} за ${L.ticks} тиков (${L.wallS} с), план ${L.plan.type}, попаданий ${L.hits}, урон боту ${L.damageTaken}, p99 тика ${L.timing?.p99} мс | симулятор: ${S.outcome} за ${S.ticks}, план ${S.plan.type}, попаданий ${S.arrowsHit}, урон ${S.damageTaken}`,
       );
       if (!bot.entity || bot.health <= 0) await sleep(2000); // респаун
     }

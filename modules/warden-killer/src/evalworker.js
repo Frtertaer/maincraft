@@ -7,24 +7,25 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { PerformanceObserver } from "node:perf_hooks";
 import { Episode, summarize } from "./sim.js";
-import { WardenController } from "./controller.js";
+import { engineOf } from "./engines.js";
 import { warmup } from "./warmup.js";
 import { TIMING_PHASES } from "./evalpool.js";
 
-const timing = !!workerData?.timing;
+const { timing, engine } = workerData;
+const { Controller } = engineOf(engine);
 const SLOW_MS = 2;
 const gcSpans = [];
 if (timing) {
   new PerformanceObserver((list) => {
     for (const e of list.getEntries()) gcSpans.push([e.startTime, e.startTime + e.duration]);
   }).observe({ entryTypes: ["gc"] });
-  warmup();
+  warmup({ engine });
 }
 
 function playEpisode(job) {
   if (timing && typeof globalThis.gc === "function") globalThis.gc();
   const ep = new Episode({ seed: job.seed, tier: job.tier, difficulty: job.difficulty, maxTicks: job.maxTicks });
-  const ctl = new WardenController(ep.observe(), job.params ?? {});
+  const ctl = new Controller(ep.observe(), job.params ?? {});
   const times = timing ? [] : null;
   const phases = timing ? [] : null;
   const slow = [];

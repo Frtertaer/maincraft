@@ -6,6 +6,7 @@ import { Episode } from "../src/sim.js";
 import { WardenController } from "../src/controller.js";
 import { AIR, DEEPSLATE, BRICKS, WOOL, COBBLED, BEDROCK, SCULK, SHRIEKER } from "../src/voxel.js";
 import { loadWeights } from "../src/weights.js";
+import { engineOf } from "../src/engines.js";
 
 const DEG = Math.PI / 180;
 const FULL = [[0, 0, 0, 1, 1, 1]];
@@ -359,7 +360,8 @@ test("Еда не из хотбара: equip, затем съесть до ко�
   }
 });
 
-test("Бой целиком через адаптер (SimBot): победы, без ошибок; пинг 100 мс; детерминизм", async () => {
+test("Бой целиком через адаптер (SimBot): победы, без ошибок; пинг 100 мс; детерминизм; движки решают одинаково", async () => {
+  const play = (engine, seed, lag) => runAdapterEpisode({ seed, params, lag, adapter: { Controller: engineOf(engine).Controller } });
   for (const [seed, lag] of [
     ["dev0", 0],
     ["dev1", 0],
@@ -368,14 +370,17 @@ test("Бой целиком через адаптер (SimBot): победы, б
     ["dev4", 2],
     ["dy457", 0], // тоннель в скалу у края арены 107×106: снимок 96×48×96 его обрезал → тайм-аут
   ]) {
-    const r = await runAdapterEpisode({ seed, params, lag });
+    const r = await play("js", seed, lag);
     assert.equal(r.outcome, "win", `${seed} lag ${lag}: ${r.outcome} (${r.adapter.lastError})`);
     assert.equal(r.adapter.errors, 0, r.adapter.lastError);
     assert.equal(r.calls.extraPlaces, 0);
     assert.ok(r.adapter.ticks === r.ticks, `тиков адаптера ${r.adapter.ticks} ≠ ${r.ticks}`);
+    // время тика у каждого прогона своё
+    const same = ({ adapter: { ticks, errors, digFails }, ...rest }) => ({ ...rest, adapter: { ticks, errors, digFails } });
+    assert.deepEqual(same(await play("wasm", seed, lag)), same(r), `${seed}: WASM`);
   }
-  const a = await runAdapterEpisode({ seed: "dev0", params });
-  const b = await runAdapterEpisode({ seed: "dev0", params });
+  const a = await play("js", "dev0", 0);
+  const b = await play("js", "dev0", 0);
   for (const k of ["outcome", "ticks", "arrowsShot", "arrowsHit", "snowballs", "blocksPlaced", "blocksBroken", "hp"]) assert.deepEqual(a[k], b[k], k);
   assert.deepEqual(a.calls, b.calls);
 });

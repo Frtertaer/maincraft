@@ -468,6 +468,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "maincraft-warden-wasm"
+version = "0.1.0"
+dependencies = [
+ "maincraft-warden",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

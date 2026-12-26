@@ -89,11 +89,9 @@ jobs:
         with:
           node-version: 22
 
-      - name: Toolchain 1.97.0 (rustfmt, clippy)
+      - name: Toolchain from rust/rust-toolchain.toml
         working-directory: rust
-        run: |
-          rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
-          rustup override set 1.97.0
+        run: rustup toolchain install
 
       - uses: actions/cache@v4
         with:
@@ -102,7 +100,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rust/target
-          key: rust-1.97.0-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
 
       - name: Format
         working-directory: rust
@@ -124,6 +122,14 @@ jobs:
         run: |
           cargo build --manifest-path rust/Cargo.toml -p maincraft-parity -p maincraft-show --locked
           node --test scripts/test/rust-parity*.test.mjs
+
+      - name: Warden tactic in WebAssembly — the committed file is built from these sources
+        run: scripts/build-warden-wasm.sh --check
+
+      - name: Warden tactic in WebAssembly against the JS module (300 fights with server trouble)
+        env:
+          WARDEN_FIGHTS: '300'
+        run: node --test modules/warden-killer/test/wasm.test.mjs
 
       - name: Show service tests, bridge conformance and the donation emulator against the Rust binary
         env:

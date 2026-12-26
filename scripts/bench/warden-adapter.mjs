@@ -8,8 +8,8 @@
  *
  * Пороги (код выхода 1 при нарушении): побед ≥ 98% при каждой задержке, 0 ошибок адаптера.
  *
- *   node scripts/bench/warden-adapter.mjs [--n 500] [--prefix val] [--lags 0,2] [--weights PATH|none]
- *       [--workers N] [--json docs/bench/warden-adapter.json]
+ *   node scripts/bench/warden-adapter.mjs [--engine js|wasm] [--n 500] [--prefix val] [--lags 0,2] [--weights PATH|none]
+ *       [--workers N] [--json docs/bench/warden-adapter[-wasm].json]
  */
 import { writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname, relative } from "node:path";
@@ -23,13 +23,14 @@ const ROOT = resolve(dirname(SELF), "../..");
 if (!isMainThread) {
   const { runAdapterEpisode } = await import("../../modules/warden-killer/adapter/simbot.js");
   const { runEpisode } = await import("../../modules/warden-killer/src/sim.js");
-  const { controllerFactory } = await import("../../modules/warden-killer/src/controller.js");
-  const { jobs, params } = workerData;
+  const { engineOf } = await import("../../modules/warden-killer/src/engines.js");
+  const { jobs, params, engine } = workerData;
+  const { Controller } = engineOf(engine);
   for (const { seed, lag } of jobs) {
     let r;
     try {
-      const a = await runAdapterEpisode({ seed, params, lag });
-      const d = runEpisode({ seed, makeController: controllerFactory(params) });
+      const a = await runAdapterEpisode({ seed, params, lag, adapter: { Controller } });
+      const d = runEpisode({ seed, makeController: (first) => new Controller(first, params) });
       r = {
         seed,
         lag,
@@ -61,7 +62,8 @@ const N = Number(opt("n", "500"));
 const PREFIX = opt("prefix", "val");
 const LAGS = opt("lags", "0,2").split(",").map(Number);
 const WORKERS = Number(opt("workers", String(Math.max(1, Math.min(4, availableParallelism())))));
-const JSON_OUT = resolve(ROOT, opt("json", "docs/bench/warden-adapter.json"));
+const ENGINE = opt("engine", "js");
+const JSON_OUT = resolve(ROOT, opt("json", `docs/bench/warden-adapter${ENGINE === "js" ? "" : `-${ENGINE}`}.json`));
 const weightsArg = opt("weights", null);
 
 const { loadWeights, DEFAULT_WEIGHTS_URL } = await import("../../modules/warden-killer/src/weights.js");
@@ -75,7 +77,7 @@ if (weightsArg !== "none") {
     weightsFile = relative(ROOT, weightsArg ? resolve(weightsArg) : fileURLToPath(DEFAULT_WEIGHTS_URL));
   }
 }
-console.log(`Параметры: ${weightsFile ?? "по умолчанию"}`);
+console.log(`Движок: ${ENGINE}. Параметры: ${weightsFile ?? "по умолчанию"}`);
 
 const jobs = [];
 for (const lag of LAGS) for (let k = 0; k < N; k++) jobs.push({ seed: `${PREFIX}${k}`, lag });
@@ -85,7 +87,7 @@ await Promise.all(
   Array.from({ length: WORKERS }, (_, w) => {
     const mine = jobs.filter((_, i) => i % WORKERS === w);
     return new Promise((res, rej) => {
-      const wk = new Worker(SELF, { workerData: { jobs: mine, params } });
+      const wk = new Worker(SELF, { workerData: { jobs: mine, params, engine: ENGINE } });
       wk.on("message", (r) => results.push(r));
       wk.on("error", rej);
       wk.on("exit", res);
@@ -155,6 +157,7 @@ writeFileSync(
       generatedAt: new Date().toISOString(),
       pass,
       problems,
+      engine: ENGINE,
       seeds: { prefix: PREFIX, from: 0, to: N - 1 },
       weights: weightsFile,
       cpu: cpus()[0]?.model ?? null,

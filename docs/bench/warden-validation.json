@@ -1,7 +1,8 @@
 {
-  "generatedAt": "2026-12-07T10:31:18.106Z",
+  "generatedAt": "2026-12-26T05:05:51.874Z",
   "pass": true,
   "problems": [],
+  "engine": "js",
   "seeds": {
     "prefix": "val",
     "count": 500
@@ -40,7 +41,7 @@
   "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
   "workers": 4,
   "node": "v22.23.5",
-  "seconds": 19,
+  "seconds": 18.8,
   "episodes": 500,
   "outcomes": {
     "win": 500
@@ -158,68 +159,68 @@
   "failures": [],
   "timing": {
     "gcExposed": true,
-    "seconds": 42,
+    "seconds": 40.2,
     "episodes": 60,
     "ticks": 74948,
     "msPerTick": {
       "p50": 0.0099,
-      "p99": 0.8395,
-      "p999": 2.3933,
-      "max": 8.4379,
-      "mean": 0.035
+      "p99": 0.8274,
+      "p999": 1.7615,
+      "max": 8.8047,
+      "mean": 0.0325
     },
     "over2ms": {
-      "count": 96,
-      "share": 0.001281,
-      "withGc": 76,
+      "count": 59,
+      "share": 0.000787,
+      "withGc": 36,
       "worst": [
         {
-          "ms": 8.438,
+          "ms": 8.805,
           "phase": "engage",
           "gc": true
         },
         {
-          "ms": 8.292,
+          "ms": 7.712,
           "phase": "engage",
           "gc": true
         },
         {
-          "ms": 8.262,
-          "phase": "engage",
-          "gc": true
-        },
-        {
-          "ms": 7.571,
-          "phase": "engage",
-          "gc": true
-        },
-        {
-          "ms": 7.548,
-          "phase": "build",
-          "gc": true
-        },
-        {
-          "ms": 7.218,
+          "ms": 6.029,
           "phase": "analyze",
-          "gc": false
-        },
-        {
-          "ms": 6.687,
-          "phase": "engage",
           "gc": true
         },
         {
-          "ms": 6.5,
+          "ms": 4.867,
           "phase": "verify",
           "gc": true
         },
         {
-          "ms": 6.181,
-          "phase": "engage",
+          "ms": 4.587,
+          "phase": "analyze",
           "gc": true
         },
         {
-          "ms": 5.865,
+          "ms": 4.58,
+          "phase": "analyze",
+          "gc": true
+        },
+        {
+          "ms": 4.56,
+          "phase": "analyze",
+          "gc": true
+        },
+        {
+          "ms": 4.555,
+          "phase": "verify",
+          "gc": true
+        },
+        {
+          "ms": 4.531,
+          "phase": "verify",
+          "gc": true
+        },
+        {
+          "ms": 4.35,
           "phase": "verify",
           "gc": true
         }
@@ -228,38 +229,38 @@
     "phases": {
       "analyze": {
         "ticks": 1417,
-        "p50": 0.6513,
-        "p99": 3.1173,
-        "max": 7.2178,
-        "over2ms": 48
+        "p50": 0.6088,
+        "p99": 3.4662,
+        "max": 6.0288,
+        "over2ms": 44
       },
       "verify": {
         "ticks": 378,
-        "p50": 0.8969,
-        "p99": 5.7687,
-        "max": 6.4998,
-        "over2ms": 20
+        "p50": 0.8728,
+        "p99": 4.3504,
+        "max": 4.8669,
+        "over2ms": 9
       },
       "goto": {
         "ticks": 2352,
-        "p50": 0.0011,
-        "p99": 0.0342,
-        "max": 0.422,
+        "p50": 0.0012,
+        "p99": 0.0323,
+        "max": 0.1309,
         "over2ms": 0
       },
       "build": {
         "ticks": 15902,
-        "p50": 0.001,
-        "p99": 0.0151,
-        "max": 7.5485,
-        "over2ms": 3
+        "p50": 0.0011,
+        "p99": 0.0182,
+        "max": 0.5588,
+        "over2ms": 0
       },
       "engage": {
         "ticks": 54899,
-        "p50": 0.0114,
-        "p99": 0.121,
-        "max": 8.4379,
-        "over2ms": 25
+        "p50": 0.0112,
+        "p99": 0.1366,
+        "max": 8.8047,
+        "over2ms": 6
       }
     }
   }

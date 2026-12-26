@@ -1,0 +1,7 @@
+# rustup ставит эту версию сам при первом cargo в этом каталоге. Версия точная: от неё зависят байты
+# modules/warden-killer/wasm/tactic.wasm (scripts/build-warden-wasm.sh --check).
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

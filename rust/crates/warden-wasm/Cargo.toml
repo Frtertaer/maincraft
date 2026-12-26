@@ -1,0 +1,17 @@
+[package]
+name = "maincraft-warden-wasm"
+version = "0.1.0"
+description = "Тактика Вардена в WebAssembly для бота на Node"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Проверяется готовый файл, из JS: modules/warden-killer/test/wasm.test.mjs.
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+maincraft-warden = { path = "../warden" }

@@ -1,5 +1,7 @@
 //! Наблюдение, действие и сводка числами: так тактика обменивается с JS через WebAssembly и так её сверяют с модулем
 //! на JS. Предметы, позы, стадии — номером в списке из [`names`]; чего нет — −1.
+//!
+//! Второй конец — `modules/warden-killer/wasm/controller.js`: порядок чисел там и здесь один.
 
 use crate::geom::{Cell, Vec3};
 use crate::items::{Inventory, Item, Pickaxe, Use};
@@ -66,7 +68,24 @@ impl Numbers<'_> {
 
 /// Наблюдение; порядок чисел — тот, в котором они здесь читаются.
 pub fn observation(numbers: &[f64]) -> Observation {
+    read_observation(&mut Numbers(numbers.iter()))
+}
+
+/// Начало боя: первое наблюдение, а за ним числа тактики. NaN — значение по умолчанию.
+pub fn beginning(numbers: &[f64]) -> (Observation, Params) {
     let mut n = Numbers(numbers.iter());
+    let first = read_observation(&mut n);
+    let mut params = Params::default();
+    for value in params.values_mut() {
+        let given = n.number();
+        if !given.is_nan() {
+            *value = given;
+        }
+    }
+    (first, params)
+}
+
+fn read_observation(n: &mut Numbers) -> Observation {
     let tick = n.int();
     let me = Me {
         feet: n.point(),

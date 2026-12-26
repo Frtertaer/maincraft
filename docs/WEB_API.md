@@ -56,7 +56,8 @@ cargo build --release -p maincraft-show --manifest-path rust/Cargo.toml
 rust/target/release/maincraft-show --env /etc/maincraft/show.env
 ```
 
-Для сборки нужны Rust 1.97 и компилятор C (криптография TLS). Две переменные есть только у него:
+Для сборки нужны rustup (версию из `rust/rust-toolchain.toml` он ставит сам) и компилятор C (криптография TLS). Две
+переменные есть только у этого сервиса:
 - `SHOW_STATIC_ROOT` — каталог `modules/` с оверлеем; по умолчанию ищется рядом с запуском и с программой;
 - `SHOW_DIRECTOR_NODE` — программа Node 22 для процесса Директора; по умолчанию `node` из `PATH`.
 

@@ -113,8 +113,9 @@ export class SiteAnalysis {
     return z * this.world.sx + x;
   }
 
-  /** Безопасна ли позиция ног в клетке (x, y, z) с запасами mH/mV. */
+  /** Безопасна ли позиция ног в клетке (x, y, z) с запасами mH/mV. За краем мира ничего не известно — нет. */
   safeAt(x, y, z) {
+    if (x < 0 || z < 0 || x >= this.world.sx || z >= this.world.sz) return false;
     const c = this.col(x, z);
     const dmax = this.dMax[c];
     if (dmax === NONE) return true;

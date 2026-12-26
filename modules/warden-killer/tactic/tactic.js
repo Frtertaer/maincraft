@@ -16,6 +16,7 @@
  */
 import { EventEmitter } from "node:events";
 import { WardenAdapter, META, countInventory, poseOf, enchantLevel } from "../adapter/mineflayer.js";
+import { engineOf } from "../src/engines.js";
 import { loadWeights } from "../src/weights.js";
 import { potionWireCheck } from "../adapter/protocol-fix.js";
 
@@ -37,46 +38,48 @@ export const TACTIC_OUTCOME = Object.freeze({
 
 const FOOD = ["steak", "bread", "golden_carrot", "golden_apple", "enchanted_golden_apple"];
 
-/** Прогрев JIT — один на процесс: горячий код анализа и контроллера компилируется до первого настоящего тика. */
-let prepared = null;
-let preparedDone = false;
+/** Прогрев — один на процесс и движок: горячий код анализа и контроллера компилируется до первого настоящего тика. */
+const prepared = new Map(); // движок → {promise, done}
 
 /**
- * Прогреть тактику (раз на процесс; повторные вызовы ждут первый).
+ * Прогреть тактику (раз на процесс и движок; повторные вызовы ждут первый).
  * @param {object} [o]
+ * @param {"js"|"wasm"} [o.engine] движок (src/engines.js)
  * @param {"sim"|"none"|((params: object) => unknown)} [o.warmup] "sim" — эпизоды симулятора (src/warmup.js,
  *   грузится лениво); "none" — без прогрева; функция — свой прогрев
  * @param {object} [o.params] параметры тактики
  * @returns {Promise<{kind: string, ms: number, detail?: unknown}>}
  */
-export function prepareTactic({ warmup = "sim", params = {} } = {}) {
-  if (prepared) return prepared;
-  prepared = (async () => {
-    const t0 = performance.now();
-    if (warmup === "none") return { kind: "none", ms: 0 };
-    if (typeof warmup === "function") {
-      const detail = await warmup(params);
-      return { kind: "custom", ms: performance.now() - t0, detail };
-    }
-    if (warmup !== "sim") throw new Error(`prepareTactic: warmup "${warmup}" — ожидается "sim", "none" или функция`);
-    const mod = await import("../src/warmup.js");
-    const detail = mod.warmup({ params });
-    return { kind: "sim", ms: performance.now() - t0, detail };
-  })();
-  prepared.then(
+export function prepareTactic({ engine = "js", warmup = "sim", params = {} } = {}) {
+  const known = prepared.get(engine);
+  if (known) return known.promise;
+  const state = { promise: prepareEngine(engine, warmup, params), done: false };
+  prepared.set(engine, state);
+  state.promise.then(
     () => {
-      preparedDone = true;
+      state.done = true;
     },
-    () => {
-      prepared = null; // упавший прогрев можно повторить
-    },
+    () => prepared.delete(engine), // упавший прогрев можно повторить
   );
-  return prepared;
+  return state.promise;
 }
 
-/** Прогрев закончен. */
-export function isPrepared() {
-  return preparedDone;
+async function prepareEngine(engine, warmup, params) {
+  const t0 = performance.now();
+  if (warmup === "none") return { kind: "none", ms: 0 };
+  if (typeof warmup === "function") {
+    const detail = await warmup(params);
+    return { kind: "custom", ms: performance.now() - t0, detail };
+  }
+  if (warmup !== "sim") throw new Error(`prepareTactic: warmup "${warmup}" — ожидается "sim", "none" или функция`);
+  const mod = await import("../src/warmup.js");
+  const detail = mod.warmup({ engine, params });
+  return { kind: "sim", ms: performance.now() - t0, detail };
+}
+
+/** Прогрев движка закончен. */
+export function isPrepared(engine = "js") {
+  return prepared.get(engine)?.done ?? false;
 }
 
 /** Ближайший Варден в радиусе radius от бота (или null). */
@@ -132,6 +135,7 @@ export class WardenTactic extends EventEmitter {
    * @param {object} [o]
    * @param {object} [o.params] параметры тактики; по умолчанию — веса модуля (weights/warden-tactics.json)
    * @param {string|URL} [o.weights] свой файл весов
+   * @param {"js"|"wasm"} [o.engine] чем считать решения (src/engines.js): решения одни, время тика разное
    * @param {"sim"|"none"|Function} [o.warmup] прогрев JIT (prepareTactic)
    * @param {number} [o.maxTicks] предел боя в тиках physicsTick (12 000 — 10 минут, как в симуляторе)
    * @param {number} [o.engageRadius] Варден дальше — canEngage отказывает (no_warden)
@@ -144,10 +148,12 @@ export class WardenTactic extends EventEmitter {
    * @param {object} [o.adapter] настройки WardenAdapter (size, below)
    * @param {(bot, o) => WardenAdapter} [o.adapterFactory] замена адаптера (тесты)
    */
-  constructor(bot, { params, weights, warmup = "sim", maxTicks = 12000, engageRadius = 48, errorTicks = 20, lostTicks = 600, pauseOthers = true, onPause = null, onResume = null, adapter = {}, adapterFactory = null } = {}) {
+  constructor(bot, { params, weights, engine = "js", warmup = "sim", maxTicks = 12000, engageRadius = 48, errorTicks = 20, lostTicks = 600, pauseOthers = true, onPause = null, onResume = null, adapter = {}, adapterFactory = null } = {}) {
     super();
     this.bot = bot;
     this.params = params ?? (weights ? loadWeights(weights) : loadWeights())?.params ?? {};
+    this.engine = engine;
+    this.Controller = engineOf(engine).Controller;
     this.warmup = warmup;
     this.maxTicks = maxTicks;
     this.engageRadius = engageRadius;
@@ -165,7 +171,7 @@ export class WardenTactic extends EventEmitter {
 
   /** Прогрев (раз на процесс): вызвать при старте бота, а не рядом с Варденом — прогрев занимает основной поток. */
   prepare() {
-    return prepareTactic({ warmup: this.warmup, params: this.params });
+    return prepareTactic({ engine: this.engine, warmup: this.warmup, params: this.params });
   }
 
   /**
@@ -199,7 +205,7 @@ export class WardenTactic extends EventEmitter {
     const check = this.canEngage({ warden });
     if (!check.ok) return { outcome: TACTIC_OUTCOME.REFUSED, reason: check.reasons[0], reasons: check.reasons, warnings: check.warnings, ticks: 0 };
     this.active = true; // занято сразу: второй engage во время прогрева получит busy
-    if (!isPrepared()) {
+    if (!isPrepared(this.engine)) {
       // прогрев не сделан заранее — сейчас (бой начнётся после него); прогретый процесс стартует в этом же тике
       try {
         await this.prepare();
@@ -244,7 +250,7 @@ export class WardenTactic extends EventEmitter {
     this.onPause?.(bot);
     let ad;
     try {
-      ad = this.adapterFactory(bot, { ...this.adapterOptions, params: this.params, warden: W });
+      ad = this.adapterFactory(bot, { ...this.adapterOptions, params: this.params, Controller: this.Controller, warden: W });
       ad.start();
     } catch (err) {
       this.resume();

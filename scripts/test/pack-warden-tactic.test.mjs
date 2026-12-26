@@ -15,19 +15,23 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CHECK = `
 import { WardenTactic, loadWeights, TACTIC_VERSION } from "${PACKAGE_NAME}";
 import { SimBot } from "${PACKAGE_NAME}/testing";
-const bot = new SimBot({ seed: "val1" });
-const tactic = new WardenTactic(bot);
-const prep = await tactic.prepare();
-const fight = tactic.engage();
-while (await bot.tick());
-const r = await fight;
+const fights = {};
+for (const engine of ["js", "wasm"]) {
+  const bot = new SimBot({ seed: "val1" });
+  const tactic = new WardenTactic(bot, { engine });
+  const { kind } = await tactic.prepare();
+  const fight = tactic.engage();
+  while (await bot.tick());
+  const r = await fight;
+  fights[engine] = { prep: kind, outcome: r.outcome, ticks: r.ticks, arrows: r.used.arrow ?? 0, errors: r.adapter.errors };
+}
 let repoRead = "allowed";
 try {
   (await import("node:fs")).readFileSync(${JSON.stringify(join(ROOT, "package.json"))});
 } catch (e) {
   repoRead = e.code;
 }
-console.log(JSON.stringify({ version: TACTIC_VERSION, params: loadWeights().params, prep: prep.kind, outcome: r.outcome, ticks: r.ticks, arrows: r.used.arrow ?? 0, errors: r.adapter.errors, repoRead }));
+console.log(JSON.stringify({ version: TACTIC_VERSION, params: loadWeights().params, fights, repoRead }));
 `;
 
 test("копия тактики: самодостаточна — бой вне репозитория при запрете читать что-либо, кроме копии", async () => {
@@ -36,7 +40,7 @@ test("копия тактики: самодостаточна — бой вне 
     const r = await pack(dir);
     const { files, assets, builtins } = packClosure();
     assert.equal(r.files, files.length + assets.length);
-    assert.deepEqual(assets, ["warden-killer/weights/warden-tactics.json"]);
+    assert.deepEqual(assets, ["warden-killer/wasm/tactic.wasm", "warden-killer/weights/warden-tactics.json"]);
     assert.ok(builtins.every((b) => b.startsWith("node:")));
     assert.ok(files.includes("core/src/rng.js") && files.includes("warden-killer/src/warmup.js") && files.includes("warden-killer/adapter/simbot.js"));
     assert.ok(!files.some((f) => /learn\.js|evalpool|evalworker/.test(f)), "обучение не входит");
@@ -55,11 +59,9 @@ test("копия тактики: самодостаточна — бой вне 
     const got = JSON.parse(out.trim().split("\n").at(-1));
     const ref = await runAdapterEpisode({ seed: "val1", params: loadWeights().params });
     assert.equal(got.repoRead, "ERR_ACCESS_DENIED", "процесс копии не может читать репозиторий");
-    assert.equal(got.prep, "sim", "ленивый прогрев симулятором — из копии");
-    assert.equal(got.outcome, "win");
-    assert.equal(got.ticks, ref.killTick, "тот же бой, что в репозитории");
-    assert.equal(got.arrows, ref.itemsUsed.arrow ?? 0);
-    assert.equal(got.errors, 0);
+    // прогрев симулятором грузится лениво — тоже из копии; бой тот же, что в репозитории
+    const same = { prep: "sim", outcome: "win", ticks: ref.killTick, arrows: ref.itemsUsed.arrow ?? 0, errors: 0 };
+    assert.deepEqual(got.fights, { js: same, wasm: same });
     assert.deepEqual(got.params, loadWeights().params, "веса из копии");
 
     // повторная упаковка поверх прошлой копии: лишнее удаляется

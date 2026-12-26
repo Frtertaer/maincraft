@@ -5,6 +5,7 @@
  */
 export { Episode, runEpisode, summarize, OUTCOME, PLACEABLE } from "./sim.js";
 export { WardenController, controllerFactory, PARAM_SPACE, DEFAULT_PARAMS, ANALYSIS_BUDGET } from "./controller.js";
+export { ENGINE_NAMES, engineOf } from "./engines.js";
 export { SiteAnalysis } from "./planner.js";
 export { generateArena } from "./arena.js";
 export { makeLoadout, TIERS } from "./loadout.js";

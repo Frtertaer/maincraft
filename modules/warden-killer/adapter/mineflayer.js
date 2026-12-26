@@ -190,10 +190,13 @@ export class WardenAdapter {
    * @param {(params: object) => void} [o.warmup] прогрев JIT перед боем, синхронно в start() (например,
    *   эпизоды симулятора: src/warmup.js); лучше прогреть заранее — WardenTactic.prepare()
    * @param {object} [o.warden] сущность Вардена (по умолчанию — ближайшая)
+   * @param {new (first: object, params: object) => {tick: Function}} [o.Controller] кто принимает решения: модуль на
+   *   JS или он же на Rust (WasmWardenController из ../wasm/controller.js)
    */
-  constructor(bot, { params = {}, size = [128, 64, 128], below = 12, warmup = null, warden = null } = {}) {
+  constructor(bot, { params = {}, size = [128, 64, 128], below = 12, warmup = null, warden = null, Controller = WardenController } = {}) {
     this.bot = bot;
     this.params = params;
+    this.Controller = Controller;
     this.size = size;
     this.below = below;
     this.warmup = warmup;
@@ -317,7 +320,7 @@ export class WardenAdapter {
     this.loadout = readLoadout(bot);
     if (typeof this.warmup === "function") this.warmup(this.params);
     if (typeof globalThis.gc === "function") globalThis.gc();
-    this.ctl = new WardenController(this.observe(), this.params);
+    this.ctl = new this.Controller(this.observe(), this.params);
     this.restoreDig = fixDigTime(bot); // зачарованная кирка на 1.20.5+ (dig-fix.js); снимается в stop()
     bot.on("physicsTick", this.onTick);
     bot.on("blockUpdate", this.onBlock);

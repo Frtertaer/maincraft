@@ -1,9 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Episode, runEpisode } from "../src/sim.js";
-import { ANALYSIS_BUDGET, DEFAULT_PARAMS, PARAM_SPACE, WardenController, controllerFactory } from "../src/controller.js";
+import { ANALYSIS_BUDGET, DEFAULT_PARAMS, PARAM_SPACE, WardenController } from "../src/controller.js";
+import { ENGINE_NAMES, engineOf } from "../src/engines.js";
 import { warmup } from "../src/warmup.js";
 import { episodeScore } from "../src/learn.js";
+
+/** Тест на каждом движке; play(seed) — бой под его управлением. */
+function onEachEngine(name, run) {
+  for (const engine of ENGINE_NAMES) {
+    const { Controller } = engineOf(engine);
+    test(`${engine}: ${name}`, () => run((seed) => runEpisode({ seed, makeController: (first) => new Controller(first) })));
+  }
+}
 
 test("Параметры по умолчанию лежат в своих диапазонах", () => {
   for (const [k, [lo, hi, def]] of Object.entries(PARAM_SPACE)) {
@@ -12,10 +21,10 @@ test("Параметры по умолчанию лежат в своих диа
   }
 });
 
-test("Контроллер побеждает на фиксированных сидах, прогон детерминирован", () => {
+onEachEngine("Контроллер побеждает на фиксированных сидах, прогон детерминирован", (play) => {
   for (const seed of ["p0", "p1"]) {
-    const a = runEpisode({ seed, makeController: controllerFactory() });
-    const b = runEpisode({ seed, makeController: controllerFactory() });
+    const a = play(seed);
+    const b = play(seed);
     assert.equal(a.outcome, "win", `${seed}: ${a.outcome}`);
     assert.equal(a.wardenHp <= 0, true);
     assert.deepEqual(a, b);
@@ -36,6 +45,21 @@ test("Анализ арены: за тик не больше ANALYSIS_BUDGET + �
     assert.ok(ticks <= 80, `${seed}: ticks ${ticks}`);
     assert.ok(ctl.plan && ["pillar", "tunnel", "spot"].includes(ctl.plan.type));
   }
+});
+
+test("Анализ считает блоки, которые есть у бота сейчас, а не в начале боя", () => {
+  const { me, ...rest } = new Episode({ seed: "dev0" }).observe();
+  const withBlocks = { ...rest, me };
+  const without = { ...rest, me: { ...me, inv: { ...me.inv, wool: 0, cobbled_deepslate: 0, deepslate_bricks: 0 } } };
+  /** Сколько найдено столбов, если в начале видно first, а потом — later. */
+  const pillars = (first, later) => {
+    const ctl = new WardenController(first);
+    while (ctl.phase === "analyze") ctl.tick(later);
+    return ctl.sa.candidates.filter((c) => c.type === "pillar").length;
+  };
+  assert.ok(pillars(withBlocks, withBlocks) > 0);
+  assert.equal(pillars(without, withBlocks), pillars(withBlocks, withBlocks), "блоки появились");
+  assert.equal(pillars(withBlocks, without), 0, "блоки кончились");
 });
 
 test("Столб выбирается только с выстрелом по клеткам, где остановится Варден (b106: стена у основания)", () => {
@@ -76,7 +100,7 @@ test("Проверка столба учитывает локальные мин
   assert.ok(!(ctl.plan.type === "pillar" && ctl.plan.x === 35 && ctl.plan.z === 42), "этот столб не выбран");
 });
 
-test("Редкие ситуации из dev-прогонов: застрявший Варден, Варден далеко, стена у конца подманивания, бросок с бега, тоннель без створа", () => {
+onEachEngine("Редкие ситуации из dev-прогонов: застрявший Варден, Варден далеко, стена у конца подманивания, бросок с бега, тоннель без створа", (play) => {
   const cases = [
     ["dev116", (e) => e.advances >= 1], // тоннель: подход к устью, пока Варден стоит (дуга стрелы задевала потолок)
     ["dev71", (e) => e.lineRejected >= 1 && e.type === "tunnel"], // ленивый створ: первый тоннель без створа уступил место
@@ -85,18 +109,18 @@ test("Редкие ситуации из dev-прогонов: застрявш�
     ["dy599", (e) => e.trips >= 1 && e.refreshes >= 1], // T0: вылазка за таймером закапывания, бросок с бега
   ];
   for (const [seed, used] of cases) {
-    const r = runEpisode({ seed, makeController: controllerFactory() });
+    const r = play(seed);
     assert.equal(r.outcome, "win", `${seed}: ${r.outcome}`);
     assert.ok(used(r.plan), `${seed}: ${JSON.stringify(r.plan)}`);
   }
 });
 
-test("Сводка эпизода: счётчики — числа, разбивки сходятся с суммами, инвентарь сохраняется, оценка конечна", () => {
+onEachEngine("Сводка эпизода: счётчики — числа, разбивки сходятся с суммами, инвентарь сохраняется, оценка конечна", (play) => {
   const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
   const plans = new Set();
   // dev0: T0 столб (шерсть, стрелы без бесконечности, снежок); dev2: T0 тоннель (добыча при копании)
   for (const seed of ["dev0", "dev2"]) {
-    const r = runEpisode({ seed, makeController: controllerFactory() });
+    const r = play(seed);
     plans.add(r.plan.type);
     for (const k of ["damageTaken", "blocksPlaced", "blocksBroken", "eaten", "arrowsShot", "snowballs", "totemsUsed"]) assert.equal(typeof r[k], "number", `${seed}.${k}`);
     assert.equal(r.damageTaken, sum(r.damageBySource));

@@ -6,6 +6,7 @@
  */
 import { Worker } from "node:worker_threads";
 import { availableParallelism } from "node:os";
+import { engineOf } from "./engines.js";
 
 /** Коды фаз контроллера в замере тиков (r.tickPhases[i] — индекс в этом списке; последний — прочее). */
 export const TIMING_PHASES = Object.freeze(["analyze", "verify", "goto", "build", "engage", "other"]);
@@ -14,12 +15,15 @@ export class EvalPool {
   /**
    * @param {object} [o]
    * @param {number} [o.size] число воркеров (по умолчанию — число ядер)
+   * @param {"js"|"wasm"} [o.engine] движок тактики
    * @param {boolean} [o.timing] замер времени тиков (см. evalworker.js)
    * @param {boolean} [o.fresh] новый воркер на каждый эпизод: эпизод — первый бой свежего процесса после прогрева
    *   (как у живого бота), а не очередной в давно работающем
    * @param {number} [o.timeoutMs] предел времени эпизода, 0 — без предела
    */
-  constructor({ size = availableParallelism(), timing = false, fresh = false, timeoutMs = 0 } = {}) {
+  constructor({ size = availableParallelism(), engine = "js", timing = false, fresh = false, timeoutMs = 0 } = {}) {
+    engineOf(engine); // незнакомый — ошибка здесь, а не в каждом воркере
+    this.engine = engine;
     this.timing = timing;
     this.fresh = fresh;
     this.timeoutMs = timeoutMs;
@@ -34,7 +38,7 @@ export class EvalPool {
   }
 
   spawn() {
-    const w = new Worker(new URL("./evalworker.js", import.meta.url), { workerData: { timing: this.timing } });
+    const w = new Worker(new URL("./evalworker.js", import.meta.url), { workerData: { timing: this.timing, engine: this.engine } });
     this.spawned++;
     w.currentId = -1;
     w.on("message", (m) => this.done(w, m));

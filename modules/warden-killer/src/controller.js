@@ -299,6 +299,7 @@ export class WardenController {
 
   // ---------- выбор позиции ----------
   tickAnalyze(obs, a) {
+    this.sa.inv = obs.me.inv; // у живого бота инвентарь каждый тик — новый объект
     this.sa.step(ANALYSIS_BUDGET);
     a.sneak = this.needStealth(obs);
     if (this.sa.done) this.startVerify(obs);

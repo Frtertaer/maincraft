@@ -13,5 +13,7 @@ export { WardenAdapter, readLoadout, countInventory, blockType, simItem, poseOf,
 export { patchMinecraftData, potionWireCheck, POTION_FIX_PROTOCOL } from "../adapter/protocol-fix.js";
 export { fixDigTime, isDigTimeFixed, enchantList } from "../adapter/dig-fix.js";
 export { WardenController, PARAM_SPACE, DEFAULT_PARAMS, ANALYSIS_BUDGET, clampParams } from "../src/controller.js";
+export { ENGINE_NAMES } from "../src/engines.js";
+export { WasmWardenController, loadWasmTactic } from "../wasm/controller.js";
 export { loadWeights, parseWeights, makeWeights, WEIGHTS_FORMAT, DEFAULT_WEIGHTS_URL } from "../src/weights.js";
 export { TPS, WARDEN, SONIC_BOOM, PLAYER, ARROW, BOW } from "../src/mechanics.js";

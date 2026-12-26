@@ -85,6 +85,21 @@ test("A* по порциям (pathGen) даёт тот же путь, что и 
   }
 });
 
+test("За краем снимка безопасных клеток нет: что там, неизвестно", () => {
+  const { sa } = analysis("t-slice");
+  sa.finish();
+  const { sx, sy, sz } = sa.world;
+  const isSafe = (x, z) => Array.from({ length: sy }, (_, y) => sa.safeAt(x, y, z)).includes(true);
+  // в массиве за последним столбцом ряда идёт первый столбец следующего — берём ряд, где безопасны оба
+  let row = 0;
+  while (row < sz - 1 && !(isSafe(sx - 1, row) && isSafe(0, row + 1))) row++;
+  assert.ok(row < sz - 1);
+  assert.equal(isSafe(sx, row), false);
+  assert.equal(isSafe(-1, row + 1), false);
+  assert.equal(isSafe(0, -1), false);
+  assert.equal(isSafe(0, sz), false);
+});
+
 test("Анализ не зависит от нарезки по тикам: бюджет 37 единиц и весь сразу дают одно и то же", () => {
   const a = analysis("t-slice");
   a.sa.finish();

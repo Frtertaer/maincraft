@@ -10,8 +10,8 @@
  *
  * Пороги (код выхода 1 при нарушении): побед ≥ 98%, 0 падений, P99 тика контроллера ≤ 2 мс.
  *
- *   node scripts/bench/warden-validate.mjs [--n 500] [--prefix val] [--weights PATH|none] [--workers N]
- *       [--timing 60] [--json docs/bench/warden-validation.json]
+ *   node scripts/bench/warden-validate.mjs [--engine js|wasm] [--n 500] [--prefix val] [--weights PATH|none]
+ *       [--workers N] [--timing 60] [--json docs/bench/warden-validation[-wasm].json]
  */
 import { writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname, relative } from "node:path";
@@ -159,7 +159,8 @@ async function main() {
   const workers = Number(opt("workers", String(availableParallelism())));
   const nTiming = Number(opt("timing", "60"));
   const weightsArg = opt("weights", null);
-  const jsonOut = resolve(ROOT, opt("json", "docs/bench/warden-validation.json"));
+  const engine = opt("engine", "js");
+  const jsonOut = resolve(ROOT, opt("json", `docs/bench/warden-validation${engine === "js" ? "" : `-${engine}`}.json`));
 
   let params = { ...DEFAULT_PARAMS };
   let weightsInfo = { source: "defaults (DEFAULT_PARAMS)" };
@@ -171,10 +172,10 @@ async function main() {
       weightsInfo = { source: relative(ROOT, path), model: w.meta.model ?? null, generatedAt: w.meta.generatedAt ?? null, ignoredKeys: w.ignored };
     } else weightsInfo = { source: `defaults (нет файла ${relative(ROOT, path)})` };
   }
-  console.log(`Параметры: ${weightsInfo.source}`);
+  console.log(`Движок: ${engine}. Параметры: ${weightsInfo.source}`);
 
   const t0 = performance.now();
-  const pool = new EvalPool({ size: workers, timeoutMs: 180000 });
+  const pool = new EvalPool({ engine, size: workers, timeoutMs: 180000 });
   const results = await pool.run(Array.from({ length: N }, (_, k) => ({ seed: `${prefix}${k}`, params })));
   await pool.close();
   const mainSec = (performance.now() - t0) / 1000;
@@ -192,7 +193,7 @@ async function main() {
   let timing = null;
   if (nTiming > 0) {
     const t1 = performance.now();
-    const tp = new EvalPool({ size: 1, timing: true, fresh: true, timeoutMs: 180000 });
+    const tp = new EvalPool({ engine, size: 1, timing: true, fresh: true, timeoutMs: 180000 });
     const tr = await tp.run(Array.from({ length: Math.min(nTiming, N) }, (_, k) => ({ seed: `${prefix}${k}`, params })));
     await tp.close();
     timing = { gcExposed: typeof globalThis.gc === "function", seconds: round((performance.now() - t1) / 1000, 1), ...timingStats(tr) };
@@ -210,6 +211,7 @@ async function main() {
     generatedAt: new Date().toISOString(),
     pass: problems.length === 0,
     problems,
+    engine,
     seeds: { prefix, count: N },
     weights: weightsInfo,
     params,

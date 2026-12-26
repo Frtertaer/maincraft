@@ -8,6 +8,7 @@ import { WardenTactic, TACTIC_OUTCOME, checkLoadout, findWarden, prepareTactic, 
 import { SimBot, runAdapterEpisode, Vec3, WARDEN_ENTITY_ID } from "../tactic/testing.js";
 import { SiteAnalysis } from "../src/planner.js";
 import { Episode } from "../src/sim.js";
+import { engineOf } from "../src/engines.js";
 
 const MODULE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MODULES = resolve(MODULE, "..");
@@ -54,6 +55,16 @@ test("prepare: прогрев один раз на процесс, повтор�
   assert.equal(calls, 1);
 });
 
+test("prepare: у каждого движка свой прогрев; WASM хватает одного эпизода; незнакомый движок — отказ", async () => {
+  assert.ok(!isPrepared("wasm"), "прогрев JS тактике на WASM не помогает");
+  const { kind, detail } = await new WardenTactic(new SimBot({ seed: "val0" }), { engine: "wasm" }).prepare();
+  assert.equal(kind, "sim");
+  assert.equal(detail.episodes, 1);
+  assert.ok(isPrepared("wasm"));
+  await assert.rejects(prepareTactic({ engine: "lua" }), /движок тактики "lua" — ожидается js или wasm/);
+  assert.throws(() => new WardenTactic(new SimBot({ seed: "val0" }), { engine: "lua" }), /движок тактики "lua"/);
+});
+
 test("переносимость: рантайм тактики не тянет симулятор, обучение и код вне модуля", () => {
   const rt = closure(["tactic/index.js"]);
   for (const f of rt.files) assert.ok(f.startsWith("warden-killer/"), `рантайм вне модуля: ${f}`);
@@ -71,15 +82,23 @@ test("переносимость: рантайм тактики не тянет 
 });
 
 test("фасад: бой на моке Mineflayer совпадает с адаптером в контуре; уборка слушателей, клавиш, pathfinder", async () => {
-  for (const seed of ["val19", "val1"]) {
-    // T0 (стрелы тратятся) и T1
+  for (const [seed, engine] of [
+    ["val19", "js"], // T0: стрелы тратятся
+    ["val1", "js"], // T1
+    ["val19", "wasm"],
+    ["val1", "wasm"],
+  ]) {
     const bot = new SimBot({ seed });
     const goals = [];
     bot.pathfinder = { setGoal: (g) => goals.push(g) };
     const hooks = [];
     const base = { tick: bot.listenerCount("physicsTick"), block: bot.listenerCount("blockUpdate"), status: bot._client.listenerCount("entity_status") };
-    const tactic = new WardenTactic(bot, { warmup: "none", onPause: () => hooks.push("pause"), onResume: () => hooks.push("resume") });
+    const tactic = new WardenTactic(bot, { engine, warmup: "none", onPause: () => hooks.push("pause"), onResume: () => hooks.push("resume") });
     const events = [];
+    let controller = null;
+    tactic.on("start", () => {
+      controller = tactic.adapter.ctl;
+    });
     tactic.on("start", (e) => events.push(["start", e.warden.id, e.snapshot?.unloadedChunks]));
     tactic.on("phase", (e) => events.push(["phase", e.phase, e.tick]));
     tactic.on("end", (r) => events.push(["end", r.outcome]));
@@ -91,6 +110,7 @@ test("фасад: бой на моке Mineflayer совпадает с адап
     assert.equal(busy.reason, "busy");
     while (await bot.tick());
     const r = await fight;
+    assert.ok(controller instanceof engineOf(engine).Controller, `бой ведёт ${engine}`);
     const ref = await runAdapterEpisode({ seed, params: tactic.params });
     assert.equal(r.outcome, TACTIC_OUTCOME.WIN, `${seed}: ${r.reason}`);
     assert.equal(ref.outcome, "win");
