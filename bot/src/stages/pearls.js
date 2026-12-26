@@ -9,7 +9,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { Perch } from "../end/perch.js";
-import { scout } from "../end/scout.js";
+import { clearOf, scout } from "../end/scout.js";
 import { burrow, install, leg, picks } from "../nether/roam.js";
 import { eyesNeeded, eyeStock } from "./eyes.js";
 const { Vec3 } = vec3;
@@ -31,6 +31,7 @@ export default {
     notePortal(c);
     install(c);
     await picks(c);
+    if (c.memory.spawner) await clearOf(c, c.memory.spawner);
     const perch = (c.perch ??= new Perch(c));
     while (!this.done(c)) {
       const wild = perch.wild(24).length > 0;

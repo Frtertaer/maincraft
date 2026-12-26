@@ -30,6 +30,13 @@ function shoal(c, at, max = 72) {
   return best;
 }
 
+/** Sneaking under water pulls down by 0.04 a tick, as in the game client; the physics library knows only the slow drift. */
+export function sink(bot) {
+  bot.setControlState("jump", false);
+  bot.setControlState("sneak", true);
+  if (bot.entity.isInWater) bot.entity.velocity.y -= 0.04;
+}
+
 export async function seaShaft(c, at) {
   const p = shoal(c, at);
   if (!p) return false;
@@ -45,7 +52,13 @@ export async function seaShaft(c, at) {
     const tired = () => bot.health < 9;
     const y = () => bot.entity.position.y;
     const hold = async () => { await c.nav.trip.walker.center(p.x, p.z, 0.2, 6); };
-    for (let t = 0; t < 400 && y() > p.bed + 0.1 && !tired(); t++) { if (t % 10 === 0) await hold(); await c.tick(); }
+    for (let t = 0; t < 400 && y() > p.bed + 0.1 && !tired(); t++) {
+      const q = bot.entity.position;
+      if (Math.hypot(q.x - p.x - 0.5, q.z - p.z - 0.5) > 0.3) await hold();
+      sink(bot);
+      await c.tick();
+    }
+    bot.setControlState("sneak", false);
     for (let k = 1; k <= 3 && !tired(); k++) {
       if (!(await c.act.dig(new Vec3(p.x, p.bed - k, p.z)))) break;
       for (let t = 0; t < 30 && y() > p.bed - k + 0.1; t++) await c.tick();

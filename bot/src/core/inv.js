@@ -52,7 +52,8 @@ export class Inv {
     for (const it of this.items) {
       if (thrifty && /^(iron|diamond)_pickaxe$/.test(it.name) && this.usesLeft(it) < 130) continue;
       if (!/_(pickaxe|axe|shovel|sword|hoe)$|^shears$/.test(it.name)) continue;
-      if (this.usesLeft(it) <= 1) continue;
+      // a stone tool is used up to the end: eight worn out ones fill the bag until nothing can be crafted any more
+      if (this.usesLeft(it) <= (/^(stone|wooden)_(pickaxe|shovel)$/.test(it.name) ? 0 : 1)) continue;
       const t = C.digTicks(state, it), h = C.harvests(state, it);
       const better = h !== bestH ? h : t !== bestT ? t < bestT : best && rank(it.name) < rank(best.name);
       if (better) { best = it; bestT = t; bestH = h; }
