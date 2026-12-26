@@ -1,8 +1,8 @@
 /** Pearls + blaze powder -> eyes of ender. In: blaze rods or powder, pearls. Out: enough eyes for the frame. */
 import { Fail } from "../core/errors.js";
 
-/** Frames are filled by the world with a chance of 1/10 each; two spare eyes pay for the throws. */
-export const EYES = 12;
+/** Twelve for the frame (one frame block in ten comes filled) and two for the throws, of which every fifth breaks. */
+export const EYES = 14;
 /** What is still needed: all of it, or only the empty frames once they were seen. */
 export const eyesNeeded = (c) => (c.dimension === "end" ? 0 : c.memory.endPortal?.missing ?? EYES);
 export const eyeStock = (c) => c.inv.count("ender_eye");

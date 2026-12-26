@@ -51,7 +51,11 @@ export function notePortal(c) {
 
 const lying = new Set(); // pearls that were gone for once already
 /** Forest that was seen but not walked through yet, nearest first. */
-const fresh = (c, radius) => c.sight.known(FOREST, { radius, limit: 2000 }).filter((p) => c.perch.been.every((b) => Math.hypot(p.x - b.x, p.z - b.z) > 20));
+const fresh = (c, radius) => {
+  // new ones appear all the time: what was empty a minute ago is worth another walk
+  c.perch.been = c.perch.been.filter((b) => c.ticks - b.t < 1500);
+  return c.sight.known(FOREST, { radius, limit: 2000 }).filter((p) => c.perch.been.every((b) => Math.hypot(p.x - b.x, p.z - b.z) > 20));
+};
 
 /** No forest in sight: go and look for one. */
 async function search(c) {
@@ -80,7 +84,8 @@ async function hunt(c, perch, wild) {
     let site = perch.site(9, !wild);
     if (!site && !wild) {
       // rough ground here: closer to the one in sight there may be a better place
-      const t = perch.targets(CALL)[0].position;
+      const t = perch.targets(CALL)[0]?.position;
+      if (!t) return;
       await c.nav.go(goal.near(new Vec3(Math.floor(t.x), Math.floor(t.y), Math.floor(t.z)), 7), { timeout: 240, stall: 120, soft: true, plan: OPEN, until: () => perch.wild(24).length > 0 || (c.ticks % 20 === 0 && !!(site = perch.site())) });
       c.nav.halt();
       site = perch.site();
@@ -95,7 +100,7 @@ async function hunt(c, perch, wild) {
   const drops = [];
   let calls = 0, idle = 0;
   while (calls < 24) {
-    const enough = pearls(c) + drops.length / 2 >= eyesNeeded(c) + 2;
+    const enough = pearls(c) + drops.length / 2 >= eyesNeeded(c) + 1;
     // an angry one that cannot find the way here is no reason to leave the calm ones alone
     const wild = perch.wild(40);
     if (!wild.length || idle) {
@@ -116,7 +121,7 @@ async function hunt(c, perch, wild) {
   await perch.down();
   await pick(c, drops);
   if (left) return idle ? hide(c, perch) : den(c, perch); // from farther than 16 blocks they jump after us
-  if (!drops.length) { perch.shy = c.ticks + 200; perch.been.push({ x: c.nav.feet().x, z: c.nav.feet().z }); } // nobody came: not from here
+  if (!drops.length) { perch.shy = c.ticks + 200; perch.been.push({ x: c.nav.feet().x, z: c.nav.feet().z, t: c.ticks }); } // nobody came: not from here
 }
 async function pick(c, drops) {
   if (!drops.length) return;
@@ -161,13 +166,13 @@ async function hide(c, perch) {
   const plan = { minY: Math.min(33, f.y), maxY: 118, cave: 200, openAir: Infinity, maxDrop: 2, weight: 1.5, maxNodes: 60000 };
   await c.nav.go(goal.away(from.length ? from : [f], 26), { mode: "mole", timeout: 1600, stall: 500, soft: true, plan });
   c.journal.log("pearls", { what: "hide", ok, lost: +(hp - c.bot.health).toFixed(1), wild: from.length, from: [f.x, f.y, f.z], pos: c.where() });
-  perch.been.push({ x: f.x, z: f.z });
+  perch.been.push({ x: f.x, z: f.z, t: c.ticks });
 }
 
 /** Through the forest from one known part to another until an enderman is in sight; no forest known: look for one. */
 async function roam(c, perch) {
   const f = c.nav.feet();
-  if (!c.nav.sealed()) perch.been.push({ x: f.x, z: f.z });
+  if (!c.nav.sealed()) perch.been.push({ x: f.x, z: f.z, t: c.ticks });
   c.sight.scan({ range: 64, rays: 200, only: SIGNS });
   // a pearl on the ground, from a fight that ended in a hurry
   const lost = Object.values(c.bot.entities).find((e) => e.name === "item" && c.act.dropName(e) === "ender_pearl" && !lying.has(e.id) && e.position.distanceTo(c.bot.entity.position) < 32 && c.act.clearLine(c.act.eye(), e.position.offset(0, 0.3, 0)));
@@ -187,6 +192,6 @@ async function roam(c, perch) {
   const t0 = c.ticks;
   c.tube = false;
   const ok = await c.nav.go(goal.near(new Vec3(to.x, to.y + 1, to.z), 4), { timeout: 900, stall: 300, soft: true, plan: OPEN, until: () => perch.wild(20).length > 0 || (c.ticks % 10 === 0 && c.ticks > (perch.shy ?? 0) && perch.targets(CALL).length > 0) });
-  if (!ok) perch.been.push({ x: to.x, z: to.z }); // no way there
+  if (!ok) perch.been.push({ x: to.x, z: to.z, t: c.ticks }); // no way there
   c.journal.log("pearls", { what: "roam", to: [to.x, to.y, to.z], ok, ticks: c.ticks - t0, pos: c.where(), parts: parts.length, seen: perch.targets(CALL).length });
 }
