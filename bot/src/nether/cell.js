@@ -625,11 +625,22 @@ export class Farm {
     return this.f.stats.hits - h0;
   }
 
+  /** Walkers on the platform: one of them on the head in a hole one block wide killed two runs. They stroll on when they see nobody. */
+  walkers() {
+    const { x, y, z } = this.L;
+    return this.f.mobs(/^(piglin|piglin_brute|hoglin|wither_skeleton|magma_cube)$/, 12).filter((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < 4.5 && e.position.y > y - 1.3 && e.position.y < y + 3);
+  }
+
   /** From the gallery into the current cell. False when the shell could not be raised. */
   async enter() {
     const { x, y, z } = this.L;
     await this.walk(x, z);
     await this.calm();
+    if (this.missing().length && this.walkers().length) {
+      const t0 = this.c.ticks, who = this.walkers()[0].name;
+      for (let free = 0; this.c.ticks - t0 < 1500 && free < 40; ) { await this.repel(); free = this.walkers().length ? 0 : free + 1; await this.c.tick(); }
+      this.c.journal.log("cell", { what: "walker", mob: who, ticks: this.c.ticks - t0, left: this.walkers().length });
+    }
     if (this.missing().length) {
       // whoever already stands on the platform bites over the unfinished wall: first the sword from the deep pit thins them out
       for (let k = 0; PIT_FIRST && k < 6 && this.need() > 0 && this.zone().length >= 2 && this.crowd().length; k++) {
