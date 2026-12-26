@@ -90,6 +90,11 @@ export class Farm {
   solid(x, y, z) { return (this.c.cells.refresh().at(x, y, z) & (F.PASS | F.REPL | F.LAVA)) === 0; }
   get y() { return Math.floor(this.c.bot.entity.position.y + 0.01); }
   block() { return SOLID.map((n) => this.c.inv.find(n)).find(Boolean) ?? null; }
+  /** What a single click can put down right now: only the hotbar counts. A cell stayed open for sixty ticks because the stone was in the bag. */
+  ready() {
+    const { bot } = this.c, at = (n) => [...Array(9).keys()].map((k) => bot.inventory.slots[bot.QUICK_BAR_START + k]).find((i) => i?.name === n);
+    return SOLID.map(at).find(Boolean) ?? at("netherrack") ?? null;
+  }
 
   /** Sword, pickaxe, blocks and food on the hotbar: in a fight there is no time for the inventory. */
   async bar() {
@@ -114,11 +119,11 @@ export class Farm {
   // ---- one tick placements -----------------------------------------------------------------------------------------
 
   /** Click a block into the cell from a given side, without waiting for the answer. `from` points to the support. */
-  click(x, y, z, from, item = this.block()) {
+  click(x, y, z, from, item = this.ready()) {
     const c = this.c;
     if (c.ticks - (this.placedAt ?? -9) < 4) return false; // the game itself repeats a held right button every 4 ticks
     this.f.lower();
-    if (!this.f.grip(item)) return false;
+    if (!this.f.grip(item)) { const b = item ?? this.block() ?? this.c.inv.find("netherrack"); if (b) this.f.fetch(b); return false; }
     const r = V(x + from[0], y + from[1], z + from[2]), face = V(-from[0], -from[1], -from[2]);
     c.bot.lookAt(V(r.x + 0.5 + face.x * 0.5, r.y + 0.5 + face.y * 0.5, r.z + 0.5 + face.z * 0.5), true);
     c.act.clickFace(r, face);
@@ -441,12 +446,15 @@ export class Farm {
     this.phase = "shutter";
     c.nav.halt();
     const open = () => win.filter((w) => !this.solid(w.x, y, w.z));
-    for (let t = 0; t < 60 && open().length; t++) {
+    let clicks = 0, busy = 0, t = 0;
+    for (; t < 60 && open().length; t++) {
       const w = open().find((q) => !this.taken(q.x, y, q.z));
-      if (!w || !this.click(w.x, y, w.z, [0, -1, 0])) { if (!w) this.f.step(); }
+      if (!w) { busy++; this.f.step(); } else if (this.click(w.x, y, w.z, [0, -1, 0])) clicks++;
       await c.tick();
     }
-    return !open().length;
+    const left = open();
+    if (left.length || t > 20) c.journal.log("cell", { what: "shutter", ok: !left.length, ticks: t, clicks, busy, held: c.bot.heldItem?.name ?? "", block: this.ready()?.name ?? "", left: left.map((w) => `${w.dx ?? w.x - this.L.x},${w.dz ?? w.z - this.L.z}:${c.cells.name(w.x, y, w.z)}/${c.cells.name(w.x, y - 1, w.z)}`).join(" ") });
+    return !left.length;
   }
   /** Behind shut windows: eat, wait for the hearts and until the ones outside have let their charge go. */
   async recover(ticks = 0) {
@@ -460,7 +468,7 @@ export class Farm {
       if (full && c.ticks - t0 >= ticks) break;
       await c.tick(5);
     }
-    if (starving(c, 15)) return false;
+    if (starving(c, 17)) return false;
     for (let w = 0; w < 110 && this.f.mobs(/^blaze$/, 12).some((e) => Number(e.metadata?.[16] ?? 0) & 1); w++) await c.tick();
     await this.open();
     return true;
@@ -685,6 +693,7 @@ export class Farm {
       const drops = this.drops();
       for (const e of drops) e.seenAt ??= c.ticks;
       if (bot.health < 12.5) return "weak"; // one hit and the fire after it take eight
+      if (starving(c, 17)) return "weak"; // hearts do not come back any more, and the way home takes some
       const did = this.f.douse() ? "wait" : this.f.step();
       quiet = did === "idle" ? quiet + 1 : 0;
       if (did === "hit" || this.blowAt === undefined) this.blowAt = c.ticks;
@@ -826,6 +835,6 @@ Farm.prototype.heal = async function heal() {
     await c.tick(this.f.busy ? 1 : 10);
   }
   // hearts do not come back any more: home for meat, the cage does not run away
-  if (starving(c, 15)) { c.remember({ supper: true }); await this.seal(); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
+  if (starving(c, 17)) { c.remember({ supper: true }); await this.seal(); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
 };
 const S0 = (cell) => ({ x: cell.L.S.x + 0.5, y: cell.L.S.y, z: cell.L.S.z + 0.5 });

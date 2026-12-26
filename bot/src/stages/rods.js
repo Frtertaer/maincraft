@@ -90,7 +90,7 @@ async function glean(c, S, plan) {
     if (!e) break;
     tried.add(e.id);
     const p = e.position.floored();
-    await leg(c, goal.near(p, 1.2), { mode: "mole", timeout: 900, until: () => !c.bot.entities[e.id], plan: { ...plan, minY: Math.min(33, p.y) } });
+    await leg(c, goal.near(p, 1.2), { mode: "mole", timeout: 900, until: () => !c.bot.entities[e.id], plan: { ...plan, cave: 50, openAir: 100, minY: Math.min(33, p.y) } });
     await c.tick(12);
   }
   if (tried.size) c.journal.log("cell", { what: "glean", tried: tried.size, got: rodsLike(c) - n0, ticks: c.ticks - t0 });
@@ -102,7 +102,7 @@ async function glean(c, S, plan) {
  */
 async function away(c, S) {
   const t0 = c.ticks;
-  await leg(c, goal.away([{ x: S.x, z: S.z }], 44), { mode: "mole", timeout: 2500, plan: { cave: 30, openAir: 60, minY: Math.min(33, c.nav.feet().y) } });
+  await leg(c, goal.away([{ x: S.x, z: S.z }], 44), { mode: "mole", timeout: 2500, plan: { cave: 50, openAir: 100, weight: 2, maxMs: 2000 * c.speed(), minY: Math.min(33, c.nav.feet().y) } });
   if (!c.nav.sealed()) await c.nav.bunker();
   await picks(c, 200);
   for (const t = c.ticks; c.ticks - t < 2000; ) { if (c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(20); }
