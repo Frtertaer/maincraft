@@ -232,12 +232,13 @@ export async function cover(c, run = true) {
   return nav.bunker();
 }
 
-/** From behind the plugs through solid rock, away from what waits outside. Best effort. */
+/** From behind the plugs through solid rock, away from what waits outside. Best effort: where there is no rock the bot stays. */
 async function retreat(c, from) {
-  const me = c.bot.entity.position;
+  const me = c.bot.entity.position, hp = c.bot.health;
   if (me.distanceTo(from) > 14) return;
-  const near = (id) => Object.values(c.bot.entities).some((e) => MOBS[e.name] && e.name !== "ghast" && c.survive.gap(e) < 3 && c.survive.canSee(e));
-  await c.nav.go(goal.away([{ x: from.x, z: from.z }], 14), { mode: "mole", timeout: 500, stall: 300, soft: true, until: near, plan: { minY: Math.min(33, c.nav.feet().y), maxY: 118, cave: 30, openAir: 60, maxDrop: 2, weight: 1.5, maxNodes: 30000 } });
+  // the alarms are off in here: not a step through open air, and back to them at the first blow
+  const stop = () => c.bot.health < hp - 1.5 || Object.values(c.bot.entities).some((e) => MOBS[e.name] && e.name !== "ghast" && c.survive.gap(e) < 3 && c.survive.canSee(e));
+  await c.nav.go(goal.away([{ x: from.x, z: from.z }], 14), { mode: "mole", timeout: 500, stall: 300, soft: true, until: stop, plan: { minY: Math.min(33, c.nav.feet().y), maxY: 118, cave: 200, openAir: Infinity, maxDrop: 2, weight: 1.5, maxNodes: 30000 } });
 }
 
 /** Three blocks down and a lid overhead: nothing in the Nether digs. False when the ground does not allow it. */

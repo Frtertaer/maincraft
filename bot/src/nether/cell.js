@@ -556,7 +556,8 @@ export class Farm {
       if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
       if (c.ticks - lastHit > 160 && did !== "hit" && this.crowd().length >= 2) return "pit";
-      if (drops.length && did !== "hit" && (drops.length >= missing || drops.length >= 4 || drops.some((e) => c.ticks - e.seenAt > 2400))) return "collect";
+      // a rod on the floor burns in the first fire that a ball leaves there
+      if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500)))) return "collect";
       if (quiet > 12 && bot.food < 18 && !this.spot && c.inv.food()) { await c.act.eat(); quiet = 0; }
       if ((c.ticks - t0) % 400 === 0) c.journal.log("cell", { what: "fight", rods: `${c.inv.count("blaze_rod")}+${drops.length}`, hits: this.f.stats.hits, kills: this.f.stats.kills, seen: this.f.stats.seen, hurt: +this.f.stats.hurt.toFixed(1), hp: +bot.health.toFixed(1), mobs: this.f.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube)$/, 16).map((e) => `${e.name[0]}${(e.position.x - S0(this).x).toFixed(1)}/${(e.position.y - S0(this).y).toFixed(1)}/${(e.position.z - S0(this).z).toFixed(1)}`).join(" ") });
       await c.tick();
