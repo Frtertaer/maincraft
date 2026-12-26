@@ -2,8 +2,8 @@
  * CPU и память процессов из /proc (Linux) для бенчмарков рядом с живым Paper (overlay-colocated.mjs).
  *
  * Группы процессов — корни с потомками: например, paper — JVM сервера, ffmpeg — кодировщик. Процесс самого
- * бенчмарка (Node: бот, show-сервис, драйвер Playwright) — своя группа; все прочие его потомки, не попавшие в
- * группы, — группа «остальные» (браузер Playwright запускается из этого же процесса).
+ * бенчмарка (Node: бот, драйвер Playwright) — своя группа; все прочие его потомки, не попавшие в группы, — группа
+ * «остальные» (браузер Playwright запускается из этого же процесса).
  *
  * CPU — сумма utime + stime процессов группы за интервал между отсчётами, в процентах одного ядра (100 % — одно ядро
  * целиком). Процесс, которого не было в прошлом отсчёте, считается с момента, когда его увидели: его прошлое
@@ -115,7 +115,8 @@ const r1 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10) 
 
 /**
  * Замер групп процессов по интервалам.
- *   groups() → {имя: [pid корней]} — вызывается на каждом отсчёте (процессы появляются и исчезают);
+ *   groups() → {имя: [pid корней]} — вызывается на каждом отсчёте (процессы появляются и исчезают); процесс, общий
+ *     для двух групп, считается в первой;
  *   self — процесс бенчмарка (группа selfName); его потомки вне групп — группа restName.
  */
 export class ProcSampler {
@@ -140,10 +141,12 @@ export class ProcSampler {
     const taken = new Set([this.self]);
     const out = { [this.selfName]: table.has(this.self) ? [this.self] : [] };
     for (const [name, roots] of Object.entries(this.groups())) {
-      const pids = [];
-      for (const r of roots) if (r && table.has(r) && !taken.has(r)) pids.push(r, ...descendants(r, table).filter((p) => !taken.has(p)));
-      out[name] = pids;
-      for (const p of pids) taken.add(p);
+      out[name] = [];
+      for (const p of roots.flatMap((r) => [r, ...descendants(r, table)])) {
+        if (!table.has(p) || taken.has(p)) continue;
+        taken.add(p);
+        out[name].push(p);
+      }
     }
     out[this.restName] = descendants(this.self, table).filter((p) => !taken.has(p));
     return out;

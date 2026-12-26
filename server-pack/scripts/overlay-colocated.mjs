@@ -11,10 +11,13 @@
  * запрещён), offline-mode, случайные секреты только в окружении процессов.
  *
  * Цепочка как у стримера на одной машине: Paper 1.21.1-133 с плагином MaincraftBridge, бот-стример (Mineflayer,
- * бессмертный, рубит мобов), show-сервис с ИИ-Директором в SHOW MODE (--mobs мобов на сцене), донаты 4 в секунду
- * (всплеск 8 каждые 10 с) и насмешка раз в 2 с; оверлей /overlay?token=… в headless Chromium 1920×1080, как OBS
+ * бессмертный, рубит мобов), show-сервис с ИИ-Директором в SHOW MODE (--mobs мобов на сцене), вебхуки донатов — 4 в
+ * секунду (всплеск 8 каждые 10 с) и насмешка раз в 2 с; оверлей /overlay?token=… в headless Chromium 1920×1080, как OBS
  * Browser Source; кодировщик — ffmpeg с libx264, 1080p60, 6 Мбит/с, в реальном времени (-re), как трансляция из OBS.
  * Источник кадров у кодировщика синтетический (testsrc2): захват экрана без GUI не сделать, а нагрузка на CPU та же.
+ *
+ * Сервис — на Node, в процессе бенчмарка; с SHOW_SERVICE_BIN=rust/target/release/maincraft-show — на Rust, своим
+ * процессом, как на сервере стримера.
  *
  * Фазы по --seconds каждая:
  *   A paper          — сервер, бот, Директор и сервис; без браузера и кодировщика;
@@ -23,8 +26,8 @@
  * В каждой фазе:
  *   - TPS по счётчику тиков и часам сервера, P99 MSPT по каждому тику окна (телеметрия плагина, как director-stress);
  *   - CPU (% одного ядра; 100 % — одно ядро целиком) и память процессов из /proc: Paper (JVM), Chromium (все
- *     процессы браузера: PSS — без двойного счёта общих страниц, и сумма RSS), ffmpeg, Node (бот, show-сервис,
- *     Директор и драйвер Playwright — один процесс);
+ *     процессы браузера: PSS — без двойного счёта общих страниц, и сумма RSS), ffmpeg, Node (бот, драйвер Playwright
+ *     и, если сервис на Node, он с Директором); сервис на Rust и его Директор — отдельно;
  *   - кадры оверлея тем же замером, что scripts/bench/linux-overlay.mjs (?bench=N на странице): FPS, P99 работы
  *     кадра, long tasks;
  *   - темп кодировщика: кадров в секунду (60 — успевает в реальном времени);
@@ -47,8 +50,9 @@ import { bootServer, placeStreamer, streamerBot, streamerFights, startDirectorSe
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { percentile } from "../../modules/core/src/stats.js";
-import { ProcSampler } from "./proc-sampler.mjs";
+import { ProcSampler, descendants, processTable } from "./proc-sampler.mjs";
 import { printCheck } from "./checks.mjs";
+import { donationFeed, feedSettings } from "../../scripts/bench/donation-feed.mjs";
 import { describeStalls, recordStalls, steadyMeasure } from "../../scripts/bench/frame-stalls.mjs";
 
 const require = createRequire(import.meta.url);
@@ -190,6 +194,14 @@ async function overlayWindow(name, ctx, sampler, page, u, seconds, x264, recorde
   return { name, ...win, scenario: name, pass: overlayOk(win.overlay), timingOnly: win.overlay.link === "open", stalls: { ...stalls, allHost } };
 }
 
+/** Группы процессов для замера: сервер, кодировщик, а если сервис — отдельный процесс, то он и его Директор. */
+function processGroups(paper, x264, servicePid) {
+  const groups = { paper: [paper.pid], ffmpeg: x264 ? [x264.proc.pid] : [] };
+  // Директор — потомок сервиса: в группу сервиса попадут только процессы, которых нет в прежних группах
+  if (servicePid) Object.assign(groups, { director: descendants(servicePid, processTable()), service: [servicePid] });
+  return groups;
+}
+
 function hostInfo() {
   const c = cpus();
   let ffmpeg;
@@ -246,7 +258,8 @@ async function main() {
   let browser = null;
   let x264 = null;
   let stopFight = () => {};
-  const feeds = [];
+  let donations = null;
+  let taunting = null;
   try {
     Object.assign(ctx, await bootServer({ seed: opts.seed, paper, plugin, log: console.log, motd: "maincraft overlay-colocated" }));
     process.on("exit", () => {
@@ -269,42 +282,25 @@ async function main() {
     report.place = place;
     ctx.server.command("kill @e[type=!minecraft:player]");
 
-    svc = await startDirectorService(ctx, { seedLabel: `colocated-${opts.seed}`, mobs: opts.mobs, labels: false });
+    const feed = feedSettings();
+    svc = await startDirectorService(ctx, { seedLabel: `colocated-${opts.seed}`, mobs: opts.mobs, labels: false, extraEnv: feed.env });
+    report.service = svc.service.kind;
     const sw = await svc.app.control("control.mode", { mode: "show" });
     check("SHOW MODE через show-сервис (роль operator)", sw.ok === true, sw);
     stopFight = streamerFights(ctx.bot, { attacks: 0, attackErrors: 0 });
     const filled = await until(() => (ctx.telemetry.at(-1)?.d.director ?? 0) >= Math.min(20, opts.mobs), 60_000, 200);
     check(`Директор набрал ${Math.min(20, opts.mobs)}+ мобов`, !!filled, { alive: ctx.telemetry.at(-1)?.d.director });
 
-    // поток событий для оверлея: донаты сервиса (как DonationHost) и насмешки через плагин
-    let donationsSent = 0;
-    let acc = 0;
-    let ticks = 0;
-    feeds.push(
-      setInterval(() => {
-        ticks++;
-        acc += 4 / 20;
-        const one = () => {
-          donationsSent++;
-          svc.service.publish("donation.event", { id: `col-${donationsSent}`, viewer: `донатер${donationsSent % 97}`, amount: 50 + (donationsSent % 10) * 50, currency: "RUB", message: donationsSent % 3 ? "удачи на стриме!" : "", effect: null });
-        };
-        while (acc >= 1) {
-          acc -= 1;
-          one();
-        }
-        if (ticks % 200 === 0) for (let i = 0; i < 8; i++) one();
-      }, 50),
-    );
+    // поток событий для оверлея: донаты вебхуком и насмешки через плагин
+    donations = donationFeed(svc.service.httpUrl, feed.secret, { dps: 4, burst: 8, burstEvery: 10 });
     let taunts = 0;
-    feeds.push(
-      setInterval(() => {
-        taunts++;
-        svc.app.control("control.chaos", { effect: "taunt", params: { text: `проверка ${taunts}` }, source: "app" }).catch(() => {});
-      }, 2000),
-    );
+    taunting = setInterval(() => {
+      taunts++;
+      svc.app.control("control.chaos", { effect: "taunt", params: { text: `проверка ${taunts}` }, source: "app" }).catch(() => {});
+    }, 2000);
     await sleep(5000);
 
-    const groups = () => ({ paper: [ctx.server.proc.pid], ffmpeg: x264 ? [x264.proc.pid] : [] });
+    const groups = () => processGroups(ctx.server.proc, x264, svc.service.pid);
     const sampler = new ProcSampler(groups, { selfName: "node", restName: "chromium" });
 
     const calm = await settle(ctx);
@@ -335,14 +331,14 @@ async function main() {
       report.phases.push(c);
     }
     report.consoleErrors = consoleErrors;
-    report.donationsSent = donationsSent;
+    report.donations = await donations.stop();
     report.taunts = taunts;
 
     for (const ph of report.phases) {
       const p = ph.processes;
       const fmt = (g) => (p[g] ? `${g} CPU ${p[g].cpuPct.mean}% (p95 ${p[g].cpuPct.p95}), ${p[g].pssMb != null ? `PSS ${p[g].pssMb} МБ, ` : ""}RSS ${p[g].rssMb} МБ${g === "chromium" ? `, процессов ${p[g].procs}` : ""}` : null);
       console.log(`[${ph.name}] TPS ${ph.tps}, MSPT p50 ${ph.mspt?.p50} p99 ${ph.mspt?.p99} max ${ph.mspt?.max} мс, мобов Директора ${ph.directorAlive}`);
-      console.log(`  ${["paper", "chromium", "ffmpeg", "node"].map(fmt).filter(Boolean).join("; ")}`);
+      console.log(`  ${["paper", "chromium", "ffmpeg", "service", "director", "node"].map(fmt).filter(Boolean).join("; ")}`);
       if (ph.overlay) console.log(`  оверлей: ${ph.overlay.fps} FPS, работа кадра p99 ${ph.overlay.workMs.p99} мс, интервал p99 ${ph.overlay.intervalMs.p99} мс, long tasks ${ph.overlay.longTasks}, радар ${ph.overlay.entities}`);
       if (ph.x264) console.log(`  x264: ${ph.x264.fps} к/с (${ph.x264.frames} кадров)`);
       check(`${ph.name}: TPS ≥ ${THRESH.tps}`, ph.tps >= THRESH.tps, { tps: ph.tps });
@@ -357,11 +353,13 @@ async function main() {
         else if (!ok) warnings.push(`x264 ${opts.x264Preset} не успевает в реальном времени на этой машине: ${ph.x264.fps} к/с из 60`);
       }
     }
+    check("сервис принял все донаты", report.donations.refused.length === 0, { ...report.donations.sent, refused: report.donations.refused.slice(0, 5) });
     check("консоль оверлея без ошибок", consoleErrors.length === 0, consoleErrors.slice(0, 5));
   } catch (e) {
     check("бенчмарк без исключений", false, e?.stack ?? String(e));
   } finally {
-    for (const t of feeds) clearInterval(t);
+    donations?.cancel();
+    clearInterval(taunting);
     stopFight();
     if (x264) await x264.stop();
     if (browser) await browser.close().catch(() => {});

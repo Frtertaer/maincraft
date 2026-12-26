@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TickLog } from "../../modules/show-service/src/tick-log.js";
 import { THRESH, checkWindow, resultTable, windowStats } from "../../server-pack/scripts/director-stress.mjs";
 import { SOAK, checkLeaks, fullGc, paperMemory, ringBytes } from "../../server-pack/scripts/soak.mjs";
 
@@ -23,23 +22,21 @@ const failed = (checks) => checks.filter((c) => !c.ok).map((c) => c.name);
 const telemetry = (from, seconds, { tps = 20, mspt = 4, alive = 24 } = {}) =>
   Array.from({ length: seconds }, (_, i) => ({ at: from + (i + 1) * 1000, ts: from + (i + 1) * 1000, tick: Math.round(from / 50 + (i + 1) * tps), d: { msptLast: Array(tps).fill(mspt), director: alive, tps } }));
 
-test("окно: сервер и шаг Системы B — только за это окно, прошлая минута в него не попадает", (t) => {
-  const journal = new TickLog();
-  t.after(() => journal.close());
-  const tick = (stepMs) => journal.add({ at: 0, observeMs: 0.1, stepMs, loopMs: stepMs + 0.2, waitMs: 0, tick: 1, mobs: 24, fields: 0, cells: 0, macro: false });
-  for (let i = 0; i < 1200; i++) tick(9); // прошлая минута: медленные шаги
-  for (let i = 0; i < 1200; i++) tick(0.4);
+/** Состояние Директора (GET /api/v1/state → directorHost) в конце окна: за последнюю минуту — 1200 тиков. */
+const director = { stepMs: { p50: 0.3, p99: 0.4, max: 0.9, n: 1200 }, stepRunMs: null, cpuWait: null, slowSteps: [], observeMs: null, loopMs: null, director: { alive: 24, stats: { spawned: 31 } } };
+
+test("окно: сервер — только за это окно, прошлая минута в него не попадает; Директор — из его состояния", () => {
   const from = 1_000_000;
   const w = windowStats({
     telemetry: [...telemetry(from - 60_000, 60, { tps: 10, mspt: 90, alive: 3 }), ...telemetry(from, 60)],
-    journal,
+    st: director,
     from,
     to: from + 60_000,
     seenBot: [23, 24, 24],
     hostAlive: [24],
   });
   assert.deepEqual([w.windowS, w.tps, w.mspt.p99, w.ticks.counted, w.alive.min], [60, 20, 4, 1200, 24]);
-  assert.deepEqual([w.director.stepMs.n, w.director.stepMs.max], [1200, 0.4]);
+  assert.deepEqual([w.director.stepMs, w.spawned], [director.stepMs, 31]);
   assert.deepEqual(failed(collect((check) => checkWindow("лес, мин 2", w, check))), []);
 });
 
@@ -113,6 +110,13 @@ test("утечки: здоровый прогон проходит; растущ
     assert.equal(names.length, 1, `${name}: ${names}`);
     assert.match(names[0], name);
   }
+});
+
+test("утечки у сервиса на Rust: память процесса", () => {
+  const at = (rssMiB) => ({ service: { rssMiB, directorRssMiB: 90 }, paper: { liveMiB: 317, plugin: { objects: 205, kinds: {} }, mobs: { objects: 24, kinds: {} } } });
+  const run = (rssMiB) => failed(collect((check) => checkLeaks("лес", { before: at(12), after: at(rssMiB), alive: { min: 20, median: 24, max: 24 } }, check)));
+  assert.deepEqual(run(12 + SOAK.rustMiB), []);
+  assert.match(run(13 + SOAK.rustMiB).join(), /^лес: show-сервис на Rust — память/);
 });
 
 test("итоговая таблица: у окон свои цифры, опоздание и реплики сцены — только в последней строке", () => {

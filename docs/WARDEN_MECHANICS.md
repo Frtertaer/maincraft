@@ -13,7 +13,7 @@
 | Арены древнего города, экипировка | `src/arena.js`, `src/loadout.js` |
 | Эпизод (тик 20 TPS) | `src/sim.js` |
 | Тактика (Система B) | `src/planner.js`, `src/controller.js`, `src/motion.js` |
-| Она же на Rust, в WebAssembly | `rust/crates/warden`, `rust/crates/warden-wasm` → `wasm/tactic.wasm`; выбор движка — `src/engines.js` |
+| Она же на Rust, в WebAssembly; её берёт бот | `rust/crates/warden`, `rust/crates/warden-wasm` → `wasm/tactic.wasm`; выбор движка — `src/engines.js` |
 | Обучение, веса, пул оценки | `src/learn.js`, `src/weights.js`, `src/evalpool.js`, `weights/warden-tactics.json` |
 | Адаптер Mineflayer, его мок | `adapter/mineflayer.js`, `adapter/simbot.js` |
 | CLI | `scripts/bench/warden-train.mjs`, `warden-validate.mjs`, `warden-adapter.mjs` |
@@ -191,7 +191,7 @@ p50 0.0099 мс, p99 0.83 мс, p999 1.76 мс, максимум 8.80 мс. Ти
 
 Тот же контроллер на Rust в WebAssembly (`docs/WARDEN_AGENT_INTEGRATION.md`, раздел 11) на этих же сидах решает то же
 самое — итоги всех 500 боёв совпали до тика, — а тик у него p99 0.13 мс, p999 0.39 мс. Дольше 2 мс — 16 тиков, все во
-время сборки мусора.
+время сборки мусора. Поэтому бот по умолчанию берёт его, а JS остался для обучения и сверки.
 
 Сравнение двух реализаций на наблюдениях с помехами нашло две ошибки, которых симулятор не показывал, обе в JS:
 - клетка за краем снимка мира проверялась по соседнему ряду этого снимка и могла оказаться «безопасной»;
@@ -269,8 +269,8 @@ ad.stop();
 Регрессионный тест сравнивает число мест у адаптера и у прямого контроллера на `dy457` и `dy749`
 и проводит бой `dy457` через адаптер.
 
-Живой сервер: тот же код (`WardenTactic` → адаптер) проверен боями с настоящим Варденом на Paper 1.21.1-133
-на аренах симулятора — `server-pack/scripts/warden-live.mjs` и фаза 11 `paper-it.mjs`; результаты и расхождения
+Живой сервер: тот же код (`WardenTactic` → адаптер), на обоих движках, проверен боями с настоящим Варденом на Paper
+1.21.1-133 на аренах симулятора — `server-pack/scripts/warden-live.mjs` и фаза 11 `paper-it.mjs`; результаты и расхождения
 с симулятором — `docs/WARDEN_AGENT_INTEGRATION.md`, раздел 10. Сеть — только loopback (пинг 0; задержки 2 и 4 тика
 проверены на моке выше). К `agent/src` модуль не подключён: файлы агента не трогаем, порядок подключения — там же.
 

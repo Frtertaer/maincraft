@@ -39,17 +39,6 @@ import { AIR, DEEPSLATE, BRICKS, WOOL, COBBLED, BEDROCK, SCULK, SHRIEKER } from 
 export const MAX_FILL = 32768;
 export const DEFAULT_SEEDS = ["val83", "val1", "val19", "val0"]; // T2 столб, T1 столб, T0 тоннель, T2 тоннель
 
-/** Как until из paper-it.mjs, но ждёт асинхронную проверку (запрос в консоль сервера). */
-async function untilAsync(fn, ms, step) {
-  const t0 = Date.now();
-  for (;;) {
-    const v = await fn();
-    if (v) return v;
-    if (Date.now() - t0 > ms) return null;
-    await sleep(step);
-  }
-}
-
 const BLOCK = {
   [AIR]: "minecraft:air",
   [DEEPSLATE]: "minecraft:deepslate",
@@ -142,7 +131,7 @@ export async function buildArena(server, world, origin) {
     [x2, z2],
     [(x1 + x2) >> 1, (z1 + z2) >> 1],
   ];
-  const loaded = await untilAsync(async () => {
+  const loaded = await until(async () => {
     for (const [x, z] of probes) {
       const r = await server.query(`execute if loaded ${x} ${Y0} ${z}`, /Test (passed|failed)/, 3000);
       if (r?.m[1] !== "passed") return false;

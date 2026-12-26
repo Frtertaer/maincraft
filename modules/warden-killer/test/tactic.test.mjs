@@ -55,12 +55,13 @@ test("prepare: прогрев один раз на процесс, повтор�
   assert.equal(calls, 1);
 });
 
-test("prepare: у каждого движка свой прогрев; WASM хватает одного эпизода; незнакомый движок — отказ", async () => {
-  assert.ok(!isPrepared("wasm"), "прогрев JS тактике на WASM не помогает");
-  const { kind, detail } = await new WardenTactic(new SimBot({ seed: "val0" }), { engine: "wasm" }).prepare();
+test("prepare: бот берёт движок на Rust; у каждого движка свой прогрев; незнакомый движок — отказ", async () => {
+  assert.equal(new WardenTactic(new SimBot({ seed: "val0" })).engine, "wasm");
+  assert.ok(!isPrepared("js"), "прогрев WASM тактике на JS не помогает");
+  const { kind, detail } = await new WardenTactic(new SimBot({ seed: "val0" }), { engine: "js" }).prepare();
   assert.equal(kind, "sim");
-  assert.equal(detail.episodes, 1);
-  assert.ok(isPrepared("wasm"));
+  assert.equal(detail.episodes, 3);
+  assert.ok(isPrepared("js"));
   await assert.rejects(prepareTactic({ engine: "lua" }), /движок тактики "lua" — ожидается js или wasm/);
   assert.throws(() => new WardenTactic(new SimBot({ seed: "val0" }), { engine: "lua" }), /движок тактики "lua"/);
 });

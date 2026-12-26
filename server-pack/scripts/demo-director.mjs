@@ -15,6 +15,7 @@
  * бота). Остальные зашедшие становятся зрителями (spectator) и видят подписи над мобами.
  * Печатает адрес сервера, ссылку оверлея для OBS (с токеном роли overlay) и раз в 5 с — строку состояния; с --lines —
  * ещё и каждую реплику моба (имя, вид, источник: llm или fallback). В конце — последние реплики.
+ * Show-сервис — на Node; на Rust — с SHOW_SERVICE_BIN=rust/target/release/maincraft-show.
  * Ctrl+C (или --duration) — CLEAN RUN (мобы Директора убраны), остановка сервера, каталог удаляется (если не --keep).
  * Реплики мобов (Система A) без LLM — детерминированные. С LLM — те же переменные, что у show-сервиса:
  * CE_LLM_PROVIDER (anthropic|openai|ollama), CE_LLM_BASE_URL, CE_LLM_MODEL, ключ в переменной из CE_LLM_KEY_ENV
@@ -44,7 +45,6 @@ export function llmEnv(env = process.env) {
   return out;
 }
 
-const st0 = (svc) => svc.service.director.status();
 const sayer = (d) => `${d.name ?? "моб"} (${d.type ?? "?"}, ${d.source === "llm" ? "LLM" : d.source === "fallback" ? "фолбэк" : d.source})`;
 
 async function main() {
@@ -155,20 +155,20 @@ async function main() {
 
     const apiSecretNote = randomBytes(4).toString("hex"); // метка запуска в логах сервиса (не секрет)
     svc = await startDirectorService(ctx, { seedLabel: `demo-${seed}-${apiSecretNote}`, mobs, labels, httpPort, extraEnv: llmEnv(), onLine: showLines ? (d) => console.log(`  > ${sayer(d)}: «${d.line}»`) : null });
-    const llm = svc.service.director.cfg.llm;
     const sw = await svc.app.control("control.mode", { mode: "show" });
     if (!sw.ok) throw new Error(`SHOW MODE: ${sw.reason}`);
     if (withBot) {
       const fight = { attacks: 0, attackErrors: 0 };
       stopFight = streamerFights(ctx.bot, fight);
     }
+    const { llm } = await svc.director();
     const base = svc.service.httpUrl;
     console.log("\n================ ИИ-Директор: SHOW MODE ================");
     console.log(`сервер Minecraft:  127.0.0.1:${ctx.mcPort}  (Java 1.21.1, offline-mode; зашедшие — зрители)`);
     console.log(`оверлей для OBS:   ${base}/overlay?token=${svc.tokens.overlay}`);
     console.log(`состояние (REST):  curl -H "Authorization: Bearer <токен>" ${base}/api/v1/state`);
     console.log(`подписи над мобами: ${labels ? "вид · действие · контрмера · ★ немезида" : "выключены"}; Директор: ${mobs ? `стресс, ${mobs} мобов` : "сам решает темп"}`);
-    console.log(`реплики мобов:     ${llm?.ready() ? `LLM ${llm.provider} · ${llm.model}, дедлайн ${svc.service.director.cfg.llmDeadlineMs} мс, потом фолбэк` : "детерминированные (LLM не задан: CE_LLM_PROVIDER)"}`);
+    console.log(`реплики мобов:     ${llm?.enabled ? `LLM ${llm.provider} · ${llm.model}; не ответил к дедлайну — фолбэк` : "детерминированные (LLM не задан: CE_LLM_PROVIDER)"}`);
     console.log("Ctrl+C — CLEAN RUN и остановка\n");
 
     let lastLines = 0;
@@ -181,12 +181,12 @@ async function main() {
       const a = tel[0];
       const b = tel.at(-1);
       const tps = a && b && b.ts > a.ts ? ((b.tick - a.tick) / (b.ts - a.ts)) * 1000 : null;
-      const st = svc.service.director.status();
+      const st = await svc.director();
       const d = st.director;
       everAlive = Math.max(everAlive, b?.d.director ?? 0);
       const newLines = svc.seen.lines - lastLines;
       lastLines = svc.seen.lines;
-      const llmNote = llm?.ready() ? ` (LLM всего ${svc.seen.llmLines})` : "";
+      const llmNote = llm?.enabled ? ` (LLM всего ${svc.seen.llmLines})` : "";
       console.log(
         `[${String(Math.round((Date.now() - t0) / 1000)).padStart(4)} с] TPS ${tps?.toFixed(1) ?? "—"} | MSPT p99 ${ms.length ? percentile(ms, 99).toFixed(1) : "—"} мс | ` +
           `мобов ${b?.d.director ?? "—"}${ctx.bot ? ` (бот видит ${botSees(ctx.bot)})` : ""} | фаза ${d?.phase ?? "—"}, угроза ${d?.menace ?? "—"} | ` +
@@ -195,11 +195,11 @@ async function main() {
     }
     clearInterval(spectate);
     const ps = await pluginStats(ctx.server);
-    ok = svc.service.director.counts.activations >= 1 && everAlive >= 1 && (ps?.director?.errors ?? 0) === 0 && svc.service.director.counts.errors === 0;
-    const eng = st0(svc).engine;
+    const { counts, engine: eng } = await svc.director();
+    ok = counts.activations >= 1 && everAlive >= 1 && (ps?.director?.errors ?? 0) === 0 && counts.errors === 0;
     console.log(
-      `итог: Директор ${ok ? "работал" : "НЕ отработал"} — мобов было до ${everAlive}, кадров ${svc.service.director.counts.frames}, ` +
-        `реплик ${svc.seen.lines} (LLM ${svc.seen.llmLines}, фолбэк ${svc.seen.fallbackLines}${eng ? `; запросов LLM ${eng.llmRequests}, опоздали ${eng.llmLate}` : ""}), ошибок плагина ${ps?.director?.errors ?? "?"}`,
+      `итог: Директор ${ok ? "работал" : "НЕ отработал"} — мобов было до ${everAlive}, кадров ${counts.frames}, ` +
+        `реплик ${svc.seen.lines} (LLM ${svc.seen.llmLines}, фолбэк ${svc.seen.fallbackLines}; запросов LLM ${eng.llmRequests}, опоздали ${eng.llmLate}), ошибок плагина ${ps?.director?.errors ?? "?"}`,
     );
     if (!showLines && svc.seen.recent.length) {
       console.log("последние реплики:");

@@ -4,7 +4,10 @@
  * control.director, Директор живёт в show-сервисе (modules/show-service, SHOW_DIRECTOR=1), стример — бот Mineflayer.
  *
  *   node server-pack/scripts/director-stress.mjs --accept-eula [--seeds 20261212,8675309] [--scenes forest,cave,water]
- *        [--mobs 24] [--warmup 10] [--measure 60] [--no-hung-llm] [--quick] [--soak <минут>] [--json <файл>] [--keep]
+ *        [--mobs 24] [--warmup 10] [--no-hung-llm] [--quick] [--soak <минут>] [--json <файл>] [--keep]
+ *
+ * Сервис на Rust — тот же прогон с SHOW_SERVICE_BIN=rust/target/release/maincraft-show. Что происходит в Директоре,
+ * тест узнаёт только из GET /api/v1/state, поэтому обе реализации он меряет одинаково.
  *
  * --accept-eula обязателен: запуская сервер Minecraft, вы соглашаетесь с Minecraft EULA (https://aka.ms/MinecraftEULA).
  * Изоляция как в paper-it.mjs: временный каталог, только 127.0.0.1, случайные порты (25565 запрещён), offline-mode,
@@ -17,7 +20,8 @@
  *   cave   — пол самой большой пещеры у биома dripstone_caves / lush_caves (cave_air, связная площадь),
  *   water  — берег реки (вода в двух блоках: утопленники, обход и переплыв).
  * На каждой сцене свой show-сервис (Директор с нуля, стресс --mobs, подписи над мобами — дебаг-метки):
- *   телепорт → тик сервера стабилен → SHOW MODE → набор 20+ мобов → прогрев --warmup → окно --measure секунд → CLEAN RUN.
+ *   телепорт → тик сервера стабилен → SHOW MODE → набор 20+ мобов → прогрев --warmup → окно в минуту → CLEAN RUN.
+ * Окно — минута, потому что столько помнит журнал тиков Директора: его числа в состоянии сервиса — ровно за окно.
  * Замер окна:
  *   TPS — по счётчику тиков и часам сервера из telemetry.server (tick/ts), а не скользящее среднее Paper;
  *   P99 MSPT — точный, по длительности каждого тика окна (msptLast: каждый тик ровно один раз);
@@ -27,10 +31,9 @@
  *   самые долгие шаги окна — из чего сложились (ожидание, сборщик мусора, поля путей, макро-тик; tick-log.js) и сколько
  *   времени всех ядер за окно забрал гипервизор: превышение порога сразу видно, чьё оно;
  *   весь тик (разбор мира, шаг, кадр наверх) и опоздание тика 20 Гц; RTT кадров, отказы появления, время плагина на
- *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM, прогрев 10 с, окно 20 с.
- * --soak <минут> — долгий прогон: 1 сид, лес, окна по 60 с подряд; пороги — в каждом окне, а не в среднем за прогон.
- *   Плюс утечки (soak.mjs): что остаётся в памяти после полной сборки мусора в начале и в конце — у этого процесса
- *   (show-сервис и бот) куча, у Paper объекты плагина и мобы, которых в мире уже нет.
+ *   кадр и срез. --quick: 1 сид, лес и сцена с висящим LLM.
+ * --soak <минут> — долгий прогон: 1 сид, лес, окна подряд; пороги — в каждом окне, а не в среднем за прогон.
+ *   Плюс утечки (soak.mjs): память show-сервиса и Paper до первого окна и после последнего.
  * Сцена «LLM висит» (на первом сиде, лес; и в --quick): Система A ходит в «провайдера», который принимает запрос и
  * молчит (дедлайн реплики 1.5 с, тайм-аут клиента 4 с) — TPS, MSPT и тик Директора те же, реплики — фолбэком.
  * Пороги: TPS ≥ 19.5, P99 MSPT < 35 мс, медиана живых 20–30 (не больше 30), шаг Системы B p99 < 2 мс, опоздание
@@ -48,8 +51,9 @@ import { fileURLToPath } from "node:url";
 import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, within, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
-import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
+import { startService } from "../../modules/show-service/harness/start.mjs";
 import { DIRECTOR_HOST } from "../../modules/show-service/src/director-host.js";
+import { TICK_LOG } from "../../modules/show-service/src/tick-log.js";
 import { percentile } from "../../modules/core/src/stats.js";
 import { printCheck } from "./checks.mjs";
 import { hostCpu } from "./proc-sampler.mjs";
@@ -63,6 +67,8 @@ const vec3 = (x, y, z) => new (Vec3Ctor ??= createRequire(join(ROOT, "agent/pack
 export const KINDS = new Set(["zombie", "husk", "drowned", "skeleton", "spider", "creeper", "vindicator", "pillager", "witch", "enderman"]);
 export const THRESH = Object.freeze({ tps: 19.5, msptP99: 35, aliveMin: 20, aliveMax: 30, stepP99: 2, lateP99: 25 });
 export const DEFAULT_SEEDS = [20261212, 8675309];
+/** Окно замера, с: столько помнит журнал тиков Директора. */
+const WINDOW_S = TICK_LOG.keep / DIRECTOR_HOST.hz;
 
 export const GAMERULES = [
   "gamerule doMobSpawning false",
@@ -90,11 +96,7 @@ const IMMORTAL = (n) => [
 
 const r1 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10) / 10);
 const r2 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 100) / 100);
-const stat = (xs, digits = 2) => {
-  if (!xs.length) return null;
-  const f = (v) => +v.toFixed(digits);
-  return { p50: f(percentile(xs, 50)), p95: f(percentile(xs, 95)), p99: f(percentile(xs, 99)), max: f(Math.max(...xs)), n: xs.length };
-};
+const stat = (xs) => (xs.length ? { p50: r2(percentile(xs, 50)), p95: r2(percentile(xs, 95)), p99: r2(percentile(xs, 99)), max: r2(Math.max(...xs)), n: xs.length } : null);
 const spread = (xs) => (xs.length ? { min: Math.min(...xs), median: percentile(xs, 50), max: Math.max(...xs), n: xs.length } : null);
 
 // ---------------------------------------------------------------------------------------------- сервер
@@ -402,8 +404,11 @@ export async function hangingLlm() {
   };
 }
 
-/** Show-сервис с Директором против плагина ctx (свой секрет API), клиенты app и overlay. */
-export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels = true, llmUrl = null, httpPort = 0, log = () => {}, extraEnv = {}, onLine = null }) {
+/**
+ * Show-сервис с Директором против плагина ctx (свой секрет API), клиенты app и overlay. start — чем его запустить:
+ * startNodeService, если прогон смотрит внутрь Директора.
+ */
+export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels = true, llmUrl = null, httpPort = 0, log = () => {}, extraEnv = {}, onLine = null, start = startService }) {
   const apiSecret = randomBytes(32).toString("base64url");
   const env = {
     SHOW_API_SECRET: apiSecret,
@@ -420,7 +425,7 @@ export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels =
     ...extraEnv,
   };
   const logs = [];
-  const service = await startShowService(configFromEnv(env), {
+  const service = await start(env, {
     log: (l) => {
       logs.push(`${new Date().toISOString()} ${l}`);
       log(l);
@@ -454,7 +459,7 @@ export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels =
   const app = new BridgeClient({ url: service.url, token: tokens.operator, role: "operator" });
   overlay.start();
   app.start();
-  const ready = await until(() => service.upstream.open && service.upstream.world.ready && overlay.state === "open" && app.state === "open", 20_000, 50);
+  const ready = await until(async () => overlay.state === "open" && app.state === "open" && (await service.ready()), 20_000, 50);
   if (!ready) throw new Error("show-сервис не связался с плагином");
   return {
     service,
@@ -463,6 +468,8 @@ export async function startDirectorService(ctx, { seedLabel, mobs = 24, labels =
     seen,
     logs,
     tokens,
+    /** Состояние Директора из GET /api/v1/state. */
+    director: async () => (await service.state()).directorHost,
     async close() {
       overlay.stop();
       app.stop();
@@ -508,17 +515,13 @@ export function diffMap(a = {}, b = {}) {
   return out;
 }
 
-/** Сводка окна (from, to]: всё, что сверяется с порогами, — по данным только этого окна. */
-export function windowStats({ telemetry, journal, from, to, seenBot, hostAlive, cpu0 = null, cpu1 = null }) {
+/** Сводка окна (from, to]: всё, что сверяется с порогами, — по данным только этого окна. st — состояние Директора в его конце. */
+export function windowStats({ telemetry, st, from, to, seenBot, hostAlive, cpu0 = null, cpu1 = null }) {
   const tel = telemetry.filter((x) => x.at > from && x.at <= to);
   const ms = tel.flatMap((x) => x.d.msptLast ?? []);
-  const windowS = r1((to - from) / 1000);
-  // части тика — последние windowS × 20 записей журнала (он помнит 60 с): ровно это окно
-  const n = Math.round(windowS * DIRECTOR_HOST.hz);
-  const ticks = journal.last(n);
-  const win = (f) => stat(ticks.map(f), 3);
+  const { stepMs, stepRunMs, cpuWait, slowSteps, observeMs, loopMs } = st;
   return {
-    windowS,
+    windowS: r1((to - from) / 1000),
     ticks: { counted: ms.length, byCounter: tel.length > 1 ? tel.at(-1).tick - tel[0].tick : null },
     tps: r2(tickRate(tel)),
     tpsPaper: tel.at(-1)?.d.tps ?? null,
@@ -529,14 +532,8 @@ export function windowStats({ telemetry, journal, from, to, seenBot, hostAlive, 
     hostAlive: spread(hostAlive),
     // процессоры машины за окно: занято всего и отдано гипервизором соседям (мс по всем ядрам вместе)
     hostCpu: cpu0 && cpu1 ? { busyMs: Math.round(cpu1.busyMs - cpu0.busyMs), stolenMs: Math.round(cpu1.stolenMs - cpu0.stolenMs) } : null,
-    director: {
-      stepMs: win((t) => t.stepMs),
-      stepRunMs: ticks.some((t) => t.waitMs != null) ? win((t) => t.stepMs - t.waitMs) : null,
-      cpuWait: journal.waits(n),
-      slowSteps: journal.slowest(5, n),
-      observeMs: win((t) => t.observeMs),
-      loopMs: win((t) => t.loopMs),
-    },
+    spawned: st.director?.stats.spawned ?? null, // с начала сцены
+    director: { stepMs, stepRunMs, cpuWait, slowSteps, observeMs, loopMs },
   };
 }
 
@@ -550,38 +547,40 @@ export function checkWindow(label, w, check) {
   check(`${label}: шаг Системы B (live.step) p99 < ${THRESH.stepP99} мс`, step && step.n >= w.windowS * 10 && step.p99 < THRESH.stepP99, { step, run: rest.stepRunMs, cpuWait: rest.cpuWait, slowSteps: rest.slowSteps, hostCpu: w.hostCpu, observe: rest.observeMs, loop: rest.loopMs });
 }
 
-/** Окно замера: seconds секунд, раз в секунду — сколько мобов видит бот и сколько ведёт Директор. */
-async function measureWindow(ctx, host, seconds) {
+/** Окно замера: раз в секунду — сколько мобов видит бот и сколько ведёт Директор. */
+async function measureWindow(ctx, svc) {
   const cpu0 = hostCpu();
   const from = Date.now();
   const seenBot = [];
   const hostAlive = [];
-  while (Date.now() - from < seconds * 1000) {
+  let st = null;
+  while (Date.now() - from < WINDOW_S * 1000) {
     await sleep(1000);
     seenBot.push(botSees(ctx.bot));
-    hostAlive.push(host.live.alive());
+    st = await svc.director();
+    hostAlive.push(st.director?.alive ?? 0);
   }
-  return windowStats({ telemetry: ctx.telemetry, journal: host.ticks, from, to: Date.now(), seenBot, hostAlive, cpu0, cpu1: hostCpu() });
+  return windowStats({ telemetry: ctx.telemetry, st, from, to: Date.now(), seenBot, hostAlive, cpu0, cpu1: hostCpu() });
 }
 
-/** Окна замера сцены: одно, а в --soak — по минуте подряд, с памятью до первого и после последнего. */
-async function measureScene(ctx, service, opts, log) {
-  if (!opts.soak) return { windows: [await measureWindow(ctx, service.director, opts.measure)] };
+/** Окна замера сцены: одно, а в --soak — подряд, с памятью до первого и после последнего. */
+async function measureScene(ctx, svc, opts, log) {
+  if (!opts.soak) return { windows: [await measureWindow(ctx, svc)] };
   const windows = [];
-  const before = await memoryNow(ctx.server.proc.pid, service);
+  const before = await memoryNow(ctx.server.proc.pid, svc.service);
   for (let minute = 1; minute <= opts.soak; minute++) {
     ctx.telemetry.splice(0, ctx.telemetry.length - 1); // телеметрию прошлого окна копил бы сам замер, а не сервис
     // мобы гибнут быстрее, чем их бьёт бот: Директор всё время приводит новых
     ctx.server.command(`execute at ${ctx.bot.username} run kill @e[type=!player,type=!item,type=!experience_orb,type=!arrow,sort=nearest,limit=${SOAK.lossPerWindow}]`);
-    const w = await measureWindow(ctx, service.director, SOAK.windowS);
+    const w = await measureWindow(ctx, svc);
     windows.push({ minute, ...w });
-    log(`  мин ${minute}: TPS ${w.tps}, MSPT p99 ${w.mspt?.p99} мс, живых ${w.alive?.min}–${w.alive?.max}, шаг Системы B p99 ${w.director.stepMs?.p99} мс, всего появилось ${service.director.live.stats.spawned}`);
+    log(`  мин ${minute}: TPS ${w.tps}, MSPT p99 ${w.mspt?.p99} мс, живых ${w.alive?.min}–${w.alive?.max}, шаг Системы B p99 ${w.director.stepMs?.p99} мс, всего появилось ${w.spawned}`);
   }
-  return { windows, memory: { before, after: await memoryNow(ctx.server.proc.pid, service) } };
+  return { windows, memory: { before, after: await memoryNow(ctx.server.proc.pid, svc.service) } };
 }
 
 /** Статистика Директора и плагина за сцену: чего нет в окне (счётчики с начала сцены, итог прогрева). */
-function sceneTotals(st, live, p0, p1) {
+function sceneTotals(st, p0, p1) {
   const d0 = p0?.director ?? {};
   const d1 = p1?.director ?? {};
   const grew = (k) => (d1[k] ?? 0) - (d0[k] ?? 0);
@@ -595,7 +594,7 @@ function sceneTotals(st, live, p0, p1) {
       engine: st.engine,
       llm: st.llm ? { requests: st.llm.requests, timeouts: st.llm.timeouts, failed: st.llm.failed, breaker: st.llm.breaker, rejected: st.llm.rejected } : null,
       state: st.director ? { phase: st.director.phase, menace: st.director.menace, squads: st.director.squads, adaptations: st.director.adaptations, terrain: st.director.terrain, tickMs: st.director.tickMs } : null,
-      live,
+      live: st.director?.stats ?? null,
     },
     plugin: {
       frameP99Ms: d1.frameP99Ms,
@@ -626,7 +625,7 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
 
   const hung = scene.hungLlm ? await hangingLlm() : null;
   const svc = await startDirectorService(ctx, { seedLabel: `stress-${ctx.seed}-${scene.name}`, mobs: opts.mobs, llmUrl: hung?.url ?? null });
-  const host = svc.service.director;
+  out.service = svc.service.kind;
   const p0 = await pluginStats(ctx.server);
   const obs0 = { kills: ctx.obs.kills, deaths: ctx.obs.deaths };
   const fight = { attacks: 0, attackErrors: 0 };
@@ -638,13 +637,13 @@ export async function runScene(ctx, scene, opts, check, log = console.log) {
     stopFight = streamerFights(ctx.bot, fight);
     const filled = await until(() => (lastTel(ctx)?.d.director ?? 0) >= THRESH.aliveMin, 45_000, 200);
     out.fillS = r1((Date.now() - t0) / 1000);
-    check(`${label}: Директор набрал ${THRESH.aliveMin}+ мобов`, !!filled, { fillS: out.fillS, alive: lastTel(ctx)?.d.director, stats: host.live.stats });
+    check(`${label}: Директор набрал ${THRESH.aliveMin}+ мобов`, !!filled, { fillS: out.fillS, alive: lastTel(ctx)?.d.director, stats: (await svc.director()).director?.stats });
     await sleep(opts.warmup * 1000);
 
-    const { windows, memory } = await measureScene(ctx, svc.service, opts, log);
+    const { windows, memory } = await measureScene(ctx, svc, opts, log);
     const w = windows.at(-1);
-    const st = host.status();
-    const totals = sceneTotals(st, host.live.stats, p0, await pluginStats(ctx.server));
+    const st = await svc.director();
+    const totals = sceneTotals(st, p0, await pluginStats(ctx.server));
     Object.assign(out, w, totals, { director: { ...w.director, ...totals.director } });
     if (memory) Object.assign(out, { windows, memory }); // выше — последнее окно, все — здесь
     out.overlay = { persona: svc.seen.persona, lines: svc.seen.lines, fallbackLines: svc.seen.fallbackLines, llmLines: svc.seen.llmLines, state: svc.seen.state };
@@ -730,8 +729,7 @@ async function main() {
     seeds: (opt("seeds") ?? (one ? String(DEFAULT_SEEDS[0]) : DEFAULT_SEEDS.join(","))).split(",").map((s) => Number(s.trim())),
     scenes: (opt("scenes") ?? (one ? "forest" : "forest,cave,water")).split(",").map((s) => s.trim()),
     mobs: Number(opt("mobs", "24")),
-    warmup: Number(opt("warmup", "10")), // и в --quick: мобы набраны, сервер после появления толпы успокоился
-    measure: Number(opt("measure", quick ? "20" : "60")),
+    warmup: Number(opt("warmup", "10")), // мобы набраны, сервер после появления толпы успокоился
     soak,
     hungLlm: !soak && !args.includes("--no-hung-llm"),
     keep: args.includes("--keep"),

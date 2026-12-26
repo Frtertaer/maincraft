@@ -6,6 +6,9 @@
  *
  *   node server-pack/scripts/donations-e2e.mjs --accept-eula [--keep] [--json <файл>] [--no-browser]
  *
+ * Сервис на Rust — тот же прогон с SHOW_SERVICE_BIN=rust/target/release/maincraft-show: состояние сервиса тест читает
+ * только по REST, как сайт или консоль владельца.
+ *
  * --accept-eula обязателен (Minecraft EULA, https://aka.ms/MinecraftEULA): флаг -Dcom.mojang.eula.agree=true.
  * Сервер изолирован так же, как в paper-it.mjs: временный каталог, 127.0.0.1, случайные порты (25565 запрещён),
  * offline-mode, плоский мир, случайные секреты моста, API и вебхука — они нигде не печатаются и не пишутся в отчёт.
@@ -37,7 +40,7 @@ import { fileURLToPath } from "node:url";
 import { Paper, paperBuild, pluginJar, prepareServer, connectBot, freePort, until, within, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
-import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
+import { startService } from "../../modules/show-service/harness/start.mjs";
 import { FakeDonationAlerts, sendWebhook } from "../../modules/donations/src/index.js";
 import { printCheck } from "./checks.mjs";
 
@@ -45,6 +48,8 @@ const FLAG = { CHAOS: 2, NEMESIS: 4 };
 /** Окно модератора (SHOW_MODERATION_TTS_DELAY_SEC) в прогоне: текст доната и его свободный текст в мире — после него. */
 const TEXT_WINDOW_SEC = 2;
 const SPEAKER = "e2e_speaker";
+/** id заказа очереди; у события, которое плагин публикует на команду сервиса, после него стоит ещё номер попытки. */
+const ORDER_ID = /^d[0-9a-f]{6}-o\d+$/;
 
 function stat(xs) {
   if (!xs.length) return null;
@@ -140,8 +145,8 @@ async function main() {
     fake = new FakeDonationAlerts({ token: randomBytes(24).toString("base64url") });
     const da = await fake.start();
     const serviceLogs = [];
-    service = await startShowService(
-      configFromEnv({
+    service = await startService(
+      {
         SHOW_API_SECRET: apiSecret,
         SHOW_BRIDGE_URL: listen.m[1],
         MAINCRAFT_BRIDGE_SECRET: bridgeSecret,
@@ -158,9 +163,10 @@ async function main() {
         DONATIONALERTS_TOKEN: da.token,
         DONATIONALERTS_API: da.api,
         DONATIONALERTS_SOCKET: da.socketUrl,
-      }),
+      },
       { log: (l) => serviceLogs.push(`${new Date().toISOString()} ${l}`) },
     );
+    console.log(`show-сервис: ${service.kind}`);
     const exp = Math.floor(Date.now() / 1000) + 3600;
     const appTok = issueToken(apiSecret, { role: "app", exp, sub: "donations-e2e" });
     // консоль владельца: режим clean ↔ show меняет только роль operator
@@ -172,8 +178,8 @@ async function main() {
     // второй клиент — напрямую к плагину (роль app): проверка, что плагин отклоняет сам, без сервиса
     direct = new BridgeClient({ url: listen.m[1], token: issueToken(bridgeSecret, { role: "app", exp }), role: "app" });
     direct.start();
-    const linked = await until(() => service.upstream.open && service.upstream.world.ready && overlay.state === "open" && direct.state === "open", 20000);
-    check("show-сервис связан с плагином, оверлей и прямой клиент открыты", linked, { upstream: service.upstream.open, overlay: overlay.state, direct: direct.state });
+    const linked = await until(async () => overlay.state === "open" && direct.state === "open" && (await service.ready()), 20000);
+    check("show-сервис связан с плагином, оверлей и прямой клиент открыты", linked, { upstream: await service.link(), overlay: overlay.state, direct: direct.state });
     if (!linked) throw new Error("нет связи сервиса с плагином");
     const hook = `${service.httpUrl}/api/v1/donations/webhook`;
     const api = (path, { method = "GET", body, token = appTok } = {}) =>
@@ -183,6 +189,13 @@ async function main() {
         body: body ? JSON.stringify(body) : undefined,
       }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
     const state = async () => (await api("/state", { token: overlayTok })).body;
+    const donations = async () => (await state()).donations;
+    /** Ждать, пока донатный узел сервиса не придёт в нужное состояние; вернуть это состояние. */
+    const untilDonations = (pred, ms) =>
+      until(async () => {
+        const d = await donations();
+        return pred(d) ? d : null;
+      }, ms);
     const waitFeed = (pred, ms = 5000, from = 0) => until(() => feed.slice(from).find((x) => pred(x.m)), ms);
     const donationEv = (id, ms = 5000) => waitFeed((m) => m.t === "donation.event" && m.d.id === id, ms);
     /** Текст доната вышел в эфир после окна модератора (donation.text). */
@@ -227,8 +240,8 @@ async function main() {
     const hotbar = () => JSON.stringify(Array.from({ length: 9 }, (_, i) => bot.inventory.slots[36 + i]).map((x) => (x ? [x.name, x.count] : null)));
 
     // ---------------------------------------------------------------- A. CLEAN RUN
-    const daUp = await until(() => service.donations.status().adapters.donationalerts.state === "subscribed", 15000);
-    const tel = await until(() => service.donations.pluginFlags(), 5000);
+    const daUp = await untilDonations((d) => d.adapters.donationalerts.state === "subscribed", 15000);
+    const tel = (await untilDonations((d) => d.plugin, 5000))?.plugin;
     const st0 = await state();
     check(
       "/state: CLEAN RUN, ворота clean_mode, флаги сервиса и плагина включены, DonationAlerts подписан",
@@ -263,16 +276,15 @@ async function main() {
     // ---------------------------------------------------------------- B. SHOW MODE
     let fromB = feed.length;
     const siteMode = await api("/mode", { method: "POST", body: { mode: "show" } });
-    check("токен сайта (app) не включает SHOW MODE: 403 forbidden, режим тот же", siteMode.status === 403 && siteMode.body?.reason === "forbidden" && service.hub.mode === "clean", siteMode);
+    check("токен сайта (app) не включает SHOW MODE: 403 forbidden, режим тот же", siteMode.status === 403 && siteMode.body?.reason === "forbidden" && (await service.mode()) === "clean", siteMode);
     const toShow = await api("/mode", { method: "POST", body: { mode: "show" }, token: opTok });
     const shown = await waitFeed((m) => m.t === "mode.state" && m.d.mode === "show", 3000, fromB);
-    const gateOpen = await until(() => service.donations.gate() === null, 3000);
-    check("POST /mode show: ack, mode.state у оверлея, ворота открыты", toShow.status === 200 && shown && gateOpen, { http: toShow, gate: service.donations.gate() });
+    const gateOpen = await untilDonations((d) => d.gate === "open", 3000);
+    check("POST /mode show: ack, mode.state у оверлея, ворота открыты", toShow.status === 200 && shown && gateOpen, { http: toShow, gate: (await donations()).gate });
     // говорящий моб для насмешек: хаск без ИИ рядом со стримером (естественного появления мобов нет)
     server.command(`summon minecraft:husk 4.5 -60 4.5 {NoAI:1b,PersistenceRequired:1b,Silent:1b,Tags:["${SPEAKER}"]}`);
     const speaker = await until(() => obs.spawns.find((s) => s.name === "husk"), 3000);
     check("говорящий моб (хаск без ИИ) рядом с ботом", speaker, null);
-    const tag = service.donations.tag;
 
     // B1. насмешка из вебхука
     let tB = Date.now();
@@ -302,10 +314,10 @@ async function main() {
     check("вебхук → насмешка в чате бота и надпись над мобом", chatB1 && dispB1, { chat: chatB1?.text, display: !!dispB1 });
     check(
       "вебхук → chaos.event executed у оверлея: id заказа очереди, текст из ack, зритель",
-      exB1 && exB1.m.d.id.startsWith(`${tag}-o`) && exB1.m.d.text === textB1 && exB1.m.d.viewer === "Вася" && exB1.m.d.source === "donation",
+      exB1 && ORDER_ID.test(exB1.m.d.id) && exB1.m.d.text === textB1 && exB1.m.d.viewer === "Вася" && exB1.m.d.source === "donation",
       exB1?.m.d,
     );
-    check("сырые chaos.event плагина на команды очереди вниз не идут", !feed.slice(fromB).some((x) => x.m.t === "chaos.event" && !String(x.m.d.id).startsWith(`${tag}-`)), null);
+    check("сырые chaos.event плагина на команды очереди вниз не идут", !feed.slice(fromB).some((x) => x.m.t === "chaos.event" && !ORDER_ID.test(x.m.d.id)), null);
 
     // B2. немезида из Boosty (пресет вебхука) с именем из доната
     tB = Date.now();
@@ -317,7 +329,7 @@ async function main() {
     if (exB2) lat("boostyNemesisToExecuted", exB2.at - tB);
     const nemSeen = exB2 && (await until(() => obs.spawns.find((s) => s.at >= tB && s.name === exB2.m.d.kind), 3000));
     const nemName = nemSeen && JSON.stringify(bot.entities[nemSeen.id]?.metadata?.[2] ?? "");
-    const nemWorld = nemSeen && (await until(() => service.upstream.world.entities.get(nemSeen.id), 3000));
+    const nemWorld = nemSeen && (await until(async () => (await service.get("/api/v1/state?world=1")).world.entities.find((e) => e.id === nemSeen.id), 3000));
     check("Boosty → донат queued (немезида), источник boosty", rB2.status === 200 && dB2?.m.d.status === "queued" && dB2.m.d.effect === "nemesis" && dB2.m.d.source === "boosty", dB2?.m.d);
     check("Boosty → предупреждение (telegraph) раньше появления", telB2 && exB2 && telB2.at < exB2.at && telB2.m.d.inSec === 6, { telegraph: telB2?.m.d, executed: exB2?.m.d });
     check("Boosty → бот видит немезиду с именем из доната «Гриша» (после окна модератора)", nemSeen && nemName.includes("Гриша"), { kind: exB2?.m.d.kind, name: nemName });
@@ -441,7 +453,7 @@ async function main() {
     // C1. текст выключен в плагине (сервис шлёт текст — плагин снимает сам)
     let fromC = feed.length;
     const textOff = await server.query("bridge donations text off", /донаты: (\{.*\})/, 3000);
-    const telOff = await until(() => service.donations.pluginFlags()?.showTextInWorld === false, 4000);
+    const telOff = await untilDonations((d) => d.plugin?.showTextInWorld === false, 4000);
     check("/bridge donations text off: флаг в консоли и в telemetry.server", textOff && /"showTextInWorld":false/.test(textOff.m[1]) && telOff, textOff?.line);
     await sleep(2100);
     let tC = Date.now();
@@ -457,13 +469,13 @@ async function main() {
       { chat: chatC1?.text, ev: exC1?.m.d },
     );
     await server.query("bridge donations text on", /донаты: (\{.*\})/, 3000);
-    await until(() => service.donations.pluginFlags()?.showTextInWorld === true, 4000);
+    await untilDonations((d) => d.plugin?.showTextInWorld === true, 4000);
 
     // C2. донаты выключены в плагине: ворота сервиса — donations_off; прямую команду плагин отклоняет сам
     fromC = feed.length;
     const gameOff = await server.query("bridge donations gameplay off", /донаты: (\{.*\})/, 3000);
-    const gateOff = await until(() => service.donations.gate() === "donations_off", 4000);
-    check("/bridge donations gameplay off: ворота сервиса → donations_off", gameOff && gateOff, { line: gameOff?.line, gate: service.donations.gate() });
+    const gateOff = await untilDonations((d) => d.gate === "donations_off", 4000);
+    check("/bridge donations gameplay off: ворота сервиса → donations_off", gameOff && gateOff, { line: gameOff?.line, gate: (await donations()).gate });
     tC = Date.now();
     await sendWebhook(hook, hookSecret, { id: "e2e-off-1", user: "Петя", amount: 600, message: "!немезида Гриша второй" });
     const dC2 = await timedEv("webhookToOverlay", "webhook:e2e-off-1", tC);
@@ -490,7 +502,7 @@ async function main() {
       obs.spawns.filter((s) => s.at >= tC).map((s) => s.name),
     );
     await server.query("bridge donations gameplay on", /донаты: (\{.*\})/, 3000);
-    check("/bridge donations gameplay on: ворота снова открыты", await until(() => service.donations.gate() === null, 4000), service.donations.gate());
+    check("/bridge donations gameplay on: ворота снова открыты", await untilDonations((d) => d.gate === "open", 4000), (await donations()).gate);
 
     // ---------------------------------------------------------------- D. CLEAN RUN посреди очереди
     server.command(`kill @e[type=!minecraft:player,tag=!${SPEAKER}]`);
@@ -504,7 +516,7 @@ async function main() {
     await sendWebhook(hook, hookSecret, { id: "e2e-cancel-pool", user: "Копилка", amount: 100, message: "!мутация берсерк" });
     const dPool = await donationEv("webhook:e2e-cancel-pool");
     const curseTel = await waitFeed((m) => m.t === "chaos.event" && m.d.effect === "inventory_curse" && m.d.status === "telegraph", 6000, fromD);
-    const qD = service.donations.status();
+    const qD = await donations();
     const live = { queue: qD.queue.map((q) => `${q.effect}:${q.status}`), pools: Object.keys(qD.pools) };
     check("перед переходом: проклятие в предупреждении, немезида в очереди, взнос в копилке", curseTel && live.queue.length === 2 && dPool?.m.d.status === "pooled" && live.pools.includes("boss_mutation"), live);
     const tSwitch = Date.now();
@@ -542,12 +554,9 @@ async function main() {
     check("CLEAN RUN после отмены: новый донат — overlay_only (clean_mode)", rD.status === 200 && dD?.m.d.status === "overlay_only" && dD.m.d.reason === "clean_mode", dD?.m.d);
 
     // ---------------------------------------------------------------- E. обрыв DonationAlerts, поток вебхуков, итог
-    const reconnectsBefore = service.donations.status().adapters.donationalerts.reconnects ?? 0;
+    const reconnectsBefore = (await donations()).adapters.donationalerts.reconnects ?? 0;
     fake.dropAll();
-    const daBack = await until(() => {
-      const s = service.donations.status().adapters.donationalerts;
-      return s.state === "subscribed" && (s.reconnects ?? 0) > reconnectsBefore ? s : null;
-    }, 20000);
+    const daBack = (await untilDonations(({ adapters: { donationalerts: s } }) => s.state === "subscribed" && (s.reconnects ?? 0) > reconnectsBefore, 20000))?.adapters.donationalerts;
     const tE = Date.now();
     const daAfter = fake.donate({ username: "Дима", amount: 50, message: "после обрыва" });
     const dE = await donationEv(`donationalerts:${daAfter.id}`);
@@ -616,7 +625,7 @@ async function main() {
     else console.log(`каталог сервера сохранён: ${dir}`);
   }
   for (const [k, xs] of Object.entries(metrics.latencyMs)) metrics.latencyMs[k] = stat(xs);
-  const report = { paper: `${VERSION}-${BUILD}`, plugin: basename(plugin), pass: checks.every((c) => c.ok), checks: checks.length, failed: checks.filter((c) => !c.ok), metrics };
+  const report = { paper: `${VERSION}-${BUILD}`, plugin: basename(plugin), service: service?.kind ?? null, pass: checks.every((c) => c.ok), checks: checks.length, failed: checks.filter((c) => !c.ok), metrics };
   if (jsonOut) {
     mkdirSync(dirname(resolve(jsonOut)), { recursive: true });
     writeFileSync(resolve(jsonOut), `${JSON.stringify({ ...report, all: checks }, null, 2)}\n`);

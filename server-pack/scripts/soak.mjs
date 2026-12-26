@@ -3,29 +3,35 @@
  * конце. Без сборки сравнивать нечего: JVM занимает память до -Xmx, V8 откладывает сборку. Каждую минуту часть мобов
  * гибнет, и Директор приводит новых — кто держит ссылку на мёртвых, тот растёт.
  *
- *   show-сервис (этот процесс: Директор, личности, мост) — куча V8 без буферов resume и реестры мобов;
+ *   show-сервис на Node (этот процесс: Директор, личности, мост) — куча V8 без буферов resume и реестры мобов;
+ *   show-сервис на Rust — RSS его процесса; RSS процесса его Директора — только в отчёт: код там тот же, что у
+ *     сервиса на Node, где его куча и проверяется, а RSS процесса V8 растёт и без утечки;
  *   Paper — `jcmd <pid> GC.class_histogram` (сам делает полную сборку): объекты плагина без буферов моста и мобы.
  *
  * Буферы resume (последние 2048 сообщений канала, у плагина — ещё 256 ответов) заполняются минутами и ограничены по
- * устройству, поэтому не считаются: иначе их рост скрывал бы утечку или сам за неё сходил. Полная сборка останавливает
- * сервер на доли секунды, поэтому замеры — до первого окна и после последнего.
+ * устройству, поэтому не считаются: иначе их рост скрывал бы утечку или сам за неё сходил. У процесса на Rust их от
+ * остальной памяти не отделить — порог там с ними. Полная сборка останавливает сервер на доли секунды, поэтому замеры —
+ * до первого окна и после последнего.
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import v8 from "node:v8";
 import vm from "node:vm";
+import { descendants, memKb, processTable } from "./proc-sampler.mjs";
 
 /**
  * Пороги — с запасом к прогонам 25.12 на 5–12 минут. Куча без буферов росла на 0.6–2.4 МиБ: код, собранный V8, и журналы,
  * которые ещё заполнялись до своего предела. Объектов плагина 199–214, без роста. Мобов в памяти больше живых на 0–5, и
  * держит их ванильный сервер: стрела в земле минуту помнит стрелка, стример — последнего, кто его ранил.
+ * Сервис на Rust вырос за 10 минут на 11 МиБ (26.12), а за сутки ускоренного потока — на 16, до 24 МиБ: буферы resume
+ * полны, куча glibc раздроблена. Мелкую утечку за этим не видно: её ловит modules/show-service/test/memory.test.mjs.
  */
 export const SOAK = Object.freeze({
-  windowS: 60, // журнал тиков Директора помнит 60 с: окно не длиннее
   minMinutes: 2,
   maxMinutes: 240,
   lossPerWindow: 6, // столько мобов убивает консоль в начале каждого окна
   heapMiB: 5,
+  rustMiB: 20,
   pluginObjects: 60,
   deadMobs: 12, // гибель за два окна: у утечки столько наберётся на третьей минуте
 });
@@ -70,28 +76,47 @@ export function paperMemory(text) {
   };
 }
 
-/** Память сейчас, после полной сборки: show-сервис service (service.js) и процесс Paper. */
-export async function memoryNow(paperPid, service) {
-  const { live } = service.director;
-  const { stdout } = await promisify(execFile)("jcmd", [String(paperPid), "GC.class_histogram"], { maxBuffer: 64 * 2 ** 20 }).catch((e) => ({ stdout: `jcmd: ${e.message}` }));
+/** Сервис на Node (service.js) — после полной сборки. */
+function nodeMemory({ director: { live }, hub }) {
   fullGc();
   return {
-    service: {
-      heapMiB: mib(process.memoryUsage().heapUsed),
-      buffersMiB: mib(ringBytes(service.hub.rings)),
-      mobs: { proxies: live.proxies.size, brains: live.dir.brains.size, personas: live.engine.entities.size, nemesis: live.nemesis.tracked.size },
-    },
-    paper: paperMemory(stdout),
+    heapMiB: mib(process.memoryUsage().heapUsed),
+    buffersMiB: mib(ringBytes(hub.rings)),
+    mobs: { proxies: live.proxies.size, brains: live.dir.brains.size, personas: live.engine.entities.size, nemesis: live.nemesis.tracked.size },
   };
+}
+
+/** Сервис на Rust: сборщика мусора у него нет, RSS — всё, что он держит. Директор — его единственный потомок. */
+function rustMemory(pid) {
+  const [director] = descendants(pid, processTable());
+  const rss = (p) => mib((memKb(p).rss ?? 0) * 1024);
+  return { rssMiB: rss(pid), directorRssMiB: rss(director) };
+}
+
+/** Память сейчас: show-сервис (harness/start.mjs) и процесс Paper. */
+export async function memoryNow(paperPid, service) {
+  const { stdout } = await promisify(execFile)("jcmd", [String(paperPid), "GC.class_histogram"], { maxBuffer: 64 * 2 ** 20 }).catch((e) => ({ stdout: `jcmd: ${e.message}` }));
+  return { service: service.inside ? nodeMemory(service.inside) : rustMemory(service.pid), paper: paperMemory(stdout) };
+}
+
+/** Сервис на Node: куча без буферов resume и реестры мобов. */
+function checkNodeService(label, { before, after, most, alive }, check) {
+  const own = (m) => m.heapMiB - m.buffersMiB;
+  const grewMiB = Math.round((own(after) - own(before)) * 10) / 10;
+  check(`${label}: show-сервис — куча без буферов resume выросла не больше чем на ${SOAK.heapMiB} МиБ`, grewMiB <= SOAK.heapMiB, { service: [before, after], grewMiB });
+  check(`${label}: show-сервис — в реестрах только живые мобы (не больше ${most})`, Object.values(after.mobs).every((n) => n <= most), { alive, mobs: after.mobs });
+}
+
+function checkRustService(label, { before, after }, check) {
+  const grewMiB = Math.round((after.rssMiB - before.rssMiB) * 10) / 10;
+  check(`${label}: show-сервис на Rust — память с буферами resume выросла не больше чем на ${SOAK.rustMiB} МиБ`, grewMiB <= SOAK.rustMiB, { service: [before, after], grewMiB });
 }
 
 /** Утечки за прогон: before и after — memoryNow, alive — разброс живых мобов в последнем окне. */
 export function checkLeaks(label, { before, after, alive }, check) {
-  const own = (m) => m.service.heapMiB - m.service.buffersMiB;
-  const heap = { service: [before.service, after.service], grewMiB: Math.round((own(after) - own(before)) * 10) / 10 };
-  check(`${label}: show-сервис — куча без буферов resume выросла не больше чем на ${SOAK.heapMiB} МиБ`, heap.grewMiB <= SOAK.heapMiB, heap);
   const most = alive.max + SOAK.deadMobs;
-  check(`${label}: show-сервис — в реестрах только живые мобы (не больше ${most})`, Object.values(after.service.mobs).every((n) => n <= most), { alive, mobs: after.service.mobs });
+  const checkService = after.service.rssMiB === undefined ? checkNodeService : checkRustService;
+  checkService(label, { before: before.service, after: after.service, most, alive }, check);
   check(`${label}: Paper — гистограмма памяти снята (jcmd из JDK)`, !!before.paper && !!after.paper);
   if (!before.paper || !after.paper) return;
   const [p0, p1] = [before.paper.plugin, after.paper.plugin];

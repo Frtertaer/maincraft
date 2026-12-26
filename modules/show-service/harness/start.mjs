@@ -4,8 +4,8 @@
  * - Node (по умолчанию) — в этом же процессе, startShowService;
  * - Rust — отдельный процесс, если в окружении есть SHOW_SERVICE_BIN (rust/target/…/maincraft-show).
  *
- * Снаружи они не различаются: адрес, состояние через REST, остановка. Тест, которому нужны внутренности сервиса на
- * Node, запускает startShowService сам.
+ * Снаружи они не различаются: адрес, состояние через REST, остановка. Тест, которому нужны внутренности сервиса,
+ * берёт startNodeService — всегда Node, и сам сервис в поле inside.
  */
 import { spawn } from "node:child_process";
 import { startShowService, configFromEnv } from "../src/index.js";
@@ -16,13 +16,25 @@ const STOP_MS = 8_000;
 
 /** Адрес и состояние — общие для обеих реализаций. */
 class RunningService {
-  constructor(httpUrl, apiSecret, close, pid = null) {
+  /**
+   * @param {string} httpUrl
+   * @param {string} apiSecret
+   * @param {() => Promise<void>} close
+   * @param {{pid?: number, inside?: object}} where pid — отдельный процесс сервиса на Rust; inside — сервис на Node
+   */
+  constructor(httpUrl, apiSecret, close, { pid = null, inside = null }) {
     this.httpUrl = httpUrl;
     this.url = `${httpUrl.replace(/^http/, "ws")}/api/v1/bridge`;
     this.close = close;
-    this.pid = pid; // процесс сервиса; null — сервис в этом же процессе
+    this.pid = pid;
+    this.inside = inside;
     const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
     this.reader = issueToken(apiSecret, { role: "tool", exp, sub: "harness" });
+  }
+
+  /** Реализация — для отчёта прогона. */
+  get kind() {
+    return this.inside ? "node" : "rust";
   }
 
   async get(path) {
@@ -89,7 +101,13 @@ async function startBinary(bin, env, log) {
     clearTimeout(kill);
     if (code !== 0) throw new Error(`сервис остановился с кодом ${code ?? signal}: ${stderr.trim()}`);
   };
-  return new RunningService(httpUrl, env.SHOW_API_SECRET, close, child.pid);
+  return new RunningService(httpUrl, env.SHOW_API_SECRET, close, { pid: child.pid });
+}
+
+/** Сервис на Node в этом же процессе, что бы ни стояло в SHOW_SERVICE_BIN. */
+export async function startNodeService(env, { log = () => {} } = {}) {
+  const service = await startShowService(configFromEnv(env), { log });
+  return new RunningService(service.httpUrl, env.SHOW_API_SECRET, () => service.close(), { inside: service });
 }
 
 /**
@@ -99,7 +117,5 @@ async function startBinary(bin, env, log) {
  */
 export async function startService(env, { log = () => {} } = {}) {
   const bin = process.env.SHOW_SERVICE_BIN;
-  if (bin) return startBinary(bin, env, log);
-  const service = await startShowService(configFromEnv(env), { log });
-  return new RunningService(service.httpUrl, env.SHOW_API_SECRET, () => service.close());
+  return bin ? startBinary(bin, env, log) : startNodeService(env, { log });
 }

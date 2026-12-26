@@ -16,7 +16,7 @@
  */
 import { EventEmitter } from "node:events";
 import { WardenAdapter, META, countInventory, poseOf, enchantLevel } from "../adapter/mineflayer.js";
-import { engineOf } from "../src/engines.js";
+import { BOT_ENGINE, engineOf } from "../src/engines.js";
 import { loadWeights } from "../src/weights.js";
 import { potionWireCheck } from "../adapter/protocol-fix.js";
 
@@ -50,7 +50,7 @@ const prepared = new Map(); // движок → {promise, done}
  * @param {object} [o.params] параметры тактики
  * @returns {Promise<{kind: string, ms: number, detail?: unknown}>}
  */
-export function prepareTactic({ engine = "js", warmup = "sim", params = {} } = {}) {
+export function prepareTactic({ engine = BOT_ENGINE, warmup = "sim", params = {} } = {}) {
   const known = prepared.get(engine);
   if (known) return known.promise;
   const state = { promise: prepareEngine(engine, warmup, params), done: false };
@@ -78,7 +78,7 @@ async function prepareEngine(engine, warmup, params) {
 }
 
 /** Прогрев движка закончен. */
-export function isPrepared(engine = "js") {
+export function isPrepared(engine = BOT_ENGINE) {
   return prepared.get(engine)?.done ?? false;
 }
 
@@ -148,7 +148,7 @@ export class WardenTactic extends EventEmitter {
    * @param {object} [o.adapter] настройки WardenAdapter (size, below)
    * @param {(bot, o) => WardenAdapter} [o.adapterFactory] замена адаптера (тесты)
    */
-  constructor(bot, { params, weights, engine = "js", warmup = "sim", maxTicks = 12000, engageRadius = 48, errorTicks = 20, lostTicks = 600, pauseOthers = true, onPause = null, onResume = null, adapter = {}, adapterFactory = null } = {}) {
+  constructor(bot, { params, weights, engine = BOT_ENGINE, warmup = "sim", maxTicks = 12000, engageRadius = 48, errorTicks = 20, lostTicks = 600, pauseOthers = true, onPause = null, onResume = null, adapter = {}, adapterFactory = null } = {}) {
     super();
     this.bot = bot;
     this.params = params ?? (weights ? loadWeights(weights) : loadWeights())?.params ?? {};

@@ -78,11 +78,11 @@ const SLOT = { MAIN0: 9, HOTBAR0: 36 }; // окно инвентаря игро�
 const VIEW_HALF_DEG = 60;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Ждать, пока fn() не вернёт истину; null — по таймауту. */
+/** Ждать, пока fn() не вернёт истину (сразу или обещанием); null — по таймауту. */
 async function until(fn, ms = 5000, step = 50) {
   const t0 = Date.now();
   for (;;) {
-    const v = fn();
+    const v = await fn();
     if (v) return v;
     if (Date.now() - t0 > ms) return null;
     await sleep(step);

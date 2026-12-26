@@ -1,0 +1,3116 @@
+{
+  "paper": "1.21.1-133",
+  "host": {
+    "cpus": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memGb": 16,
+    "node": "v22.23.5",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17"
+  },
+  "opts": {
+    "seeds": [
+      20261212
+    ],
+    "scenes": [
+      "forest"
+    ],
+    "mobs": 24,
+    "warmup": 10,
+    "soak": 10,
+    "hungLlm": false,
+    "keep": false
+  },
+  "thresholds": {
+    "tps": 19.5,
+    "msptP99": 35,
+    "aliveMin": 20,
+    "aliveMax": 30,
+    "stepP99": 2,
+    "lateP99": 25
+  },
+  "seeds": [
+    {
+      "seed": 20261212,
+      "bootS": 15.1,
+      "paperDoneS": 14.63,
+      "scenes": [
+        "forest"
+      ]
+    }
+  ],
+  "scenes": [
+    {
+      "seed": 20261212,
+      "scene": "forest",
+      "llm": "none",
+      "place": {
+        "kind": "forest",
+        "biome": "minecraft:forest",
+        "x": 1,
+        "y": 67,
+        "z": 1,
+        "area": 2500,
+        "locateDist": 0,
+        "attempts": [
+          {
+            "biome": "minecraft:forest",
+            "shift": null,
+            "at": [
+              0,
+              0
+            ],
+            "area": 2500
+          }
+        ]
+      },
+      "settle": {
+        "s": 9,
+        "p99": 23.16,
+        "tps": 20
+      },
+      "service": "rust",
+      "fillS": 2.2,
+      "minute": 10,
+      "windowS": 60.1,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 1.78,
+        "p95": 4.18,
+        "p99": 5.46,
+        "max": 8.74,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.29,
+        "p95": 2.66,
+        "p99": 3.358,
+        "max": 3.972
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 23,
+        "median": 23,
+        "max": 29,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 22,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "hostCpu": {
+        "busyMs": 8910,
+        "stolenMs": 20
+      },
+      "spawned": 103,
+      "director": {
+        "stepMs": {
+          "p50": 0.275,
+          "p99": 0.671,
+          "max": 1.418,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.275,
+          "p99": 0.671,
+          "max": 1.418,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 3,
+          "maxMs": 0.335,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 11066,
+            "ms": 1.418,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 5933,
+            "macro": false
+          },
+          {
+            "tick": 11780,
+            "ms": 0.962,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 1725,
+            "macro": true
+          },
+          {
+            "tick": 11068,
+            "ms": 0.957,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 7520,
+            "macro": false
+          }
+        ],
+        "observeMs": {
+          "p50": 0.056,
+          "p99": 0.088,
+          "max": 0.736,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.394,
+          "p99": 0.869,
+          "max": 1.647,
+          "n": 1200
+        },
+        "warmup": {
+          "steps": 2000,
+          "ms": 376
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 1,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 46,
+          "p99": 47,
+          "max": 50,
+          "n": 1200
+        },
+        "personaMs": {
+          "p50": 0.31,
+          "p99": 0.516,
+          "max": 0.628,
+          "n": 1200
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 6163,
+          "acked": 6162,
+          "failed": {},
+          "skipped": 1,
+          "terrain": 60,
+          "terrainFailed": {},
+          "personas": 1475,
+          "lines": 324,
+          "personasDropped": 204,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 324,
+          "fallback": 324,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 0.37,
+          "squads": 12,
+          "adaptations": [],
+          "terrain": {
+            "x0": -55,
+            "z0": -55,
+            "w": 112,
+            "d": 112,
+            "reached": 11113,
+            "ageMs": 2602,
+            "refreshes": 59,
+            "unchanged": 48
+          },
+          "tickMs": {
+            "p50": 0.199,
+            "p99": 0.523,
+            "max": 1.233
+          }
+        },
+        "live": {
+          "ticks": 12264,
+          "frames": 6164,
+          "spawnRequested": 103,
+          "spawned": 103,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 78,
+            "lost": 1
+          },
+          "despawned": 1,
+          "events": 922,
+          "reanchors": 0,
+          "terrain": 60,
+          "ordersSent": 32362,
+          "engaged": 175,
+          "windups": 15,
+          "lunges": 4
+        }
+      },
+      "plugin": {
+        "frameP99Ms": 0.063,
+        "frameMaxMs": 0.087,
+        "tickP99Ms": 3.086,
+        "tickMaxMs": 3.621,
+        "terrainJobs": 60,
+        "terrainMainMaxMs": 3.704,
+        "terrainAsyncLastMs": 1.596,
+        "spawned": 103,
+        "failed": {},
+        "paths": 14387,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "windows": [
+        {
+          "minute": 1,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 2.43,
+            "p95": 3.56,
+            "p99": 5.61,
+            "max": 33.54,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.488,
+            "p95": 0.893,
+            "p99": 1.087,
+            "max": 2.194
+          },
+          "alive": {
+            "min": 22,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 24,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 18760,
+            "stolenMs": 60
+          },
+          "spawned": 32,
+          "director": {
+            "stepMs": {
+              "p50": 0.307,
+              "p99": 0.747,
+              "max": 1.545,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.307,
+              "p99": 0.747,
+              "max": 1.2,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 3,
+              "maxMs": 0.436,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 245,
+                "ms": 1.545,
+                "waitMs": 0.436,
+                "gcMs": 0,
+                "mobs": 22,
+                "fields": 1,
+                "cells": 236,
+                "macro": false
+              },
+              {
+                "tick": 1070,
+                "ms": 1.2,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 9996,
+                "macro": false
+              },
+              {
+                "tick": 247,
+                "ms": 1.151,
+                "waitMs": 0.085,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 5629,
+                "macro": false
+              }
+            ],
+            "observeMs": {
+              "p50": 0.068,
+              "p99": 0.133,
+              "max": 0.201,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.472,
+              "p99": 1.041,
+              "max": 1.803,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 2,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1220,
+            "byCounter": 1200
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 2.21,
+            "p95": 3.44,
+            "p99": 6.23,
+            "max": 9.38,
+            "n": 1220
+          },
+          "bridgeMs": {
+            "p50": 0.469,
+            "p95": 0.985,
+            "p99": 1.121,
+            "max": 1.396
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 61
+          },
+          "botSees": {
+            "min": 24,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 27080,
+            "stolenMs": 100
+          },
+          "spawned": 39,
+          "director": {
+            "stepMs": {
+              "p50": 0.296,
+              "p99": 0.763,
+              "max": 1.982,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.295,
+              "p99": 0.75,
+              "max": 1.566,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 6,
+              "maxMs": 1.551,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 1817,
+                "ms": 1.982,
+                "waitMs": 1.551,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 0,
+                "cells": 0,
+                "macro": false
+              },
+              {
+                "tick": 1447,
+                "ms": 1.566,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 22,
+                "fields": 1,
+                "cells": 4498,
+                "macro": false
+              },
+              {
+                "tick": 1448,
+                "ms": 1.387,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 6626,
+                "macro": false
+              }
+            ],
+            "observeMs": {
+              "p50": 0.055,
+              "p99": 0.103,
+              "max": 0.169,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.455,
+              "p99": 1.013,
+              "max": 2.059,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 3,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 2.03,
+            "p95": 4.07,
+            "p99": 5.9,
+            "max": 8.8,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.471,
+            "p95": 0.813,
+            "p99": 2.701,
+            "max": 3.443
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 23,
+            "median": 24,
+            "max": 29,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 10860,
+            "stolenMs": 40
+          },
+          "spawned": 48,
+          "director": {
+            "stepMs": {
+              "p50": 0.324,
+              "p99": 0.74,
+              "max": 1.313,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.324,
+              "p99": 0.74,
+              "max": 1.313,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 4,
+              "maxMs": 0.204,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 3440,
+                "ms": 1.313,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 1440,
+                "macro": true
+              },
+              {
+                "tick": 3443,
+                "ms": 1.31,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 2666,
+                "macro": false
+              },
+              {
+                "tick": 3444,
+                "ms": 1.238,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 2459,
+                "macro": false
+              }
+            ],
+            "observeMs": {
+              "p50": 0.054,
+              "p99": 0.088,
+              "max": 0.116,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.466,
+              "p99": 0.983,
+              "max": 1.531,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 4,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.89,
+            "p95": 3.82,
+            "p99": 5.2,
+            "max": 13.23,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.335,
+            "p95": 2.305,
+            "p99": 2.443,
+            "max": 2.701
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 24,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 10950,
+            "stolenMs": 30
+          },
+          "spawned": 56,
+          "director": {
+            "stepMs": {
+              "p50": 0.264,
+              "p99": 0.665,
+              "max": 1.555,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.264,
+              "p99": 0.665,
+              "max": 1.555,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 2,
+              "maxMs": 0.154,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 4280,
+                "ms": 1.555,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 2586,
+                "macro": true
+              },
+              {
+                "tick": 4540,
+                "ms": 1.248,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 4606,
+                "macro": true
+              },
+              {
+                "tick": 4240,
+                "ms": 1.186,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 3255,
+                "macro": true
+              }
+            ],
+            "observeMs": {
+              "p50": 0.054,
+              "p99": 0.086,
+              "max": 0.129,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.402,
+              "p99": 0.89,
+              "max": 1.786,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 5,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.91,
+            "p95": 4.49,
+            "p99": 7.97,
+            "max": 106,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.439,
+            "p95": 2.816,
+            "p99": 2.957,
+            "max": 3.039
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 24,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 23,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 13230,
+            "stolenMs": 30
+          },
+          "spawned": 64,
+          "director": {
+            "stepMs": {
+              "p50": 0.287,
+              "p99": 0.642,
+              "max": 1.291,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.287,
+              "p99": 0.637,
+              "max": 1.291,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 5,
+              "maxMs": 0.756,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 5140,
+                "ms": 1.291,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 3867,
+                "macro": true
+              },
+              {
+                "tick": 6060,
+                "ms": 1.056,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 3088,
+                "macro": true
+              },
+              {
+                "tick": 5669,
+                "ms": 1.046,
+                "waitMs": 0.756,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 0,
+                "cells": 0,
+                "macro": false
+              }
+            ],
+            "observeMs": {
+              "p50": 0.053,
+              "p99": 0.087,
+              "max": 0.148,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.409,
+              "p99": 0.86,
+              "max": 1.503,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 6,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.67,
+            "p95": 2.54,
+            "p99": 3.45,
+            "max": 5.93,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.3,
+            "p95": 0.472,
+            "p99": 0.564,
+            "max": 0.666
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 24,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 6380,
+            "stolenMs": 20
+          },
+          "spawned": 72,
+          "director": {
+            "stepMs": {
+              "p50": 0.276,
+              "p99": 0.727,
+              "max": 1.114,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.276,
+              "p99": 0.727,
+              "max": 1.114,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 0,
+              "maxMs": 0,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 6255,
+                "ms": 1.114,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 22,
+                "fields": 1,
+                "cells": 6628,
+                "macro": false
+              },
+              {
+                "tick": 6905,
+                "ms": 1.02,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 10422,
+                "macro": false
+              },
+              {
+                "tick": 6700,
+                "ms": 1.002,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 2059,
+                "macro": true
+              }
+            ],
+            "observeMs": {
+              "p50": 0.054,
+              "p99": 0.086,
+              "max": 0.11,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.39,
+              "p99": 0.856,
+              "max": 1.247,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 7,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.76,
+            "p95": 4.22,
+            "p99": 4.64,
+            "max": 9.31,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.441,
+            "p95": 3.05,
+            "p99": 3.255,
+            "max": 3.37
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 24,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 7570,
+            "stolenMs": 20
+          },
+          "spawned": 80,
+          "director": {
+            "stepMs": {
+              "p50": 0.282,
+              "p99": 0.664,
+              "max": 1.126,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.281,
+              "p99": 0.664,
+              "max": 1.126,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 3,
+              "maxMs": 0.097,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 7957,
+                "ms": 1.126,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 4262,
+                "macro": false
+              },
+              {
+                "tick": 7856,
+                "ms": 0.817,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 794,
+                "macro": false
+              },
+              {
+                "tick": 8424,
+                "ms": 0.782,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 2687,
+                "macro": false
+              }
+            ],
+            "observeMs": {
+              "p50": 0.05,
+              "p99": 0.084,
+              "max": 0.157,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.384,
+              "p99": 0.857,
+              "max": 1.326,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 8,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.83,
+            "p95": 4.4,
+            "p99": 5.64,
+            "max": 14.17,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.501,
+            "p95": 4.029,
+            "p99": 4.787,
+            "max": 4.92
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 23,
+            "median": 24,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 12030,
+            "stolenMs": 30
+          },
+          "spawned": 88,
+          "director": {
+            "stepMs": {
+              "p50": 0.304,
+              "p99": 0.666,
+              "max": 1.212,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.304,
+              "p99": 0.666,
+              "max": 0.946,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 4,
+              "maxMs": 0.518,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 9440,
+                "ms": 1.212,
+                "waitMs": 0.518,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 0,
+                "cells": 0,
+                "macro": true
+              },
+              {
+                "tick": 8660,
+                "ms": 0.946,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 497,
+                "macro": true
+              },
+              {
+                "tick": 9700,
+                "ms": 0.943,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 1424,
+                "macro": true
+              }
+            ],
+            "observeMs": {
+              "p50": 0.056,
+              "p99": 0.087,
+              "max": 0.173,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.41,
+              "p99": 0.835,
+              "max": 1.382,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 9,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.8,
+            "p95": 4.12,
+            "p99": 4.83,
+            "max": 10.68,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.339,
+            "p95": 2.848,
+            "p99": 3.341,
+            "max": 9.615
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 23,
+            "median": 23,
+            "max": 30,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 11380,
+            "stolenMs": 20
+          },
+          "spawned": 96,
+          "director": {
+            "stepMs": {
+              "p50": 0.282,
+              "p99": 0.646,
+              "max": 1.152,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.282,
+              "p99": 0.646,
+              "max": 1.152,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 0,
+              "maxMs": 0,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 10560,
+                "ms": 1.152,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 4004,
+                "macro": true
+              },
+              {
+                "tick": 10380,
+                "ms": 0.978,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 4277,
+                "macro": true
+              },
+              {
+                "tick": 10620,
+                "ms": 0.824,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 1613,
+                "macro": true
+              }
+            ],
+            "observeMs": {
+              "p50": 0.052,
+              "p99": 0.084,
+              "max": 0.136,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.39,
+              "p99": 0.808,
+              "max": 1.31,
+              "n": 1200
+            }
+          }
+        },
+        {
+          "minute": 10,
+          "windowS": 60.1,
+          "ticks": {
+            "counted": 1200,
+            "byCounter": 1180
+          },
+          "tps": 20,
+          "tpsPaper": 20,
+          "mspt": {
+            "p50": 1.78,
+            "p95": 4.18,
+            "p99": 5.46,
+            "max": 8.74,
+            "n": 1200
+          },
+          "bridgeMs": {
+            "p50": 0.29,
+            "p95": 2.66,
+            "p99": 3.358,
+            "max": 3.972
+          },
+          "alive": {
+            "min": 24,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "botSees": {
+            "min": 23,
+            "median": 23,
+            "max": 29,
+            "n": 60
+          },
+          "hostAlive": {
+            "min": 22,
+            "median": 24,
+            "max": 24,
+            "n": 60
+          },
+          "hostCpu": {
+            "busyMs": 8910,
+            "stolenMs": 20
+          },
+          "spawned": 103,
+          "director": {
+            "stepMs": {
+              "p50": 0.275,
+              "p99": 0.671,
+              "max": 1.418,
+              "n": 1200
+            },
+            "stepRunMs": {
+              "p50": 0.275,
+              "p99": 0.671,
+              "max": 1.418,
+              "n": 1200
+            },
+            "cpuWait": {
+              "steps": 3,
+              "maxMs": 0.335,
+              "n": 1200
+            },
+            "slowSteps": [
+              {
+                "tick": 11066,
+                "ms": 1.418,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 5933,
+                "macro": false
+              },
+              {
+                "tick": 11780,
+                "ms": 0.962,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 1725,
+                "macro": true
+              },
+              {
+                "tick": 11068,
+                "ms": 0.957,
+                "waitMs": 0,
+                "gcMs": 0,
+                "mobs": 24,
+                "fields": 1,
+                "cells": 7520,
+                "macro": false
+              }
+            ],
+            "observeMs": {
+              "p50": 0.056,
+              "p99": 0.088,
+              "max": 0.736,
+              "n": 1200
+            },
+            "loopMs": {
+              "p50": 0.394,
+              "p99": 0.869,
+              "max": 1.647,
+              "n": 1200
+            }
+          }
+        }
+      ],
+      "memory": {
+        "before": {
+          "service": {
+            "rssMiB": 8.2,
+            "directorRssMiB": 99.9
+          },
+          "paper": {
+            "liveMiB": 317.4,
+            "plugin": {
+              "objects": 221,
+              "kinds": {
+                "DirectorMob": 24,
+                "Entity": 25,
+                "Point": 37,
+                "StrikeGuard": 24,
+                "WsConnection": 3,
+                "BridgeHub$Client": 3,
+                "BridgeHub$Session": 3,
+                "Frames$Parser": 3,
+                "DirectorMob$Mode": 5,
+                "BridgeHub$Stats": 1,
+                "MaincraftBridgePlugin": 1,
+                "BridgeHub": 1,
+                "BridgeHub$Ring": 4,
+                "TickStats": 4,
+                "Protocol$Role": 4,
+                "DirectorHost": 1,
+                "ChaosHost": 1,
+                "BridgeHub$Limits": 1,
+                "DirectorStage": 1,
+                "TerrainJobs$Job": 1,
+                "BridgeHub$State": 3,
+                "WsConnection$1": 3,
+                "WsServer$$Lambda/0x00007f11d92ef9e0": 3,
+                "WsServer$Request": 3,
+                "ChaosConfig": 1,
+                "WsServer$Options": 1,
+                "TerrainJobs": 1,
+                "MaincraftBridgePlugin$3": 3,
+                "WsConnection$$Lambda/0x00007f11d93e0d00": 3,
+                "WsServer": 1,
+                "WsServer$1": 3,
+                "NoiseGate": 1,
+                "StrikeController": 1,
+                "WorldSampler": 1,
+                "ChaosHost$Keys": 1,
+                "InventoryCurse": 1,
+                "AbilityController": 1,
+                "MobSpawner": 1,
+                "StageBlocks": 1,
+                "TerrainJobs$$Lambda/0x00007f11d93e31f8": 1,
+                "ExecTimes": 1,
+                "Mutations": 1,
+                "ChunkMemo": 1,
+                "MobEvents": 1,
+                "NoiseListener": 1,
+                "WorldTracker": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0410": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0638": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0870": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0a90": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1700": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1928": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1b50": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1d70": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1f90": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dca80": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dcca8": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd0e0": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd328": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd750": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92de3a8": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92de818": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dea38": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92ee1d0": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92eec90": 1,
+                "MaincraftBridgePlugin$1": 1,
+                "BukkitTerrain$$Lambda/0x00007f11d92ed308": 1,
+                "ChaosHost$$Lambda/0x00007f11d92eeeb8": 1,
+                "ChaosHost$$Lambda/0x00007f11d92ef330": 1,
+                "DonationPolicy": 1,
+                "DirectorHost$$Lambda/0x00007f11d92d2c08": 1,
+                "StageBlocks$$Lambda/0x00007f11d93e2550": 1,
+                "StageBlocks$$Lambda/0x00007f11d93e2770": 1,
+                "BridgeHub$$Lambda/0x00007f11d92ec000": 1,
+                "WorldSampler$$Lambda/0x00007f11d93e17d0": 1,
+                "WorldSampler$$Lambda/0x00007f11d93e1a00": 1,
+                "WsServer$$Lambda/0x00007f11d92ee848": 1,
+                "WsServer$$Lambda/0x00007f11d92eea68": 1,
+                "WsServer$$Lambda/0x00007f11d92efc08": 1,
+                "WsServer$Options$$Lambda/0x00007f11d92edfb0": 1
+              }
+            },
+            "mobs": {
+              "objects": 24,
+              "kinds": {
+                "Witch": 4,
+                "Pillager": 4,
+                "Husk": 4,
+                "Skeleton": 3,
+                "Zombie": 3,
+                "Drowned": 2,
+                "Spider": 2,
+                "Creeper": 1,
+                "EnderMan": 1
+              }
+            }
+          }
+        },
+        "after": {
+          "service": {
+            "rssMiB": 19.4,
+            "directorRssMiB": 115.3
+          },
+          "paper": {
+            "liveMiB": 326.1,
+            "plugin": {
+              "objects": 210,
+              "kinds": {
+                "DirectorMob": 24,
+                "Entity": 25,
+                "StrikeGuard": 24,
+                "Point": 25,
+                "WsConnection": 3,
+                "BridgeHub$Client": 3,
+                "BridgeHub$Session": 3,
+                "Frames$Parser": 3,
+                "DirectorMob$Mode": 5,
+                "BridgeHub$Stats": 1,
+                "MaincraftBridgePlugin": 1,
+                "BridgeHub": 1,
+                "BridgeHub$Ring": 4,
+                "TickStats": 4,
+                "Protocol$Role": 4,
+                "DirectorHost": 1,
+                "ChaosHost": 1,
+                "BridgeHub$Limits": 1,
+                "DirectorStage": 1,
+                "TerrainJobs$Job": 1,
+                "BridgeHub$State": 3,
+                "WsConnection$1": 3,
+                "WsServer$$Lambda/0x00007f11d92ef9e0": 3,
+                "WsServer$Request": 3,
+                "ChaosConfig": 1,
+                "WsServer$Options": 1,
+                "TerrainJobs": 1,
+                "MaincraftBridgePlugin$3": 3,
+                "WsConnection$$Lambda/0x00007f11d93e0d00": 3,
+                "WsServer": 1,
+                "WsServer$1": 3,
+                "NoiseGate": 1,
+                "StrikeController": 1,
+                "WorldSampler": 1,
+                "MaincraftBridgePlugin$1$$Lambda/0x00007f11d93e1178": 1,
+                "ChaosHost$Keys": 1,
+                "InventoryCurse": 1,
+                "AbilityController": 1,
+                "MobSpawner": 1,
+                "StageBlocks": 1,
+                "TerrainJobs$$Lambda/0x00007f11d93e31f8": 1,
+                "ExecTimes": 1,
+                "Mutations": 1,
+                "ChunkMemo": 1,
+                "MobEvents": 1,
+                "NoiseListener": 1,
+                "WorldTracker": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0410": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0638": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0870": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0a90": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1700": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1928": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1b50": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1d70": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1f90": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dca80": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dcca8": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd0e0": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd328": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd750": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92de3a8": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92de818": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92dea38": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92ee1d0": 1,
+                "MaincraftBridgePlugin$$Lambda/0x00007f11d92eec90": 1,
+                "MaincraftBridgePlugin$1": 1,
+                "BukkitTerrain$$Lambda/0x00007f11d92ed308": 1,
+                "ChaosHost$$Lambda/0x00007f11d92eeeb8": 1,
+                "ChaosHost$$Lambda/0x00007f11d92ef330": 1,
+                "DonationPolicy": 1,
+                "DirectorHost$$Lambda/0x00007f11d92d2c08": 1,
+                "StageBlocks$$Lambda/0x00007f11d93e2550": 1,
+                "StageBlocks$$Lambda/0x00007f11d93e2770": 1,
+                "BridgeHub$$Lambda/0x00007f11d92ec000": 1,
+                "WorldSampler$$Lambda/0x00007f11d93e17d0": 1,
+                "WorldSampler$$Lambda/0x00007f11d93e1a00": 1,
+                "WsServer$$Lambda/0x00007f11d92ee848": 1,
+                "WsServer$$Lambda/0x00007f11d92eea68": 1,
+                "WsServer$$Lambda/0x00007f11d92efc08": 1,
+                "WsServer$Options$$Lambda/0x00007f11d92edfb0": 1
+              }
+            },
+            "mobs": {
+              "objects": 24,
+              "kinds": {
+                "Zombie": 7,
+                "Creeper": 4,
+                "Drowned": 3,
+                "Skeleton": 3,
+                "Witch": 2,
+                "Pillager": 2,
+                "EnderMan": 2,
+                "Vindicator": 1
+              }
+            }
+          }
+        }
+      },
+      "overlay": {
+        "persona": 1475,
+        "lines": 324,
+        "fallbackLines": 324,
+        "llmLines": 0,
+        "state": 2455
+      },
+      "bot": {
+        "attacks": 93,
+        "kills": 78,
+        "deaths": 0
+      }
+    }
+  ],
+  "plugin": "MaincraftBridge-0.6.1.jar",
+  "totalS": 647.2,
+  "pass": true,
+  "checks": 61,
+  "failed": [],
+  "all": [
+    {
+      "name": "сид 20261212: сервер с обычным миром запущен (15.1 с)",
+      "ok": true
+    },
+    {
+      "name": "сид 20261212 · forest: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-my410nnr-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1798265784539,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 2.2,
+        "alive": 24,
+        "stats": {
+          "ticks": 24,
+          "frames": 15,
+          "spawnRequested": 24,
+          "spawned": 24,
+          "spawnFailed": {},
+          "dropped": {},
+          "despawned": 0,
+          "events": 1,
+          "reanchors": 0,
+          "terrain": 1,
+          "ordersSent": 104,
+          "engaged": 0,
+          "windups": 0,
+          "lunges": 0
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-my41dtua-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1798266399088,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 1: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 1: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.43,
+        "p95": 3.56,
+        "p99": 5.61,
+        "max": 33.54,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 1: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 22,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 1: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 22,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 1: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.307,
+          "p99": 0.747,
+          "max": 1.545,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.307,
+          "p99": 0.747,
+          "max": 1.2,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 3,
+          "maxMs": 0.436,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 245,
+            "ms": 1.545,
+            "waitMs": 0.436,
+            "gcMs": 0,
+            "mobs": 22,
+            "fields": 1,
+            "cells": 236,
+            "macro": false
+          },
+          {
+            "tick": 1070,
+            "ms": 1.2,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 9996,
+            "macro": false
+          },
+          {
+            "tick": 247,
+            "ms": 1.151,
+            "waitMs": 0.085,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 5629,
+            "macro": false
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 18760,
+          "stolenMs": 60
+        },
+        "observe": {
+          "p50": 0.068,
+          "p99": 0.133,
+          "max": 0.201,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.472,
+          "p99": 1.041,
+          "max": 1.803,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 2: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 2: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.21,
+        "p95": 3.44,
+        "p99": 6.23,
+        "max": 9.38,
+        "n": 1220
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 2: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 61
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 2: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 61
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 2: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.296,
+          "p99": 0.763,
+          "max": 1.982,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.295,
+          "p99": 0.75,
+          "max": 1.566,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 6,
+          "maxMs": 1.551,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 1817,
+            "ms": 1.982,
+            "waitMs": 1.551,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 0,
+            "cells": 0,
+            "macro": false
+          },
+          {
+            "tick": 1447,
+            "ms": 1.566,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 22,
+            "fields": 1,
+            "cells": 4498,
+            "macro": false
+          },
+          {
+            "tick": 1448,
+            "ms": 1.387,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 6626,
+            "macro": false
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 27080,
+          "stolenMs": 100
+        },
+        "observe": {
+          "p50": 0.055,
+          "p99": 0.103,
+          "max": 0.169,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.455,
+          "p99": 1.013,
+          "max": 2.059,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 3: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 3: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.03,
+        "p95": 4.07,
+        "p99": 5.9,
+        "max": 8.8,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 3: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 3: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 23,
+          "median": 24,
+          "max": 29,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 3: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.324,
+          "p99": 0.74,
+          "max": 1.313,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.324,
+          "p99": 0.74,
+          "max": 1.313,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 4,
+          "maxMs": 0.204,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 3440,
+            "ms": 1.313,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 1440,
+            "macro": true
+          },
+          {
+            "tick": 3443,
+            "ms": 1.31,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 2666,
+            "macro": false
+          },
+          {
+            "tick": 3444,
+            "ms": 1.238,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 2459,
+            "macro": false
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 10860,
+          "stolenMs": 40
+        },
+        "observe": {
+          "p50": 0.054,
+          "p99": 0.088,
+          "max": 0.116,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.466,
+          "p99": 0.983,
+          "max": 1.531,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 4: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 4: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.89,
+        "p95": 3.82,
+        "p99": 5.2,
+        "max": 13.23,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 4: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 4: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 4: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.264,
+          "p99": 0.665,
+          "max": 1.555,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.264,
+          "p99": 0.665,
+          "max": 1.555,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 2,
+          "maxMs": 0.154,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 4280,
+            "ms": 1.555,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 2586,
+            "macro": true
+          },
+          {
+            "tick": 4540,
+            "ms": 1.248,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 4606,
+            "macro": true
+          },
+          {
+            "tick": 4240,
+            "ms": 1.186,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 3255,
+            "macro": true
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 10950,
+          "stolenMs": 30
+        },
+        "observe": {
+          "p50": 0.054,
+          "p99": 0.086,
+          "max": 0.129,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.402,
+          "p99": 0.89,
+          "max": 1.786,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 5: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 5: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.91,
+        "p95": 4.49,
+        "p99": 7.97,
+        "max": 106,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 5: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 5: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 5: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.287,
+          "p99": 0.642,
+          "max": 1.291,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.287,
+          "p99": 0.637,
+          "max": 1.291,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 5,
+          "maxMs": 0.756,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 5140,
+            "ms": 1.291,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 3867,
+            "macro": true
+          },
+          {
+            "tick": 6060,
+            "ms": 1.056,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 3088,
+            "macro": true
+          },
+          {
+            "tick": 5669,
+            "ms": 1.046,
+            "waitMs": 0.756,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 0,
+            "cells": 0,
+            "macro": false
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 13230,
+          "stolenMs": 30
+        },
+        "observe": {
+          "p50": 0.053,
+          "p99": 0.087,
+          "max": 0.148,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.409,
+          "p99": 0.86,
+          "max": 1.503,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 6: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 6: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.67,
+        "p95": 2.54,
+        "p99": 3.45,
+        "max": 5.93,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 6: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 6: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 6: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.276,
+          "p99": 0.727,
+          "max": 1.114,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.276,
+          "p99": 0.727,
+          "max": 1.114,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 6255,
+            "ms": 1.114,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 22,
+            "fields": 1,
+            "cells": 6628,
+            "macro": false
+          },
+          {
+            "tick": 6905,
+            "ms": 1.02,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 10422,
+            "macro": false
+          },
+          {
+            "tick": 6700,
+            "ms": 1.002,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 2059,
+            "macro": true
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 6380,
+          "stolenMs": 20
+        },
+        "observe": {
+          "p50": 0.054,
+          "p99": 0.086,
+          "max": 0.11,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.39,
+          "p99": 0.856,
+          "max": 1.247,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 7: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 7: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.76,
+        "p95": 4.22,
+        "p99": 4.64,
+        "max": 9.31,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 7: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 7: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 7: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.282,
+          "p99": 0.664,
+          "max": 1.126,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.281,
+          "p99": 0.664,
+          "max": 1.126,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 3,
+          "maxMs": 0.097,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 7957,
+            "ms": 1.126,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 4262,
+            "macro": false
+          },
+          {
+            "tick": 7856,
+            "ms": 0.817,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 794,
+            "macro": false
+          },
+          {
+            "tick": 8424,
+            "ms": 0.782,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 2687,
+            "macro": false
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 7570,
+          "stolenMs": 20
+        },
+        "observe": {
+          "p50": 0.05,
+          "p99": 0.084,
+          "max": 0.157,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.384,
+          "p99": 0.857,
+          "max": 1.326,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 8: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 8: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.83,
+        "p95": 4.4,
+        "p99": 5.64,
+        "max": 14.17,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 8: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 8: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 23,
+          "median": 24,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 8: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.304,
+          "p99": 0.666,
+          "max": 1.212,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.304,
+          "p99": 0.666,
+          "max": 0.946,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 4,
+          "maxMs": 0.518,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 9440,
+            "ms": 1.212,
+            "waitMs": 0.518,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 0,
+            "cells": 0,
+            "macro": true
+          },
+          {
+            "tick": 8660,
+            "ms": 0.946,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 497,
+            "macro": true
+          },
+          {
+            "tick": 9700,
+            "ms": 0.943,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 1424,
+            "macro": true
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 12030,
+          "stolenMs": 30
+        },
+        "observe": {
+          "p50": 0.056,
+          "p99": 0.087,
+          "max": 0.173,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.41,
+          "p99": 0.835,
+          "max": 1.382,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 9: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 9: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.8,
+        "p95": 4.12,
+        "p99": 4.83,
+        "max": 10.68,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 9: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 9: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 23,
+          "median": 23,
+          "max": 30,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 9: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.282,
+          "p99": 0.646,
+          "max": 1.152,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.282,
+          "p99": 0.646,
+          "max": 1.152,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 10560,
+            "ms": 1.152,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 4004,
+            "macro": true
+          },
+          {
+            "tick": 10380,
+            "ms": 0.978,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 4277,
+            "macro": true
+          },
+          {
+            "tick": 10620,
+            "ms": 0.824,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 1613,
+            "macro": true
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 11380,
+          "stolenMs": 20
+        },
+        "observe": {
+          "p50": 0.052,
+          "p99": 0.084,
+          "max": 0.136,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.39,
+          "p99": 0.808,
+          "max": 1.31,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 10: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 10: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.78,
+        "p95": 4.18,
+        "p99": 5.46,
+        "max": 8.74,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 10: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 10: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 23,
+          "median": 23,
+          "max": 29,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest, мин 10: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.275,
+          "p99": 0.671,
+          "max": 1.418,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.275,
+          "p99": 0.671,
+          "max": 1.418,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 3,
+          "maxMs": 0.335,
+          "n": 1200
+        },
+        "slowSteps": [
+          {
+            "tick": 11066,
+            "ms": 1.418,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 5933,
+            "macro": false
+          },
+          {
+            "tick": 11780,
+            "ms": 0.962,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 1725,
+            "macro": true
+          },
+          {
+            "tick": 11068,
+            "ms": 0.957,
+            "waitMs": 0,
+            "gcMs": 0,
+            "mobs": 24,
+            "fields": 1,
+            "cells": 7520,
+            "macro": false
+          }
+        ],
+        "hostCpu": {
+          "busyMs": 8910,
+          "stolenMs": 20
+        },
+        "observe": {
+          "p50": 0.056,
+          "p99": 0.088,
+          "max": 0.736,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.394,
+          "p99": 0.869,
+          "max": 1.647,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: show-сервис на Rust — память с буферами resume выросла не больше чем на 16 МиБ",
+      "ok": true,
+      "detail": {
+        "service": [
+          {
+            "rssMiB": 8.2,
+            "directorRssMiB": 99.9
+          },
+          {
+            "rssMiB": 19.4,
+            "directorRssMiB": 115.3
+          }
+        ],
+        "grewMiB": 11.2
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: Paper — гистограмма памяти снята (jcmd из JDK)",
+      "ok": true
+    },
+    {
+      "name": "сид 20261212 · forest: Paper — объекты плагина не копятся (не больше +60)",
+      "ok": true,
+      "detail": {
+        "before": {
+          "objects": 221,
+          "kinds": {
+            "DirectorMob": 24,
+            "Entity": 25,
+            "Point": 37,
+            "StrikeGuard": 24,
+            "WsConnection": 3,
+            "BridgeHub$Client": 3,
+            "BridgeHub$Session": 3,
+            "Frames$Parser": 3,
+            "DirectorMob$Mode": 5,
+            "BridgeHub$Stats": 1,
+            "MaincraftBridgePlugin": 1,
+            "BridgeHub": 1,
+            "BridgeHub$Ring": 4,
+            "TickStats": 4,
+            "Protocol$Role": 4,
+            "DirectorHost": 1,
+            "ChaosHost": 1,
+            "BridgeHub$Limits": 1,
+            "DirectorStage": 1,
+            "TerrainJobs$Job": 1,
+            "BridgeHub$State": 3,
+            "WsConnection$1": 3,
+            "WsServer$$Lambda/0x00007f11d92ef9e0": 3,
+            "WsServer$Request": 3,
+            "ChaosConfig": 1,
+            "WsServer$Options": 1,
+            "TerrainJobs": 1,
+            "MaincraftBridgePlugin$3": 3,
+            "WsConnection$$Lambda/0x00007f11d93e0d00": 3,
+            "WsServer": 1,
+            "WsServer$1": 3,
+            "NoiseGate": 1,
+            "StrikeController": 1,
+            "WorldSampler": 1,
+            "ChaosHost$Keys": 1,
+            "InventoryCurse": 1,
+            "AbilityController": 1,
+            "MobSpawner": 1,
+            "StageBlocks": 1,
+            "TerrainJobs$$Lambda/0x00007f11d93e31f8": 1,
+            "ExecTimes": 1,
+            "Mutations": 1,
+            "ChunkMemo": 1,
+            "MobEvents": 1,
+            "NoiseListener": 1,
+            "WorldTracker": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0410": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0638": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0870": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0a90": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1700": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1928": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1b50": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1d70": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1f90": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dca80": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dcca8": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd0e0": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd328": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd750": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92de3a8": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92de818": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dea38": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92ee1d0": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92eec90": 1,
+            "MaincraftBridgePlugin$1": 1,
+            "BukkitTerrain$$Lambda/0x00007f11d92ed308": 1,
+            "ChaosHost$$Lambda/0x00007f11d92eeeb8": 1,
+            "ChaosHost$$Lambda/0x00007f11d92ef330": 1,
+            "DonationPolicy": 1,
+            "DirectorHost$$Lambda/0x00007f11d92d2c08": 1,
+            "StageBlocks$$Lambda/0x00007f11d93e2550": 1,
+            "StageBlocks$$Lambda/0x00007f11d93e2770": 1,
+            "BridgeHub$$Lambda/0x00007f11d92ec000": 1,
+            "WorldSampler$$Lambda/0x00007f11d93e17d0": 1,
+            "WorldSampler$$Lambda/0x00007f11d93e1a00": 1,
+            "WsServer$$Lambda/0x00007f11d92ee848": 1,
+            "WsServer$$Lambda/0x00007f11d92eea68": 1,
+            "WsServer$$Lambda/0x00007f11d92efc08": 1,
+            "WsServer$Options$$Lambda/0x00007f11d92edfb0": 1
+          }
+        },
+        "after": {
+          "objects": 210,
+          "kinds": {
+            "DirectorMob": 24,
+            "Entity": 25,
+            "StrikeGuard": 24,
+            "Point": 25,
+            "WsConnection": 3,
+            "BridgeHub$Client": 3,
+            "BridgeHub$Session": 3,
+            "Frames$Parser": 3,
+            "DirectorMob$Mode": 5,
+            "BridgeHub$Stats": 1,
+            "MaincraftBridgePlugin": 1,
+            "BridgeHub": 1,
+            "BridgeHub$Ring": 4,
+            "TickStats": 4,
+            "Protocol$Role": 4,
+            "DirectorHost": 1,
+            "ChaosHost": 1,
+            "BridgeHub$Limits": 1,
+            "DirectorStage": 1,
+            "TerrainJobs$Job": 1,
+            "BridgeHub$State": 3,
+            "WsConnection$1": 3,
+            "WsServer$$Lambda/0x00007f11d92ef9e0": 3,
+            "WsServer$Request": 3,
+            "ChaosConfig": 1,
+            "WsServer$Options": 1,
+            "TerrainJobs": 1,
+            "MaincraftBridgePlugin$3": 3,
+            "WsConnection$$Lambda/0x00007f11d93e0d00": 3,
+            "WsServer": 1,
+            "WsServer$1": 3,
+            "NoiseGate": 1,
+            "StrikeController": 1,
+            "WorldSampler": 1,
+            "MaincraftBridgePlugin$1$$Lambda/0x00007f11d93e1178": 1,
+            "ChaosHost$Keys": 1,
+            "InventoryCurse": 1,
+            "AbilityController": 1,
+            "MobSpawner": 1,
+            "StageBlocks": 1,
+            "TerrainJobs$$Lambda/0x00007f11d93e31f8": 1,
+            "ExecTimes": 1,
+            "Mutations": 1,
+            "ChunkMemo": 1,
+            "MobEvents": 1,
+            "NoiseListener": 1,
+            "WorldTracker": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0410": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0638": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0870": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d0a90": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1700": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1928": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1b50": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1d70": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92d1f90": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dca80": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dcca8": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd0e0": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd328": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dd750": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92de3a8": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92de818": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92dea38": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92ee1d0": 1,
+            "MaincraftBridgePlugin$$Lambda/0x00007f11d92eec90": 1,
+            "MaincraftBridgePlugin$1": 1,
+            "BukkitTerrain$$Lambda/0x00007f11d92ed308": 1,
+            "ChaosHost$$Lambda/0x00007f11d92eeeb8": 1,
+            "ChaosHost$$Lambda/0x00007f11d92ef330": 1,
+            "DonationPolicy": 1,
+            "DirectorHost$$Lambda/0x00007f11d92d2c08": 1,
+            "StageBlocks$$Lambda/0x00007f11d93e2550": 1,
+            "StageBlocks$$Lambda/0x00007f11d93e2770": 1,
+            "BridgeHub$$Lambda/0x00007f11d92ec000": 1,
+            "WorldSampler$$Lambda/0x00007f11d93e17d0": 1,
+            "WorldSampler$$Lambda/0x00007f11d93e1a00": 1,
+            "WsServer$$Lambda/0x00007f11d92ee848": 1,
+            "WsServer$$Lambda/0x00007f11d92eea68": 1,
+            "WsServer$$Lambda/0x00007f11d92efc08": 1,
+            "WsServer$Options$$Lambda/0x00007f11d92edfb0": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: Paper — мёртвые мобы отпущены (в памяти не больше 36)",
+      "ok": true,
+      "detail": {
+        "alive": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        },
+        "mobs": {
+          "objects": 24,
+          "kinds": {
+            "Zombie": 7,
+            "Creeper": 4,
+            "Drowned": 3,
+            "Skeleton": 3,
+            "Witch": 2,
+            "Pillager": 2,
+            "EnderMan": 2,
+            "Vindicator": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 1,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 6163,
+          "acked": 6162,
+          "failed": {},
+          "skipped": 1,
+          "terrain": 60,
+          "terrainFailed": {},
+          "personas": 1475,
+          "lines": 324,
+          "personasDropped": 204,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 20261212: сервер остановлен чисто",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    }
+  ]
+}

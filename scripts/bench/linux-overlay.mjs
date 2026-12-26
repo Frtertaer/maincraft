@@ -2,8 +2,10 @@
 /**
  * Бенчмарк живого оверлея show-сервиса на Linux без GUI (M9). Цепочка как на сервере:
  * эмулятор моста плагина Paper (мир 20 Гц, HUD бота, Директор, Варден, воздействия, карточки мобов) →
- * show-сервис (тот же код, что `node scripts/show-service.mjs`) → оверлей по адресу /overlay?token=… в headless
- * Chromium, как его открывает OBS Browser Source (1920×1080). Донаты сервис публикует сам (donation.event).
+ * show-сервис → оверлей по адресу /overlay?token=… в headless Chromium, как его открывает OBS Browser Source
+ * (1920×1080). Донаты приходят в сервис подписанными вебхуками и проходят очередь и модерацию (donation-feed.mjs).
+ *
+ * Сервис — на Node, в этом же процессе; с SHOW_SERVICE_BIN=rust/target/release/maincraft-show — на Rust.
  *
  * Сценарии:
  * - live-nominal — 20 мобов, 4 доната/с (+ всплеск 8 донатов каждые 10 с), воздействие раз в 2 с;
@@ -15,8 +17,8 @@
  * процессор хоста. Окно, которое испортил только хост, замеряется заново (frame-stalls.mjs). Плюс для живого
  * источника:
  * - связь оверлея с сервисом открылась один раз и не рвалась;
- * - сквозная сверка: донатов и воздействий опубликовано (сервис и эмулятор плагина) = пришло в воркер оверлея
- *   (после окна замера — пауза на доставку); в окне: отдано воркером = пришло на главный поток = в виджетах;
+ * - сквозная сверка: сервис принял донатов, текстов и воздействий = пришло в воркер оверлея (после окна замера —
+ *   пауза на доставку); в окне: отдано воркером = пришло на главный поток = в виджетах;
  * - на радаре столько сущностей, сколько в мире плагина;
  * - задержка ретрансляции плагин → сервис → клиент (зонд роли overlay в Node): P99 ≤ 250 мс.
  *
@@ -34,8 +36,10 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBridgeServer, issueToken } from "../../modules/bridge/src/server.js";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
-import { startShowService, configFromEnv } from "../../modules/show-service/src/index.js";
+import { startService } from "../../modules/show-service/harness/start.mjs";
 import { percentile } from "../../modules/core/src/stats.js";
+import { clockTicks, procStat } from "../../server-pack/scripts/proc-sampler.mjs";
+import { donationFeed, feedSettings } from "./donation-feed.mjs";
 import { frameProblems, printFrameVerdict, recordStalls, steadyMeasure } from "./frame-stalls.mjs";
 
 const require = createRequire(import.meta.url);
@@ -69,7 +73,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const secret = () => randomBytes(32).toString("base64url");
 
 /** Перцентиль задержек (линейная интерполяция, как везде в modules/core); пусто — null. */
-const pct = (sorted, p) => (sorted.length ? percentile(sorted, p) : null);
+const pct = (sorted, p) => (sorted.length ? Math.round(percentile(sorted, p) * 100) / 100 : null);
 
 async function cdpMetrics(cdp) {
   const { metrics } = await cdp.send("Performance.getMetrics");
@@ -176,39 +180,50 @@ async function pluginEmulator(sc, bridgeSecret) {
   };
 }
 
-/** Генератор донатов на стороне сервиса: равномерный поток dps в секунду + всплески. */
-function donationFeed(service, sc) {
-  let sent = 0;
-  let acc = 0;
-  let ticks = 0;
-  const one = () => {
-    sent++;
-    service.publish("donation.event", { id: `don-${sent}`, viewer: `донатер${sent % 97}`, amount: 50 + (sent % 10) * 50, currency: "RUB", message: sent % 3 ? "удачи на стриме!" : "", effect: sent % 4 ? null : "taunt" });
+/** CPU за окно, % одного ядра: этот процесс и, если сервис — отдельный процесс, он сам. */
+function cpuMeter(servicePid) {
+  const t0 = performance.now();
+  const own = process.cpuUsage();
+  const ticks = servicePid && procStat(servicePid).ticks;
+  return () => {
+    const share = (ms) => Math.round((ms / (performance.now() - t0)) * 1000) / 10;
+    const { user, system } = process.cpuUsage(own);
+    return {
+      nodeCpuPct: share((user + system) / 1000), // эмулятор плагина, зонд, поток донатов и сервис на Node
+      serviceCpuPct: servicePid ? share(((procStat(servicePid).ticks - ticks) * 1000) / clockTicks()) : null,
+    };
   };
-  const timer = setInterval(() => {
-    ticks++;
-    acc += sc.dps / 20;
-    while (acc >= 1) {
-      acc -= 1;
-      one();
-    }
-    if (sc.burstEvery && ticks % (sc.burstEvery * 20) === 0) for (let i = 0; i < sc.burst; i++) one();
-  }, 50);
-  return {
-    get sent() {
-      return sent;
-    },
-    stop() {
-      clearInterval(timer);
-    },
-  };
+}
+
+/** Что из опубликованного не дошло до оверлея, и другие нарушения, кроме кадров. */
+function deliveryProblems(result, errors) {
+  const problems = [];
+  const lost = (what, { published, worker }) => published !== worker && problems.push(`${what}: опубликовано ${published}, дошло до оверлея ${worker}`);
+  const { donations: pd, chaos: pc } = result.pipeline;
+  const { donations, texts, chaos, link, worldEntities, refused } = result.delivery;
+  if (errors.length) problems.push(`ошибок консоли: ${errors.length}`);
+  if (refused.length) problems.push(`вебхук не принял донаты: ${refused[0]}`);
+  if (result.donations.lost !== 0) problems.push(`потеряно донатов в очереди оверлея: ${result.donations.lost}`);
+  if (pd.sent !== pd.received || pd.received !== pd.pushed) problems.push(`донаты в окне: воркер ${pd.sent}, главный поток ${pd.received}, очередь ${pd.pushed}`);
+  if (pc.sent !== pc.received || pc.received !== pc.applied) problems.push(`воздействия в окне: воркер ${pc.sent}, главный поток ${pc.received}, доска ${pc.applied}`);
+  lost("донаты", donations);
+  lost("тексты донатов", texts);
+  lost("воздействия", chaos);
+  const states = (link?.changes ?? []).map((c) => c.state);
+  if (link?.state !== "open" || states.filter((s) => s === "open").length !== 1 || states.some((s) => s !== "open" && s !== "connecting")) problems.push(`связь оверлея: ${states.join(" → ") || "нет данных"}`);
+  if (result.entities !== worldEntities) problems.push(`на радаре ${result.entities} сущностей, в мире ${worldEntities}`);
+  if (!(pd.sent > 0) || !(pc.sent > 0)) problems.push("в окне замера не было донатов или воздействий");
+  const relay = result.service.relayMs;
+  if (!(relay.samples > 0) || relay.p99 > 250) problems.push(`задержка ретрансляции P99 ${relay.p99} мс`);
+  return problems;
 }
 
 export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
   const bridgeSecret = secret();
   const apiSecret = secret();
   const plugin = await pluginEmulator(sc, bridgeSecret);
-  const service = await startShowService(configFromEnv({ SHOW_API_SECRET: apiSecret, SHOW_BRIDGE_URL: plugin.srv.url, MAINCRAFT_BRIDGE_SECRET: bridgeSecret, SHOW_HTTP_PORT: "0" }), { log: () => {} });
+  const feed = feedSettings();
+  const service = await startService({ ...feed.env, SHOW_API_SECRET: apiSecret, SHOW_BRIDGE_URL: plugin.srv.url, MAINCRAFT_BRIDGE_SECRET: bridgeSecret, SHOW_HTTP_PORT: "0" });
   const exp = Math.floor(Date.now() / 1000) + 3600;
   const overlayToken = issueToken(apiSecret, { role: "overlay", exp, sub: "obs" });
   const relay = [];
@@ -227,8 +242,9 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
   const errors = [];
   let donations = null;
   try {
-    for (let i = 0; i < 200 && !(service.upstream.open && service.upstream.world.ready && probe.state === "open"); i++) await sleep(20);
-    if (!service.upstream.open) throw new Error("сервис не подключился к эмулятору плагина");
+    let linked = false;
+    for (let i = 0; i < 200 && !linked; i++, await sleep(20)) linked = probe.state === "open" && (await service.ready());
+    if (!linked) throw new Error("сервис не подключился к эмулятору плагина");
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
     page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -238,11 +254,11 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
     await page.goto(`${service.httpUrl}/overlay?token=${encodeURIComponent(overlayToken)}&bench=${seconds}`);
     // события до подключения оверлея не доставляются (мост не хранит их для новых клиентов): источники — после
     await page.waitForFunction(() => window.__overlayLink?.state === "open", null, { timeout: 30000, polling: 20 });
-    donations = donationFeed(service, sc);
+    donations = donationFeed(service.httpUrl, feed.secret, sc);
     plugin.startEvents();
     await page.waitForFunction(() => window.__overlayMeasuring, null, { timeout: 60000, polling: 20 });
     const m0 = await cdpMetrics(cdp);
-    const cpu0 = process.cpuUsage();
+    const cpu = cpuMeter(service.pid);
     const loop = monitorEventLoopDelay({ resolution: 1 });
     loop.enable();
     relay.length = 0;
@@ -250,51 +266,40 @@ export async function runLinuxOverlay({ seconds = SECONDS, ...sc }) {
     await page.waitForFunction(() => window.__overlayResult, null, { timeout: (seconds + 30) * 1000, polling: 20 });
     const wallSec = (Date.now() - t0) / 1000;
     const m1 = await cdpMetrics(cdp);
-    const cpu1 = process.cpuUsage(cpu0);
+    const used = cpu();
     loop.disable();
     const result = await page.evaluate(() => window.__overlayResult);
     const stalls = await recorder.explain(result.stalls);
     // остановить источники и дождаться доставки всего опубликованного
-    donations.stop();
     plugin.stopEvents();
-    await sleep(800);
+    const { sent, refused } = await donations.stop();
     const final = await page.evaluate(() => ({ counts: window.__overlayFeedCounts ?? null, link: window.__overlayLink ?? null }));
     const busy = (k) => Math.round(((m1[k] - m0[k]) * 1000 * 100) / wallSec) / 100;
     result.mainThreadMsPerSec = { task: busy("TaskDuration"), script: busy("ScriptDuration"), layout: busy("LayoutDuration"), style: busy("RecalcStyleDuration") };
     const relaySorted = [...relay].sort((a, b) => a - b);
+    const state = await service.state();
     result.service = {
-      nodeCpuPct: Math.round(((cpu1.user + cpu1.system) / 1000 / (wallSec * 1000)) * 1000) / 10, // сервис + эмулятор + зонд в одном процессе
+      kind: service.kind,
+      ...used,
       eventLoopP99Ms: Math.round((loop.percentile(99) / 1e6) * 100) / 100,
       eventLoopMaxMs: Math.round((loop.max / 1e6) * 100) / 100,
       relayMs: { samples: relay.length, p50: pct(relaySorted, 50), p99: pct(relaySorted, 99), max: relaySorted.at(-1) ?? null },
-      clients: service.hub.clients.size,
-      upstreamReconnects: service.upstream.status().reconnects,
+      clients: state.clients,
+      upstreamReconnects: state.upstream.reconnects,
     };
     result.delivery = {
-      donations: { published: donations.sent, worker: final.counts?.donations ?? null },
+      donations: { published: sent.donations, worker: final.counts?.donations ?? null },
+      texts: { published: sent.texts, worker: final.counts?.texts ?? null },
       chaos: { published: plugin.chaosSent, worker: final.counts?.chaos ?? null },
+      refused,
       link: final.link,
       worldEntities: plugin.entities,
     };
     const timing = frameProblems(result);
-    const problems = [];
-    if (errors.length) problems.push(`ошибок консоли: ${errors.length}`);
-    if (result.donations.lost !== 0) problems.push(`потеряно донатов в очереди оверлея: ${result.donations.lost}`);
-    const pd = result.pipeline.donations;
-    const pc = result.pipeline.chaos;
-    if (pd.sent !== pd.received || pd.received !== pd.pushed) problems.push(`донаты в окне: воркер ${pd.sent}, главный поток ${pd.received}, очередь ${pd.pushed}`);
-    if (pc.sent !== pc.received || pc.received !== pc.applied) problems.push(`воздействия в окне: воркер ${pc.sent}, главный поток ${pc.received}, доска ${pc.applied}`);
-    const dd = result.delivery;
-    if (dd.donations.published !== dd.donations.worker) problems.push(`донатов опубликовано ${dd.donations.published}, дошло до оверлея ${dd.donations.worker}`);
-    if (dd.chaos.published !== dd.chaos.worker) problems.push(`воздействий опубликовано ${dd.chaos.published}, дошло до оверлея ${dd.chaos.worker}`);
-    const states = (dd.link?.changes ?? []).map((c) => c.state);
-    if (dd.link?.state !== "open" || states.filter((s) => s === "open").length !== 1 || states.some((s) => s !== "open" && s !== "connecting")) problems.push(`связь оверлея: ${states.join(" → ") || "нет данных"}`);
-    if (result.entities !== plugin.entities) problems.push(`на радаре ${result.entities} сущностей, в мире ${plugin.entities}`);
-    if (!(pd.sent > 0) || !(pc.sent > 0)) problems.push("в окне замера не было донатов или воздействий");
-    if (!(result.service.relayMs.samples > 0) || result.service.relayMs.p99 > 250) problems.push(`задержка ретрансляции P99 ${result.service.relayMs.p99} мс`);
+    const problems = deliveryProblems(result, errors);
     return { ...result, stalls, scenario: sc.name, chromium: browser.version(), consoleErrors: errors, problems: [...timing, ...problems], timingOnly: problems.length === 0, pass: timing.length + problems.length === 0 };
   } finally {
-    donations?.stop();
+    donations?.cancel();
     probe.stop();
     await recorder.stop();
     await browser.close();
@@ -375,8 +380,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  interval: P50 ${f.interval.p50} | P95 ${f.interval.p95} | P99 ${f.interval.p99} | max ${f.interval.max} мс; пропуски vsync: ${f.dropped}, > 33.3: ${f.freezes}`);
     console.log(`  long tasks: ${r.longTasks.count}; главный поток, мс/с: всего ${r.mainThreadMsPerSec.task}, скрипт ${r.mainThreadMsPerSec.script}`);
     console.log(`  радар: ${r.entities} сущностей; донаты: пришло ${r.donations.pushed}, карточек ${r.donations.cards}, сводок ${r.donations.summaries}, потеряно ${r.donations.lost}`);
-    console.log(`  доставка: ${JSON.stringify({ donations: r.delivery.donations, chaos: r.delivery.chaos })}; связь: ${(r.delivery.link?.changes ?? []).map((c) => c.state).join(" → ")}`);
-    console.log(`  Node (сервис + эмулятор плагина): CPU ${s.nodeCpuPct}% одного ядра, event loop P99 ${s.eventLoopP99Ms} мс; ретрансляция P50 ${s.relayMs.p50} | P99 ${s.relayMs.p99} | max ${s.relayMs.max} мс (${s.relayMs.samples})`);
+    console.log(`  доставка: ${JSON.stringify({ donations: r.delivery.donations, texts: r.delivery.texts, chaos: r.delivery.chaos })}; связь: ${(r.delivery.link?.changes ?? []).map((c) => c.state).join(" → ")}`);
+    const cpu = s.serviceCpuPct == null ? `сервис на Node вместе с эмулятором плагина: CPU ${s.nodeCpuPct}%` : `сервис на Rust: CPU ${s.serviceCpuPct}%, эмулятор плагина ${s.nodeCpuPct}%`;
+    console.log(`  ${cpu} одного ядра; event loop P99 ${s.eventLoopP99Ms} мс; ретрансляция P50 ${s.relayMs.p50} | P99 ${s.relayMs.p99} | max ${s.relayMs.max} мс (${s.relayMs.samples})`);
     printFrameVerdict(TITLE, r);
   }
   const pass = runs.length > 0 && runs.every((r) => r.pass);

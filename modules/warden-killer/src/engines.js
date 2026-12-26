@@ -1,4 +1,7 @@
-/** Движки тактики: модуль на JS и он же на Rust, собранный в WebAssembly. Решения у них совпадают до бита. */
+/**
+ * Движки тактики: модуль на JS и он же на Rust, собранный в WebAssembly. Решения у них совпадают до бита. Бот берёт
+ * wasm: анализ арены и проверка выстрелов в нём быстрее, и JIT ждать не надо. На JS тактика учится и сверяется.
+ */
 import { WardenController } from "./controller.js";
 import { WasmWardenController } from "../wasm/controller.js";
 
@@ -9,6 +12,7 @@ const ENGINES = {
 };
 
 export const ENGINE_NAMES = Object.freeze(Object.keys(ENGINES));
+export const BOT_ENGINE = "wasm";
 
 /** @returns {{Controller: typeof WardenController, warmupEpisodes: number}} */
 export function engineOf(name) {

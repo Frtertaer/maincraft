@@ -9,7 +9,8 @@
  * --accept-eula обязателен: запуская сервер Minecraft, вы соглашаетесь с Minecraft EULA (https://aka.ms/MinecraftEULA).
  * Изоляция как в paper-it.mjs: временный каталог, только 127.0.0.1, случайные порты (25565 запрещён), offline-mode,
  * случайный секрет моста только в окружении процесса сервера. Мир обычный (лес ночью), doMobSpawning false: все мобы
- * на сцене — охотники Директора. На каждый сид — свой сервер и свой show-сервис.
+ * на сцене — охотники Директора. На каждый сид — свой сервер и свой show-сервис, всегда на Node: проверки смотрят внутрь
+ * Директора, а у сервиса на Rust он — тот же код отдельным процессом.
  *
  * Стример не бессмертен: Сопротивление II и лечение, когда здоровья меньше 12, — удары охотников настоящие, угроза
  * растёт от настоящего урона; точка возрождения — на сцене. Сценарий стримера:
@@ -57,6 +58,7 @@ import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { paperBuild, pluginJar, connectBot, until, sleep, VERSION, BUILD, BOT } from "./paper-it.mjs";
 import { bootServer, pluginStats, placeStreamer, startDirectorService, settle, tickRate, diffMap, KINDS, DEFAULT_SEEDS } from "./director-stress.mjs";
+import { startNodeService } from "../../modules/show-service/harness/start.mjs";
 import { BridgeClient } from "../../modules/bridge/src/client.js";
 import { issueToken } from "../../modules/bridge/src/token.js";
 import { percentile } from "../../modules/core/src/stats.js";
@@ -548,8 +550,9 @@ async function habitsPhase(ctx, seed, opts, check, { vec3 }) {
       labels: true,
       llmUrl: llm.url,
       extraEnv: { SHOW_DIRECTOR_STYLE: "alien", SHOW_DIRECTOR_PROFILE_SEC: "60", SHOW_MODERATION_CLASSIFIER: "off", SHOW_DIRECTOR_NO_LOOK: JSON.stringify([geo.noLook]) },
+      start: startNodeService,
     });
-    const host = svc.service.director;
+    const host = svc.service.inside.director;
     tapped = tapDirector(host.upstream);
     const sw = await svc.app.control("control.mode", { mode: "show" });
     check("привычки: SHOW через второй show-сервис с подставным LLM", sw.ok === true, sw);
@@ -803,8 +806,8 @@ async function runSeed(seed, opts, check, { paper, plugin, vec3 }) {
     report.settle = await settle(ctx);
     console.log(`место (${x}, ${y}, ${z}) ${report.place.biome}; тик стабилен через ${report.settle.s} с`);
 
-    svc = await startDirectorService(ctx, { seedLabel: `alien-${seed}`, mobs: 0, labels: true, extraEnv: { SHOW_DIRECTOR_STYLE: "alien" } });
-    const host = svc.service.director;
+    svc = await startDirectorService(ctx, { seedLabel: `alien-${seed}`, mobs: 0, labels: true, extraEnv: { SHOW_DIRECTOR_STYLE: "alien" }, start: startNodeService });
+    const host = svc.service.inside.director;
     tapped = tapDirector(host.upstream);
     const p0 = await pluginStats(ctx.server);
     const sw = await svc.app.control("control.mode", { mode: "show" });

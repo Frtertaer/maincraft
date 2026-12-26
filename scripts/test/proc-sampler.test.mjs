@@ -131,6 +131,14 @@ test("ProcSampler: группы, CPU за интервал, новые и уше
   assert.ok(!("elsewhere" in sum));
 });
 
+test("ProcSampler: процесс из двух групп считается в первой, повторы корней — один раз", () => {
+  // сервис 200 на Rust, его Директор на Node 201 с помощником 202
+  const row = (ppid) => ({ name: "p", ppid, utime: 0, stime: 0, rssKb: 1024, pssKb: 1024 });
+  const procs = new Map([[100, row(1)], [200, row(100)], [201, row(200)], [202, row(201)]]);
+  const s = new ProcSampler(() => ({ director: [201, 202], service: [200] }), { proc: fakeProc(procs), clk: 100, now: () => 0, self: 100 });
+  assert.deepEqual(s.resolve(), { node: [100], director: [201, 202], service: [200], rest: [] });
+});
+
 test("ProcSampler: группа без процессов в отчёт не попадает, PSS null, если хоть один не читается", () => {
   const procs = new Map([
     [100, { name: "node", ppid: 1, utime: 0, stime: 0, rssKb: 1024, pssKb: null }],
