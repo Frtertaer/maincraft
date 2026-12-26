@@ -1,0 +1,14 @@
+{
+  "name": "maincraft-lint",
+  "private": true,
+  "description": "Статический анализ JS (ESLint) для modules, scripts, server-pack/scripts. Отдельный пакет: у modules/ нет зависимостей (I4).",
+  "type": "module",
+  "scripts": {
+    "lint": "cd ../.. && eslint --config tools/lint/eslint.config.mjs --max-warnings 0 modules scripts server-pack/scripts tools/lint"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "globals": "17.15.1"
+  }
+}

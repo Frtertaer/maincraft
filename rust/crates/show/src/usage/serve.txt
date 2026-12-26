@@ -1,0 +1,31 @@
+Show-сервис: оверлей для OBS Browser Source, REST и WebSocket для сайта, мост к плагину Paper (docs/WEB_API.md).
+
+  maincraft-show --env /etc/maincraft/show.env
+  maincraft-show --env show.env --host 127.0.0.1 --port 8790
+  maincraft-show gen-secret                     новый секрет
+  maincraft-show token --help                   токены ролей и адрес оверлея для OBS
+
+Параметры:
+  --env FILE      файл KEY=value с настройками; переменные окружения процесса сильнее файла
+  --host ADDR     адрес HTTP и WS (сильнее SHOW_HTTP_HOST; по умолчанию 127.0.0.1 — наружу через TLS-прокси)
+  --port N        порт HTTP и WS (сильнее SHOW_HTTP_PORT; по умолчанию 8790)
+  --version       версия и хеш исходников, из которых собрана программа (scripts/build-service.sh)
+  -h, --help      эта справка
+
+Главные настройки (все — docs/WEB_API.md, раздел 1):
+  SHOW_API_SECRET            секрет токенов API и оверлея, от 32 байт — обязателен
+                             (maincraft-show gen-secret)
+  SHOW_BRIDGE_URL            мост плагина, например ws://127.0.0.1:8765/bridge — обязателен
+  MAINCRAFT_BRIDGE_SECRET    секрет моста: сервис сам выпускает и продлевает себе токен operator
+  SHOW_BRIDGE_TOKEN          вместо секрета моста — готовый токен operator (не продлевается)
+  SHOW_REVOKED_TOKENS_FILE   отзыв токенов: номер jti по строке; файл перечитывается сам
+  SHOW_STATIC_ROOT           каталог modules/ с оверлеем; по умолчанию ищется рядом с запуском и с программой
+  SHOW_DIRECTOR=1            ИИ-Директор: отдельный процесс Node 22 рядом с сервисом (docs/WEB_API.md, раздел 4.1)
+  SHOW_DIRECTOR_NODE         где Node, если не в PATH
+
+Токен оверлея для OBS (адрес для Browser Source):
+  SHOW_API_SECRET=… maincraft-show token --secret-env SHOW_API_SECRET --role overlay --ttl 90d \
+    --overlay-url http://127.0.0.1:8790
+
+Секреты в журнал не пишутся. Код выхода: 0 — штатная остановка; 1 — внутренняя ошибка; 2 — неверные параметры,
+настройки или занятый порт (называется переменная, но не её значение).

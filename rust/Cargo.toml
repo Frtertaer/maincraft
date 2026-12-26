@@ -1,0 +1,38 @@
+# Rust-часть maincraft (M17): мост и show-сервис, донаты, переносимая тактика Вардена.
+# Плагин Paper остаётся на Java (Paper работает только на JVM); протокол и поведение — те же, что у модулей на JS,
+# паритет проверяют scripts/test/rust-parity*.test.mjs (одни и те же входы через JS и через Rust).
+[workspace]
+resolver = "2"
+members = ["crates/bridge", "crates/core", "crates/donations", "crates/moderation", "crates/parity", "crates/show", "crates/warden", "crates/warden-wasm"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+indexmap = { version = "2", features = ["serde"] }
+hmac = "0.13"
+sha2 = "0.11"
+
+# В тестах тактика играет сотни боёв: без оптимизации это минуты.
+[profile.dev.package.maincraft-core]
+opt-level = 2
+[profile.dev.package.maincraft-warden]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# Тактика для бота на Node: scripts/build-warden-wasm.sh. Готовый файл лежит в репозитории, и CI сверяет его побайтно —
+# поэтому один блок генерации кода.
+[profile.wasm]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

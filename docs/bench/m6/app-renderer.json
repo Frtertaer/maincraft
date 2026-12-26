@@ -1,0 +1,208 @@
+{
+  "label": "m6",
+  "seconds": 8,
+  "chromium": "158.0.8127.88",
+  "results": [
+    {
+      "scenario": "home: простой, без событий",
+      "frames": 480,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.66,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 10.78,
+        "script": 2.03,
+        "layout": 0,
+        "style": 0
+      },
+      "domMutationsPerSec": 0
+    },
+    {
+      "scenario": "home: лента 60/с + статусы 12/с",
+      "frames": 477,
+      "fps": 59.75,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 33.33
+      },
+      "framesOver33": 1,
+      "framesOver25": 2,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 601.59,
+        "script": 105.44,
+        "layout": 81.37,
+        "style": 49.41
+      },
+      "domMutationsPerSec": 988.5
+    },
+    {
+      "scenario": "world: лог сервера 200/с + статусы 12/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 427.39,
+        "script": 99.16,
+        "layout": 51.49,
+        "style": 7.81
+      },
+      "domMutationsPerSec": 1542.38
+    },
+    {
+      "scenario": "journal: лог сервера 200/с",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 390.82,
+        "script": 80.96,
+        "layout": 45.07,
+        "style": 7.47
+      },
+      "domMutationsPerSec": 521.25
+    },
+    {
+      "scenario": "stream: песочница ×8 + радар + ленты",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 146.84,
+        "script": 18.42,
+        "layout": 16.65,
+        "style": 7.57
+      },
+      "domMutationsPerSec": 128.25
+    },
+    {
+      "scenario": "director: угроза, адаптация, личности (песочница ×8)",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 71.09,
+        "script": 17.28,
+        "layout": 8.54,
+        "style": 1.56
+      },
+      "domMutationsPerSec": 47
+    },
+    {
+      "scenario": "warden: бой ×8 + арена (песочница остановлена)",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 128.58,
+        "script": 20.08,
+        "layout": 11.76,
+        "style": 3.19
+      },
+      "domMutationsPerSec": 227.13
+    },
+    {
+      "scenario": "live: мост 20 пакетов/с, 60 мобов на радаре",
+      "frames": 479,
+      "fps": 60,
+      "intervalMs": {
+        "p50": 16.67,
+        "p95": 16.67,
+        "p99": 16.67,
+        "max": 16.67
+      },
+      "framesOver33": 0,
+      "framesOver25": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 66.81,
+        "script": 12.84,
+        "layout": 1.66,
+        "style": 0.07
+      },
+      "domMutationsPerSec": 5.75
+    }
+  ],
+  "consoleErrors": []
+}

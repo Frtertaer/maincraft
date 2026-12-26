@@ -1,0 +1,11 @@
+# TLS для моста: wss://{$BRIDGE_DOMAIN}/bridge → ws://paper:8765/bridge (внутренняя сеть compose; порт 8765 не публикуется).
+# Сертификат Let's Encrypt Caddy получает сам: домен должен указывать на VPS, порты 80 и 443 — открыты.
+# Наружу — только /bridge; /health моста остаётся внутренним (его проверяет HEALTHCHECK образа).
+{$BRIDGE_DOMAIN} {
+	handle /bridge {
+		reverse_proxy paper:8765
+	}
+	handle {
+		respond 404
+	}
+}

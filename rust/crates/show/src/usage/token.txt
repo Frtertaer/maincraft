@@ -1,0 +1,31 @@
+Токены моста плагина и show-сервиса (Bridge Protocol v1, HMAC-SHA256).
+
+  maincraft-show gen-secret
+      новый секрет (48 случайных байт, base64url) — в окружение сервера MAINCRAFT_BRIDGE_SECRET или show-сервиса
+      SHOW_API_SECRET; в файлы репозитория не класть
+  MAINCRAFT_BRIDGE_SECRET=… maincraft-show token --role app --ttl 12h
+      токен моста плагина (не дольше 24 ч)
+  SHOW_API_SECRET=… maincraft-show token --secret-env SHOW_API_SECRET --role overlay --ttl 90d \
+      --overlay-url http://127.0.0.1:8790
+      адрес оверлея для OBS с долгим токеном show-сервиса: номер jti и как отозвать — в stderr
+
+Параметры token:
+  --secret-env NAME     переменная окружения с секретом подписи (MAINCRAFT_BRIDGE_SECRET); для show-сервиса —
+                        SHOW_API_SECRET
+  --role ROLE           роль токена:
+                        overlay   только чтение — оверлей OBS (по умолчанию)
+                        app       управление шоу: хаос, Директор, бот — сайт
+                        operator  то же и смена режима clean ↔ show — консоль владельца, приложение
+                        tool      чтение всех каналов — диагностика
+                        moderator модератор текстов зрителей: /moderation show-сервиса — очередь, снять, выпустить,
+                                  стоп-лист
+  --ttl TTL             срок: число и s, m, h или d (12h). Дольше 24 ч — только overlay и только для show-сервиса,
+                        не больше SHOW_OVERLAY_TOKEN_MAX_DAYS суток из окружения (90)
+  --sub NAME            кому выдан (необязательно)
+  --jti ID              номер токена для отзыва: 8–64 символа A–Z, a–z, 0–9, _ и -; у долгого — случайный, если не задан
+  --overlay-url URL     вместо токена напечатать адрес оверлея: URL/overlay?token=…
+  -h, --help            эта справка
+
+Печатается только запрошенное: токен, адрес оверлея или секрет; секрет из окружения не выводится. Отзыв токена —
+строкой jti в файле SHOW_REVOKED_TOKENS_FILE (сервис перечитает его сам).
+Код выхода: 0 — готово; 2 — неверные параметры или нет секрета.

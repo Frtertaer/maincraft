@@ -1,0 +1,4 @@
+# gradlew запускается в Linux и macOS, gradlew.bat — в Windows: концы строк как у каждой системы
+/gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary

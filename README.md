@@ -10,6 +10,88 @@ Java и сервер, запускает мир, поселяет в нём ИИ
 
 ![Maincraft](app/docs/screenshots/home.png)
 
+## Шоу-стек на Linux: с нуля до стрима
+
+Шоу-стек — это плагин MaincraftBridge в Paper 1.21.1 и show-сервис рядом с ним. Сервис даёт оверлей для OBS, REST и
+WebSocket для сайта, донаты, модерацию текстов зрителей и ИИ-Директора. Ставят его два скрипта на машину, где работает
+сервер. Оба сначала умеют только показать план (`--dry-run`), а сам сервер не останавливают.
+
+Что нужно на машине:
+- Linux с systemd;
+- JDK 21 (`apt install openjdk-21-jdk-headless`): плагин собирается из исходников. Если `JAVA_HOME` указывает на
+  старый JDK, сборка возьмёт JDK 21 из `PATH` (`scripts/build-plugin.sh --jdk` покажет, какой);
+- Node.js 22 в системе (пакет `nodejs`). Node из nvm в домашнем каталоге службе systemd не виден, скрипт откажет;
+- git;
+- по желанию — [rustup](https://rustup.rs) и `gcc`: тогда show-сервис поставится на Rust, ему нужно в 8 раз меньше
+  памяти. Без них ставится такой же сервис на Node.js.
+
+1. **Код.** Плагин руками собирать не нужно: установка соберёт его сама от владельца рабочей копии
+   (`scripts/build-plugin.sh`: тесты JUnit, воспроизводимый SHA-256).
+
+   ```bash
+   git clone https://github.com/Frtertaer/maincraft.git
+   cd maincraft
+   ```
+
+2. **Сначала staging** — свой Paper на порту 25566 со своим миром. Боевой сервер на 25565 он не трогает и уступает
+   ему память и CPU. `--accept-eula` — ваше согласие с [EULA Minecraft](https://aka.ms/MinecraftEULA).
+
+   ```bash
+   sudo scripts/deploy-staging-linux.sh --accept-eula --dry-run
+   sudo scripts/deploy-staging-linux.sh --accept-eula --start
+   ```
+
+   Готово, если в конце есть `upstream=open`: плагин и сервис связаны.
+
+3. **Боевой сервер.** Пример для сервера в `/srv/minecraft` со службой `minecraft`; `НИК` — ник стримера в игре.
+
+   ```bash
+   sudo scripts/deploy-show-linux.sh --prod-dir /srv/minecraft --prod-unit minecraft --streamer НИК --dry-run
+   sudo scripts/deploy-show-linux.sh --prod-dir /srv/minecraft --prod-unit minecraft --streamer НИК
+   ```
+
+   Что делает установка:
+   - jar плагина кладёт в `plugins/`, прежний — в копию;
+   - запускает show-сервис службой `maincraft-show` на `127.0.0.1:8790`. На Rust или на Node.js, скрипт скажет в
+     плане; выбрать самому — `--service rust` или `--service node`;
+   - кладёт секрет моста в `/opt/maincraft-show/bridge.env`, а юниту сервера добавляет `EnvironmentFile`. Если сервер
+     не под systemd, скрипт печатает строку для его скрипта запуска.
+
+   Новый плагин сервер подхватит при перезапуске, когда вам удобно. После него проверьте цепочку:
+
+   ```bash
+   sudo systemctl restart minecraft
+   sudo scripts/deploy-show-linux.sh --check
+   ```
+
+   `--check` сверяет, что сервис работает, сервер держит именно этот jar и запущен с секретом, а связь есть.
+
+4. **OBS.** Команду долгого токена оверлея печатает установка (строка «токен OBS»). Полученный адрес вставьте в
+   Browser Source 1920×1080, 60 FPS. Сервис слушает только `127.0.0.1`: если OBS на другом компьютере, подключайтесь
+   через TLS-прокси ([docs/WEB_API.md](docs/WEB_API.md) §1) или `ssh -L 8790:127.0.0.1:8790 сервер`. Если адрес утёк в
+   эфир, впишите номер токена (jti) строкой в `/opt/maincraft-show/revoked-tokens`.
+
+5. **Шоу.** По умолчанию сервер в режиме CLEAN RUN: шоу ничего не меняет в игре. SHOW MODE включает владелец:
+   `/bridge mode show` в консоли сервера или токен `operator`. Остальные роли — сайт (`app`) и модератор текстов
+   (`moderator`); их выпускает `scripts/bridge-token.mjs`, справка — `--help`, таблица ролей — docs/WEB_API.md §2.
+
+6. **Донаты и модерация.** Свои строки допишите в `/opt/maincraft-show/show.env` — обновления их сохраняют:
+   - `SHOW_DONATIONS=1`;
+   - `SHOW_DONATIONS_WEBHOOK_SECRET` — свой секрет, не тот, что у сервиса и моста;
+   - `DONATIONALERTS_TOKEN`;
+   - `SHOW_MODERATION_PLATFORMS=twitch,youtube`.
+
+   Затем `sudo systemctl restart maincraft-show`. Все настройки — в `modules/show-service/.env.example` и docs/WEB_API.md
+   §9. По умолчанию донаты только на оверлее. В игру они попадают в SHOW MODE и при
+   `SHOW_DONATIONS_TRIGGER_GAMEPLAY=1`.
+
+7. **Обновление, откат, удаление:**
+   - обновить: `git pull` и та же команда установки;
+   - вернуть прежний выпуск: `--rollback`; список выпусков: `--releases`;
+   - убрать: `--uninstall` (секреты и состояние остаются), всё целиком: `--uninstall --purge`.
+
+   У каждого скрипта есть `--help`. Подробно — [docs/SERVER_PACK.md](docs/SERVER_PACK.md) §4.
+
 Ниже — описание исходного консольного режима (скрипты PowerShell), который по-прежнему работает.
 
 Локальный эксперимент: Paper-сервер работает на этом ПК, а `OpusBot` входит в мир отдельным персонажем через Mineflayer. Модель получает структурированное состояние мира, выбирает действие и может автономно добывать ресурсы, крафтить, исследовать и выполнять команды.

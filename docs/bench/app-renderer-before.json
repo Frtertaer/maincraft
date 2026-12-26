@@ -1,0 +1,83 @@
+{
+  "label": "before",
+  "seconds": 8,
+  "chromium": "158.0.8127.88",
+  "results": [
+    {
+      "scenario": "home: лента 60/с + статусы 12/с",
+      "frames": 405,
+      "fps": 50.84,
+      "intervalMs": {
+        "p50": 16.66,
+        "p95": 33.34,
+        "p99": 83.33,
+        "max": 133.33
+      },
+      "framesOver33": 26,
+      "framesOver25": 48,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "mainThreadMsPerSec": {
+        "task": 950.07,
+        "script": 407.91,
+        "layout": 103.54,
+        "style": 18.11
+      },
+      "domMutationsPerSec": 579.38
+    },
+    {
+      "scenario": "world: лог сервера 200/с + статусы 12/с",
+      "frames": 94,
+      "fps": 11.82,
+      "intervalMs": {
+        "p50": 99.99,
+        "p95": 155.83,
+        "p99": 203.49,
+        "max": 250
+      },
+      "framesOver33": 66,
+      "framesOver25": 66,
+      "longTasks": {
+        "count": 63,
+        "totalMs": 4867,
+        "maxMs": 169
+      },
+      "mainThreadMsPerSec": {
+        "task": 1038.23,
+        "script": 594.44,
+        "layout": 172.48,
+        "style": 32.14
+      },
+      "domMutationsPerSec": 23774.63
+    },
+    {
+      "scenario": "journal: лог сервера 200/с",
+      "frames": 85,
+      "fps": 10.74,
+      "intervalMs": {
+        "p50": 100,
+        "p95": 146.66,
+        "p99": 227.33,
+        "max": 283.32
+      },
+      "framesOver33": 67,
+      "framesOver25": 67,
+      "longTasks": {
+        "count": 63,
+        "totalMs": 4606,
+        "maxMs": 96
+      },
+      "mainThreadMsPerSec": {
+        "task": 1026.38,
+        "script": 581.2,
+        "layout": 171.09,
+        "style": 34.42
+      },
+      "domMutationsPerSec": 22890.25
+    }
+  ],
+  "consoleErrors": []
+}

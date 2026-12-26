@@ -1,0 +1,18 @@
+{
+  "service": "node",
+  "viewers": 100,
+  "seconds": 15,
+  "messagesPerS": 2232,
+  "cpuPercentOfCore": 3.6,
+  "memoryMiB": {
+    "rss": 85.6,
+    "pss": 57.8
+  },
+  "latencyMs": {
+    "p50": 1.78,
+    "p99": 3.24,
+    "max": 3.79,
+    "n": 3000
+  },
+  "reconnects": 0
+}

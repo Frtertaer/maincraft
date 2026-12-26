@@ -1,0 +1,2876 @@
+{
+  "paper": "1.21.1-133",
+  "host": {
+    "cpus": 4,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memGb": 16,
+    "node": "v22.23.5",
+    "java": "openjdk version \"21.0.13.1\" 2026-11-17"
+  },
+  "opts": {
+    "seeds": [
+      20261212,
+      8675309
+    ],
+    "scenes": [
+      "forest",
+      "cave",
+      "water"
+    ],
+    "mobs": 24,
+    "warmup": 10,
+    "measure": 60,
+    "hungLlm": true,
+    "keep": false
+  },
+  "thresholds": {
+    "tps": 19.5,
+    "msptP99": 35,
+    "aliveMin": 20,
+    "aliveMax": 30,
+    "stepP99": 2,
+    "lateP99": 25
+  },
+  "seeds": [
+    {
+      "seed": 20261212,
+      "bootS": 16.8,
+      "paperDoneS": 16.122,
+      "scenes": [
+        "forest",
+        "cave",
+        "water",
+        "forest-hung-llm"
+      ]
+    },
+    {
+      "seed": 8675309,
+      "bootS": 17.4,
+      "paperDoneS": 16.777,
+      "scenes": [
+        "forest",
+        "cave",
+        "water"
+      ]
+    }
+  ],
+  "scenes": [
+    {
+      "seed": 20261212,
+      "scene": "forest",
+      "llm": "none",
+      "place": {
+        "kind": "forest",
+        "biome": "minecraft:forest",
+        "x": 1,
+        "y": 67,
+        "z": 1,
+        "area": 2500,
+        "locateDist": 0,
+        "attempts": [
+          {
+            "biome": "minecraft:forest",
+            "shift": null,
+            "at": [
+              0,
+              0
+            ],
+            "area": 2500
+          }
+        ]
+      },
+      "settle": {
+        "s": 10,
+        "p99": 18.1,
+        "tps": 20
+      },
+      "fillS": 1,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 2.25,
+        "p95": 3.76,
+        "p99": 5.1,
+        "max": 7.09,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.358,
+        "p95": 0.885,
+        "p99": 1.393,
+        "max": 3.215
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 23,
+        "median": 24,
+        "max": 25,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.347,
+          "p95": 0.675,
+          "p99": 1.014,
+          "max": 1.596,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.347,
+          "p95": 0.675,
+          "p99": 1.014,
+          "max": 1.596,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.082,
+          "p95": 0.128,
+          "p99": 0.177,
+          "max": 1.36,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.558,
+          "p95": 1.039,
+          "p99": 1.512,
+          "max": 3.897,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 2,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 5,
+          "p99": 8,
+          "max": 68,
+          "n": 713
+        },
+        "personaMs": {
+          "p50": 0.383,
+          "p99": 0.949,
+          "max": 2.393,
+          "n": 284
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 713,
+          "acked": 713,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 199,
+          "lines": 39,
+          "personasDropped": 48,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 39,
+          "fallback": 39,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 0.512,
+          "squads": 6,
+          "adaptations": [],
+          "terrain": {
+            "x0": -55,
+            "z0": -55,
+            "w": 112,
+            "d": 112,
+            "reached": 11098,
+            "ageMs": 8569,
+            "refreshes": 6,
+            "unchanged": 4
+          },
+          "tickMs": {
+            "p50": 0.26,
+            "p99": 0.819,
+            "max": 1.529
+          }
+        },
+        "live": {
+          "ticks": 1415,
+          "frames": 714,
+          "spawnRequested": 29,
+          "spawned": 29,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 4,
+            "lost": 1
+          },
+          "despawned": 1,
+          "events": 125,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3995,
+          "engaged": 28,
+          "windups": 6,
+          "lunges": 1
+        }
+      },
+      "overlay": {
+        "persona": 199,
+        "lines": 39,
+        "fallbackLines": 39,
+        "llmLines": 0,
+        "state": 284
+      },
+      "plugin": {
+        "frameP99Ms": 1.409,
+        "frameMaxMs": 1.745,
+        "tickP99Ms": 0.283,
+        "tickMaxMs": 0.37,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 4.458,
+        "terrainAsyncLastMs": 2.307,
+        "spawned": 29,
+        "failed": {},
+        "paths": 1680,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 14,
+        "kills": 4,
+        "deaths": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "scene": "cave",
+      "llm": "none",
+      "place": {
+        "kind": "cave",
+        "biome": "minecraft:dripstone_caves",
+        "x": -309,
+        "y": 14,
+        "z": 394,
+        "area": 1404,
+        "open": 81,
+        "locateDist": 457,
+        "attempts": [
+          {
+            "biome": "minecraft:dripstone_caves",
+            "shift": null,
+            "at": [
+              -320,
+              3,
+              320
+            ],
+            "area": 1404
+          }
+        ]
+      },
+      "settle": {
+        "s": 11,
+        "p99": 4.49,
+        "tps": 20
+      },
+      "fillS": 1.2,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 1.72,
+        "p95": 2.71,
+        "p99": 3.33,
+        "max": 17.25,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.243,
+        "p95": 0.549,
+        "p99": 0.684,
+        "max": 1.426
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.309,
+          "p95": 0.569,
+          "p99": 0.804,
+          "max": 1.937,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.309,
+          "p95": 0.569,
+          "p99": 0.804,
+          "max": 1.937,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.063,
+          "p95": 0.093,
+          "p99": 0.119,
+          "max": 0.377,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.468,
+          "p95": 0.858,
+          "p99": 1.187,
+          "max": 2.448,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 2,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 30,
+          "p99": 32,
+          "max": 33,
+          "n": 711
+        },
+        "personaMs": {
+          "p50": 0.352,
+          "p99": 0.678,
+          "max": 1.156,
+          "n": 285
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 711,
+          "acked": 711,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 120,
+          "lines": 29,
+          "personasDropped": 27,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 29,
+          "fallback": 29,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 1,
+          "squads": 5,
+          "adaptations": [],
+          "terrain": {
+            "x0": -365,
+            "z0": 338,
+            "w": 112,
+            "d": 112,
+            "reached": 5060,
+            "ageMs": 8771,
+            "refreshes": 6,
+            "unchanged": 2
+          },
+          "tickMs": {
+            "p50": 0.236,
+            "p99": 0.668,
+            "max": 1.845
+          }
+        },
+        "live": {
+          "ticks": 1419,
+          "frames": 712,
+          "spawnRequested": 25,
+          "spawned": 24,
+          "spawnFailed": {
+            "no_spot": 1
+          },
+          "dropped": {
+            "spawn_no_spot": 1
+          },
+          "despawned": 0,
+          "events": 109,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 1859,
+          "engaged": 12,
+          "windups": 2,
+          "lunges": 0
+        }
+      },
+      "overlay": {
+        "persona": 120,
+        "lines": 29,
+        "fallbackLines": 29,
+        "llmLines": 0,
+        "state": 285
+      },
+      "plugin": {
+        "frameP99Ms": 0.063,
+        "frameMaxMs": 0.096,
+        "tickP99Ms": 0.021,
+        "tickMaxMs": 0.028,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 4.458,
+        "terrainAsyncLastMs": 1.507,
+        "spawned": 24,
+        "failed": {
+          "no_spot": 1
+        },
+        "paths": 590,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 4,
+        "kills": 0,
+        "deaths": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "scene": "water",
+      "llm": "none",
+      "place": {
+        "kind": "water",
+        "biome": "minecraft:river",
+        "x": 65,
+        "y": 63,
+        "z": 65,
+        "area": 1926,
+        "locateDist": 90,
+        "attempts": [
+          {
+            "biome": "minecraft:river",
+            "shift": null,
+            "at": [
+              64,
+              64
+            ],
+            "area": 1926
+          }
+        ]
+      },
+      "settle": {
+        "s": 8,
+        "p99": 14.95,
+        "tps": 20
+      },
+      "fillS": 1.2,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 1.95,
+        "p95": 3.67,
+        "p99": 5.18,
+        "max": 12.27,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.351,
+        "p95": 1.999,
+        "p99": 3.36,
+        "max": 4.613
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 24,
+        "median": 24,
+        "max": 25,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.308,
+          "p95": 0.501,
+          "p99": 0.794,
+          "max": 3.226,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.308,
+          "p95": 0.501,
+          "p99": 0.794,
+          "max": 3.226,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.055,
+          "p95": 0.091,
+          "p99": 0.121,
+          "max": 0.636,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.454,
+          "p95": 0.805,
+          "p99": 1.078,
+          "max": 3.467,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 2,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 40,
+          "p99": 41,
+          "max": 43,
+          "n": 713
+        },
+        "personaMs": {
+          "p50": 0.351,
+          "p99": 0.778,
+          "max": 2.637,
+          "n": 285
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 714,
+          "acked": 713,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 159,
+          "lines": 51,
+          "personasDropped": 40,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 51,
+          "fallback": 51,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 1,
+          "squads": 6,
+          "adaptations": [],
+          "terrain": {
+            "x0": 9,
+            "z0": 9,
+            "w": 112,
+            "d": 112,
+            "reached": 11576,
+            "ageMs": 8773,
+            "refreshes": 6,
+            "unchanged": 5
+          },
+          "tickMs": {
+            "p50": 0.238,
+            "p99": 0.678,
+            "max": 3.147
+          }
+        },
+        "live": {
+          "ticks": 1419,
+          "frames": 714,
+          "spawnRequested": 26,
+          "spawned": 26,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 2
+          },
+          "despawned": 0,
+          "events": 72,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3716,
+          "engaged": 17,
+          "windups": 1,
+          "lunges": 1
+        }
+      },
+      "overlay": {
+        "persona": 159,
+        "lines": 51,
+        "fallbackLines": 51,
+        "llmLines": 0,
+        "state": 285
+      },
+      "plugin": {
+        "frameP99Ms": 0.295,
+        "frameMaxMs": 0.307,
+        "tickP99Ms": 2.95,
+        "tickMaxMs": 4.145,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 4.458,
+        "terrainAsyncLastMs": 2.535,
+        "spawned": 26,
+        "failed": {},
+        "paths": 1663,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 9,
+        "kills": 2,
+        "deaths": 0
+      }
+    },
+    {
+      "seed": 20261212,
+      "scene": "forest-hung-llm",
+      "llm": "hung",
+      "place": {
+        "kind": "forest",
+        "biome": "minecraft:forest",
+        "x": 1,
+        "y": 67,
+        "z": 1,
+        "area": 2500,
+        "locateDist": 0,
+        "attempts": [
+          {
+            "biome": "minecraft:forest",
+            "shift": null,
+            "at": [
+              0,
+              0
+            ],
+            "area": 2500
+          }
+        ]
+      },
+      "settle": {
+        "s": 8,
+        "p99": 2.59,
+        "tps": 20
+      },
+      "fillS": 1.6,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 1.74,
+        "p95": 4.19,
+        "p99": 6.7,
+        "max": 29.66,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.337,
+        "p95": 2.862,
+        "p99": 3.542,
+        "max": 4.453
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 24,
+        "median": 24,
+        "max": 25,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.267,
+          "p95": 0.528,
+          "p99": 0.886,
+          "max": 9.087,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.267,
+          "p95": 0.528,
+          "p99": 0.886,
+          "max": 9.087,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.057,
+          "p95": 0.091,
+          "p99": 0.127,
+          "max": 1.826,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.424,
+          "p95": 0.796,
+          "p99": 1.166,
+          "max": 9.177,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 2,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 39,
+          "p99": 42,
+          "max": 45,
+          "n": 716
+        },
+        "personaMs": {
+          "p50": 0.312,
+          "p99": 0.711,
+          "max": 1.376,
+          "n": 286
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 717,
+          "acked": 716,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 185,
+          "lines": 39,
+          "personasDropped": 30,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 39,
+          "fallback": 39,
+          "llmLines": 0,
+          "llmLate": 6,
+          "llmRequests": 7,
+          "llmRejected": 32
+        },
+        "llm": {
+          "requests": 5,
+          "timeouts": 5,
+          "failed": 5,
+          "breaker": "open",
+          "rejected": {
+            "breaker_open": 2
+          }
+        },
+        "state": {
+          "phase": "relief",
+          "menace": 0.442,
+          "squads": 5,
+          "adaptations": [],
+          "terrain": {
+            "x0": -55,
+            "z0": -55,
+            "w": 112,
+            "d": 112,
+            "reached": 11098,
+            "ageMs": 9163,
+            "refreshes": 6,
+            "unchanged": 4
+          },
+          "tickMs": {
+            "p50": 0.204,
+            "p99": 0.688,
+            "max": 9.041
+          }
+        },
+        "live": {
+          "ticks": 1427,
+          "frames": 717,
+          "spawnRequested": 25,
+          "spawned": 25,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 1
+          },
+          "despawned": 0,
+          "events": 111,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3996,
+          "engaged": 34,
+          "windups": 1,
+          "lunges": 0
+        }
+      },
+      "overlay": {
+        "persona": 185,
+        "lines": 39,
+        "fallbackLines": 39,
+        "llmLines": 0,
+        "state": 286
+      },
+      "plugin": {
+        "frameP99Ms": 0.09,
+        "frameMaxMs": 0.099,
+        "tickP99Ms": 2.732,
+        "tickMaxMs": 3.998,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 4.458,
+        "terrainAsyncLastMs": 2.694,
+        "spawned": 25,
+        "failed": {},
+        "paths": 1801,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 4,
+        "kills": 1,
+        "deaths": 0
+      },
+      "hungLlm": {
+        "requests": 5
+      }
+    },
+    {
+      "seed": 8675309,
+      "scene": "forest",
+      "llm": "none",
+      "place": {
+        "kind": "forest",
+        "biome": "minecraft:forest",
+        "x": 17,
+        "y": 64,
+        "z": 81,
+        "area": 2500,
+        "locateDist": 0,
+        "attempts": [
+          {
+            "biome": "minecraft:forest",
+            "shift": null,
+            "at": [
+              16,
+              80
+            ],
+            "area": 2500
+          }
+        ]
+      },
+      "settle": {
+        "s": 12,
+        "p99": 5.5,
+        "tps": 20
+      },
+      "fillS": 1.4,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 2.63,
+        "p95": 5.74,
+        "p99": 8.01,
+        "max": 26.94,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.529,
+        "p95": 3.226,
+        "p99": 4.83,
+        "max": 25.137
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 24,
+        "median": 24,
+        "max": 25,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.332,
+          "p95": 0.657,
+          "p99": 1.077,
+          "max": 2.584,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.331,
+          "p95": 0.657,
+          "p99": 1.073,
+          "max": 2.584,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 4,
+          "maxMs": 1.083,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.053,
+          "p95": 0.08,
+          "p99": 0.103,
+          "max": 2.533,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.466,
+          "p95": 0.915,
+          "p99": 1.414,
+          "max": 2.946,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 5,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 48,
+          "p99": 50,
+          "max": 63,
+          "n": 717
+        },
+        "personaMs": {
+          "p50": 0.368,
+          "p99": 0.743,
+          "max": 1.364,
+          "n": 285
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 717,
+          "acked": 717,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 197,
+          "lines": 36,
+          "personasDropped": 44,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 36,
+          "fallback": 36,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 0.59,
+          "squads": 6,
+          "adaptations": [],
+          "terrain": {
+            "x0": -39,
+            "z0": 25,
+            "w": 112,
+            "d": 112,
+            "reached": 11486,
+            "ageMs": 8874,
+            "refreshes": 6,
+            "unchanged": 6
+          },
+          "tickMs": {
+            "p50": 0.249,
+            "p99": 0.82,
+            "max": 2.09
+          }
+        },
+        "live": {
+          "ticks": 1423,
+          "frames": 718,
+          "spawnRequested": 28,
+          "spawned": 28,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 4
+          },
+          "despawned": 0,
+          "events": 68,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3809,
+          "engaged": 31,
+          "windups": 2,
+          "lunges": 2
+        }
+      },
+      "overlay": {
+        "persona": 197,
+        "lines": 36,
+        "fallbackLines": 36,
+        "llmLines": 0,
+        "state": 285
+      },
+      "plugin": {
+        "frameP99Ms": 0.66,
+        "frameMaxMs": 1.668,
+        "tickP99Ms": 4.543,
+        "tickMaxMs": 24.879,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 5.031,
+        "terrainAsyncLastMs": 1.408,
+        "spawned": 28,
+        "failed": {},
+        "paths": 1902,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 15,
+        "kills": 4,
+        "deaths": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "scene": "cave",
+      "llm": "none",
+      "place": {
+        "kind": "cave",
+        "biome": "minecraft:dripstone_caves",
+        "x": -55,
+        "y": -33,
+        "z": -148,
+        "area": 2739,
+        "open": 81,
+        "locateDist": 744,
+        "attempts": [
+          {
+            "biome": "minecraft:dripstone_caves",
+            "shift": null,
+            "at": [
+              -80,
+              4,
+              16
+            ],
+            "area": 236
+          },
+          {
+            "biome": "minecraft:dripstone_caves",
+            "shift": {
+              "x": 700,
+              "z": 0
+            },
+            "at": [
+              -36,
+              0,
+              -96
+            ],
+            "area": 2739
+          }
+        ]
+      },
+      "settle": {
+        "s": 8,
+        "p99": 16.21,
+        "tps": 20
+      },
+      "fillS": 1.4,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 2.19,
+        "p95": 3.27,
+        "p99": 4.17,
+        "max": 23.55,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.494,
+        "p95": 0.842,
+        "p99": 1.133,
+        "max": 2.366
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 24,
+        "median": 24,
+        "max": 25,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.312,
+          "p95": 0.548,
+          "p99": 0.79,
+          "max": 2.81,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.312,
+          "p95": 0.548,
+          "p99": 0.79,
+          "max": 2.81,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 1,
+          "maxMs": 0.07,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.063,
+          "p95": 0.108,
+          "p99": 0.146,
+          "max": 0.562,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.481,
+          "p95": 0.845,
+          "p99": 1.2,
+          "max": 3.119,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 2,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 34,
+          "p99": 36.9,
+          "max": 42,
+          "n": 715
+        },
+        "personaMs": {
+          "p50": 0.309,
+          "p99": 0.613,
+          "max": 0.877,
+          "n": 286
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 715,
+          "acked": 715,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 216,
+          "lines": 46,
+          "personasDropped": 34,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 46,
+          "fallback": 46,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 0.64,
+          "squads": 6,
+          "adaptations": [],
+          "terrain": {
+            "x0": -111,
+            "z0": -204,
+            "w": 112,
+            "d": 112,
+            "reached": 2854,
+            "ageMs": 8963,
+            "refreshes": 6,
+            "unchanged": 6
+          },
+          "tickMs": {
+            "p50": 0.234,
+            "p99": 0.663,
+            "max": 1.815
+          }
+        },
+        "live": {
+          "ticks": 1423,
+          "frames": 716,
+          "spawnRequested": 27,
+          "spawned": 27,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 3
+          },
+          "despawned": 0,
+          "events": 69,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 4440,
+          "engaged": 35,
+          "windups": 1,
+          "lunges": 0
+        }
+      },
+      "overlay": {
+        "persona": 216,
+        "lines": 46,
+        "fallbackLines": 46,
+        "llmLines": 0,
+        "state": 286
+      },
+      "plugin": {
+        "frameP99Ms": 0.445,
+        "frameMaxMs": 1.568,
+        "tickP99Ms": 0.466,
+        "tickMaxMs": 1.835,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 5.031,
+        "terrainAsyncLastMs": 0.609,
+        "spawned": 27,
+        "failed": {},
+        "paths": 2063,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 9,
+        "kills": 3,
+        "deaths": 0
+      }
+    },
+    {
+      "seed": 8675309,
+      "scene": "water",
+      "llm": "none",
+      "place": {
+        "kind": "water",
+        "biome": "minecraft:river",
+        "x": 18,
+        "y": 63,
+        "z": 56,
+        "area": 2031,
+        "locateDist": 32,
+        "attempts": [
+          {
+            "biome": "minecraft:river",
+            "shift": null,
+            "at": [
+              16,
+              48
+            ],
+            "area": 2031
+          }
+        ]
+      },
+      "settle": {
+        "s": 8,
+        "p99": 5.4,
+        "tps": 20
+      },
+      "fillS": 1,
+      "windowS": 60,
+      "ticks": {
+        "counted": 1200,
+        "byCounter": 1180
+      },
+      "tps": 20,
+      "tpsPaper": 20,
+      "mspt": {
+        "p50": 1.72,
+        "p95": 4.09,
+        "p99": 5.72,
+        "max": 7.82,
+        "n": 1200
+      },
+      "bridgeMs": {
+        "p50": 0.281,
+        "p95": 0.592,
+        "p99": 0.813,
+        "max": 0.984
+      },
+      "alive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "botSees": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "hostAlive": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      },
+      "director": {
+        "stepMs": {
+          "p50": 0.243,
+          "p95": 0.446,
+          "p99": 0.696,
+          "max": 3.018,
+          "n": 1200
+        },
+        "stepRunMs": {
+          "p50": 0.243,
+          "p95": 0.446,
+          "p99": 0.696,
+          "max": 3.018,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observeMs": {
+          "p50": 0.054,
+          "p95": 0.089,
+          "p99": 0.116,
+          "max": 2.056,
+          "n": 1200
+        },
+        "loopMs": {
+          "p50": 0.386,
+          "p95": 0.709,
+          "p99": 1.025,
+          "max": 3.863,
+          "n": 1200
+        },
+        "lateMs": {
+          "p50": 0,
+          "p99": 1,
+          "max": 3,
+          "n": 1200
+        },
+        "rttMs": {
+          "p50": 13,
+          "p99": 14.9,
+          "max": 15,
+          "n": 710
+        },
+        "personaMs": {
+          "p50": 0.296,
+          "p99": 0.696,
+          "max": 2.34,
+          "n": 284
+        },
+        "counts": {
+          "activations": 1,
+          "frames": 710,
+          "acked": 710,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 165,
+          "lines": 31,
+          "personasDropped": 47,
+          "errors": 0
+        },
+        "engine": {
+          "entities": 24,
+          "lines": 31,
+          "fallback": 31,
+          "llmLines": 0,
+          "llmLate": 0,
+          "llmRequests": 0,
+          "llmRejected": 0
+        },
+        "llm": null,
+        "state": {
+          "phase": "relief",
+          "menace": 0.4,
+          "squads": 5,
+          "adaptations": [],
+          "terrain": {
+            "x0": -38,
+            "z0": 0,
+            "w": 112,
+            "d": 112,
+            "reached": 11474,
+            "ageMs": 8915,
+            "refreshes": 6,
+            "unchanged": 3
+          },
+          "tickMs": {
+            "p50": 0.182,
+            "p99": 0.57,
+            "max": 2.956
+          }
+        },
+        "live": {
+          "ticks": 1416,
+          "frames": 711,
+          "spawnRequested": 24,
+          "spawned": 24,
+          "spawnFailed": {},
+          "dropped": {},
+          "despawned": 0,
+          "events": 39,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3579,
+          "engaged": 25,
+          "windups": 0,
+          "lunges": 0
+        }
+      },
+      "overlay": {
+        "persona": 165,
+        "lines": 31,
+        "fallbackLines": 31,
+        "llmLines": 0,
+        "state": 284
+      },
+      "plugin": {
+        "frameP99Ms": 0.081,
+        "frameMaxMs": 0.199,
+        "tickP99Ms": 0.111,
+        "tickMaxMs": 0.121,
+        "terrainJobs": 7,
+        "terrainMainMaxMs": 5.031,
+        "terrainAsyncLastMs": 1.583,
+        "spawned": 24,
+        "failed": {},
+        "paths": 1494,
+        "transformsBlocked": 0,
+        "errors": 0
+      },
+      "bot": {
+        "attacks": 0,
+        "kills": 0,
+        "deaths": 0
+      }
+    }
+  ],
+  "plugin": "MaincraftBridge-0.6.1.jar",
+  "totalS": 653.2,
+  "pass": true,
+  "checks": 75,
+  "failed": [],
+  "all": [
+    {
+      "name": "сид 20261212: сервер с обычным миром запущен (16.8 с)",
+      "ok": true
+    },
+    {
+      "name": "сид 20261212 · forest: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxstd6fj-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797587803889,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1,
+        "alive": 24,
+        "stats": {
+          "ticks": 1415,
+          "frames": 714,
+          "spawnRequested": 29,
+          "spawned": 29,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 4,
+            "lost": 1
+          },
+          "despawned": 1,
+          "events": 125,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3995,
+          "engaged": 28,
+          "windups": 6,
+          "lunges": 1
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstepac-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797587874987,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.25,
+        "p95": 3.76,
+        "p99": 5.1,
+        "max": 7.09,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 23,
+          "median": 24,
+          "max": 25,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.347,
+          "p95": 0.675,
+          "p99": 1.014,
+          "max": 1.596,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.347,
+          "p95": 0.675,
+          "p99": 1.014,
+          "max": 1.596,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.082,
+          "p95": 0.128,
+          "p99": 0.177,
+          "max": 1.36,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.558,
+          "p95": 1.039,
+          "p99": 1.512,
+          "max": 3.897,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 2,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 713,
+          "acked": 713,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 199,
+          "lines": 39,
+          "personasDropped": 48,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxstf7hw-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797587898587,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1.2,
+        "alive": 24,
+        "stats": {
+          "ticks": 1419,
+          "frames": 712,
+          "spawnRequested": 25,
+          "spawned": 24,
+          "spawnFailed": {
+            "no_spot": 1
+          },
+          "dropped": {
+            "spawn_no_spot": 1
+          },
+          "despawned": 0,
+          "events": 109,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 1859,
+          "engaged": 12,
+          "windups": 2,
+          "lunges": 0
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstgqij-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797587969887,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.72,
+        "p95": 2.71,
+        "p99": 3.33,
+        "max": 17.25,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.309,
+          "p95": 0.569,
+          "p99": 0.804,
+          "max": 1.937,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.309,
+          "p95": 0.569,
+          "p99": 0.804,
+          "max": 1.937,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.063,
+          "p95": 0.093,
+          "p99": 0.119,
+          "max": 0.377,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.468,
+          "p95": 0.858,
+          "p99": 1.187,
+          "max": 2.448,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 2,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · cave: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 711,
+          "acked": 711,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 120,
+          "lines": 29,
+          "personasDropped": 27,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · water: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxsth0ci-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797587982637,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · water: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1.2,
+        "alive": 24,
+        "stats": {
+          "ticks": 1419,
+          "frames": 714,
+          "spawnRequested": 26,
+          "spawned": 26,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 2
+          },
+          "despawned": 0,
+          "events": 72,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3716,
+          "engaged": 17,
+          "windups": 1,
+          "lunges": 1
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · water: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstijdb-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797588053937,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · water: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · water: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.95,
+        "p95": 3.67,
+        "p99": 5.18,
+        "max": 12.27,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · water: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · water: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 25,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · water: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.308,
+          "p95": 0.501,
+          "p99": 0.794,
+          "max": 3.226,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.308,
+          "p95": 0.501,
+          "p99": 0.794,
+          "max": 3.226,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.055,
+          "p95": 0.091,
+          "p99": 0.121,
+          "max": 0.636,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.454,
+          "p95": 0.805,
+          "p99": 1.078,
+          "max": 3.467,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · water: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 2,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · water: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 714,
+          "acked": 713,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 159,
+          "lines": 51,
+          "personasDropped": 40,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxstiqh1-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797588063137,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1.6,
+        "alive": 24,
+        "stats": {
+          "ticks": 1427,
+          "frames": 717,
+          "spawnRequested": 25,
+          "spawned": 25,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 1
+          },
+          "despawned": 0,
+          "events": 111,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3996,
+          "engaged": 34,
+          "windups": 1,
+          "lunges": 0
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstk9s9-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797588134837,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.74,
+        "p95": 4.19,
+        "p99": 6.7,
+        "max": 29.66,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 25,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.267,
+          "p95": 0.528,
+          "p99": 0.886,
+          "max": 9.087,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.267,
+          "p95": 0.528,
+          "p99": 0.886,
+          "max": 9.087,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.057,
+          "p95": 0.091,
+          "p99": 0.127,
+          "max": 1.826,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.424,
+          "p95": 0.796,
+          "p99": 1.166,
+          "max": 9.177,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 2,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 717,
+          "acked": 716,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 185,
+          "lines": 39,
+          "personasDropped": 30,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 20261212 · forest-hung-llm: LLM висит — запросы ушли, реплики фолбэком к дедлайну, ни одной реплики LLM",
+      "ok": true,
+      "detail": {
+        "engine": {
+          "entities": 24,
+          "lines": 39,
+          "fallback": 39,
+          "llmLines": 0,
+          "llmLate": 6,
+          "llmRequests": 7,
+          "llmRejected": 32
+        },
+        "overlay": {
+          "persona": 185,
+          "lines": 39,
+          "fallbackLines": 39,
+          "llmLines": 0,
+          "state": 286
+        },
+        "llm": {
+          "requests": 5,
+          "timeouts": 5,
+          "failed": 5,
+          "breaker": "open",
+          "rejected": {
+            "breaker_open": 2
+          }
+        }
+      }
+    },
+    {
+      "name": "сид 20261212: сервер остановлен чисто",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    },
+    {
+      "name": "сид 8675309: сервер с обычным миром запущен (17.4 с)",
+      "ok": true
+    },
+    {
+      "name": "сид 8675309 · forest: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxstl45z-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797588174195,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1.4,
+        "alive": 24,
+        "stats": {
+          "ticks": 1423,
+          "frames": 718,
+          "spawnRequested": 28,
+          "spawned": 28,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 4
+          },
+          "despawned": 0,
+          "events": 68,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3809,
+          "engaged": 31,
+          "windups": 2,
+          "lunges": 2
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstmnc1-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797588245694,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.63,
+        "p95": 5.74,
+        "p99": 8.01,
+        "max": 26.94,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 25,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.332,
+          "p95": 0.657,
+          "p99": 1.077,
+          "max": 2.584,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.331,
+          "p95": 0.657,
+          "p99": 1.073,
+          "max": 2.584,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 4,
+          "maxMs": 1.083,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.053,
+          "p95": 0.08,
+          "p99": 0.103,
+          "max": 2.533,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.466,
+          "p95": 0.915,
+          "p99": 1.414,
+          "max": 2.946,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 5,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 8675309 · forest: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 717,
+          "acked": 717,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 197,
+          "lines": 36,
+          "personasDropped": 44,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxstn37w-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797588266294,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1.4,
+        "alive": 24,
+        "stats": {
+          "ticks": 1423,
+          "frames": 716,
+          "spawnRequested": 27,
+          "spawned": 27,
+          "spawnFailed": {},
+          "dropped": {
+            "died": 3
+          },
+          "despawned": 0,
+          "events": 69,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 4440,
+          "engaged": 35,
+          "windups": 1,
+          "lunges": 0
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstomdy-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797588337794,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 2.19,
+        "p95": 3.27,
+        "p99": 4.17,
+        "max": 23.55,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 25,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.312,
+          "p95": 0.548,
+          "p99": 0.79,
+          "max": 2.81,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.312,
+          "p95": 0.548,
+          "p99": 0.79,
+          "max": 2.81,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 1,
+          "maxMs": 0.07,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.063,
+          "p95": 0.108,
+          "p99": 0.146,
+          "max": 0.562,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.481,
+          "p95": 0.845,
+          "p99": 1.2,
+          "max": 3.119,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 2,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 8675309 · cave: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 715,
+          "acked": 715,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 216,
+          "lines": 46,
+          "personasDropped": 34,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 8675309 · water: SHOW MODE через show-сервис",
+      "ok": true,
+      "detail": {
+        "requestId": "operator-mxstovkk-1",
+        "ok": true,
+        "reason": null,
+        "data": {
+          "mode": "show",
+          "label": "SHOW MODE",
+          "since": 1797588349694,
+          "source": "control",
+          "changed": true
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · water: Директор набрал 20+ мобов",
+      "ok": true,
+      "detail": {
+        "fillS": 1,
+        "alive": 24,
+        "stats": {
+          "ticks": 1416,
+          "frames": 711,
+          "spawnRequested": 24,
+          "spawned": 24,
+          "spawnFailed": {},
+          "dropped": {},
+          "despawned": 0,
+          "events": 39,
+          "reanchors": 0,
+          "terrain": 7,
+          "ordersSent": 3579,
+          "engaged": 25,
+          "windups": 0,
+          "lunges": 0
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · water: CLEAN RUN — мобы Директора убраны (плагин и глаза бота)",
+      "ok": true,
+      "detail": {
+        "back": {
+          "requestId": "operator-mxstqefk-2",
+          "ok": true,
+          "reason": null,
+          "data": {
+            "mode": "clean",
+            "label": "CLEAN RUN",
+            "since": 1797588420794,
+            "source": "control",
+            "changed": true
+          }
+        },
+        "director": 0,
+        "botSees": 0
+      }
+    },
+    {
+      "name": "сид 8675309 · water: TPS окна ≥ 19.5",
+      "ok": true,
+      "detail": {
+        "tps": 20,
+        "paper": 20
+      }
+    },
+    {
+      "name": "сид 8675309 · water: P99 MSPT < 35 мс",
+      "ok": true,
+      "detail": {
+        "p50": 1.72,
+        "p95": 4.09,
+        "p99": 5.72,
+        "max": 7.82,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 8675309 · water: живых мобов Директора 20–30 (медиана окна, не больше 30)",
+      "ok": true,
+      "detail": {
+        "min": 24,
+        "median": 24,
+        "max": 24,
+        "n": 60
+      }
+    },
+    {
+      "name": "сид 8675309 · water: бот видит столько же мобов Директора (медиана, ±3)",
+      "ok": true,
+      "detail": {
+        "bot": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        },
+        "plugin": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "n": 60
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · water: шаг Системы B (live.step) p99 < 2 мс",
+      "ok": true,
+      "detail": {
+        "step": {
+          "p50": 0.243,
+          "p95": 0.446,
+          "p99": 0.696,
+          "max": 3.018,
+          "n": 1200
+        },
+        "run": {
+          "p50": 0.243,
+          "p95": 0.446,
+          "p99": 0.696,
+          "max": 3.018,
+          "n": 1200
+        },
+        "cpuWait": {
+          "steps": 0,
+          "maxMs": 0,
+          "n": 1200
+        },
+        "observe": {
+          "p50": 0.054,
+          "p95": 0.089,
+          "p99": 0.116,
+          "max": 2.056,
+          "n": 1200
+        },
+        "loop": {
+          "p50": 0.386,
+          "p95": 0.709,
+          "p99": 1.025,
+          "max": 3.863,
+          "n": 1200
+        }
+      }
+    },
+    {
+      "name": "сид 8675309 · water: тик Директора 20 Гц без опозданий (p99 < 25 мс)",
+      "ok": true,
+      "detail": {
+        "p50": 0,
+        "p99": 1,
+        "max": 3,
+        "n": 1200
+      }
+    },
+    {
+      "name": "сид 8675309 · water: кадры Директора подтверждены, ошибок нет",
+      "ok": true,
+      "detail": {
+        "counts": {
+          "activations": 1,
+          "frames": 710,
+          "acked": 710,
+          "failed": {},
+          "skipped": 0,
+          "terrain": 7,
+          "terrainFailed": {},
+          "personas": 165,
+          "lines": 31,
+          "personasDropped": 47,
+          "errors": 0
+        },
+        "lastError": null,
+        "pluginErrors": 0
+      }
+    },
+    {
+      "name": "сид 8675309: сервер остановлен чисто",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "signal": null
+      }
+    }
+  ]
+}

@@ -10,7 +10,11 @@ const relaxCspInDev: Plugin = {
   transformIndexHtml: (html) => html.replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/, '')
 }
 
-const shared = { '@shared': resolve(__dirname, 'src/shared') }
+const shared = {
+  '@shared': resolve(__dirname, 'src/shared'),
+  // Общие модули без зависимостей (телеметрия, симуляторы, Директор) из корня репозитория.
+  '@modules': resolve(__dirname, '../modules')
+}
 
 export default defineConfig({
   main: {

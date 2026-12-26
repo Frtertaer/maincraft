@@ -1,0 +1,8 @@
+[package]
+name = "maincraft-core"
+version = "0.1.0"
+description = "Генератор случайных чисел и математика, совпадающие с модулями на JavaScript до бита"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

@@ -9,6 +9,14 @@ async function call<T>(channel: string, ...args: unknown[]): Promise<T> {
   return res.value as T
 }
 
+// One IPC listener for all events, dispatched by name (was: one listener per subscription,
+// each of them invoked for every event).
+const listeners = new Map<keyof MaincraftEvents, Set<(payload: unknown) => void>>()
+ipcRenderer.on('mc:event', (_: unknown, name: keyof MaincraftEvents, payload: unknown) => {
+  const set = listeners.get(name)
+  if (set) for (const fn of set) fn(payload)
+})
+
 const api: MaincraftApi = {
   app: {
     info: () => call('app.info'),
@@ -60,12 +68,23 @@ const api: MaincraftApi = {
     list: () => call('voice.list'),
     preview: (voice, rate, pitch, text) => call('voice.preview', voice, rate, pitch, text)
   },
+  bridge: {
+    status: () => call('bridge.status'),
+    setUrl: (url) => call('bridge.setUrl', url),
+    setToken: (token) => call('bridge.setToken', token),
+    connect: () => call('bridge.connect'),
+    disconnect: () => call('bridge.disconnect'),
+    chaos: (effect, params, amount) => call('bridge.chaos', effect, params, amount),
+    setMode: (mode) => call('bridge.setMode', mode)
+  },
   on(event, listener) {
-    const handler = (_: unknown, name: keyof MaincraftEvents, payload: unknown) => {
-      if (name === event) listener(payload as never)
+    let set = listeners.get(event)
+    if (!set) listeners.set(event, (set = new Set()))
+    const fn = listener as (payload: unknown) => void
+    set.add(fn)
+    return () => {
+      set.delete(fn)
     }
-    ipcRenderer.on('mc:event', handler)
-    return () => ipcRenderer.off('mc:event', handler)
   }
 }
 

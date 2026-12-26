@@ -1,0 +1,2332 @@
+{
+  "paper": "1.21.1-133",
+  "plugin": "MaincraftBridge-0.6.1.jar",
+  "seeds": [
+    "val83",
+    "val1",
+    "val19",
+    "val0"
+  ],
+  "totalS": 297.4,
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "pluginWarn": [],
+  "fights": [
+    {
+      "seed": "val83",
+      "tier": "T2",
+      "difficulty": "hard",
+      "origin": [
+        1000,
+        0,
+        1000
+      ],
+      "arena": {
+        "size": [
+          91,
+          39,
+          87
+        ],
+        "meta": {
+          "innerX": 55,
+          "innerZ": 51,
+          "ceilMin": 18,
+          "ceilMax": 26,
+          "houses": 4,
+          "lowDoors": 3,
+          "towers": 3,
+          "walkways": 0,
+          "chambers": 1,
+          "wardenReachable": 2298
+        }
+      },
+      "engine": "wasm",
+      "prepare": {
+        "kind": "sim",
+        "ms": 148.55260400000043,
+        "detail": {
+          "episodes": 1,
+          "ticks": 900,
+          "ms": 148.33034100000077
+        }
+      },
+      "potionWire": true,
+      "build": {
+        "commands": 450,
+        "boxes": {
+          "bedrock": 6,
+          "bricks": 43,
+          "sculk": 30,
+          "air": 356,
+          "shrieker": 1
+        },
+        "size": [
+          93,
+          41,
+          89
+        ],
+        "filled": 450,
+        "errors": [],
+        "ms": 1379
+      },
+      "compare": {
+        "cells": 339357,
+        "mismatches": 0,
+        "unloaded": 0,
+        "examples": []
+      },
+      "loadoutDiff": [],
+      "startHealth": 20,
+      "startFood": 20,
+      "spawnSeenMs": 76,
+      "emergingSeen": true,
+      "live": {
+        "outcome": "win",
+        "reason": "warden_dead",
+        "ticks": 932,
+        "wallS": 46.7,
+        "plan": {
+          "type": "pillar",
+          "site": [
+            1040,
+            7,
+            1043
+          ],
+          "candidates": 229,
+          "shots": 28,
+          "events": {
+            "type": "pillar",
+            "site": [
+              61,
+              12,
+              65
+            ],
+            "size": 22,
+            "candidates": 229,
+            "chosenAt": 29,
+            "readyAt": 248,
+            "firstShotAt": 270,
+            "shots": 28,
+            "distractions": 1,
+            "refreshes": 0,
+            "calls": 0,
+            "arrowCalls": 0,
+            "excursions": 0,
+            "lureExtends": 0,
+            "advances": 0,
+            "trips": 0,
+            "replans": 0,
+            "rejected": 0,
+            "lineRejected": 0
+          }
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 23
+          },
+          {
+            "phase": "goto",
+            "tick": 30
+          },
+          {
+            "phase": "build",
+            "tick": 31
+          },
+          {
+            "phase": "engage",
+            "tick": 249
+          }
+        ],
+        "used": {
+          "wool": 22,
+          "snowball": 1
+        },
+        "gained": {},
+        "uses": {
+          "activate": {
+            "snowball": 1,
+            "bow": 40
+          },
+          "releases": 40,
+          "throwOrders": [
+            {
+              "t": 133,
+              "using": null,
+              "delay": 0,
+              "held": "wool",
+              "snowballs": 16
+            }
+          ],
+          "throwOrderCount": 1
+        },
+        "arrowsSeen": 30,
+        "snowballsSeen": [
+          {
+            "t": 134,
+            "at": [
+              1040.5,
+              18.9,
+              1043.5
+            ]
+          }
+        ],
+        "hits": 26,
+        "wardenHp": 0,
+        "damageTaken": 0,
+        "damage": [],
+        "botHp": 20,
+        "tendrils": 15,
+        "charges": 0,
+        "firstAngryTick": 298,
+        "poses": {
+          "emerging": 133,
+          "sniffing": 109,
+          "standing": 604,
+          "roaring": 86
+        },
+        "dug": false,
+        "distance": {
+          "min": 5.4,
+          "max": 25.4
+        },
+        "outOfView": [],
+        "angerEverySecond": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          9,
+          8,
+          7,
+          6,
+          5,
+          4,
+          3,
+          132,
+          149,
+          149,
+          149,
+          148,
+          149,
+          148,
+          147,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149
+        ],
+        "serverWardenStates": 277,
+        "serverMaxAnger": 150,
+        "serverFirstAngryTick": 280,
+        "timing": {
+          "n": 932,
+          "p50": 0.07,
+          "p99": 0.26,
+          "p999": 0.5317089999989548,
+          "max": 0.5317089999989548,
+          "mean": 0.07195854935612904,
+          "over2ms": 0
+        },
+        "snapshot": {
+          "origin": [
+            979,
+            -5,
+            978
+          ],
+          "size": [
+            128,
+            64,
+            128
+          ],
+          "chunks": 81,
+          "unloadedChunks": 2
+        },
+        "adapter": {
+          "errors": 0,
+          "lastError": null,
+          "digFails": 0,
+          "lastDigError": null,
+          "stopError": null
+        },
+        "hpTrace": [
+          {
+            "t": 280,
+            "hp": 478,
+            "dmg": 22
+          },
+          {
+            "t": 302,
+            "hp": 458,
+            "dmg": 20
+          },
+          {
+            "t": 324,
+            "hp": 438,
+            "dmg": 20
+          },
+          {
+            "t": 347,
+            "hp": 416,
+            "dmg": 22
+          },
+          {
+            "t": 451,
+            "hp": 395,
+            "dmg": 21
+          },
+          {
+            "t": 472,
+            "hp": 375,
+            "dmg": 20
+          },
+          {
+            "t": 494,
+            "hp": 355,
+            "dmg": 20
+          },
+          {
+            "t": 516,
+            "hp": 334,
+            "dmg": 21
+          },
+          {
+            "t": 538,
+            "hp": 316,
+            "dmg": 18
+          },
+          {
+            "t": 560,
+            "hp": 294,
+            "dmg": 22
+          },
+          {
+            "t": 582,
+            "hp": 272,
+            "dmg": 22
+          },
+          {
+            "t": 604,
+            "hp": 249,
+            "dmg": 23
+          },
+          {
+            "t": 626,
+            "hp": 233,
+            "dmg": 16
+          },
+          {
+            "t": 648,
+            "hp": 217,
+            "dmg": 16
+          },
+          {
+            "t": 670,
+            "hp": 200,
+            "dmg": 17
+          },
+          {
+            "t": 692,
+            "hp": 186,
+            "dmg": 14
+          },
+          {
+            "t": 714,
+            "hp": 166,
+            "dmg": 20
+          },
+          {
+            "t": 736,
+            "hp": 149,
+            "dmg": 17
+          },
+          {
+            "t": 758,
+            "hp": 130,
+            "dmg": 19
+          },
+          {
+            "t": 780,
+            "hp": 113,
+            "dmg": 17
+          },
+          {
+            "t": 802,
+            "hp": 99,
+            "dmg": 14
+          },
+          {
+            "t": 824,
+            "hp": 82,
+            "dmg": 17
+          },
+          {
+            "t": 846,
+            "hp": 63,
+            "dmg": 19
+          },
+          {
+            "t": 868,
+            "hp": 48,
+            "dmg": 15
+          },
+          {
+            "t": 890,
+            "hp": 26,
+            "dmg": 22
+          },
+          {
+            "t": 912,
+            "hp": 9,
+            "dmg": 17
+          }
+        ]
+      },
+      "sim": {
+        "outcome": "win",
+        "ticks": 864,
+        "plan": {
+          "type": "pillar",
+          "site": [
+            1040,
+            7,
+            1043
+          ],
+          "candidates": 229,
+          "shots": 26
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 23
+          },
+          {
+            "phase": "goto",
+            "tick": 30
+          },
+          {
+            "phase": "build",
+            "tick": 31
+          },
+          {
+            "phase": "engage",
+            "tick": 249
+          }
+        ],
+        "arrowsShot": 29,
+        "arrowsHit": 27,
+        "snowballs": 1,
+        "blocksPlaced": 22,
+        "blocksBroken": 0,
+        "damageTaken": 0,
+        "booms": 0,
+        "boomHits": 0,
+        "melees": 0,
+        "firstAngryTick": 281,
+        "firstAngryServerTick": 277,
+        "used": {
+          "wool": 22,
+          "snowball": 1
+        },
+        "uses": {
+          "activate": {
+            "snowball": 1,
+            "bow": 32
+          },
+          "releases": 32,
+          "throwOrders": [
+            {
+              "t": 136,
+              "using": null,
+              "delay": 0,
+              "held": "wool",
+              "snowballs": 16
+            }
+          ],
+          "throwOrderCount": 1
+        },
+        "timing": {
+          "n": 864,
+          "p50": 0.01,
+          "p99": 0.17,
+          "p999": 0.46733900000253925,
+          "max": 0.46733900000253925,
+          "mean": 0.016168399305511397,
+          "over2ms": 0
+        }
+      },
+      "divergence": {
+        "sameOutcome": true,
+        "samePlanType": true,
+        "samePlanSite": true,
+        "killTicks": {
+          "live": 932,
+          "sim": 864
+        },
+        "killRatio": 1.08,
+        "shots": {
+          "live": 28,
+          "sim": 26
+        },
+        "arrows": {
+          "live": 30,
+          "sim": 29
+        },
+        "snowballs": {
+          "live": 1,
+          "sim": 1
+        },
+        "activate": {
+          "live": {
+            "snowball": 1,
+            "bow": 40
+          },
+          "sim": {
+            "snowball": 1,
+            "bow": 32
+          }
+        },
+        "hits": {
+          "live": 26,
+          "sim": 27
+        },
+        "damage": {
+          "live": 0,
+          "sim": 0
+        },
+        "firstAngry": {
+          "live": 298,
+          "sim": 281,
+          "liveServer": 280,
+          "simServer": 277
+        },
+        "phaseTicks": {
+          "verify": {
+            "live": 23,
+            "sim": 23
+          },
+          "goto": {
+            "live": 30,
+            "sim": 30
+          },
+          "build": {
+            "live": 31,
+            "sim": 31
+          },
+          "engage": {
+            "live": 249,
+            "sim": 249
+          }
+        }
+      }
+    },
+    {
+      "seed": "val1",
+      "tier": "T1",
+      "difficulty": "normal",
+      "origin": [
+        1256,
+        0,
+        1000
+      ],
+      "arena": {
+        "size": [
+          87,
+          47,
+          85
+        ],
+        "meta": {
+          "innerX": 51,
+          "innerZ": 49,
+          "ceilMin": 19,
+          "ceilMax": 34,
+          "houses": 5,
+          "lowDoors": 6,
+          "towers": 2,
+          "walkways": 0,
+          "chambers": 2,
+          "wardenReachable": 1936
+        }
+      },
+      "engine": "wasm",
+      "prepare": {
+        "kind": "sim",
+        "ms": 148.55260400000043,
+        "detail": {
+          "episodes": 1,
+          "ticks": 900,
+          "ms": 148.33034100000077
+        }
+      },
+      "potionWire": true,
+      "build": {
+        "commands": 606,
+        "boxes": {
+          "bedrock": 6,
+          "bricks": 66,
+          "sculk": 21,
+          "air": 499,
+          "shrieker": 1
+        },
+        "size": [
+          89,
+          49,
+          87
+        ],
+        "filled": 606,
+        "errors": [],
+        "ms": 1025
+      },
+      "compare": {
+        "cells": 379407,
+        "mismatches": 0,
+        "unloaded": 0,
+        "examples": []
+      },
+      "loadoutDiff": [],
+      "startHealth": 20,
+      "startFood": 20,
+      "spawnSeenMs": 51,
+      "emergingSeen": true,
+      "live": {
+        "outcome": "win",
+        "reason": "warden_dead",
+        "ticks": 1007,
+        "wallS": 50.4,
+        "plan": {
+          "type": "pillar",
+          "site": [
+            1305,
+            7,
+            1048
+          ],
+          "candidates": 230,
+          "shots": 31,
+          "events": {
+            "type": "pillar",
+            "site": [
+              67,
+              12,
+              67
+            ],
+            "size": 22,
+            "candidates": 230,
+            "chosenAt": 27,
+            "readyAt": 248,
+            "firstShotAt": 270,
+            "shots": 31,
+            "distractions": 1,
+            "refreshes": 0,
+            "calls": 0,
+            "arrowCalls": 0,
+            "excursions": 0,
+            "lureExtends": 0,
+            "advances": 0,
+            "trips": 0,
+            "replans": 0,
+            "rejected": 0,
+            "lineRejected": 0
+          }
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 21
+          },
+          {
+            "phase": "goto",
+            "tick": 28
+          },
+          {
+            "phase": "build",
+            "tick": 29
+          },
+          {
+            "phase": "engage",
+            "tick": 249
+          }
+        ],
+        "used": {
+          "wool": 22,
+          "snowball": 1,
+          "arrow": 35
+        },
+        "gained": {},
+        "uses": {
+          "activate": {
+            "snowball": 1,
+            "bow": 43
+          },
+          "releases": 43,
+          "throwOrders": [
+            {
+              "t": 134,
+              "using": null,
+              "delay": 0,
+              "held": "wool",
+              "snowballs": 16
+            }
+          ],
+          "throwOrderCount": 1
+        },
+        "arrowsSeen": 36,
+        "snowballsSeen": [
+          {
+            "t": 135,
+            "at": [
+              1305.5,
+              19.4,
+              1048.5
+            ]
+          }
+        ],
+        "hits": 31,
+        "wardenHp": 0,
+        "damageTaken": 0,
+        "damage": [],
+        "botHp": 20,
+        "tendrils": 17,
+        "charges": 0,
+        "firstAngryTick": 299,
+        "poses": {
+          "emerging": 134,
+          "sniffing": 104,
+          "standing": 685,
+          "roaring": 84
+        },
+        "dug": false,
+        "distance": {
+          "min": 9.9,
+          "max": 29.1
+        },
+        "outOfView": [],
+        "angerEverySecond": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          9,
+          8,
+          7,
+          6,
+          5,
+          4,
+          133,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149
+        ],
+        "serverWardenStates": 313,
+        "serverMaxAnger": 150,
+        "serverFirstAngryTick": 280,
+        "timing": {
+          "n": 1007,
+          "p50": 0.06,
+          "p99": 0.28,
+          "p999": 0.44,
+          "max": 0.4476589999976568,
+          "mean": 0.06476023435963053,
+          "over2ms": 0
+        },
+        "snapshot": {
+          "origin": [
+            1238,
+            -5,
+            981
+          ],
+          "size": [
+            128,
+            64,
+            128
+          ],
+          "chunks": 81,
+          "unloadedChunks": 4
+        },
+        "adapter": {
+          "errors": 0,
+          "lastError": null,
+          "digFails": 0,
+          "lastDigError": null,
+          "stopError": null
+        },
+        "hpTrace": [
+          {
+            "t": 281,
+            "hp": 482,
+            "dmg": 18
+          },
+          {
+            "t": 303,
+            "hp": 469,
+            "dmg": 13
+          },
+          {
+            "t": 326,
+            "hp": 455,
+            "dmg": 14
+          },
+          {
+            "t": 347,
+            "hp": 438,
+            "dmg": 17
+          },
+          {
+            "t": 369,
+            "hp": 418,
+            "dmg": 20
+          },
+          {
+            "t": 391,
+            "hp": 402,
+            "dmg": 16
+          },
+          {
+            "t": 459,
+            "hp": 394,
+            "dmg": 8
+          },
+          {
+            "t": 481,
+            "hp": 380,
+            "dmg": 14
+          },
+          {
+            "t": 503,
+            "hp": 361,
+            "dmg": 19
+          },
+          {
+            "t": 525,
+            "hp": 341,
+            "dmg": 20
+          },
+          {
+            "t": 547,
+            "hp": 326,
+            "dmg": 15
+          },
+          {
+            "t": 569,
+            "hp": 309,
+            "dmg": 17
+          },
+          {
+            "t": 591,
+            "hp": 295,
+            "dmg": 14
+          },
+          {
+            "t": 613,
+            "hp": 279,
+            "dmg": 16
+          },
+          {
+            "t": 635,
+            "hp": 260,
+            "dmg": 19
+          },
+          {
+            "t": 657,
+            "hp": 247,
+            "dmg": 13
+          },
+          {
+            "t": 679,
+            "hp": 233,
+            "dmg": 14
+          },
+          {
+            "t": 701,
+            "hp": 220,
+            "dmg": 13
+          },
+          {
+            "t": 723,
+            "hp": 202,
+            "dmg": 18
+          },
+          {
+            "t": 745,
+            "hp": 183,
+            "dmg": 19
+          },
+          {
+            "t": 767,
+            "hp": 167,
+            "dmg": 16
+          },
+          {
+            "t": 789,
+            "hp": 153,
+            "dmg": 14
+          },
+          {
+            "t": 811,
+            "hp": 139,
+            "dmg": 14
+          },
+          {
+            "t": 833,
+            "hp": 125,
+            "dmg": 14
+          },
+          {
+            "t": 855,
+            "hp": 108,
+            "dmg": 17
+          },
+          {
+            "t": 877,
+            "hp": 89,
+            "dmg": 19
+          },
+          {
+            "t": 899,
+            "hp": 70,
+            "dmg": 19
+          },
+          {
+            "t": 921,
+            "hp": 54,
+            "dmg": 16
+          },
+          {
+            "t": 943,
+            "hp": 37,
+            "dmg": 17
+          },
+          {
+            "t": 965,
+            "hp": 24,
+            "dmg": 13
+          },
+          {
+            "t": 987,
+            "hp": 6,
+            "dmg": 18
+          }
+        ]
+      },
+      "sim": {
+        "outcome": "win",
+        "ticks": 955,
+        "plan": {
+          "type": "pillar",
+          "site": [
+            1305,
+            7,
+            1048
+          ],
+          "candidates": 230,
+          "shots": 30
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 21
+          },
+          {
+            "phase": "goto",
+            "tick": 28
+          },
+          {
+            "phase": "build",
+            "tick": 29
+          },
+          {
+            "phase": "engage",
+            "tick": 249
+          }
+        ],
+        "arrowsShot": 33,
+        "arrowsHit": 30,
+        "snowballs": 1,
+        "blocksPlaced": 22,
+        "blocksBroken": 0,
+        "damageTaken": 0,
+        "booms": 0,
+        "boomHits": 0,
+        "melees": 0,
+        "firstAngryTick": 281,
+        "firstAngryServerTick": 279,
+        "used": {
+          "arrow": 33,
+          "wool": 22,
+          "snowball": 1
+        },
+        "uses": {
+          "activate": {
+            "snowball": 1,
+            "bow": 37
+          },
+          "releases": 37,
+          "throwOrders": [
+            {
+              "t": 136,
+              "using": null,
+              "delay": 0,
+              "held": "wool",
+              "snowballs": 16
+            }
+          ],
+          "throwOrderCount": 1
+        },
+        "timing": {
+          "n": 955,
+          "p50": 0.01,
+          "p99": 0.26,
+          "p999": 0.815046000003349,
+          "max": 0.815046000003349,
+          "mean": 0.018621631413704293,
+          "over2ms": 0
+        }
+      },
+      "divergence": {
+        "sameOutcome": true,
+        "samePlanType": true,
+        "samePlanSite": true,
+        "killTicks": {
+          "live": 1007,
+          "sim": 955
+        },
+        "killRatio": 1.05,
+        "shots": {
+          "live": 31,
+          "sim": 30
+        },
+        "arrows": {
+          "live": 36,
+          "sim": 33
+        },
+        "snowballs": {
+          "live": 1,
+          "sim": 1
+        },
+        "activate": {
+          "live": {
+            "snowball": 1,
+            "bow": 43
+          },
+          "sim": {
+            "snowball": 1,
+            "bow": 37
+          }
+        },
+        "hits": {
+          "live": 31,
+          "sim": 30
+        },
+        "damage": {
+          "live": 0,
+          "sim": 0
+        },
+        "firstAngry": {
+          "live": 299,
+          "sim": 281,
+          "liveServer": 280,
+          "simServer": 279
+        },
+        "phaseTicks": {
+          "verify": {
+            "live": 21,
+            "sim": 21
+          },
+          "goto": {
+            "live": 28,
+            "sim": 28
+          },
+          "build": {
+            "live": 29,
+            "sim": 29
+          },
+          "engage": {
+            "live": 249,
+            "sim": 249
+          }
+        }
+      }
+    },
+    {
+      "seed": "val19",
+      "tier": "T0",
+      "difficulty": "normal",
+      "origin": [
+        1512,
+        0,
+        1000
+      ],
+      "arena": {
+        "size": [
+          96,
+          38,
+          84
+        ],
+        "meta": {
+          "innerX": 60,
+          "innerZ": 48,
+          "ceilMin": 12,
+          "ceilMax": 25,
+          "houses": 4,
+          "lowDoors": 5,
+          "towers": 3,
+          "walkways": 2,
+          "chambers": 1,
+          "wardenReachable": 2258
+        }
+      },
+      "engine": "wasm",
+      "prepare": {
+        "kind": "sim",
+        "ms": 148.55260400000043,
+        "detail": {
+          "episodes": 1,
+          "ticks": 900,
+          "ms": 148.33034100000077
+        }
+      },
+      "potionWire": true,
+      "build": {
+        "commands": 583,
+        "boxes": {
+          "bedrock": 6,
+          "bricks": 63,
+          "sculk": 23,
+          "air": 476,
+          "shrieker": 1
+        },
+        "size": [
+          98,
+          40,
+          86
+        ],
+        "filled": 583,
+        "errors": [],
+        "ms": 1063
+      },
+      "compare": {
+        "cells": 337120,
+        "mismatches": 0,
+        "unloaded": 0,
+        "examples": []
+      },
+      "loadoutDiff": [],
+      "startHealth": 20,
+      "startFood": 20,
+      "spawnSeenMs": 50,
+      "emergingSeen": true,
+      "live": {
+        "outcome": "win",
+        "reason": "warden_dead",
+        "ticks": 2100,
+        "wallS": 104.9,
+        "plan": {
+          "type": "tunnel",
+          "site": [
+            1559,
+            7,
+            1064
+          ],
+          "candidates": 219,
+          "shots": 41,
+          "events": {
+            "type": "tunnel",
+            "site": [
+              62,
+              12,
+              85
+            ],
+            "size": 16,
+            "candidates": 219,
+            "chosenAt": 22,
+            "readyAt": 771,
+            "firstShotAt": 1179,
+            "shots": 41,
+            "distractions": 1,
+            "refreshes": 0,
+            "calls": 0,
+            "arrowCalls": 0,
+            "excursions": 2,
+            "lureExtends": 0,
+            "advances": 0,
+            "trips": 0,
+            "replans": 0,
+            "rejected": 0,
+            "lineRejected": 0
+          }
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 22
+          },
+          {
+            "phase": "goto",
+            "tick": 23
+          },
+          {
+            "phase": "build",
+            "tick": 104
+          },
+          {
+            "phase": "engage",
+            "tick": 772
+          }
+        ],
+        "used": {
+          "snowball": 1,
+          "arrow": 44
+        },
+        "gained": {
+          "cobbled_deepslate": 32
+        },
+        "uses": {
+          "activate": {
+            "snowball": 1,
+            "bow": 47
+          },
+          "releases": 47,
+          "throwOrders": [
+            {
+              "t": 432,
+              "using": null,
+              "delay": 0,
+              "held": "iron_pickaxe",
+              "snowballs": 16
+            }
+          ],
+          "throwOrderCount": 1
+        },
+        "arrowsSeen": 45,
+        "snowballsSeen": [
+          {
+            "t": 433,
+            "at": [
+              1559.5,
+              8.2,
+              1072.1
+            ]
+          }
+        ],
+        "hits": 40,
+        "wardenHp": 0,
+        "damageTaken": 0,
+        "damage": [],
+        "botHp": 20,
+        "tendrils": 26,
+        "charges": 0,
+        "firstAngryTick": 1199,
+        "poses": {
+          "emerging": 134,
+          "sniffing": 443,
+          "standing": 1437,
+          "roaring": 86
+        },
+        "dug": false,
+        "distance": {
+          "min": 1.4,
+          "max": 25.6
+        },
+        "outOfView": [],
+        "angerEverySecond": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          9,
+          8,
+          7,
+          6,
+          5,
+          4,
+          3,
+          2,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          9,
+          8,
+          7,
+          6,
+          40,
+          39,
+          38,
+          37,
+          36,
+          70,
+          69,
+          68,
+          67,
+          76,
+          75,
+          74,
+          73,
+          72,
+          71,
+          149,
+          148,
+          147,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149
+        ],
+        "serverWardenStates": 696,
+        "serverMaxAnger": 150,
+        "serverFirstAngryTick": 1186,
+        "timing": {
+          "n": 2100,
+          "p50": 0.06,
+          "p99": 0.21,
+          "p999": 0.45,
+          "max": 0.5570470000093337,
+          "mean": 0.06176462428569461,
+          "over2ms": 0
+        },
+        "snapshot": {
+          "origin": [
+            1497,
+            -5,
+            979
+          ],
+          "size": [
+            128,
+            64,
+            128
+          ],
+          "chunks": 81,
+          "unloadedChunks": 3
+        },
+        "adapter": {
+          "errors": 0,
+          "lastError": null,
+          "digFails": 0,
+          "lastDigError": null,
+          "stopError": null
+        },
+        "hpTrace": [
+          {
+            "t": 1187,
+            "hp": 487,
+            "dmg": 13
+          },
+          {
+            "t": 1245,
+            "hp": 474,
+            "dmg": 13
+          },
+          {
+            "t": 1267,
+            "hp": 460,
+            "dmg": 14
+          },
+          {
+            "t": 1288,
+            "hp": 450,
+            "dmg": 10
+          },
+          {
+            "t": 1309,
+            "hp": 437,
+            "dmg": 13
+          },
+          {
+            "t": 1331,
+            "hp": 428,
+            "dmg": 9
+          },
+          {
+            "t": 1353,
+            "hp": 417,
+            "dmg": 11
+          },
+          {
+            "t": 1375,
+            "hp": 408,
+            "dmg": 9
+          },
+          {
+            "t": 1397,
+            "hp": 394,
+            "dmg": 14
+          },
+          {
+            "t": 1419,
+            "hp": 383,
+            "dmg": 11
+          },
+          {
+            "t": 1441,
+            "hp": 370,
+            "dmg": 13
+          },
+          {
+            "t": 1463,
+            "hp": 356,
+            "dmg": 14
+          },
+          {
+            "t": 1485,
+            "hp": 343,
+            "dmg": 13
+          },
+          {
+            "t": 1507,
+            "hp": 331,
+            "dmg": 12
+          },
+          {
+            "t": 1529,
+            "hp": 320,
+            "dmg": 11
+          },
+          {
+            "t": 1551,
+            "hp": 307,
+            "dmg": 13
+          },
+          {
+            "t": 1573,
+            "hp": 297,
+            "dmg": 10
+          },
+          {
+            "t": 1595,
+            "hp": 285,
+            "dmg": 12
+          },
+          {
+            "t": 1617,
+            "hp": 273,
+            "dmg": 12
+          },
+          {
+            "t": 1639,
+            "hp": 262,
+            "dmg": 11
+          },
+          {
+            "t": 1661,
+            "hp": 251,
+            "dmg": 11
+          },
+          {
+            "t": 1683,
+            "hp": 237,
+            "dmg": 14
+          },
+          {
+            "t": 1705,
+            "hp": 225,
+            "dmg": 12
+          },
+          {
+            "t": 1727,
+            "hp": 211,
+            "dmg": 14
+          },
+          {
+            "t": 1749,
+            "hp": 200,
+            "dmg": 11
+          },
+          {
+            "t": 1771,
+            "hp": 188,
+            "dmg": 12
+          },
+          {
+            "t": 1793,
+            "hp": 175,
+            "dmg": 13
+          },
+          {
+            "t": 1815,
+            "hp": 162,
+            "dmg": 13
+          },
+          {
+            "t": 1837,
+            "hp": 148,
+            "dmg": 14
+          },
+          {
+            "t": 1859,
+            "hp": 136,
+            "dmg": 12
+          },
+          {
+            "t": 1881,
+            "hp": 122,
+            "dmg": 14
+          },
+          {
+            "t": 1903,
+            "hp": 111,
+            "dmg": 11
+          },
+          {
+            "t": 1925,
+            "hp": 98,
+            "dmg": 13
+          },
+          {
+            "t": 1947,
+            "hp": 84,
+            "dmg": 14
+          },
+          {
+            "t": 1969,
+            "hp": 71,
+            "dmg": 13
+          },
+          {
+            "t": 1991,
+            "hp": 58,
+            "dmg": 13
+          },
+          {
+            "t": 2014,
+            "hp": 44,
+            "dmg": 14
+          },
+          {
+            "t": 2035,
+            "hp": 34,
+            "dmg": 10
+          },
+          {
+            "t": 2057,
+            "hp": 22,
+            "dmg": 12
+          },
+          {
+            "t": 2079,
+            "hp": 11,
+            "dmg": 11
+          }
+        ]
+      },
+      "sim": {
+        "outcome": "win",
+        "ticks": 1734,
+        "plan": {
+          "type": "tunnel",
+          "site": [
+            1559,
+            7,
+            1064
+          ],
+          "candidates": 219,
+          "shots": 44
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 22
+          },
+          {
+            "phase": "goto",
+            "tick": 23
+          },
+          {
+            "phase": "build",
+            "tick": 104
+          },
+          {
+            "phase": "engage",
+            "tick": 761
+          }
+        ],
+        "arrowsShot": 44,
+        "arrowsHit": 44,
+        "snowballs": 0,
+        "blocksPlaced": 0,
+        "blocksBroken": 32,
+        "damageTaken": 0,
+        "booms": 0,
+        "boomHits": 0,
+        "melees": 0,
+        "firstAngryTick": 621,
+        "firstAngryServerTick": 611,
+        "used": {
+          "arrow": 44
+        },
+        "uses": {
+          "activate": {
+            "bow": 45
+          },
+          "releases": 45,
+          "throwOrders": [],
+          "throwOrderCount": 0
+        },
+        "timing": {
+          "n": 1734,
+          "p50": 0.01,
+          "p99": 0.1,
+          "p999": 0.4,
+          "max": 0.42911800000001676,
+          "mean": 0.010373551903082801,
+          "over2ms": 0
+        }
+      },
+      "divergence": {
+        "sameOutcome": true,
+        "samePlanType": true,
+        "samePlanSite": true,
+        "killTicks": {
+          "live": 2100,
+          "sim": 1734
+        },
+        "killRatio": 1.21,
+        "shots": {
+          "live": 41,
+          "sim": 44
+        },
+        "arrows": {
+          "live": 45,
+          "sim": 44
+        },
+        "snowballs": {
+          "live": 1,
+          "sim": 0
+        },
+        "activate": {
+          "live": {
+            "snowball": 1,
+            "bow": 47
+          },
+          "sim": {
+            "bow": 45
+          }
+        },
+        "hits": {
+          "live": 40,
+          "sim": 44
+        },
+        "damage": {
+          "live": 0,
+          "sim": 0
+        },
+        "firstAngry": {
+          "live": 1199,
+          "sim": 621,
+          "liveServer": 1186,
+          "simServer": 611
+        },
+        "phaseTicks": {
+          "verify": {
+            "live": 22,
+            "sim": 22
+          },
+          "goto": {
+            "live": 23,
+            "sim": 23
+          },
+          "build": {
+            "live": 104,
+            "sim": 104
+          },
+          "engage": {
+            "live": 772,
+            "sim": 761
+          }
+        }
+      }
+    },
+    {
+      "seed": "val0",
+      "tier": "T2",
+      "difficulty": "hard",
+      "origin": [
+        1768,
+        0,
+        1000
+      ],
+      "arena": {
+        "size": [
+          93,
+          34,
+          95
+        ],
+        "meta": {
+          "innerX": 57,
+          "innerZ": 59,
+          "ceilMin": 14,
+          "ceilMax": 21,
+          "houses": 4,
+          "lowDoors": 4,
+          "towers": 1,
+          "walkways": 2,
+          "chambers": 0,
+          "wardenReachable": 2851
+        }
+      },
+      "engine": "wasm",
+      "prepare": {
+        "kind": "sim",
+        "ms": 148.55260400000043,
+        "detail": {
+          "episodes": 1,
+          "ticks": 900,
+          "ms": 148.33034100000077
+        }
+      },
+      "potionWire": true,
+      "build": {
+        "commands": 479,
+        "boxes": {
+          "bedrock": 6,
+          "bricks": 52,
+          "sculk": 26,
+          "air": 382,
+          "shrieker": 1
+        },
+        "size": [
+          95,
+          36,
+          97
+        ],
+        "filled": 479,
+        "errors": [],
+        "ms": 870
+      },
+      "compare": {
+        "cells": 331740,
+        "mismatches": 0,
+        "unloaded": 0,
+        "examples": []
+      },
+      "loadoutDiff": [],
+      "startHealth": 20,
+      "startFood": 20,
+      "spawnSeenMs": 21,
+      "emergingSeen": true,
+      "live": {
+        "outcome": "win",
+        "reason": "warden_dead",
+        "ticks": 1350,
+        "wallS": 67.5,
+        "plan": {
+          "type": "tunnel",
+          "site": [
+            1809,
+            7,
+            1019
+          ],
+          "candidates": 227,
+          "shots": 31,
+          "events": {
+            "type": "tunnel",
+            "site": [
+              59,
+              12,
+              43
+            ],
+            "size": 16,
+            "candidates": 227,
+            "chosenAt": 24,
+            "readyAt": 376,
+            "firstShotAt": 476,
+            "shots": 31,
+            "distractions": 0,
+            "refreshes": 0,
+            "calls": 0,
+            "arrowCalls": 0,
+            "excursions": 1,
+            "lureExtends": 0,
+            "advances": 0,
+            "trips": 0,
+            "replans": 0,
+            "rejected": 0,
+            "lineRejected": 0
+          }
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 24
+          },
+          {
+            "phase": "goto",
+            "tick": 25
+          },
+          {
+            "phase": "build",
+            "tick": 86
+          },
+          {
+            "phase": "engage",
+            "tick": 377
+          }
+        ],
+        "used": {},
+        "gained": {
+          "cobbled_deepslate": 32
+        },
+        "uses": {
+          "activate": {
+            "bow": 35
+          },
+          "releases": 35,
+          "throwOrders": [],
+          "throwOrderCount": 0
+        },
+        "arrowsSeen": 33,
+        "snowballsSeen": [],
+        "hits": 30,
+        "wardenHp": 0,
+        "damageTaken": 0,
+        "damage": [],
+        "botHp": 20,
+        "tendrils": 16,
+        "charges": 0,
+        "firstAngryTick": 499,
+        "poses": {
+          "emerging": 135,
+          "standing": 1130,
+          "roaring": 85
+        },
+        "dug": false,
+        "distance": {
+          "min": 12.4,
+          "max": 43.3
+        },
+        "outOfView": [],
+        "angerEverySecond": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          129,
+          129,
+          129,
+          129,
+          129,
+          128,
+          127,
+          126,
+          125,
+          124,
+          123,
+          149,
+          149,
+          148,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149,
+          149
+        ],
+        "serverWardenStates": 303,
+        "serverMaxAnger": 150,
+        "serverFirstAngryTick": 488,
+        "timing": {
+          "n": 1350,
+          "p50": 0.06,
+          "p99": 0.24,
+          "p999": 0.44,
+          "max": 0.6407000000181142,
+          "mean": 0.06427763111027027,
+          "over2ms": 0
+        },
+        "snapshot": {
+          "origin": [
+            1750,
+            -5,
+            976
+          ],
+          "size": [
+            128,
+            64,
+            128
+          ],
+          "chunks": 72,
+          "unloadedChunks": 0
+        },
+        "adapter": {
+          "errors": 0,
+          "lastError": null,
+          "digFails": 0,
+          "lastDigError": null,
+          "stopError": null
+        },
+        "hpTrace": [
+          {
+            "t": 488,
+            "hp": 483,
+            "dmg": 17
+          },
+          {
+            "t": 714,
+            "hp": 463,
+            "dmg": 20
+          },
+          {
+            "t": 736,
+            "hp": 450,
+            "dmg": 13
+          },
+          {
+            "t": 758,
+            "hp": 431,
+            "dmg": 19
+          },
+          {
+            "t": 780,
+            "hp": 413,
+            "dmg": 18
+          },
+          {
+            "t": 802,
+            "hp": 398,
+            "dmg": 15
+          },
+          {
+            "t": 824,
+            "hp": 378,
+            "dmg": 20
+          },
+          {
+            "t": 846,
+            "hp": 361,
+            "dmg": 17
+          },
+          {
+            "t": 868,
+            "hp": 343,
+            "dmg": 18
+          },
+          {
+            "t": 890,
+            "hp": 324,
+            "dmg": 19
+          },
+          {
+            "t": 912,
+            "hp": 311,
+            "dmg": 13
+          },
+          {
+            "t": 934,
+            "hp": 298,
+            "dmg": 13
+          },
+          {
+            "t": 956,
+            "hp": 283,
+            "dmg": 15
+          },
+          {
+            "t": 978,
+            "hp": 270,
+            "dmg": 13
+          },
+          {
+            "t": 1000,
+            "hp": 257,
+            "dmg": 13
+          },
+          {
+            "t": 1022,
+            "hp": 243,
+            "dmg": 14
+          },
+          {
+            "t": 1044,
+            "hp": 229,
+            "dmg": 14
+          },
+          {
+            "t": 1066,
+            "hp": 215,
+            "dmg": 14
+          },
+          {
+            "t": 1088,
+            "hp": 199,
+            "dmg": 16
+          },
+          {
+            "t": 1110,
+            "hp": 178,
+            "dmg": 21
+          },
+          {
+            "t": 1132,
+            "hp": 162,
+            "dmg": 16
+          },
+          {
+            "t": 1154,
+            "hp": 148,
+            "dmg": 14
+          },
+          {
+            "t": 1176,
+            "hp": 128,
+            "dmg": 20
+          },
+          {
+            "t": 1198,
+            "hp": 109,
+            "dmg": 19
+          },
+          {
+            "t": 1220,
+            "hp": 90,
+            "dmg": 19
+          },
+          {
+            "t": 1242,
+            "hp": 74,
+            "dmg": 16
+          },
+          {
+            "t": 1264,
+            "hp": 57,
+            "dmg": 17
+          },
+          {
+            "t": 1286,
+            "hp": 40,
+            "dmg": 17
+          },
+          {
+            "t": 1308,
+            "hp": 24,
+            "dmg": 16
+          },
+          {
+            "t": 1330,
+            "hp": 8,
+            "dmg": 16
+          }
+        ]
+      },
+      "sim": {
+        "outcome": "win",
+        "ticks": 1288,
+        "plan": {
+          "type": "tunnel",
+          "site": [
+            1809,
+            7,
+            1019
+          ],
+          "candidates": 227,
+          "shots": 31
+        },
+        "phases": [
+          {
+            "phase": "analyze",
+            "tick": 0
+          },
+          {
+            "phase": "verify",
+            "tick": 24
+          },
+          {
+            "phase": "goto",
+            "tick": 25
+          },
+          {
+            "phase": "build",
+            "tick": 86
+          },
+          {
+            "phase": "engage",
+            "tick": 360
+          }
+        ],
+        "arrowsShot": 38,
+        "arrowsHit": 31,
+        "snowballs": 0,
+        "blocksPlaced": 0,
+        "blocksBroken": 32,
+        "damageTaken": 0,
+        "booms": 0,
+        "boomHits": 0,
+        "melees": 0,
+        "firstAngryTick": 501,
+        "firstAngryServerTick": 492,
+        "used": {},
+        "uses": {
+          "activate": {
+            "bow": 40
+          },
+          "releases": 40,
+          "throwOrders": [],
+          "throwOrderCount": 0
+        },
+        "timing": {
+          "n": 1288,
+          "p50": 0.01,
+          "p99": 0.12,
+          "p999": 0.41,
+          "max": 0.47081800003070384,
+          "mean": 0.01284012034129039,
+          "over2ms": 0
+        }
+      },
+      "divergence": {
+        "sameOutcome": true,
+        "samePlanType": true,
+        "samePlanSite": true,
+        "killTicks": {
+          "live": 1350,
+          "sim": 1288
+        },
+        "killRatio": 1.05,
+        "shots": {
+          "live": 31,
+          "sim": 31
+        },
+        "arrows": {
+          "live": 33,
+          "sim": 38
+        },
+        "snowballs": {
+          "live": 0,
+          "sim": 0
+        },
+        "activate": {
+          "live": {
+            "bow": 35
+          },
+          "sim": {
+            "bow": 40
+          }
+        },
+        "hits": {
+          "live": 30,
+          "sim": 31
+        },
+        "damage": {
+          "live": 0,
+          "sim": 0
+        },
+        "firstAngry": {
+          "live": 499,
+          "sim": 501,
+          "liveServer": 488,
+          "simServer": 492
+        },
+        "phaseTicks": {
+          "verify": {
+            "live": 24,
+            "sim": 24
+          },
+          "goto": {
+            "live": 25,
+            "sim": 25
+          },
+          "build": {
+            "live": 86,
+            "sim": 86
+          },
+          "engage": {
+            "live": 377,
+            "sim": 360
+          }
+        }
+      }
+    }
+  ]
+}
