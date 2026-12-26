@@ -1,21 +1,22 @@
 /**
- * Looking for a landscape in the Nether: from stop to stop in the rock, and at every stop one look down
- * from the edge of the widest cave around (stages/fortress.js does the same for its own map). One call is one stretch of
- * the way; the caller asks again until `seen` says yes.
+ * Looking for a landscape in the Nether: on foot over open ground from one white spot of the map to the next, looking
+ * around all the way; where there is only rock, one look from the edge of the widest cave around. One call is one stretch
+ * of the way; the caller asks again until `look` says yes.
  */
+import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
 import { hot, leg, price } from "../nether/roam.js";
 import { skylight } from "../stages/fortress.js";
 
-const CELL = 176, VIEW = 112; // a forest is wider than the gap between two looks
-/** Nobody hunts us and the fortress is behind: the open ground is as good as a tunnel, five times faster and free of charge. */
-const away = (c) => (hot(c) ? {} : { cave: 6, openAir: 6, extra: price(c, [70, 22]) });
+const CELL = 96, VIEW = 72, STEP = 32; // the grid of the map, how far a look counts, how often looks are written down
+/** Nobody hunts us and the fortress is behind: on foot over open ground it is five times faster than a tunnel, and there is something to see. */
+const way = (c) => (hot(c) ? { mode: "mole" } : { mode: "walk", plan: { extra: price(c, [120, 40]) } });
 /** Every metre up or down is a metre of tunnel and two uses of a pickaxe: stay about where we are, above the lava sea. */
 const level = (c, g) => { const y = Math.max(50, Math.min(100, c.nav.feet().y)); return { done: g.done, h: (a, b, d) => g.h(a, b, d) + Math.max(0, Math.abs(b - y) - 10) * 8 }; };
 const far = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
 
 /** @param look () => bool: scan for it and say whether it is in sight; called often, about once a second */
-export async function scout(c, { key, look, limit = 60 }) {
+export async function scout(c, { key, look, limit = 160 }) {
   const m = c.memory;
   const been = m[key] ?? [];
   if (been.length > limit) return false;
@@ -23,7 +24,7 @@ export async function scout(c, { key, look, limit = 60 }) {
   // the nearest square that no look has covered yet
   let to = null;
   const X = Math.floor(me.x / CELL), Z = Math.floor(me.z / CELL);
-  for (let i = X - 5; i <= X + 5; i++) for (let k = Z - 5; k <= Z + 5; k++) {
+  for (let i = X - 7; i <= X + 7; i++) for (let k = Z - 7; k <= Z + 7; k++) {
     const p = { x: (i + 0.5) * CELL, z: (k + 0.5) * CELL };
     if (been.some((b) => far(b, p) < VIEW)) continue;
     const s = far(p, me) + 0.25 * far(p, home);
@@ -35,18 +36,40 @@ export async function scout(c, { key, look, limit = 60 }) {
   const cage = c.sight.known("spawner").find((p) => far(p, me) < 28 && Math.abs(p.y - me.y) < 24);
   if (cage) await clearOf(c, cage, 48);
   let last = 0, hit = false;
-  const see = () => { if (c.ticks - last >= 20) { last = c.ticks; wary(c); hit = !!look(); } return hit; };
-  const here = () => far(c.nav.feet(), to) <= 40;
-  const ok = here() || (await leg(c, level(c, goal.xz(to, 30)), { timeout: 3000, until: () => see() || (c.bot.entity.onGround && been.length > 0 && !been.some((b) => far(b, c.nav.feet()) < CELL)), plan: away(c) }));
-  if (!hit) hit = await skylight(c, () => { last = -99; return see(); });
+  const seen = (p) => been.some((b) => far(b, p) < VIEW);
+  const see = () => {
+    if (c.ticks - last < 20) return hit;
+    last = c.ticks;
+    wary(c);
+    hit = !!look();
+    const p = c.nav.feet();
+    if (!hit && !been.some((b) => far(b, p) < STEP) && vista(c) >= 14) been.push({ x: p.x, z: p.z });
+    return hit;
+  };
+  const n = been.length;
+  const ok = await leg(c, level(c, goal.xz(to, 24)), { timeout: 2400, until: () => see() || (c.bot.entity.onGround && seen(to)), ...way(c) });
   const p = c.nav.feet();
-  if (!hit) {
-    been.push({ x: p.x, z: p.z });
-    if (!ok && far(p, me) < 16) been.push({ x: Math.round(to.x), z: Math.round(to.z) }); // no way there
-    c.remember({ [key]: been });
+  if (!hit && !seen(to)) {
+    // there was only rock on the way: out to the edge of the nearest cave
+    if (ok) hit = await skylight(c, () => { last = -99; return see(); });
+    if (!hit) been.push({ x: Math.round(to.x), z: Math.round(to.z) });
   }
-  c.journal.log("scout", { what: key, stops: been.length, to: [to.x, to.z], ok: !!ok, hit, pos: c.where(), ticks: c.ticks });
+  c.remember({ [key]: been });
+  c.journal.log("scout", { what: key, stops: been.length, looks: been.length - n, to: [to.x, to.z], ok: !!ok, hit, pos: c.where(), ticks: c.ticks });
   return true;
+}
+
+/** How far it is to the walls around, on the average: in a tunnel or a pit a look is worth nothing. */
+function vista(c) {
+  const C = c.cells.refresh(), e = c.act.eye();
+  let sum = 0;
+  for (let i = 0; i < 12; i++) for (const d of [0, 0.3]) {
+    const X = Math.cos(i * Math.PI / 6), Z = Math.sin(i * Math.PI / 6);
+    let k = 1;
+    for (; k < 64; k += 1.5) if (!(C.at(Math.floor(e.x + X * k), Math.floor(e.y - d * k), Math.floor(e.z + Z * k)) & F.PASS)) break;
+    sum += k;
+  }
+  return sum / 24;
 }
 
 /** Cages in sight, and places where blazes hover: they never leave their own. */
