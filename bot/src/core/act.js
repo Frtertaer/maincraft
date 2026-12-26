@@ -269,6 +269,8 @@ export class Act {
       try {
         await ctx.nav.go(goal.near(p, 1), { mode, timeout: 160, stall: 100, plan: { maxNodes: 4000 }, soft: true, until: () => !bot.entities[d.id] });
         await ctx.tick(6);
+        // from beside the hands do not reach what lies a step lower: right onto it
+        if (bot.entities[d.id]) { const q = bot.entities[d.id].position; await ctx.nav.go(goal.at(new Vec3(Math.floor(q.x), Math.floor(q.y + 0.1), Math.floor(q.z))), { mode, timeout: 100, stall: 60, plan: { maxNodes: 3000 }, soft: true, until: () => !bot.entities[d.id] }); await ctx.tick(4); }
       } catch (e) { if (!(e instanceof Fail)) throw e; }
       if (bot.entities[d.id]) seen.add(d.id);
     }

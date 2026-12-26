@@ -8,7 +8,7 @@ import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
 import { TOOLSTONE } from "../core/inv.js";
-import { MOBS } from "../core/survive.js";
+import { MOBS, screams } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
 import { escape, flow, magma, touched } from "./lava.js";
@@ -46,6 +46,7 @@ export function install(c) {
     if (c.dimension !== "nether") return usual(threat);
     const e = c.bot.entities[threat.id];
     if (!e) return;
+    if (threat.name === "enderman") return stare(c, e);
     if (threat.name === "blaze" && s.gap(e) > 3) {
       // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
       const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));
@@ -102,6 +103,7 @@ export function install(c) {
     if (!s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
     if (touched(c)) return { kind: "lava" }; // before everything else: the feet can be on dry stone while the body burns
     if (t) return t;
+    if ((s.cool.get("mob") ?? -1) <= c.ticks && !c.perch?.up() && exposed(c)) { const e = angry(c); if (e) return { kind: "mob", name: "enderman", id: e.id, d: +e.position.distanceTo(c.bot.entity.position).toFixed(1) }; }
     if ((s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c))) return { kind: "lava", what: "flow" };
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
@@ -330,6 +332,33 @@ export async function balcony(c, look) {
     if (saw) return true;
   }
   return false;
+}
+
+/** The nearest enderman that is after us. */
+const angry = (c) => Object.values(c.bot.entities).filter((q) => q.name === "enderman" && q.isValid && c.survive.gap(q) < 4 && screams(c, q) && c.survive.canSee(q)).sort((a, b) => c.survive.gap(a) - c.survive.gap(b))[0];
+/** Is there room for something three blocks tall within reach of its arms? */
+function exposed(c) {
+  const C = c.cells, f = c.nav.feet();
+  for (let x = f.x - 1; x <= f.x + 1; x++) for (let z = f.z - 1; z <= f.z + 1; z++) for (const y of [f.y - 1, f.y, f.y + 1]) if ([0, 1, 2].every((h) => C.at(x, y + h, z) & F.PASS)) return true;
+  return false;
+}
+
+/**
+ * An angry enderman at arm's length: it freezes while it is looked in the eyes and jumps away when that happens from less than
+ * four blocks. The seconds until it is back are enough for a hole with a lid.
+ */
+async function stare(c, e) {
+  c.nav.halt();
+  const t0 = c.ticks, hp = c.bot.health;
+  for (let t = 0, calm = 0; t < 60 && calm < 3; t++) {
+    const q = angry(c);
+    calm = q ? 0 : calm + 1;
+    if (q) await c.bot.lookAt(q.position.offset(0, 2.55, 0), true);
+    await c.tick();
+  }
+  const ok = (await burrow(c)) || (await c.nav.bunker());
+  c.journal.log("survive", { what: "stare", mob: "enderman", ok, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), ticks: c.ticks - t0, at: c.where() });
+  if (ok) await c.survive.rest({ min: 10, max: 1500, to: 19 });
 }
 
 /** Stand still, face the ghast and return its fireballs. Ends when it is dead, gone or out of sight for a while. */

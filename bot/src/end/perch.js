@@ -7,11 +7,11 @@ import vec3 from "vec3";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
 import { screams } from "../core/survive.js";
+import { burrow } from "../nether/roam.js";
 const { Vec3 } = vec3;
 
 const HEAD = 2.55; // eye height of an enderman
 const TALL = 4; // three is enough for one that stands still, but a blow throws it a block up and its arms with it
-const cl = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export class Perch {
   constructor(c) { this.c = c; this.top = null; this.foot = null; this.kills = 0; this.been = []; this.skip = new Map(); this.bad = new Set(); }
@@ -74,7 +74,61 @@ export class Perch {
     return true;
   }
   fail(s) { this.bad.add(`${s.x},${s.y},${s.z}`); this.top = null; return false; }
-  up() { return !!this.top && this.c.bot.entity.position.y > this.top.y - 0.3; }
+  up() {
+    const p = this.c.bot.entity.position;
+    if (this.den) return Math.hypot(p.x - this.den.x - 0.5, p.z - this.den.z - 0.5) < 0.6 && Math.abs(p.y - this.den.y) < 0.6;
+    return !!this.top && p.y > this.top.y - 0.3;
+  }
+
+  /**
+   * For the angry ones where no post can stand: a pit three deep with a lid, two cells to the side of its bottom under solid
+   * rock, and the lid off. Three blocks tall, they get into the pit and no farther: from there the arms do not reach the
+   * second cell, but the sword reaches them.
+   */
+  async dig() {
+    const { c } = this;
+    const no = (why) => { this.why = why; return false; };
+    this.why = null;
+    if (!c.nav.sealed() && !(await burrow(c))) return no("burrow");
+    await c.survive.rest({ min: 1, max: 1500, to: 19 });
+    const C = c.cells.refresh(), f = c.nav.feet();
+    const rock = (x, y, z) => !!(C.at(x, y, z) & F.STAND) && !(C.at(x, y, z) & F.FALL);
+    // the pit itself: open sky above the lid, else nobody can get in
+    let lid = f.y + 2;
+    while (lid < f.y + 5 && C.at(f.x, lid, f.z) & F.PASS) lid++;
+    if (!(C.at(f.x, lid + 1, f.z) & F.PASS) || !(C.at(f.x, lid, f.z) & F.DIG)) return no(`lid ${lid - f.y}`);
+    // holes in the walls of the side gallery are filled up from inside
+    const plan = ([dx, dz]) => {
+      const holes = [];
+      for (const k of [1, 2]) {
+        const x = f.x + dx * k, z = f.z + dz * k;
+        if (!rock(x, f.y - 1, z) || !rock(x, f.y + 2, z)) return null;
+        for (const y of [f.y, f.y + 1]) {
+          if (rock(x, y, z) && !(C.at(x, y, z) & F.DIG)) return null;
+          for (const [a, b] of [[dz, dx], [-dz, -dx], ...(k === 2 ? [[dx, dz]] : [])]) {
+            if (C.at(x + a, y, z + b) & (F.LAVA | F.WATER)) return null;
+            if (!rock(x + a, y, z + b)) holes.push({ k, p: new Vec3(x + a, y, z + b) });
+          }
+        }
+      }
+      return { dir: [dx, dz], holes };
+    };
+    const best = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(plan).filter(Boolean).sort((a, b) => a.holes.length - b.holes.length)[0];
+    if (!best || best.holes.length > 6) return no("sides");
+    const { dir, holes } = best;
+    const at = (k, h) => new Vec3(f.x + dir[0] * k, f.y + h, f.z + dir[1] * k);
+    for (const k of [1, 2]) {
+      for (const h of [1, 0]) if (!(C.at(...at(k, h).toArray()) & F.PASS) && !(await c.act.dig(at(k, h)))) return no("dig");
+      for (const q of holes.filter((q) => q.k === k).sort((a, b) => a.p.y - b.p.y)) if (!(await c.act.place(q.p))) return no("wall");
+    }
+    if (!(await c.nav.go(goal.at(at(1, 0)), { timeout: 60, stall: 40, soft: true, plan: { canDig: false } }))) return no("step");
+    if (!(await c.act.dig(new Vec3(f.x, lid, f.z)))) return no("open");
+    await c.nav.go(goal.at(at(2, 0)), { timeout: 60, stall: 40, soft: true, plan: { canDig: false } });
+    await c.nav.center();
+    this.den = at(2, 0);
+    this.pit = { x: f.x, y: f.y, z: f.z };
+    return this.up();
+  }
 
   /** Up here nobody bites: eat and wait for the hearts before going down. */
   async heal(to = 18) {
@@ -114,8 +168,8 @@ export class Perch {
     await this.away();
     return yes;
   }
-  /** Straight down is the only direction with no eyes in it. */
-  async away() { await this.c.bot.look(this.c.bot.entity.yaw, -1.45, true); }
+  /** From a post the sky is the only direction with no eyes in it, from a den the floor: one that is looked at from nearby jumps away. */
+  async away() { await this.c.bot.look(this.c.bot.entity.yaw, this.den ? -1.45 : 1.45, true); }
 
   /** Hit whoever stands at the foot. Ends with a kill or when nobody has come for a while. */
   async fight({ patience = 200 } = {}) {
@@ -126,7 +180,7 @@ export class Perch {
     const speed = /sword/.test(w?.name ?? "") ? 13 : /axe/.test(w?.name ?? "") ? 22 : 10;
     let last = -100, quiet = c.ticks, hits = 0;
     const mine = new Map(), drops = [];
-    bot.setControlState("sneak", true); // the top is one block wide
+    bot.setControlState("sneak", !this.den); // the top is one block wide
     try {
       while (c.ticks - quiet < patience && this.up()) {
         const e = this.near(2.95)[0];
@@ -136,7 +190,7 @@ export class Perch {
           last = quiet = c.ticks;
           hits++;
           mine.set(e.id, e.position.clone());
-        } else if (!e || c.ticks - last === 2) await this.away();
+        } else if (!e || c.ticks - last === 1) await this.away();
         for (const [id, pos] of mine) {
           const q = bot.entities[id];
           if (q?.isValid) mine.set(id, q.position.clone());
@@ -150,10 +204,20 @@ export class Perch {
   }
   /** Angry ones that are still around. */
   wild(r = 32) { const { c } = this; const p = c.bot.entity.position; return Object.values(c.bot.entities).filter((e) => e.name === "enderman" && e.isValid && dist(e.position, p) < r && screams(c, e)); }
-  /** Point of the body nearest to the eye. */
+  /**
+   * Where to strike: any point of the body in reach, as far from its eyes as possible. One that is looked in the eyes from
+   * less than four blocks jumps away with all the wounds it has.
+   */
   spot(e) {
-    const eye = this.c.act.eye();
-    return new Vec3(cl(eye.x, e.position.x - 0.25, e.position.x + 0.25), cl(eye.y, e.position.y + 0.2, e.position.y + 2.8), cl(eye.z, e.position.z - 0.25, e.position.z + 0.25));
+    const eye = this.c.act.eye(), p = e.position;
+    const look = p.offset(0, HEAD, 0).minus(eye).normalize();
+    let best = null;
+    for (const a of [-0.26, 0, 0.26]) for (const b of [-0.26, 0, 0.26]) for (const h of [0.3, 1.2, 2, 2.4, 2.85]) {
+      const q = p.offset(a, h, b), d = q.distanceTo(eye);
+      const s = (d > 2.95 ? -d : 0) - q.minus(eye).normalize().dot(look);
+      if (!best || s > best.s) best = { q, s };
+    }
+    return best.q;
   }
 }
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
