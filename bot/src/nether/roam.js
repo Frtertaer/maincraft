@@ -498,6 +498,20 @@ export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && (c.i
 /** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
 export async function picks(c, uses = 360) {
   // three blows instead of four, and no sweep that would anger a zombified piglin
+  const { inv, act } = c, sticks = () => inv.has("stick", 2) || inv.has(/_(log|planks)$|^(crimson|warped)_stem$/);
+  // three diamonds from the way to the lava are worth twelve stone pickaxes and dig faster than any of them
+  if (inv.has("diamond", 3) && !inv.has("diamond_pickaxe") && sticks()) {
+    if (!c.nav.sealed()) await c.nav.bunker();
+    const ok = await act.make("diamond_pickaxe", 1);
+    c.journal.log("note", { text: `diamond pickaxe: ${!!ok}` });
+  }
+  // the stone is running out: the iron left over from the kit
+  if (digsLeft(c) < uses && inv.count(TOOLSTONE) < 9 && inv.count("raw_iron") + inv.count("iron_ingot") >= 3 && sticks()) {
+    if (!c.nav.sealed()) await c.nav.bunker();
+    const n = 3 - inv.count("iron_ingot");
+    const ok = (n <= 0 || (await act.smelt("raw_iron", "iron_ingot", n))) && (await act.make("iron_pickaxe", inv.count("iron_pickaxe") + 1));
+    c.journal.log("note", { text: `iron pickaxe from what was left: ${!!ok}` });
+  }
   const axe = c.inv.items.some((i) => /^(stone|iron|diamond|netherite)_axe$/.test(i.name) && c.inv.usesLeft(i) > 20);
   if (digsLeft(c) >= uses && axe) return;
   if (!canMakePick(c)) return;
