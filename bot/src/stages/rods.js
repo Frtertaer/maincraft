@@ -6,7 +6,9 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { Farm } from "../nether/cell.js";
+import { F } from "../core/cells.js";
 import { canMakePick, install, leg, picks, price } from "../nether/roam.js";
+import { starving } from "./supper.js";
 const { Vec3 } = vec3;
 
 export const RODS = 7; // 14 powder: 12 eyes for the frame and two to find it
@@ -24,6 +26,9 @@ export default {
     const S = c.memory.spawner;
     if (c.cells.refresh().name(S.x, S.y, S.z) !== "unloaded" && c.cells.name(S.x, S.y, S.z) !== "spawner") { c.remember({ spawner: null }); throw new Fail("spawner_gone"); }
     install(c);
+    // the way in under the cage has cost runs that set out with fourteen hearts' halves and nine meals in the bag
+    if (c.bot.health < 19 && (c.bot.food >= 18 || c.inv.food())) await c.survive.rest({ max: 2400, to: 19.5 });
+    if (starving(c, 17)) { c.remember({ supper: true }); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
     await picks(c, 200);
     await shields(c);
     await stock(c);
@@ -62,7 +67,16 @@ function under(c, S) {
   return {
     there: () => { const f = c.nav.feet(); return flat(f.x, f.z) <= 28 && f.y <= low + 1; },
     goal: { h: (x, y, z) => (Math.max(0, flat(x, z) - 24) + Math.max(0, y - low + 1) * 1.5) * 3.6, done: (x, y, z) => flat(x, z) <= 26 && y <= low - 1 && y >= low - 14 },
-    plan: { cave: 20, openAir: 25, weight: 2, maxNodes: 120000, extra: (x, y, z, g) => { const d = flat(x, z); return base(x, y, z, g) + (d < 22 && y > low + 1 ? 150 : 0); } },
+    plan: {
+      cave: 20, openAir: 25, weight: 2, maxNodes: 200000, maxMs: 2000 * c.speed(),
+      extra: (x, y, z, g) => {
+        const d = flat(x, z), p = base(x, y, z, g);
+        if (d >= 22 || y <= low + 1) return p;
+        // found from a balcony right over the cage: sideways through the rock first, never straight down onto their floor
+        const rock = !((g.f(x, y, z) | g.f(x, y + 1, z)) & F.PASS) && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => !(g.f(x + dx, y + 1, z + dz) & F.PASS));
+        return p + (d < 9 ? 400 : 0) + (rock ? 12 : 150);
+      },
+    },
   };
 }
 
