@@ -6,7 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { Farm } from "../nether/cell.js";
-import { gather, install, leg, picks } from "../nether/roam.js";
+import { install, leg, picks, price } from "../nether/roam.js";
 const { Vec3 } = vec3;
 
 export const RODS = 7; // 14 powder: 12 eyes for the frame and two to find it
@@ -26,15 +26,14 @@ export default {
     install(c);
     await picks(c, 200);
     await stock(c);
-    // near the platform the open air belongs to blazes: come from below, through rock and masonry
-    const at = c.bot.entity.position;
-    if (Math.hypot(at.x - S.x, at.z - S.z) > 30 && !(await leg(c, goal.near(new Vec3(S.x, S.y - 12, S.z), 22), { timeout: 3000 })) && Math.hypot(at.x - S.x, at.z - S.z) > 60) return true;
+    const below = under(c, S);
+    if (!below.there() && !(await leg(c, below.goal, { mode: "mole", timeout: 4000, plan: below.plan })) && !below.there()) return true; // the next attempt goes on from here
     const farm = new Farm(c, S, { need: () => RODS - rodsLike(c) });
     const { x, z, low } = farm.cell;
     let end = null;
     try {
       if (!farm.under()) {
-        const ok = await leg(c, goal.at(new Vec3(x, low, z)), { mode: "mole", timeout: 5000, plan: { maxY: Math.max(low, c.nav.feet().y), cave: 20, openAir: 25, weight: 1.5, maxNodes: 200000, maxMs: 8000 * c.speed() } });
+        const ok = await leg(c, goal.at(new Vec3(x, low, z)), { mode: "mole", timeout: 5000, plan: { ...below.plan, weight: 1.5, maxNodes: 200000, maxMs: 8000 * c.speed() } });
         if (!ok && !farm.under()) throw new Fail("under_platform", `at ${c.nav.feet()} to ${x},${low},${z}`);
       }
       c.survive.enabled = false;
@@ -48,6 +47,20 @@ export default {
     if (end === "stale") await away(c, S);
   },
 };
+
+/**
+ * Near the platform the open air belongs to blazes: the way leads down first, well away from the cage, then in under the
+ * platform through rock and masonry. A bridge down there is dearer than rock and still better than their floor.
+ */
+function under(c, S) {
+  const low = S.y - 3, base = price(c, [60, 25]);
+  const flat = (x, z) => Math.hypot(x - S.x, z - S.z);
+  return {
+    there: () => { const f = c.nav.feet(); return flat(f.x, f.z) <= 28 && f.y <= low + 1; },
+    goal: { h: (x, y, z) => (Math.max(0, flat(x, z) - 24) + Math.max(0, y - low + 1) * 1.5) * 3.6, done: (x, y, z) => flat(x, z) <= 26 && y <= low - 1 && y >= low - 14 },
+    plan: { cave: 20, openAir: 25, weight: 2, maxNodes: 120000, extra: (x, y, z, g) => { const d = flat(x, z); return base(x, y, z, g) + (d < 22 && y > low + 1 ? 150 : 0); } },
+  };
+}
 
 /**
  * The crowd that hangs about where nobody can reach it keeps the spawner silent. Mobs farther than 32 blocks from every

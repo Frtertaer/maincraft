@@ -363,13 +363,13 @@ async function ghast(c, id) {
 }
 
 /** Price of a cell for the navigator. */
-export function price(c) {
+export function price(c, bridge = null) {
   const depth = new Map();
   // bastions are guarded by brutes: two blows and the run is over
   const bastion = [];
   for (const p of c.sight.known(["polished_blackstone_bricks", "gilded_blackstone"], { radius: 90, limit: 4000 })) if (!bastion.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 12)) bastion.push(p);
   // where blazes live a bridge is the last resort: rock costs nothing but time
-  const [sea, drop] = hot(c) || c.memory.fort ? [170, 60] : [70, 22];
+  const [sea, drop] = bridge ?? (hot(c) || c.memory.fort ? [170, 60] : [70, 22]);
   return (x, y, z, g) => {
     let p = y < 38 ? 5 : 0; // the shore of the lava sea
     for (const q of bastion) { const d = Math.hypot(q.x - x, (q.y - y) * 0.7, q.z - z); if (d < 34) p += 5 + (34 - d) * 2; }
@@ -399,7 +399,7 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   if (c.tube && watched(c) && faces(c).length) await hull(c);
   const have = c.inv.countBlocks();
   const tube = c.tube;
-  if (have < (tube ? 70 : 14)) { await gather(c, tube ? 130 : 64); c.tube = tube; } // the walled bridge eats up to seven blocks a metre
+  if (have < (tube ? 100 : 14)) { await gather(c, tube ? 200 : 64); c.tube = tube; } // the walled bridge eats up to seven blocks a metre
   const poor = have < 60 || c.tube || hot(c); // and so does one who has just been hunted
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until, plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }

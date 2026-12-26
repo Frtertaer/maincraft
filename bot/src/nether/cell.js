@@ -284,7 +284,7 @@ export class Farm {
     this.gating = true;
     let jumping = 0;
     while (c.ticks - t0 < limit) {
-      if (bot.health < 9) return false;
+      if (bot.health < 12.5) return false; // burning goes on for five more hearts on the way down
       if (c.ticks - t0 > 500 || bot.health < 12) this.gating = false;
       if (this.f.douse()) { await c.tick(); continue; }
       const parts = this.parts();

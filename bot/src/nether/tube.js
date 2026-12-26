@@ -126,7 +126,7 @@ export function install(c) {
   const trip = c.nav.trip;
   const plan = trip.plan.bind(trip);
   // walls stand at the corners: no steps across them, no leaps
-  trip.plan = (bot, s, goal, o = {}) => plan(bot, s, goal, c.tube && c.dimension === "nether" ? { ...o, diag: false, jump: false, spend: 4 } : o);
+  trip.plan = (bot, s, goal, o = {}) => plan(bot, s, goal, c.tube && c.dimension === "nether" ? { ...o, diag: false, jump: false, spend: 2 } : o);
   w.hooks = {
     async before(path, i) {
       if (c.dimension === "nether" && c.ticks % 7 === 0 && digsLeft(c) < 6 && canMakePick(c)) return "no-pickaxe";
@@ -155,7 +155,7 @@ export function install(c) {
         if (n.y > b.y) keep.push([b.x, b.y + 2, b.z]);
         if (n.y < b.y) keep.push([n.x, b.y, n.z], [n.x, b.y + 1, n.z]);
       }
-      if (!watched(c)) return rails(c, b, keep);
+      if (!watched(c)) { if (c.inv.countBlocks() >= 110) await rails(c, b, keep); return; } // out at sea the last blocks are for the floor
       if (faces(c, b, keep).length) await hull(c, keep, b);
     },
   };
