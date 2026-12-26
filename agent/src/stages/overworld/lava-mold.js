@@ -682,9 +682,22 @@ function moldCount(bot, name) {
   const wanted = normalizeName(name);
   return moldItems(bot).reduce((sum, it) => sum + (normalizeName(it?.name) === wanted ? Number(it.count) || 0 : 0), 0);
 }
+const MOLD_TOOL_MAX = { wooden_pickaxe: 59, golden_pickaxe: 32, stone_pickaxe: 131, copper_pickaxe: 131, iron_pickaxe: 250, diamond_pickaxe: 1561, netherite_pickaxe: 2031, wooden_shovel: 59, golden_shovel: 32, stone_shovel: 131, copper_shovel: 131, iron_shovel: 250, diamond_shovel: 1561, netherite_shovel: 2031, wooden_axe: 59, golden_axe: 32, stone_axe: 131, copper_axe: 131, iron_axe: 250, diamond_axe: 1561, netherite_axe: 2031 };
+function moldToolRemainingUses(item) {
+  const name = normalizeName(item?.name);
+  const max = Number(item?.maxDurability) > 0 ? Number(item.maxDurability) : MOLD_TOOL_MAX[name];
+  if (!(max > 0)) return null;
+  return max - (Number(item?.durabilityUsed ?? item?.nbt?.value?.Damage?.value ?? 0) || 0);
+}
+function moldBestWorkingTool(items) {
+  return items
+    .filter((it) => (Number(it?.count) || 0) > 0 && moldToolRemainingUses(it) > 0)
+    .sort((a, b) => (moldToolRemainingUses(a) - moldToolRemainingUses(b)) || ((Number(a.slot) || 0) - (Number(b.slot) || 0)))[0] || null;
+}
 function moldFindItem(bot, name) {
   const wanted = normalizeName(name);
-  return moldItems(bot).find((it) => normalizeName(it?.name) === wanted && (Number(it.count) || 0) > 0) || null;
+  const found = moldItems(bot).filter((it) => normalizeName(it?.name) === wanted && (Number(it.count) || 0) > 0);
+  return (found.some((it) => moldToolRemainingUses(it) !== null) ? moldBestWorkingTool(found) : found[0]) || null;
 }
 function moldHeldName(bot) {
   return normalizeName(bot?.heldItem?.name);
@@ -1438,7 +1451,7 @@ async function moldPlaceSolid(bot, cell, item, ctx = null, options = null, move 
 
 function moldSafeDigTool(bot) {
   for (const name of ["stone_pickaxe", "wooden_pickaxe", "golden_pickaxe", "copper_pickaxe", "diamond_pickaxe", "netherite_pickaxe", "stone_shovel", "wooden_shovel", "golden_shovel", "copper_shovel"]) {
-    const stack = moldItems(bot).filter((it) => normalizeName(it?.name) === name && (Number(it.count) || 0) > 0).sort((a, b) => (Number(b.durabilityUsed) || Number(b.uses) || 0) - (Number(a.durabilityUsed) || Number(a.uses) || 0))[0];
+    const stack = moldBestWorkingTool(moldItems(bot).filter((it) => normalizeName(it?.name) === name));
     if (stack) return stack;
   }
   return null;
@@ -1447,8 +1460,9 @@ async function moldSafeDig(bot, block) {
   const prev = !!bot?._toolLock;
   try {
     bot._toolLock = true;
-    if (moldHeldName(bot) === "iron_pickaxe") { const safe = moldSafeDigTool(bot); if (safe && typeof bot?.equip === "function") { try { await bot.equip(safe); } catch { /* keep hold */ } } }
-    if (moldHeldName(bot) === "iron_pickaxe") return { ok: false, why: "iron_pickaxe held" };
+    const badHeld = () => moldHeldName(bot) === "iron_pickaxe" || (moldToolRemainingUses(bot?.heldItem) ?? 1) <= 0;
+    if (badHeld()) { const safe = moldSafeDigTool(bot); if (safe && typeof bot?.equip === "function") { try { await bot.equip(safe); } catch { /* keep hold */ } } }
+    if (badHeld()) return { ok: false, why: moldHeldName(bot) === "iron_pickaxe" ? "iron_pickaxe held" : "broken dig tool held" };
     if (typeof bot?.dig !== "function") return { ok: false, why: "bot cannot dig" };
     await bot.dig(block, true);
     return { ok: true };
