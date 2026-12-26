@@ -9,7 +9,10 @@ import { hitPoint, seesMe } from "./rays.js";
 import { starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
-const OPEN = 160; // ticks
+// Off until it beats the plain windows: on the stand it cost 5 to 9 hearts' halves a kill, windows with a shield 2 to 4.
+// The balls come from the glimpses (the door shuts a tick or two late) and the bites from doors opened on purpose after a long wait.
+const DOORS = process.env.DOORS === "1";
+const OPEN = 160, FORGET = 340; // ticks
 const T = 3 / 16;
 // which side of its cell the plate stands on
 const SIDE = { west: [0, 0, 0, T, 1, 1], east: [1 - T, 0, 0, 1, 1, 1], north: [0, 0, 0, 1, 1, T], south: [0, 0, 1 - T, 1, 1, 1] };
@@ -43,6 +46,7 @@ export async function room(c, n = 3) {
 
 /** Doors and hatches out of the wood in the bag: three doors are six planks, two trapdoors as many. */
 export async function hatches(c) {
+  if (!DOORS) return;
   const { inv, act } = c;
   for (const [kind, want] of [["door", 3], ["trapdoor", 1]]) {
     const re = new RegExp(`_${kind}$`);
@@ -176,6 +180,19 @@ export const Hatch = {
     }
     return best;
   },
+  /** The door behind which most of them would see the bot, and nobody close enough to bite. */
+  lure() {
+    const { bot } = this.c, { x, z } = this.L, p = bot.entity.position, g = this.f.bare;
+    const mobs = this.f.mobs(/^blaze$/, 10);
+    let best = null;
+    for (const q of this.ports()) {
+      g.plates = this.plates(q.k);
+      if (mobs.some((e) => e.position.distanceTo(p) < 2.2 && (q.lid ? seesMe(g, bot, e) : (e.position.x - x - 0.5) * q.dx + (e.position.z - z - 0.5) * q.dz > 0.45))) continue;
+      const n = mobs.filter((e) => seesMe(g, bot, e)).length;
+      if (n && (!best || n > best.n)) best = { n, k: q.k };
+    }
+    return best?.k ?? null;
+  },
   /** One tick of a walk to a spot inside the own cell. Returns the distance left. */
   shift(t) {
     const { bot } = this.c, p = bot.entity.position, dx = t.x - p.x, dz = t.z - p.z, left = Math.hypot(dx, dz);
@@ -215,13 +232,20 @@ export const Hatch = {
       if (!plan || c.ticks % 3 === 0 || !bot.entities[plan.e.id]) plan = this.aim(c.ticks - this.blowAt > 300);
       const w = f.blade();
       if (w && !f.grip(w)) { f.fetch(w); await c.tick(); continue; }
-      if (!plan) { c.nav.halt(); await c.tick(); continue; }
+      if (!plan) {
+        c.nav.halt();
+        // nobody in reach: a blaze that has just lost sight of its prey comes nearer for a moment, so a glimpse now and then draws them in
+        const k = c.ticks - this.blowAt > 60 && bot.health >= 15 && c.ticks - (this.peekAt ?? -1e9) >= 14 ? this.lure() : null;
+        if (k) await this.glimpse(k); else await c.tick();
+        continue;
+      }
       const left = this.shift(plan), shot = f.incoming();
       if (left > 0.1 || (shot && shot.eta < 6)) { await c.tick(); continue; }
       // the ones that are loaded and would see the bot now: they shoot at the first glimpse
       const g = f.bare;
       g.plates = this.plates(plan.q.k);
       const loaded = f.mobs(/^blaze$/, 20).some((e) => Number(e.metadata?.[16] ?? 0) & 1 && seesMe(g, bot, e));
+      if (loaded && c.ticks - (this.shutAt ?? -1e9) < FORGET) { c.nav.halt(); await c.tick(); continue; } // unseen for fifteen seconds they forget
       if (loaded) { c.nav.halt(); await this.glimpse(plan.q.k); continue; }
       c.nav.halt();
       await this.burst(plan);
@@ -242,7 +266,7 @@ export const Hatch = {
     this.peekAt = c.ticks;
     this.stats.peeks = (this.stats.peeks ?? 0) + 1;
     this.toggle(q, true);
-    await c.tick(2);
+    await c.tick();
     await this.close_();
   },
 
@@ -270,6 +294,7 @@ export const Hatch = {
     }
     f.lower();
     await this.close_();
+    if (seen) this.shutAt = c.ticks;
     this.stats.bursts = (this.stats.bursts ?? 0) + 1;
     if (f.stats.hits === h0) this.blanks = (this.blanks ?? 0) + 1;
     c.journal.log("cell", { what: "burst", at: q.lid ? "lid" : `${q.x - this.L.x},${q.z - this.L.z}`, ticks: c.ticks - t0, hits: f.stats.hits - h0, kills: f.stats.kills - k0, lost: +(hp - c.bot.health).toFixed(1), near: f.mobs(/^blaze$/, 6).length });
