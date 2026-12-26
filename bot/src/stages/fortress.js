@@ -216,7 +216,7 @@ async function explore(c) {
   const fresh = () => { last = -99; return seen(); };
   const far = (p, q) => Math.hypot(p.x - (q?.x ?? 1e9), p.z - (q?.z ?? 1e9));
   const due = () => c.bot.entity.onGround && far(c.nav.feet(), c.looked) >= GLANCE;
-  const ok = due() || (await leg(c, roof(goal.xz(to, 20)), { timeout: 2400, until: () => seen() || due() }));
+  const ok = due() || (await leg(c, roof(goal.xz(to, 20)), { timeout: 2400, until: () => seen() || due(), plan: { cave: 20, openAir: 45 } }));
   const now = c.nav.feet();
   const there = far(now, to) <= 26;
   if (!seen() && (due() || (there && far(now, c.looked) > 20))) {
