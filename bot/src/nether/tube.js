@@ -6,7 +6,7 @@
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { M } from "../nav/astar.js";
-import { canMakePick, digsLeft } from "./roam.js";
+import { canMakePick, digsLeft, parry } from "./roam.js";
 const { Vec3 } = vec3;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const OPEN = F.PASS | F.LOW | F.LAVA;
@@ -119,6 +119,25 @@ export async function shut(c, max = 170) {
   return true;
 }
 
+/**
+ * A blaze that lost sight of the bot stays charged for good and shoots at the first glimpse, so waiting behind a wall buys
+ * nothing. The answer is a cell with one hole at the height of the eyes on its side: it sees the bot and lets its three
+ * go, they fly at the middle of the body and meet the lower block or the shield. After that it needs eight seconds again.
+ */
+export async function vent(c) {
+  const me = c.bot.entity.position;
+  const e = blazes(c, 34).filter((q) => burning(c, q) > 0).map((q) => ({ q, d: q.position.distanceTo(me), seen: c.survive.canSee(q) })).sort((a, b) => b.seen - a.seen || a.d - b.d)[0]?.q;
+  if (!e) return shut(c, 60);
+  const f = c.nav.feet(), dx = e.position.x - f.x - 0.5, dz = e.position.z - f.z - 0.5;
+  const steep = Math.abs(e.position.y - f.y) > Math.hypot(dx, dz) * 1.4;
+  const hole = Math.abs(dx) >= Math.abs(dz) ? new Vec3(f.x + Math.sign(dx), f.y + 1, f.z) : new Vec3(f.x, f.y + 1, f.z + Math.sign(dz));
+  if (!(await hull(c, steep ? [] : [[hole.x, hole.y, hole.z]]))) return false;
+  if (steep) { for (let t = 0; t < 40; t++) await c.tick(); return true; }
+  if (!(c.cells.refresh().at(hole.x, hole.y, hole.z) & F.PASS) && !(await c.act.dig(hole))) return true;
+  await parry(c);
+  return true;
+}
+
 /** Put the hooks on the walker; they do nothing until c.tube is set. */
 export function install(c) {
   const w = c.nav.trip.walker;
@@ -136,9 +155,7 @@ export function install(c) {
       const bare = path[i].t === M.BRIDGE || (C.at(b.x, b.y, b.z) | C.at(b.x, b.y + 1, b.z)) & F.PASS;
       if (path[i].t === M.BRIDGE && c.inv.countBlocks() < 9) return "no-blocks"; // enough to close the cell we stand in, not for one more
       if (!bare || !volley(c)) return null;
-      const a = path[i - 1];
-      await hull(c, [[a.x * 2 - b.x, b.y, a.z * 2 - b.z], [a.x * 2 - b.x, b.y + 1, a.z * 2 - b.z]]);
-      for (let t = 0; t < 130 && blazes(c, 40).some((e) => burning(c, e) > 0); t++) await c.tick();
+      await vent(c);
       return "shut";
     },
     async after(path, i) {

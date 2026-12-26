@@ -16,7 +16,7 @@ export const rodsLike = (c) => c.inv.count("blaze_rod") + (c.inv.count("blaze_po
 export default {
   name: "rods",
   budget: 60000,
-  attempts: 8,
+  attempts: 20,
   done: (c) => rodsLike(c) >= RODS || !!c.memory.eyesPlaced,
   ready: (c) => (c.dimension !== "nether" ? "not_in_nether" : !c.memory.spawner ? "no_spawner" : !c.inv.has(/_pickaxe$/) ? "no_pickaxe" : !c.inv.weapon() ? "no_weapon" : true),
 

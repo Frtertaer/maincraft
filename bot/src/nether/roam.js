@@ -12,7 +12,7 @@ import { MOBS } from "../core/survive.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint } from "./rays.js";
 import { escape, flow, magma, touched } from "./lava.js";
-import { burning, faces, hull, install as tube, shut, watched } from "./tube.js";
+import { burning, faces, hull, install as tube, vent, watched } from "./tube.js";
 const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
@@ -47,15 +47,12 @@ export function install(c) {
     const e = c.bot.entities[threat.id];
     if (!e) return;
     if (threat.name === "blaze" && s.gap(e) > 3) {
-      // in the tunnel only the front is open: shut it. In the open the shield first, and walls in the quiet time after it
-      const again = c.ticks - (c.parriedAt ?? -1e9) < 400;
-      c.parriedAt = c.ticks;
-      if (faces(c).length <= 4 || again) {
-        const ok = await shut(c);
-        c.journal.log("survive", { what: "shut", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
-        if (ok) { if (c.bot.health < 14) await s.rest({ min: 10, max: 1200, to: 18 }); return; } // under fire with half the hearts nobody goes on
-      }
-      return parry(c);
+      // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
+      const ok = c.inv.countBlocks() >= 4 && (await vent(c));
+      c.journal.log("survive", { what: "vent", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
+      if (!ok) return parry(c);
+      if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
+      return;
     }
     // by a drop or lava every blow is a throw: walls first, swords never
     if (threat.name !== "ghast" && s.ledge()) {
@@ -143,7 +140,7 @@ function aims(c, e) {
   });
 }
 /** Three fireballs from afar: stand behind the shield while they come, then five quiet seconds to go on. */
-async function parry(c) {
+export async function parry(c) {
   c.nav.halt();
   const f = new Fighter(c, { targets: /^blaze$/, minor: null });
   const t0 = c.ticks;
