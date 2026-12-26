@@ -67,7 +67,7 @@ export function layouts(c, S) {
  */
 const GATE = process.env.GATE === "1";
 const GUEST = /^(blaze|piglin|piglin_brute|wither_skeleton|skeleton|magma_cube|hoglin)$/; // who falls into an open hole
-const PIT_FIRST = process.env.PIT_FIRST !== "0";
+const PIT_FIRST = process.env.PIT_FIRST === "1";
 const STALE = 900; // ticks without a single blow
 
 export class Farm {
@@ -92,7 +92,7 @@ export class Farm {
   async bar() {
     const { bot, inv } = this.c;
     this.f.lower();
-    const want = [this.f.weapon(), inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => b.maxDurability - a.maxDurability)[0], this.block(), inv.food({ safe: true })];
+    const want = [this.f.weapon(), inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => b.maxDurability - a.maxDurability)[0], this.block(), inv.food({ safe: true }), inv.find("netherrack")];
     for (let i = 0; i < want.length; i++) {
       const it = want[i];
       if (!it) continue;
@@ -107,11 +107,11 @@ export class Farm {
   // ---- one tick placements -----------------------------------------------------------------------------------------
 
   /** Click a block into the cell from a given side, without waiting for the answer. `from` points to the support. */
-  click(x, y, z, from) {
+  click(x, y, z, from, item = this.block()) {
     const c = this.c;
     if (c.ticks - (this.placedAt ?? -9) < 4) return false; // the game itself repeats a held right button every 4 ticks
     this.f.lower();
-    if (!this.f.grip(this.block())) return false;
+    if (!this.f.grip(item)) return false;
     const r = V(x + from[0], y + from[1], z + from[2]), face = V(-from[0], -from[1], -from[2]);
     c.bot.lookAt(V(r.x + 0.5 + face.x * 0.5, r.y + 0.5 + face.y * 0.5, r.z + 0.5 + face.z * 0.5), true);
     c.act.clickFace(r, face);
@@ -136,11 +136,12 @@ export class Farm {
     for (let k = 0; k < 6; k++) {
       for (let w = 0; w < 120 && (this.taken(x, y + 1, z) || this.taken(x, y + 2, z)); w++) { this.f.step(); await this.c.tick(); }
       this.f.lower();
-      this.f.grip(this.block());
+      const soft = this.c.inv.find("netherrack") ?? this.block(); // a way down through soft rock takes three ticks, not fifteen
+      this.f.grip(soft);
       bot.setControlState("jump", true);
       for (let i = 0; i < 12; i++) {
         await this.c.tick();
-        if (bot.entity.position.y >= y + 1.0) { this.placedAt = -9; this.click(x, y, z, [0, -1, 0]); break; }
+        if (bot.entity.position.y >= y + 1.0) { this.placedAt = -9; this.click(x, y, z, [0, -1, 0], soft); break; }
       }
       bot.setControlState("jump", false);
       for (let i = 0; i < 14; i++) { await this.c.tick(); if (bot.entity.onGround) break; }
@@ -421,6 +422,38 @@ export class Farm {
     return this.solid(x, y - 1, z);
   }
 
+  /** Both windows shut from inside: two clicks, and nobody sees the bot any more. Much quicker than the way down through the floor. */
+  async shutter() {
+    const c = this.c, { y, win } = this.L;
+    if (this.y < y - 1 || this.missing().length) return false;
+    this.phase = "shutter";
+    c.nav.halt();
+    const open = () => win.filter((w) => !this.solid(w.x, y, w.z));
+    for (let t = 0; t < 60 && open().length; t++) {
+      const w = open().find((q) => !this.taken(q.x, y, q.z));
+      if (!w || !this.click(w.x, y, w.z, [0, -1, 0])) { if (!w) this.f.step(); }
+      await c.tick();
+    }
+    return !open().length;
+  }
+  /** Behind shut windows: eat, wait for the hearts and until the ones outside have let their charge go. */
+  async recover(ticks = 0) {
+    const c = this.c, t0 = c.ticks;
+    this.phase = "recover";
+    while (c.ticks - t0 < 1200) {
+      if (this.f.douse()) { await c.tick(); continue; }
+      const eats = c.bot.food < 18 && c.inv.food();
+      if (eats) await c.act.eat();
+      const full = c.bot.health >= 19 || (c.bot.food < 18 && !eats);
+      if (full && c.ticks - t0 >= ticks) break;
+      await c.tick(5);
+    }
+    if (starving(c, 15)) return false;
+    for (let w = 0; w < 110 && this.f.mobs(/^blaze$/, 12).some((e) => Number(e.metadata?.[16] ?? 0) & 1); w++) await c.tick();
+    await this.open();
+    return true;
+  }
+
   async open() {
     this.phase = "open";
     // whoever kept his charge shoots at the first glimpse, and a pickaxe in the hand is no shield: after each window a look
@@ -654,7 +687,7 @@ export class Farm {
       // they look at the bot from where the sword does not reach and shoot now and then: out of sight for a while, they move
       if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
-      if (c.ticks - lastHit > 160 && did !== "hit" && bot.health >= 17 && this.crowd().length >= 2) return "pit";
+      if (c.ticks - Math.max(lastHit, t0) > 600 && did !== "hit" && bot.health >= 17 && this.crowd().length >= 2) return "pit";
       // a rod on the floor burns in the first fire that a ball leaves there
       if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500)))) return "collect";
       if (quiet > 12 && bot.food < 18 && !this.spot && c.inv.food()) { await c.act.eat(); quiet = 0; }
@@ -749,6 +782,9 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
       inside = false;
       if (!(await this.poke()) || ++this.pokes > 6) { await this.duck(); await this.seal(); return "stale"; }
       this.blowAt = c.ticks;
+    }
+    else if ((why === "weak" || why === "hide") && (await this.shutter())) {
+      if (!(await this.recover(why === "hide" ? 140 : 0))) { inside = false; await this.heal(); }
     }
     else if (why === "weak") { inside = false; await this.heal(); }
     else if (why === "hide") { inside = false; await this.duck(); for (let t = 0; t < 140; t++) if (!(await this.repel())) await c.tick(); }
