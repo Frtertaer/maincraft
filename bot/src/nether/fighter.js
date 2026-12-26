@@ -72,6 +72,12 @@ export class Fighter {
     for (let s = 0; s < 9; s++) if (bot.inventory.slots[bot.QUICK_BAR_START + s]?.name === item.name) { bot.setQuickBarSlot(s); this.last = this.c.ticks; return true; }
     return false;
   }
+  fetch(item) {
+    if (this.fetching) return;
+    this.fetching = true;
+    this.stats.fetched = (this.stats.fetched ?? 0) + 1;
+    this.c.act.hold(item).catch(() => {}).finally(() => { this.fetching = false; this.last = this.c.ticks; });
+  }
   charge() {
     const n = this.c.bot.heldItem?.name ?? "";
     const speed = /_sword$/.test(n) ? 1.6 : /^(wooden|stone)_axe$/.test(n) ? 0.8 : /^iron_axe$/.test(n) ? 0.9 : /_axe$/.test(n) ? 1 : /_pickaxe$/.test(n) ? 1.2 : 4;
@@ -197,7 +203,12 @@ export class Fighter {
     const volley = this.volley();
     const danger = guest ? null : shot && shot.eta < 9 ? shot.e.position : volley ? eyeOf(volley) : null;
     if (t) {
-      this.grip(weapon);
+      if (weapon && !this.grip(weapon)) {
+        // a blow with a steak in the hand is no blow: fetch the weapon from the bag first
+        this.fetch(weapon);
+        if (danger || look.length) { this.face(danger ?? eyeOf(look[0].e)); this.raise(); return "shield"; }
+        return "wait";
+      }
       const left = this.charge() - (c.ticks - this.last);
       if (this.ready(t.e) && !danger) {
         if (this.up) { this.lower(); return "wait"; } // hand first off the shield, the blow comes next tick

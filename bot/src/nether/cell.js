@@ -95,16 +95,20 @@ export class Farm {
   async bar() {
     const { bot, inv } = this.c;
     this.f.lower();
-    const want = [this.f.weapon(), inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => b.maxDurability - a.maxDurability)[0], this.block(), inv.food({ safe: true }), inv.find("netherrack")];
+    // looked up anew for every slot: a swap moves the others about
+    const want = [() => this.f.weapon(), () => inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => b.maxDurability - a.maxDurability)[0], () => this.block(), () => inv.food({ safe: true }), () => inv.find("netherrack")];
+    const done = new Set();
     for (let i = 0; i < want.length; i++) {
-      const it = want[i];
-      if (!it) continue;
+      const it = want[i]();
+      if (!it || done.has(it.name)) continue;
+      done.add(it.name);
       const dst = bot.QUICK_BAR_START + i;
       const cur = bot.inventory.slots[dst];
-      if (cur?.type === it.type && cur.count >= Math.min(12, it.count)) continue;
+      if (it.slot === dst || (cur?.type === it.type && cur.count >= Math.min(12, it.count))) continue;
       await this.c.quietly("bar", () => bot.moveSlotItem(it.slot, dst), 60);
       await this.c.tick();
     }
+    if (this.f.weapon() && !this.f.grip(this.f.weapon())) this.c.journal.note(`the weapon is not at hand: ${[...Array(9).keys()].map((k) => bot.inventory.slots[bot.QUICK_BAR_START + k]?.name ?? "-").join(" ")}`);
   }
 
   // ---- one tick placements -----------------------------------------------------------------------------------------
