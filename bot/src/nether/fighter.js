@@ -37,7 +37,7 @@ export class Fighter {
         // what the farm costs, blow by blow: the phase, the shield, the way it looked and who was near
         const p = c.bot.entity.position, shot = this.incoming();
         const way = (q) => `${(q.x - p.x).toFixed(1)}/${(q.y - p.y).toFixed(1)}/${(q.z - p.z).toFixed(1)}`;
-        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
+        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: c.bot.inventory.slots[45]?.name !== "shield" ? -2 : this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
       }
       this.hurtAt = c.ticks;
       if (this.hp - h > 2 && this.mobs(/^zombified_piglin$/, 2.6).length) this.angry = c.ticks;
@@ -55,8 +55,14 @@ export class Fighter {
     return Object.values(this.c.bot.entities).filter((e) => e.isValid && re.test(e.name ?? "") && e.position.distanceTo(me) <= r);
   }
 
-  raise() { if (this.up || this.c.bot.inventory.slots[45]?.name !== "shield") return; this.c.bot.activateItem(true); this.up = true; this.upAt = this.c.ticks; }
-  lower() { if (!this.up) return; this.c.bot.deactivateItem(); this.up = false; }
+  /** A shield breaks after some fifty hits: the next one from the bag, without waiting. */
+  rearm() {
+    if (this.arming || this.c.bot.inventory.slots[45]?.name === "shield" || !this.c.inv.find("shield")) return;
+    this.arming = true;
+    this.c.inv.wear().catch(() => {}).finally(() => { this.arming = false; this.last = this.c.ticks; });
+  }
+  raise() { this.rearm(); if (this.up && this.c.bot.inventory.slots[45]?.name !== "shield") this.up = false; if (this.up || this.c.bot.inventory.slots[45]?.name !== "shield") return; this.c.bot.activateItem(true); this.up = true; this.upAt = this.c.ticks; }
+  lower() { if (this.up && this.c.bot.inventory.slots[45]?.name !== "shield") this.up = false; if (!this.up) return; this.c.bot.deactivateItem(); this.up = false; }
 
   /** Take a hotbar item without waiting; false when it is not on the bar. */
   grip(item) {

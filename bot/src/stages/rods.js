@@ -25,6 +25,7 @@ export default {
     if (c.cells.refresh().name(S.x, S.y, S.z) !== "unloaded" && c.cells.name(S.x, S.y, S.z) !== "spawner") { c.remember({ spawner: null }); throw new Fail("spawner_gone"); }
     install(c);
     await picks(c, 200);
+    await shields(c);
     await stock(c);
     const below = under(c, S);
     if (!below.there() && !(await leg(c, below.goal, { mode: "mole", timeout: 4000, plan: below.plan })) && !below.there()) return true; // the next attempt goes on from here
@@ -91,6 +92,18 @@ async function away(c, S) {
   await picks(c, 200);
   for (const t = c.ticks; c.ticks - t < 2000; ) { if (c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(20); }
   c.journal.log("cell", { what: "away", ticks: c.ticks - t0, at: c.where() });
+}
+
+/** A spare shield from the last piece of iron and wood, if the bot came without one. */
+async function shields(c) {
+  const { inv, act } = c;
+  if (inv.count("shield") >= 2 || inv.count(/_log$|^(crimson|warped)_stem$/) + inv.count(/_planks$/) / 4 < 2) return;
+  if (!inv.has("iron_ingot") && !inv.has("raw_iron")) return;
+  if (!c.nav.sealed()) await c.nav.bunker();
+  if (!inv.has("iron_ingot") && !(await act.smelt("raw_iron", "iron_ingot", 1))) return;
+  const ok = await act.make("shield", inv.count("shield") + 1);
+  await inv.wear();
+  c.journal.log("note", { text: `spare shield: ${!!ok}, now ${inv.count("shield")}` });
 }
 
 /** Two stacks of blocks, best of all such that fire does not live on. Bridges on the way may have eaten them: a tunnel gives them back. */

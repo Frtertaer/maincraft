@@ -11,7 +11,7 @@ import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
-const NEED = 22; // table 1, tools 3, shield 2, spare tables and sticks 5; the rest is fuel for ~45 smelts: a tree is faster than looking for coal
+const NEED = 26; // table 1, tools 3, three shields 5, spare tables and sticks 5; the rest is fuel for ~45 smelts: a tree is faster than looking for coal
 
 const logs = (c) => c.inv.count(LOG) + c.inv.count(/_planks$/) / 4;
 const logBlocks = (c) => c.bot.registry.blocksArray.filter((b) => LOG.test(b.name) && !b.name.startsWith("stripped")).map((b) => b.name);

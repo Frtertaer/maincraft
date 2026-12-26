@@ -138,6 +138,10 @@ export async function escape(c) {
   nav.halt();
   n += await dam(c);
   // it runs beside the bot and no block fits: an alarm that changes nothing only stops the way out of here
-  if (!n && !touched(c) && flow(c).length) c.survive.mute("lava", 60);
+  if (!n && !touched(c) && flow(c).length) {
+    const f = nav.feet(), w = c.lavaIdle;
+    c.lavaIdle = { x: f.x, z: f.z, n: w && Math.hypot(w.x - f.x, w.z - f.z) < 7 ? w.n + 1 : 0 };
+    c.survive.mute("lava", 60 * 2 ** Math.min(5, c.lavaIdle.n)); // the longer it changes nothing, the longer the stage gets to walk away
+  }
   c.journal.log("survive", { what: "lava", dams: n, ticks: c.ticks - t0, hurt: +(hp - bot.health).toFixed(1), hp: +bot.health.toFixed(1), at: c.where() });
 }
