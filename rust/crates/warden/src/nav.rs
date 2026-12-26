@@ -13,7 +13,7 @@ use std::f64::consts::SQRT_2;
 /// Узел — номер клетки мира ([`World::id`]).
 pub type Node = u32;
 /// «Нет узла» в массивах предков.
-const NONE: Node = Node::MAX;
+pub const NO_NODE: Node = Node::MAX;
 
 /// Доплата за подъём на блок и за каждый блок падения; шаг стоит 1.
 const UP_COST: f64 = 0.5;
@@ -266,7 +266,7 @@ impl Pathfinder {
         Self {
             graph,
             cost: vec![0.0; n],
-            parent: vec![NONE; n],
+            parent: vec![NO_NODE; n],
             stamp: vec![0; n],
             closed: vec![0; n],
             generation: 0,
@@ -288,7 +288,7 @@ impl Pathfinder {
             1
         });
         self.heap.clear();
-        self.open(search.start, NONE, 0.0);
+        self.open(search.start, NO_NODE, 0.0);
         let distance = distance_to(w.cell(search.start), search.target);
         self.heap.push(search.start, search.weight * distance);
         Progress {
@@ -383,7 +383,7 @@ impl Pathfinder {
 pub fn walk_back(parent: &[Node], to: Node) -> Vec<Node> {
     let mut nodes = vec![to];
     let mut at = parent[to as usize];
-    while at != NONE {
+    while at != NO_NODE {
         nodes.push(at);
         at = parent[at as usize];
     }

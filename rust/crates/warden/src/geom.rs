@@ -84,6 +84,10 @@ impl Vec3 {
         self.with_y(self.y + dy)
     }
 
+    pub fn scaled(self, k: f64) -> Self {
+        Self::new(self.x * k, self.y * k, self.z * k)
+    }
+
     /// Сдвиг на d в сторону side — одного из [`Cell::SIDES`].
     pub fn along(self, side: Cell, d: f64) -> Self {
         let side = side.corner();
@@ -204,6 +208,15 @@ impl Aabb {
             min: Vec3::new(feet.x - h, feet.y, feet.z - h),
             max: Vec3::new(feet.x + h, feet.y + height, feet.z + h),
         }
+    }
+
+    /// Середина основания.
+    pub fn base(&self) -> Vec3 {
+        Vec3::new(
+            (self.min.x + self.max.x) / 2.0,
+            self.min.y,
+            (self.min.z + self.max.z) / 2.0,
+        )
     }
 
     pub fn block(c: Cell) -> Self {

@@ -5,7 +5,10 @@
  * по SHA-256 от чисел всех тиков; если хеши разошлись, firstDifference находит тик и поле.
  */
 import { createHash } from "node:crypto";
+import { Rng } from "../../modules/core/src/rng.js";
+import { PARAM_SPACE, WardenController, clampParams } from "../../modules/warden-killer/src/controller.js";
 import { Episode, summarize } from "../../modules/warden-killer/src/sim.js";
+import { loadWeights } from "../../modules/warden-killer/src/weights.js";
 import { rustJson } from "./binary.mjs";
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -27,6 +30,12 @@ const ITEMS = [
   "potion_slow_falling",
 ];
 const POSES = ["standing", "emerging", "digging", "roaring", "sniffing"];
+/** Что делают предметом в руке — как Use::ALL там же. */
+const USES = ["bow", ...ITEMS.slice(5, 10).map((item) => `eat:${item}`), ...ITEMS.slice(10).map((item) => `drink:${item}`)];
+/** Стадии, режимы и места тактики — как в rust/crates/warden/src/{tactic/mod,flat}.rs. */
+const PHASES = ["analyze", "verify", "goto", "build", "engage"];
+const MODES = ["hold", "lure", "advance", "retreat"];
+const KINDS = ["spot", "pillar", "tunnel"];
 
 /** Имена чисел состояния: ими подписано расхождение. */
 const FIELDS = [
@@ -37,22 +46,45 @@ const FIELDS = [
   ...["x", "y", "z", "vx", "vy", "vz", "pose", "anger", "health", "chargeTick", "heardTick", "alive"].map((f) => `warden.${f}`),
 ];
 
-function using(u) {
-  if (!u) return [0, -1];
-  if (u.kind === "bow") return [1, u.ticks];
-  return [(u.kind === "eat" ? 100 : 200) + ITEMS.indexOf(u.item), u.ticks];
+/** Решение тактики: чем занята и действие. */
+const DECISION = [
+  ...["phase", "mode", "plan"],
+  ...["move", "move.x", "move.z", "jump", "sneak", "sprint", "yaw", "yaw°", "pitch", "pitch°", "use", "release", "throwSnowball"].map((f) => `action.${f}`),
+  ...["item", "x", "y", "z"].map((f) => `action.place.${f}`),
+  ...["", ".x", ".y", ".z"].map((f) => `action.dig${f}`),
+];
+
+/** Числа решения; порядок — DECISION. Чего в действии нет, то нули. */
+function decisionOf({ phase, mode, plan }, a) {
+  const cell = (c) => (c ? [c.x, c.y, c.z] : [0, 0, 0]);
+  const inShelter = phase === "engage" && plan && plan.type !== "pillar";
+  return [
+    PHASES.indexOf(phase),
+    MODES.indexOf(inShelter ? (mode ?? "hold") : null), // первый тик в укрытии режим ещё не назван
+    KINDS.indexOf(plan?.type),
+    ...(a.move ? [1, ...a.move] : [0, 0, 0]),
+    ...[a.jump, a.sneak, a.sprint].map(Boolean),
+    ...[a.yaw, a.pitch].flatMap((angle) => (angle === undefined ? [0, 0] : [1, angle])),
+    USES.indexOf(a.use),
+    ...[a.release, a.throwSnowball].map(Boolean),
+    a.place ? ITEMS.indexOf(a.place.item) : -1,
+    ...cell(a.place),
+    Boolean(a.dig),
+    ...cell(a.dig),
+  ];
 }
 
 /** Состояние боя числами; порядок — FIELDS, затем снаряды. */
 function stateOf(ep) {
   const { me, warden: w } = ep.observe();
-  return Float64Array.from([
+  return [
     ...[me.x, me.y, me.z, me.vx, me.vy, me.vz, me.onGround, me.eyeY, me.health, me.absorption, me.food, me.saturation, me.totems, me.throwDelay],
     ...ITEMS.map((item) => me.inv[item] ?? 0),
-    ...using(me.using),
+    USES.indexOf(me.using?.key),
+    me.using?.ticks ?? -1,
     ...[w.x, w.y, w.z, w.vx, w.vy, w.vz, POSES.indexOf(w.pose), w.anger, w.health, w.chargeTick, w.heardTick, w.alive],
     ...ep.projectiles.flatMap((p) => [p.x, p.y, p.z, p.vx, p.vy, p.vz]),
-  ]);
+  ];
 }
 
 /** Состояния боя по тикам: хеш и, если нужны, они сами. */
@@ -60,8 +92,8 @@ export function stateLog(trace) {
   const hash = createHash("sha256");
   const states = [];
   return {
-    record(ep) {
-      const state = stateOf(ep);
+    record(numbers) {
+      const state = Float64Array.from(numbers);
       hash.update(new Uint8Array(state.buffer));
       if (trace) states.push(state);
     },
@@ -87,18 +119,50 @@ export function playJs(setup, decide, { trace = false } = {}) {
     const action = JSON.parse(JSON.stringify(decide(ep) ?? {}));
     ep.step(action);
     actions.push(action);
-    log.record(ep);
+    log.record(stateOf(ep));
   }
   return { input: { ...setup, actions }, result: resultOf(ep, log), states: log.states };
 }
 
-/** Где бои разошлись: тик, поле и оба значения. jsStates — состояния боя на JS по тикам (playJs с trace). */
+const TRAINED = loadWeights().params;
+
+/** Условия боя тактики номер i: числа тактики — обученные, по умолчанию или случайные. */
+export function tacticFight(i) {
+  const seed = `бой тактики ${i}`;
+  const rng = new Rng(seed);
+  const random = () => clampParams(Object.fromEntries(Object.entries(PARAM_SPACE).map(([name, [low, high]]) => [name, rng.range(low, high)])));
+  return {
+    seed,
+    tier: rng.pick(["T0", "T1", "T2"]),
+    difficulty: rng.pick(["easy", "normal", "hard"]),
+    maxTicks: 12000,
+    triggered: rng.chance(0.8),
+    params: rng.pick([() => TRAINED, () => ({}), random, random])(),
+  };
+}
+
+/** Бой, который ведёт тактика с числами params: итог JS вместе со сводкой тактики. */
+export function fightJs(setup, { trace = false } = {}) {
+  const { params, triggered, ...options } = setup;
+  const ep = new Episode({ ...options, wardenTriggered: triggered });
+  const controller = new WardenController(ep.observe(), params);
+  const log = stateLog(trace);
+  while (!ep.outcome) {
+    const action = controller.tick(ep.observe());
+    ep.step(action);
+    log.record([...decisionOf(controller, action), ...stateOf(ep)]);
+  }
+  return { input: setup, result: { ...resultOf(ep, log), plan: controller.planSummary() }, states: log.states };
+}
+
+/** Где бои разошлись: тик, поле и оба значения. jsStates — состояния боя на JS по тикам (с trace). */
 export function firstDifference(mode, input, jsStates) {
   const [{ states }] = rustJson(mode, [{ ...input, trace: true }]);
+  const names = mode === "fight" ? [...DECISION, ...FIELDS] : FIELDS;
   for (let tick = 0; tick < Math.max(jsStates.length, states.length); tick++) {
     const [js, rust] = [jsStates[tick] ?? [], states[tick] ?? []];
     for (let i = 0; i < Math.max(js.length, rust.length); i++) {
-      if (!Object.is(js[i], rust[i])) return `тик ${tick}, ${FIELDS[i] ?? `снаряды[${i - FIELDS.length}]`}: JS ${js[i]}, Rust ${rust[i]}`;
+      if (!Object.is(js[i], rust[i])) return `тик ${tick}, ${names[i] ?? `снаряды[${i - names.length}]`}: JS ${js[i]}, Rust ${rust[i]}`;
     }
   }
   return "состояния совпали: расходятся счётчики или блоки мира";
@@ -109,8 +173,6 @@ export function firstDifference(mode, input, jsStates) {
  * стрельба и снежки в сторону Вардена, еда и зелья. План меняется раз в 1–60 тиков.
  */
 export function randomPlayer(rng) {
-  const EDIBLE = ITEMS.slice(5, 10).map((item) => `eat:${item}`);
-  const POTIONS = ITEMS.slice(10).map((item) => `drink:${item}`);
   const BLOCKS = ITEMS.slice(2, 5);
   let plan = null;
   let until = 0;
@@ -130,7 +192,7 @@ export function randomPlayer(rng) {
       draw: rng.int(1, 30),
       noise: rng.pick([0, 2, 40]),
       item: rng.pick(BLOCKS),
-      use: rng.pick([...EDIBLE, ...POTIONS]),
+      use: rng.pick(USES.slice(1)),
       dig: seen ? { x: seen.x, y: seen.y, z: seen.z } : undefined,
     };
   };

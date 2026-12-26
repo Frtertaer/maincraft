@@ -23,6 +23,26 @@ pub enum Pose {
     Sniffing,
 }
 
+impl Pose {
+    pub const ALL: [Pose; 5] = [
+        Pose::Standing,
+        Pose::Emerging,
+        Pose::Digging,
+        Pose::Roaring,
+        Pose::Sniffing,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Pose::Standing => "standing",
+            Pose::Emerging => "emerging",
+            Pose::Digging => "digging",
+            Pose::Roaring => "roaring",
+            Pose::Sniffing => "sniffing",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Emerge,

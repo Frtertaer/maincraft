@@ -73,29 +73,36 @@ impl Projectile {
     /// Тик полёта. target — бокс цели.
     pub fn fly(&mut self, w: &World, target: Option<&Aabb>) -> Option<Hit> {
         self.age += 1;
-        let to = self.at + self.velocity;
-        let block = w.first_solid(self.at, to);
-        let entry = target.and_then(|b| {
-            b.grown(HITBOX_MARGIN, HITBOX_MARGIN)
-                .segment_entry(self.at, to)
-        });
-        if let Some(t) = entry.filter(|&t| block.is_none_or(|b| t <= b.t)) {
-            return Some(Hit::Target {
-                at: self.at.lerp(to, t),
-                speed: self.velocity.length(),
-            });
-        }
-        if let Some(block) = block {
-            return Some(Hit::Block(block.cell));
-        }
-        let Flight { gravity, drag, .. } = self.kind.flight();
-        let v = &mut self.velocity;
-        self.at = to;
-        v.x *= drag;
-        v.y = v.y * drag - gravity;
-        v.z *= drag;
-        None
+        let flight = self.kind.flight();
+        fly(w, flight, &mut self.at, &mut self.velocity, target)
     }
+}
+
+/// Тик полёта: либо попадание, либо новое место и скорость.
+pub fn fly(
+    w: &World,
+    flight: Flight,
+    at: &mut Vec3,
+    velocity: &mut Vec3,
+    target: Option<&Aabb>,
+) -> Option<Hit> {
+    let to = *at + *velocity;
+    let block = w.first_solid(*at, to);
+    let entry = target.and_then(|b| b.grown(HITBOX_MARGIN, HITBOX_MARGIN).segment_entry(*at, to));
+    if let Some(t) = entry.filter(|&t| block.is_none_or(|b| t <= b.t)) {
+        return Some(Hit::Target {
+            at: at.lerp(to, t),
+            speed: velocity.length(),
+        });
+    }
+    if let Some(block) = block {
+        return Some(Hit::Block(block.cell));
+    }
+    *at = to;
+    velocity.x *= flight.drag;
+    velocity.y = velocity.y * flight.drag - flight.gravity;
+    velocity.z *= flight.drag;
+    None
 }
 
 /// Направление взгляда: рыскание 0 — на +z, тангаж вниз положительный, в градусах.

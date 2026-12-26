@@ -49,6 +49,9 @@ impl Item {
         Item::SlowFallingPotion,
     ];
 
+    /// Из чего строить, в порядке выбора: шерсть бесшумна.
+    pub const BLOCKS: [Item; 3] = [Item::Wool, Item::CobbledDeepslate, Item::DeepslateBricks];
+
     /// Имя, общее с модулем на JS. Зелья названы по действию и уровню.
     pub const fn id(self) -> &'static str {
         match self {
@@ -152,15 +155,23 @@ impl Use {
     /// Сколько тиков есть или пить.
     pub const CONSUME_TICKS: Ticks = 32;
 
-    /// Имя, общее с модулем на JS: `bow`, `eat:<предмет>`, `drink:<предмет>`.
+    pub const ALL: [Use; 9] = [
+        Use::Bow,
+        Use::Eat(Item::Bread),
+        Use::Eat(Item::Steak),
+        Use::Eat(Item::GoldenCarrot),
+        Use::Eat(Item::GoldenApple),
+        Use::Eat(Item::EnchantedGoldenApple),
+        Use::Drink(Item::HealingPotion),
+        Use::Drink(Item::RegenerationPotion),
+        Use::Drink(Item::SlowFallingPotion),
+    ];
+
     pub fn from_id(id: &str) -> Option<Self> {
-        match id.split_once(':') {
-            Some(("eat", item)) => Item::from_id(item).map(Use::Eat),
-            Some(("drink", item)) => Item::from_id(item).map(Use::Drink),
-            _ => (id == "bow").then_some(Use::Bow),
-        }
+        Self::ALL.into_iter().find(|u| u.id() == id)
     }
 
+    /// Имя, общее с модулем на JS: `bow`, `eat:<предмет>`, `drink:<предмет>`.
     pub fn id(self) -> String {
         match self {
             Use::Bow => "bow".to_string(),
@@ -344,11 +355,19 @@ mod tests {
     fn names_round_trip() {
         for item in Item::ALL {
             assert_eq!(Item::from_id(item.id()), Some(item));
-            let eat = Use::Eat(item);
-            assert_eq!(Use::from_id(&eat.id()), Some(eat));
         }
-        assert_eq!(Use::from_id("bow"), Some(Use::Bow));
-        assert_eq!(Use::from_id("eat:rock"), None);
+        for using in Use::ALL {
+            assert_eq!(Use::from_id(&using.id()), Some(using));
+        }
+        assert_eq!(Use::from_id("eat:arrow"), None);
+    }
+
+    #[test]
+    fn everything_edible_can_be_eaten() {
+        for item in Item::ALL {
+            let is_listed = Use::ALL.contains(&Use::Eat(item));
+            assert_eq!(is_listed, item.food().is_some(), "{item:?}");
+        }
     }
 
     #[test]

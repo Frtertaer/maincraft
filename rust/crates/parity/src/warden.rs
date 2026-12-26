@@ -1,12 +1,14 @@
-//! Режимы боя с Варденом: арены и симулятор. Состояния сверяются по SHA-256, до последнего бита.
+//! Режимы боя с Варденом: арены, симулятор и тактика. Состояния сверяются по SHA-256, до последнего бита.
 
 use maincraft_warden::arena::{self, Options};
 use maincraft_warden::episode::{Episode, Setup};
+use maincraft_warden::flat::{self, index_in, status};
 use maincraft_warden::geom::{Cell, Vec3};
 use maincraft_warden::items::{Item, Tier, Use};
 use maincraft_warden::mechanics::Difficulty;
 use maincraft_warden::observation::{Action, Placement};
 use maincraft_warden::player::Damage;
+use maincraft_warden::tactic::{Params, Tactic};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -67,11 +69,43 @@ pub fn episode(line: &str) -> String {
     let mut log = StateLog::new(v["trace"] == true);
     for a in v["actions"].as_array().expect("actions") {
         e.step(&action(a));
-        log.record(&e);
+        log.record(&state(&e));
     }
     let mut out = summary(&e);
     log.write_to(&mut out);
     Value::Object(out).to_string()
+}
+
+/// То же, но играет тактика: вместо действий — "params", числа тактики по именам. В состояние каждого тика входят и
+/// действие, и стадия, а в итог — сводка тактики.
+pub fn fight(line: &str) -> String {
+    let v: Value = serde_json::from_str(line).expect("JSON");
+    let mut e = Episode::new(&setup(&v)).expect("арена");
+    let mut tactic = Tactic::new(&e.observe(), &e.world, params(&v["params"]));
+    let mut log = StateLog::new(v["trace"] == true);
+    while e.outcome().is_none() {
+        let a = tactic.tick(&e.observe(), &e.world);
+        e.step(&a);
+        log.record(&[&status(&tactic)[..], &flat::action(&a), &state(&e)].concat());
+    }
+    let mut out = summary(&e);
+    out.insert("plan".into(), plan(&tactic));
+    log.write_to(&mut out);
+    Value::Object(out).to_string()
+}
+
+fn params(v: &Value) -> Params {
+    let given = v.as_object().expect("params");
+    let mut params = Params::default();
+    let mut used = 0;
+    for (value, name) in params.values_mut().zip(Params::NAMES) {
+        if let Some(number) = given.get(*name).and_then(Value::as_f64) {
+            *value = number;
+            used += 1;
+        }
+    }
+    assert_eq!(used, given.len(), "незнакомый параметр");
+    params
 }
 
 fn setup(v: &Value) -> Setup {
@@ -155,13 +189,12 @@ impl StateLog {
         }
     }
 
-    fn record(&mut self, e: &Episode) {
-        let state = state(e);
-        for x in &state {
+    fn record(&mut self, state: &[f64]) {
+        for x in state {
             self.hash.update(x.to_le_bytes());
         }
         if let Some(states) = &mut self.states {
-            states.push(state);
+            states.push(state.to_vec());
         }
     }
 
@@ -171,6 +204,21 @@ impl StateLog {
             out.insert("states".into(), json!(states));
         }
     }
+}
+
+/// Сводка тактики — как `WardenController.planSummary()`.
+fn plan(tactic: &Tactic) -> Value {
+    let site = tactic.site();
+    let mut plan = json!({
+        "type": site.map_or("none", |s| s.kind.id()),
+        "site": site.map(|s| cell_json(s.cell)),
+        "size": site.map_or(0, |s| s.kind.size()),
+        "candidates": tactic.sites_found(),
+    });
+    for (name, value) in tactic.events().named() {
+        plan[name] = json!(value);
+    }
+    plan
 }
 
 /// Всё, что видно снаружи; порядок — как в scripts/rust-parity/warden-driver.mjs.
@@ -192,13 +240,9 @@ fn state(e: &Episode) -> Vec<f64> {
         f64::from(o.me.throw_delay),
     ]);
     out.extend(Item::ALL.map(|item| f64::from(o.me.items[item])));
-    let (what, ticks) = match o.me.using {
-        None => (0, -1),
-        Some((Use::Bow, t)) => (1, t),
-        Some((Use::Eat(item), t)) => (100 + item as i32, t),
-        Some((Use::Drink(item), t)) => (200 + item as i32, t),
-    };
-    out.extend([f64::from(what), f64::from(ticks)]);
+    let using = o.me.using;
+    out.push(index_in(&Use::ALL, using.map(|(using, _)| using)));
+    out.push(tick(using.map(|(_, ticks)| ticks)));
     point(&mut out, o.warden.feet);
     point(&mut out, o.warden.velocity);
     out.extend([

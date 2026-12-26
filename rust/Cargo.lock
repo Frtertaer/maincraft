@@ -464,6 +464,7 @@ name = "maincraft-warden"
 version = "0.1.0"
 dependencies = [
  "maincraft-core",
+ "serde_json",
 ]
 
 [[package]]

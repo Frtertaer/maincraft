@@ -3,7 +3,7 @@
 > Сгенерировано `node scripts/gen-code-map.mjs` (read-only: исходники не меняются). Не редактировать вручную.
 > Каталоги: `agent/src`, `app/src`, `modules`, `scripts`, `server-pack`. Обновить: `node scripts/gen-code-map.mjs`; проверить актуальность: `--check`.
 
-Файлов: 386 · функций: 3906 · рёбер вызова: 4357
+Файлов: 386 · функций: 3909 · рёбер вызова: 4359
 
 Столбцы: строки определения, число входящих вызовов (←), исходящие вызовы известных функций
 (`файл:функция` — из другого файла).
@@ -4100,7 +4100,7 @@ _нет функций_
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `clampParams` | 54–63 | 3 |  |
+| `clampParams` | 54–63 | 4 |  |
 | `byScore` | 122–122 | 1 |  |
 | `throwVel` | 154–156 | 3 |  |
 | `dist3` | 158–160 | 2 |  |
@@ -5194,24 +5194,28 @@ _нет функций_
 | `time` | 21–25 |  | `check.js:scan` |
 | `summary` | 27–30 |  | `stats.js:summarize` |
 
-## scripts/rust-parity/warden-driver.mjs · 176 строк
+## scripts/rust-parity/warden-driver.mjs · 238 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `sha256` | 11–11 | 2 |  |
-| `using` | 40–44 |  |  |
-| `stateOf` | 47–56 | 1 |  |
-| `stateLog` | 59–71 | 1 | `record` |
-| `record` | 63–67 | 2 | `stateOf` |
-| `resultOf` | 74–78 | 1 | `sha256`, `sim.js:summarize` |
-| `playJs` | 81–93 | 1 | `policy.js:decide`, `record`, `resultOf`, `stateLog` |
-| `firstDifference` | 96–105 | 1 | `binary.mjs:rustJson` |
-| `randomPlayer` | 111–175 |  | `bow`, `newPlan`, `pillar`, `place` |
-| `newPlan` | 118–136 | 1 |  |
-| `aim` | 139–146 |  |  |
-| `bow` | 149–152 | 1 |  |
-| `place` | 154–158 | 1 |  |
-| `pillar` | 159–162 | 1 |  |
+| `sha256` | 14–14 | 2 |  |
+| `decisionOf` | 58–75 |  |  |
+| `cell` | 59–59 |  |  |
+| `stateOf` | 78–88 | 1 |  |
+| `stateLog` | 91–103 | 2 | `record` |
+| `record` | 95–99 | 3 |  |
+| `resultOf` | 106–110 | 1 | `sha256`, `sim.js:summarize` |
+| `playJs` | 113–125 |  | `policy.js:decide`, `record`, `resultOf`, `stateLog`, `stateOf` |
+| `tacticFight` | 130–142 |  |  |
+| `random` | 133–133 |  | `controller.js:clampParams` |
+| `fightJs` | 145–156 |  | `record`, `stateLog` |
+| `firstDifference` | 159–169 | 1 | `binary.mjs:rustJson` |
+| `randomPlayer` | 175–237 |  | `bow`, `newPlan`, `pillar`, `place` |
+| `newPlan` | 180–198 | 1 |  |
+| `aim` | 201–208 |  |  |
+| `bow` | 211–214 | 1 |  |
+| `place` | 216–220 | 1 |  |
+| `pillar` | 221–224 | 1 |  |
 
 ## scripts/serve-overlay.mjs · 30 строк
 
@@ -5485,15 +5489,14 @@ _нет функций_
 
 _нет функций_
 
-## scripts/test/rust-parity-warden.test.mjs · 97 строк
+## scripts/test/rust-parity-warden.test.mjs · 104 строк
 
 | Функция | Строки | ← | Вызывает |
 |---|---|---|---|
-| `arena` | 21–24 |  | `arena.js:generateArena`, `warden-driver.mjs:sha256` |
-| `randomOptions` | 27–34 |  |  |
-| `compareEpisodes` | 48–62 |  | `binary.mjs:rustJson`, `warden-driver.mjs:firstDifference`, `warden-driver.mjs:playJs` |
-| `sum` | 73–73 |  |  |
-| `tactic` | 87–93 |  |  |
+| `arena` | 20–23 |  | `arena.js:generateArena`, `warden-driver.mjs:sha256` |
+| `randomOptions` | 26–33 |  |  |
+| `compareFights` | 47–61 |  | `binary.mjs:rustJson`, `warden-driver.mjs:firstDifference` |
+| `sum` | 72–72 |  |  |
 
 ## scripts/test/rust-parity.test.mjs · 182 строк
 
