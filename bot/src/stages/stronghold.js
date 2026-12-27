@@ -15,7 +15,7 @@ import { campTime, nightCamp } from "../end/camp.js";
 import { ascend, openSky } from "../core/camp.js";
 import { column, dry, dryNear } from "../end/ground.js";
 import { seaShaft } from "../end/dive.js";
-import { ensurePick, outfit, room } from "../end/kit.js";
+import { ensurePick, makeBow, outfit, room, strung } from "../end/kit.js";
 import { daylight, kill, nearest } from "./hunt.js";
 import { cook } from "./stone.js";
 const { Vec3 } = vec3;
@@ -160,7 +160,7 @@ export const library = {
   name: "library",
   budget: 36000,
   attempts: 4,
-  done: (c) => c.dimension === "end" || c.inv.has("bow") || !!c.memory.websDone,
+  done: (c) => c.dimension === "end" || strung(c) || !!c.memory.websDone,
   ready: (c) => (c.dimension !== "overworld" ? "not_overworld" : !c.memory.endPortal ? "no_portal_known" : true),
   async run(c) {
     const x = explorer(c), lost = new Set();
@@ -169,8 +169,7 @@ export const library = {
     const watch = () => { if (c.ticks - x.lastLook >= 8) x.look(); return c.ticks % 10 === 0 && !!web(); };
     for (let k = 0; k < 400; k++) {
       if (c.inv.count("string") >= 3) {
-        if (!(await c.act.make("stick", 3)) || !(await c.act.make("bow"))) throw new Fail(c.act.why ?? "craft", "bow");
-        c.journal.log("end", { what: "bow", pos: c.where() });
+        await makeBow(c);
         return;
       }
       const w = web();

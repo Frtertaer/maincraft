@@ -1,5 +1,6 @@
 /** Tools for a long search underground: an iron pickaxe lasts 250 blocks, a big stronghold takes more. */
 import { ensureBoat } from "./boat.js";
+import { Fail } from "../core/errors.js";
 
 const PICK = /_pickaxe$/;
 /** A table needs ground: there is no use in trying afloat. */
@@ -39,4 +40,15 @@ export async function room(c, free = 3, rock = 3) {
     await c.quietly("toss", () => bot.tossStack(i), 40);
     await c.tick(2);
   }
+}
+
+/** A bow for the dragon: ten crystals and the beast itself take about seventy shots. A skeleton drops one that breaks after a few dozen. */
+const SHOTS = 100;
+const sound = (c, i) => i.name === "bow" && c.inv.usesLeft(i) >= SHOTS;
+export const strung = (c) => c.inv.items.some((i) => sound(c, i));
+/** Three strings are there: make the bow and leave the worn ones, so that nobody takes them into the hand by mistake. */
+export async function makeBow(c) {
+  if (!(await c.act.make("stick", 3)) || !(await c.act.make("bow", c.inv.count("bow") + 1))) throw new Fail(c.act.why ?? "craft", "bow");
+  for (const i of c.inv.items.filter((i) => i.name === "bow" && !sound(c, i))) await c.quietly("toss", () => c.bot.tossStack(i), 40);
+  c.journal.log("end", { what: "bow", bows: c.inv.count("bow"), pos: c.where() });
 }

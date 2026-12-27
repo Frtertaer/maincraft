@@ -21,6 +21,7 @@ import { locate } from "./stronghold.js";
 import { leg } from "../core/outlook.js";
 import { fuelFor } from "./fuel.js";
 import { spiderWell, stalk } from "../end/well.js";
+import { makeBow, strung } from "../end/kit.js";
 const { Vec3 } = vec3;
 
 export const NEED = { arrows: 32, food: 24, blocks: 100 }; // half of the meals are for the way
@@ -28,7 +29,8 @@ const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const RAW = /^(beef|porkchop|mutton|chicken|rabbit)$/;
 const LOOT = ["arrow", "string", "feather", "flint", "bow"];
 
-const bow = (c) => c.inv.has("bow");
+// a worn one from a skeleton is only good enough when the library gave no string
+const bow = (c) => strung(c) || (!!c.memory.websDone && c.inv.has("bow"));
 const lack = (c) => ({
   string: bow(c) ? 0 : Math.max(0, 3 - c.inv.count("string")),
   batches: Math.max(0, Math.ceil((NEED.arrows - c.inv.count("arrow")) / 4)),
@@ -54,7 +56,7 @@ export default {
     if (say !== c.archerSaid) c.journal.note((c.archerSaid = say));
     const sticks = need.batches + (bow(c) ? 0 : 3);
     // the crafts first: whatever is complete already
-    if (!bow(c) && !need.string) { if (!(await c.act.make("stick", 3)) || !(await c.act.make("bow"))) return tree(c); return true; }
+    if (!bow(c) && !need.string) { try { await makeBow(c); } catch (e) { if (e.reason !== "no_wood" && e.reason !== "no_materials") throw e; return tree(c); } return true; }
     const ready = Math.min(need.batches, c.inv.count("flint"), c.inv.count("feather"));
     if (ready && (ready === need.batches || !need.string)) {
       if (!(await c.act.make("stick", ready)) || !(await c.act.make("arrow", c.inv.count("arrow") + ready * 4))) return tree(c);
