@@ -682,6 +682,13 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
         /* entity gone */
       }
     };
+    const cancelGoal = () => {
+      try {
+        bot.pathfinder?.setGoal?.(null);
+      } catch {
+        /* pathfinder already down */
+      }
+    };
     const finish = (fn) => {
       if (done) return;
       done = true;
@@ -706,11 +713,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       // and left this promise unsettled — the owning step then burned its
       // whole 100s budget. Resolve a recoverable fail instead; "no path"
       // below stays a reject so the two stay distinguishable.
-      try {
-        bot.pathfinder.setGoal(null);
-      } catch {
-
-      }
+      cancelGoal();
       finish(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" }));
     }, finiteNumber(timeoutMs, 45000, 1000, 180000));
     // goal_reached fires for ANY goal that completes — resolve only on ours,
@@ -720,7 +723,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
     };
     const onPath = (r) => {
       if (r?.status === "noPath" && bot.pathfinder.goal === goal) {
-        bot.pathfinder.setGoal(null);
+        cancelGoal();
         finish(() => reject(new Error("no path")));
       }
     };
@@ -737,6 +740,9 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       gotoMarked = true;
       bot._netherGotoActive = (Number(bot._netherGotoActive) || 0) + 1;
     }
+    let abortBlazePackGuard = null;
+    let abortExploreGuard = null;
+    try {
     const controlledSpawnerApproach = goal?.blazePackControlledSpawnerApproach === true;
     if (goal && typeof goal === "object") goal._blazePackGotoManaged = true;
     const packGuardOpts = controlledSpawnerApproach
@@ -750,7 +756,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       finish(() => resolve({ ok: false, reason: "blaze-pack-guard", message: `blaze pack guard b24=${initialPackVeto.b24} nearest=${round1(initialPackVeto.nearest)}` }));
       return;
     }
-    const abortBlazePackGuard = () => {
+    abortBlazePackGuard = () => {
       if (done) return false;
       const veto = controlledSpawnerApproach
         ? blazeLivePackControlledTickVeto(bot, controlledPackTrack, { contactStep: goal?.blazePackGuardContactStep === true, destPos: blazePackGoalPoint(goal) })
@@ -766,11 +772,11 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       };
       bot.on("physicsTick", packTick);
     }
-    const abortExploreGuard = () => {
+    abortExploreGuard = () => {
       if (done || !guard) return false;
       const hpNow = Number(bot?.health);
       if (Number.isFinite(guardStartHp) && Number.isFinite(hpNow) && guardStartHp - hpNow >= guardMaxDrop) {
-        try { bot.pathfinder?.setGoal?.(null); } catch { /* pathfinder already down */ }
+        cancelGoal();
         try { bot.clearControlStates?.(); } catch { /* entity gone */ }
         finish(() => resolve({ ok: false, reason: "nether-hp-drop", message: "nether hp drop" }));
         return true;
@@ -799,13 +805,15 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
         return [dx, dy, dz].every(Number.isFinite) && Math.hypot(dx, dy, dz) <= guardBlazeDist;
       });
       if (!blazeClose) return false;
-      try { bot.pathfinder?.setGoal?.(null); } catch { /* pathfinder already down */ }
+      cancelGoal();
       try { bot.clearControlStates?.(); } catch { /* entity gone */ }
       finish(() => resolve({ ok: false, reason: "nether-demoted-approach", message: "nether demoted spawner approach" }));
       return true;
     };
-    try {
-      bot.pathfinder.setGoal(goal);
+      const setRes = bot.pathfinder.setGoal(goal);
+      if (setRes && typeof setRes.then === "function") {
+        setRes.then(undefined, (err) => finish(() => reject(err)));
+      }
     } catch (err) {
       finish(() => reject(err));
       return;
@@ -819,11 +827,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       // superseded check below also catches); this covers the case where the
       // goal somehow survived or was re-set before the consumer stepped in.
       if (bot._hazardAbort) {
-        try {
-          bot.pathfinder.setGoal(null);
-        } catch {
-
-        }
+        cancelGoal();
         finish(() => reject(new Error("hazard abort")));
         return;
       }
@@ -841,7 +845,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
         bot.entity.position.y < y0 - 1.8 &&
         vy < -0.35
       ) {
-        bot.pathfinder.setGoal(null);
+        cancelGoal();
         bot.clearControlStates?.();
         finish(() => reject(new Error("nether drop")));
       }
@@ -851,15 +855,15 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
         const head = bot.entity ? bot.blockAt(bot.entity.position.floored().offset(0, 1, 0)) : null;
         const under = bot.entity ? bot.blockAt(bot.entity.position.floored().offset(0, -1, 0)) : null;
         if (feet && /lava/.test(feet.name || "") || head && /lava/.test(head.name || "")) {
-          bot.pathfinder.setGoal(null);
+          cancelGoal();
           finish(() => reject(new Error("lava")));
         } else if (
           feet && WET_BLOCK.test(feet.name || "") && under && WET_BLOCK.test(under.name || "")
         ) {
-          bot.pathfinder.setGoal(null);
+          cancelGoal();
           finish(() => reject(new Error("deep water")));
         } else if (typeof oxy === "number" && oxy < 6 && head && /water|bubble|kelp/.test(head.name || "")) {
-          bot.pathfinder.setGoal(null);
+          cancelGoal();
           finish(() => reject(new Error("low air")));
         } else if ((bot.health ?? 20) <= 6 && bot.entity) {
           // Velocity, not look direction. A yaw check cancelled every stair
@@ -877,7 +881,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
               else break;
             }
             if (air >= 4) {
-              bot.pathfinder.setGoal(null);
+              cancelGoal();
               bot.clearControlStates();
               finish(() => reject(new Error("ledge")));
             }
@@ -954,7 +958,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
               }
             }
             if (!fleeing) {
-              bot.pathfinder.setGoal(null);
+              cancelGoal();
               bot.clearControlStates();
               finish(() => reject(new Error("hostile close")));
             }

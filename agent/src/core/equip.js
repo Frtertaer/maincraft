@@ -127,7 +127,7 @@ function sameHeldItem(held, item) {
   if (!held || !item) return false;
   if (held === item) return true;
   if (held.name !== item.name) return false;
-  return held.slot == null || item.slot == null || held.slot === item.slot;
+  return held.slot != null && item.slot != null && held.slot === item.slot;
 }
 
 export async function equipBestTool(bot, block) {
@@ -265,9 +265,7 @@ export function guardHarvestTool(bot, opts = null) {
         if (exemptFromStoneDowngrade(block)) return tool;
         const toolName = itemName(tool);
         if (IRON_TOOL_RE.test(toolName) || toolName === "stone_pickaxe") {
-          const stone = mostWornStonePickaxe(bot);
-          if (stone) return stone;
-          return pf._harvestGuardNetherOnly ? null : tool;
+          return mostWornStonePickaxe(bot) || null;
         }
         return tool;
       };
@@ -282,29 +280,29 @@ export function guardHarvestTool(bot, opts = null) {
       bot._harvestDigGuardInstalled = true;
       bot._harvestDigGuardNetherOnly = netherOnly;
       bot.dig = async (block, ...args) => {
-        if (block == null) return origDig(block, ...args);
+        if (!block) return null;
         if (bot._harvestDigGuardNetherOnly && !isNetherDimension(bot)) return origDig(block, ...args);
         if (exemptFromStoneDowngrade(block)) return origDig(block, ...args);
         const badHeld = () => {
           const hn = itemName(bot.heldItem);
           return IRON_TOOL_RE.test(hn) || (/_pickaxe$/.test(hn) && toolRemainingUses(bot.heldItem) <= 0);
         };
-        const had = !!bot._toolLock;
+        const hadLock = Object.prototype.hasOwnProperty.call(bot, "_toolLock");
+        const prevLock = bot._toolLock;
         if (badHeld()) {
           const pick = mostWornStonePickaxe(bot);
-          bot._toolLock = true;
-          try {
-            if (pick) try { await bot.equip?.(pick, "hand"); } catch { /* equip refused */ }
-          } finally {
-            bot._toolLock = had;
+          if (pick) {
+            bot._toolLock = true;
+            try {
+              try { await bot.equip?.(pick, "hand"); } catch { /* equip refused */ }
+            } finally {
+              if (hadLock || prevLock !== undefined) bot._toolLock = prevLock;
+              else delete bot._toolLock;
+            }
           }
         }
         if (badHeld()) {
-          const pick = mostWornStonePickaxe(bot);
-          if (bot._harvestDigGuardNetherOnly || pick) {
-            throw new Error(`nether harvest guard refused dig (${itemName(block)}) with ${itemName(bot.heldItem) || "empty"}`);
-          }
-          return origDig(block, ...args);
+          throw new Error(`nether harvest guard refused dig (${itemName(block)}) with ${itemName(bot.heldItem) || "empty"}`);
         }
         return origDig(block, ...args);
       };
