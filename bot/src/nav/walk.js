@@ -281,7 +281,9 @@ export class Walker {
         jump = true; // порог из полублока или края ковра
         jumped += 1;
       }
-      if ((b.t === M.SWIM_UP || b.t === M.SWIM_DOWN) && dist < 0.25) bot.setControlState("forward", false);
+      // half a block less the half width of a body is 0.2: farther from the middle than that the head or the feet rest on the next
+      // column, and the swimmer hangs there until the air is gone. Two drowned so in shafts one block wide, 0.22 and 0.24 off
+      if ((b.t === M.SWIM_UP || b.t === M.SWIM_DOWN) && dist < 0.1) bot.setControlState("forward", false);
       if (b.t === M.DROP && !e.onGround && dist < 0.15) bot.setControlState("forward", false);
       bot.setControlState("jump", jump);
       await tick(bot);

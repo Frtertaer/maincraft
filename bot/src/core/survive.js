@@ -418,6 +418,10 @@ export class Survive {
       const y = bot.entity.position.y;
       if (y > best + 0.1) { best = y; at = t; }
       if (t - at > 15 && this.headWet()) break;
+      // in the middle of the column: a head 0.2 off it hangs under the edge of the next one
+      const f = c.nav.feet(), p = bot.entity.position, dx = f.x + 0.5 - p.x, dz = f.z + 0.5 - p.z, off = Math.hypot(dx, dz) > 0.1;
+      if (off) await bot.look(Math.atan2(-dx, -dz), 0, true);
+      bot.setControlState("forward", off);
       bot.setControlState("jump", true);
       await c.tick();
     }
