@@ -42,6 +42,6 @@ export async function arm(c) {
     // каменный тоже годится: сорок ударов на дракона и десяток на кристаллы
     for (let k = 0; k < 2 && uses(GOOD) < 60 && uses(/_sword$/) < 110; k++) if (!(await step("stone_sword", () => c.act.make("stone_sword", c.inv.count("stone_sword") + 1)))) break;
   }
-  // столбы к кристаллам снимаем киркой: блоков триста-четыреста
-  if (!c.inv.has("bow")) for (let k = 0; k < 3 && uses(/_pickaxe$/) < 300; k++) if (!(await step("pickaxe", () => ensurePick(c, uses(/_pickaxe$/) + 100)))) break;
+  // на башню уходит сотня ударов киркой, а башен десять; потом булыжник уйдёт в столбы и кирку сделать будет не из чего
+  if (!c.inv.has("bow")) for (let k = 0; k < 7 && uses(/_pickaxe$/) < 850; k++) if (!(await step("pickaxe", () => ensurePick(c, uses(/_pickaxe$/) + 100)))) break;
 }
