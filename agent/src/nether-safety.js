@@ -66,7 +66,8 @@ function applyNetherCosts(movements) {
 const IRON_TIER_BLOCKS = new Set(["gold_ore", "deepslate_gold_ore", "diamond_ore", "deepslate_diamond_ore", "emerald_ore", "deepslate_emerald_ore", "redstone_ore", "deepslate_redstone_ore", "obsidian", "crying_obsidian", "ancient_debris", "raw_gold_block"]);
 const IRON_TOOL_RE = /^(iron|diamond|netherite)_/;
 const itemName = (item) => String(item?.name || "").toLowerCase().replace(/^minecraft:/, "");
-const stonePickLeft = (item) => (Number(item?.maxDurability || 0) || 131) - Number(item?.durabilityUsed ?? item?.used ?? 0);
+const usedDurability = (item) => Number(item?.durabilityUsed ?? item?.used ?? item?.nbt?.value?.Damage?.value ?? 0);
+const stonePickLeft = (item) => (Number(item?.maxDurability || 0) || 131) - usedDurability(item);
 export function mostWornStonePickaxe(bot) {
   let best = null, bestLeft = Infinity;
   for (const item of bot?.inventory?.items?.() || []) {
@@ -78,11 +79,43 @@ export function mostWornStonePickaxe(bot) {
 }
 export function guardNetherHarvestTool(bot) {
   const pf = bot?.pathfinder;
-  if (!pf || typeof pf.bestHarvestTool !== "function" || pf._m2s1cIronGuard) return false;
-  const orig = pf.bestHarvestTool.bind(pf);
-  pf.bestHarvestTool = (block) => { const tool = orig(block); if (!IRON_TOOL_RE.test(itemName(tool)) || IRON_TIER_BLOCKS.has(itemName(block))) return tool; return mostWornStonePickaxe(bot) || null; };
-  pf._m2s1cIronGuard = true;
-  return true;
+  let installed = false;
+  if (pf && typeof pf.bestHarvestTool === "function" && !pf._m2s1cIronGuard) {
+    const orig = pf.bestHarvestTool.bind(pf);
+    pf.bestHarvestTool = (block) => {
+      if (!block) return null;
+      if (!isNetherDimension(bot)) return orig(block);
+      const tool = orig(block), name = itemName(block);
+      if (IRON_TIER_BLOCKS.has(name)) return tool;
+      const toolName = itemName(tool);
+      if (IRON_TOOL_RE.test(toolName) || toolName === "stone_pickaxe") return mostWornStonePickaxe(bot) || null;
+      return tool;
+    };
+    pf._m2s1cIronGuard = true;
+    installed = true;
+  }
+  if (typeof bot?.dig === "function" && !bot._m2s1cDigGuard) {
+    const origDig = bot.dig.bind(bot);
+    bot.dig = async (block, ...args) => {
+      if (!isNetherDimension(bot) || IRON_TIER_BLOCKS.has(itemName(block))) return origDig(block, ...args);
+      const badHeld = () => { const hn = itemName(bot.heldItem); return IRON_TOOL_RE.test(hn) || (/_pickaxe$/.test(hn) && stonePickLeft(bot.heldItem) <= 0); };
+      if (badHeld()) {
+        const had = !!bot._toolLock;
+        bot._toolLock = true;
+        try {
+          const pick = mostWornStonePickaxe(bot);
+          if (pick) try { await bot.equip?.(pick, "hand"); } catch { /* equip refused */ }
+        } finally {
+          bot._toolLock = had;
+        }
+      }
+      if (badHeld()) throw new Error(`nether harvest guard refused dig (${itemName(block)}) with ${itemName(bot.heldItem) || "empty"}`);
+      return origDig(block, ...args);
+    };
+    bot._m2s1cDigGuard = true;
+    installed = true;
+  }
+  return installed;
 }
 
 export function tuneNetherMovements(bot) {

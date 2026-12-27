@@ -187,11 +187,11 @@ async function carveScoutWall(bot, me, target) {
 const SCOUT_CLIFF_HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 function scoutCliffColumn(bot, x, y, z) {
   const at = (xx, yy, zz) => blockAt(bot, xx, yy, zz), solid = (b) => b && b.boundingBox === "block", hot = (b) => SCOUT_CLIFF_HOT_RE.test(normalizeName(b?.name));
-  if (hot(at(x, y, z)) || hot(at(x, y + 1, z))) return true;
+  const floor = at(x, y - 1, z), feet = at(x, y, z), head = at(x, y + 1, z), up2 = at(x, y + 2, z);
+  if (!floor || hot(floor) || !feet || hot(feet) || !head || hot(head) || !up2 || hot(up2)) return true;
+  if (solid(feet) && solid(head)) return true;
+  if (solid(feet) && !solid(head) && !solid(up2)) return false;
   for (const oy of [1, 2]) { const b = at(x, y - oy, z); if (hot(b)) return true; if (solid(b)) return false; }
-  const up2 = at(x, y + 2, z);
-  if (hot(up2)) return true;
-  if (solid(at(x, y, z)) && !solid(at(x, y + 1, z)) && !solid(up2)) return false;
   let open = 0; for (let yy = y - 1; yy >= y - 7; yy--) { const b = at(x, yy, z); if (hot(b)) return true; if (solid(b)) return open >= 3; open++; }
   return open >= 3; }
 function scoutRayUnsafe(bot, ux, uz, p = posOf(bot?.entity?.position)) {
@@ -211,6 +211,7 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of (ledgeLock ? [0, -1] : [0, -1, 1])) {
       const nx = c.x + dx, ny = c.y + dy, nz = c.z + dz, key = `${nx},${ny},${nz}`;
       if (seen.has(key) || !stand(nx, ny, nz)) continue;
+      if (dy === 1 && !openSafe(blockAt(bot, c.x, c.y + 2, c.z))) continue;
       seen.add(key); queue.push({ x: nx, y: ny, z: nz });
     }
   }
@@ -271,9 +272,12 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const slotOf = () => (Math.round(Math.atan2(target.z - me.z, target.x - me.x) * 4 / Math.PI) + 8) % 8;
   let chosenSlot = slotOf();
   if (inNether) {
-    const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock), alt = !bfs.reached ? scoutBfsAlt(bfs.cells, bot, me, chosenSlot, ledgeLock) : null;
+    const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock), pickAlt = (slot) => scoutBfsAlt(bfs.cells, bot, me, slot, ledgeLock);
+    let alt = !bfs.reached ? pickAlt(chosenSlot) : null;
+    for (let s = 0; !alt && !bfs.reached && s < 8; s += 1) if (s !== chosenSlot) alt = pickAlt(s);
+    const hasAlt = bfs.cells.some((c) => Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) >= 2.5);
     if (alt) { target = alt; chosenSlot = slotOf(); }
-    else if (!bfs.reached && bfs.exhausted) {
+    else if (!bfs.reached && bfs.exhausted && !hasAlt) {
       const dx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), dz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
       const fx = Math.floor(me.x) + dx, fz = Math.floor(me.z) + dz, front = (dx || dz) ? [blockAt(bot, fx, Math.floor(me.y), fz), blockAt(bot, fx, Math.floor(me.y) + 1, fz)] : [];
       if (front.some((b) => SCOUT_CARVE_RE.test(normalizeName(b?.name)))) {
@@ -294,7 +298,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   if (budgetOk && inNether && !ledgeLock && !result?.ok && /goal superseded/i.test(String(result?.message || result?.reason || "")) && spent + 1 < cap) result = await scoutGoto(bot, ctx, target, stepTimeout, true);
   const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5; course.slot = chosenSlot; advanceCourse(course);
   course.stuck = failed || !moved ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
-  if (failed && label === "gold") {
+  if (failed && label === "gold" && inNether) {
     const carved = await carveScoutWall(bot, me, target);
     if (carved > 0) return acted(`scouting for ${label}: carved ${carved} block(s) bearing ${course.slot}`, { phase: label });
     return blocked(`${label} scout route failed: ${result?.message || "no route"}`, { reason: `${label}-scout` });

@@ -20,6 +20,7 @@ import { activateShieldOnce, controlStepToCell, deactivateShieldUse, isDryStanda
 import { cancelSteps } from "./stepctl.js";
 
 const { goals } = pkgPathfinder;
+const applyChaseMovements = (pf, mv) => { if (typeof pf?.setMovements === "function") pf.setMovements(mv); else pf.movements = mv; };
 
 const DEFAULTS = {
   enabled: true,
@@ -648,7 +649,7 @@ export class CombatReflex {
   // hits, creeper kiting and low-hp flees still run: they don't chase.
   _restoreChaseMovements() {
     const pf = this.bot?.pathfinder, base = pf?._m2s1cBaseMovements; if (!base) return false;
-    pf.movements = base; pf._m2s1cBaseMovements = null; pf._m2s1cCombatMovements = null; return true;
+    applyChaseMovements(pf, base); pf._m2s1cBaseMovements = null; pf._m2s1cCombatMovements = null; return true;
   }
 
   _chaseGoal(goal) {
@@ -657,8 +658,13 @@ export class CombatReflex {
     if (!goal) { this._restoreChaseMovements(); this._chaseAt = 0; if (!bot._phaseMove) try { pf.setGoal(null, true); } catch { /* pathfinder not ready */ } return; }
     if (bot._phaseMove) { this._restoreChaseMovements(); return; }
     this._chaseAt = Date.now();
+    if (pf && typeof pf.setGoal === "function" && !pf._m2s1cGoalHook) {
+      const setGoal = pf.setGoal.bind(pf);
+      pf.setGoal = (g, d) => { if (g == null) this._restoreChaseMovements(); return setGoal(g, d); };
+      pf._m2s1cGoalHook = true;
+    }
     const mv = pf?.movements;
-    if (mv && !pf._m2s1cBaseMovements && typeof mv === "object") try { const clone = Object.assign(Object.create(Object.getPrototypeOf(mv) || Object.prototype), mv); clone.canDig = false; pf._m2s1cBaseMovements = mv; pf._m2s1cCombatMovements = clone; pf.movements = clone; } catch {}
+    if (mv && !pf._m2s1cBaseMovements && typeof mv === "object") try { const clone = Object.assign(Object.create(Object.getPrototypeOf(mv) || Object.prototype), mv); clone.canDig = false; pf._m2s1cBaseMovements = mv; pf._m2s1cCombatMovements = clone; applyChaseMovements(pf, clone); } catch {}
     try { pf.setGoal(goal, true); } catch { /* pathfinder not ready */ }
   }
 
@@ -2831,7 +2837,8 @@ export class CombatReflex {
   // re-stepping every 40ms while it wears).
   _mostWornStonePick() {
     let best = null, bestLeft = Infinity;
-    for (const i of this.bot?.inventory?.items?.() || []) { const left = i?.name === "stone_pickaxe" ? (Number(i.maxDurability || 0) || 131) - Number(i.durabilityUsed ?? i.used ?? 0) : 0; if (left > 0 && left < bestLeft) { best = i; bestLeft = left; } }
+    const leftOf = (i) => i?.name === "stone_pickaxe" ? (Number(i.maxDurability || 0) || 131) - Number(i.durabilityUsed ?? i.used ?? i?.nbt?.value?.Damage?.value ?? 0) : 0;
+    for (const i of this.bot?.inventory?.items?.() || []) { const left = leftOf(i); if (left > 0 && left < bestLeft) { best = i; bestLeft = left; } }
     return best;
   }
 
@@ -2842,26 +2849,30 @@ export class CombatReflex {
       if (cell.dig) {
         const pick = this._mostWornStonePick();
         if (!pick) return;
-        if (bot.heldItem !== pick) await Promise.resolve(bot.equip(pick, "hand")).catch(() => {});
-        if (bot.heldItem?.name !== "stone_pickaxe" || !((Number(bot.heldItem?.maxDurability || 0) || 131) - Number(bot.heldItem?.durabilityUsed ?? bot.heldItem?.used ?? 0) > 0)) return;
-        for (const dy of [0, 1]) {
-          const b = bot.blockAt(new Vec3(cell.x, cell.y + dy, cell.z));
-          if (!b || b.boundingBox !== "block") continue;
-          let timer;
-          await Promise.race([
-            Promise.resolve(bot.dig(b)).catch(() => {}),
-            new Promise((r) => {
-              timer = setTimeout(r, 2600);
-            }),
-          ]).finally(() => clearTimeout(timer));
-          try {
-            bot.stopDigging?.();
-          } catch {
-            /* not mid-swing */
+        const leftOf = (i) => (Number(i?.maxDurability || 0) || 131) - Number(i?.durabilityUsed ?? i?.used ?? i?.nbt?.value?.Damage?.value ?? 0);
+        const prevLock = !!bot._toolLock;
+        bot._toolLock = true;
+        try {
+          for (const dy of [0, 1]) {
+            const b = bot.blockAt(new Vec3(cell.x, cell.y + dy, cell.z));
+            if (!b || b.boundingBox !== "block") continue;
+            try { await bot.equip?.(pick, "hand"); } catch { /* equip refused */ }
+            const held = bot.heldItem;
+            if (!held || held.name !== "stone_pickaxe" || leftOf(held) <= 0 || held.slot !== pick.slot || leftOf(held) !== leftOf(pick)) return;
+            let timer;
+            try {
+              await Promise.race([
+                Promise.resolve().then(() => bot.dig(b)).catch(() => {}),
+                new Promise((r) => { timer = setTimeout(r, 2600); }),
+              ]);
+            } finally { clearTimeout(timer); }
+            try { bot.stopDigging?.(); } catch { /* not mid-swing */ }
           }
+          const feet = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
+          if (feet && feet.boundingBox === "block") return; // face never opened
+        } finally {
+          bot._toolLock = prevLock;
         }
-        const feet = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
-        if (feet && feet.boundingBox === "block") return; // face never opened
       }
       this._sneakGuard();
       bot.entity.yaw = Math.atan2(-(cell.x + 0.5 - bot.entity.position.x), -(cell.z + 0.5 - bot.entity.position.z));

@@ -17,6 +17,7 @@ import minecraftData from "minecraft-data";
 import { fileURLToPath } from "url";
 import { loadConfig } from "./config.js";
 import { setupMovements, executeAction } from "./actions.js";
+import { guardNetherHarvestTool } from "./nether-safety.js";
 import { CombatReflex } from "./combat-reflex.js";
 import { LlmClient } from "./llm.js";
 import { Brain } from "./brain.js";
@@ -562,6 +563,7 @@ async function main() {
 
     mcData = minecraftData(nb.version);
     setupMovements(nb, mcData);
+    guardNetherHarvestTool(nb);
     // A starved A* on a dead connection ran for hours and the 22s goto
     // timeout never fired, because the search blocked the event loop.
     if (nb.pathfinder) nb.pathfinder.thinkTimeout = 2500;
