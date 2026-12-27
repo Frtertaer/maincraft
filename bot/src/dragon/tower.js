@@ -86,9 +86,9 @@ export class Climber {
     const { b } = this;
     for (let k = 0; k < 8; k += 1) {
       b.guard = () => {
-        if (b.dragonNear(14)) throw new Interrupt("дракон рядом");
+        if (b.dragonNear(16, 1.8)) throw new Interrupt("дракон рядом");
         if (this.wantScreen()) throw new Interrupt("ширма");
-        if (this.bot.health <= 8 && this.bot.food < 20 && b.foodItem() && !b.cloudHere(0.2)) throw new Interrupt("мало здоровья");
+        if (this.bot.health <= 13 && this.bot.food < 20 && b.foodItem() && !b.cloudHere(0.2)) throw new Interrupt("мало здоровья");
       };
       try {
         return await step();
@@ -112,7 +112,7 @@ export class Climber {
     try {
       for (let i = 0; i < 60; i += 1) {
         const d = b.dragon();
-        if (!d || (i > 4 && !b.dragonNear(14))) break;
+        if (!d || (i > 4 && !b.dragonNear(16, 1.8))) break;
         const a = anglesTo(b.eye, d.pos.offset(0, 1.5, 0));
         this.bot.look(a.yaw, b.gazeBad(a.yaw, a.pitch, 0.05) ? -1.2 : a.pitch, true);
         this.bot.setControlState("sneak", true);
@@ -199,7 +199,9 @@ export class Climber {
     while (b.startCell().y < t.feet) {
       const y = b.startCell().y;
       await this.wall(t, y);
-      if (!(await this.held(() => b.pillar(1, { sturdy: false }))) || b.startCell().y <= y) fails += 1;
+      // прерванный прыжок мог уже поставить блок: второй раз на тот же уровень не лезем
+      await this.held(() => b.pillar(1, { sturdy: false, until: () => b.startCell().y > y }));
+      if (b.startCell().y <= y) fails += 1;
       if (b.startCell().x !== t.x || b.startCell().z !== t.z) return "сбили со столба";
       if (fails > 5) return "столб не растёт";
       if (!this.bot.entities[c.id] && b.pos.distanceTo(c.pos) < 40) return "кристалла уже нет";
@@ -210,11 +212,17 @@ export class Climber {
       const ok = await this.held(() => b.go((a, y, q) => a === sx && q === sz, (a, y, q) => Math.hypot(a - sx, q - sz), { maxTicks: 80, dig: false, place: false, sprint: false }));
       if (!ok) return "не дошёл по верхушке";
     }
+    for (let k = 0; k < 2 && b.startCell().y > t.feet; k += 1) {
+      await this.held(() => b.dig(sx, b.startCell().y - 1, sz, { any: true }));
+      await b.tick(8);
+    }
+    // бортик на уровне ног: крыло сбрасывает именно с верхушки
+    for (const [fx, fz] of [[t.dx, t.dz], [t.dz, t.dx], [-t.dz, -t.dx]]) if (w.open(sx + fx, t.feet, sz + fz)) await this.held(() => b.put(sx + fx, t.feet, sz + fz));
     const [x, z] = at(2);
     if (t.caged) for (const y of [t.feet + 2, t.feet + 1, t.feet]) if (!w.open(x, y, z) && !(await this.held(() => b.dig(x, y, z)))) return "решётка не ломается";
     for (const y of [t.feet, t.feet + 1]) for (let k = 0; k < 3 && w.open(x, y, z); k += 1) await this.held(() => b.put(x, y, z));
     // к дальнему краю клетки: оттуда поверх стенки виден верх кристалла
-    const back = { x: sx + 0.5 + t.dx * 0.28, z: sz + 0.5 + t.dz * 0.28 };
+    const back = { x: sx + 0.5 + t.dx * 0.19, z: sz + 0.5 + t.dz * 0.19 };
     for (let i = 0; i < 24 && Math.hypot(b.pos.x - back.x, b.pos.z - back.z) > 0.05; i += 1) {
       b.steer(back, { sprint: false });
       this.bot.setControlState("sneak", true);

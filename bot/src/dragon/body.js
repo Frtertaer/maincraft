@@ -873,11 +873,11 @@ export class Body {
     return this.clouds().find((c) => inCloud(this.pos, c, margin)) || null;
   }
   // Дракон вот-вот заденет: зоны касания с опережением на несколько тактов.
-  dragonNear(ahead = 8) {
+  dragonNear(ahead = 8, pad = 0.6) {
     const d = this.dragon();
     if (!d || d.sitting || d.phase === PHASE.DYING) return null;
     if (d.pos.distanceTo(this.pos) > 45) return null;
-    const me = grow(playerBox(this.pos), 0.6);
+    const me = grow(playerBox(this.pos), pad);
     for (const k of [0, ahead / 2, ahead]) {
       const at = this.dragonAhead(k);
       const z = contactZones(dragonParts(at, d.yaw, false, d.neck));

@@ -155,7 +155,7 @@ export class EndFight {
     const d = b.dragon();
     if (this.mustHide(d)) return { name: "прячусь", run: () => this.hide() };
     if (this.inHole) return { name: "выхожу из ямы", run: () => this.leaveHole() };
-    if (b.needFood() && !this.busyDragon(d)) return { name: "ем", run: () => b.eat() };
+    if (b.needFood() && !b.cloudHere(0.4) && !this.busyDragon(d)) return { name: "ем", run: () => b.eat() };
     if (!this.onIsland()) return { name: "к острову", run: () => this.arrive() };
     if (this.arm) return { name: "вооружаюсь", run: () => this.armUp() };
     if (b.blocks() < 24) return { name: "беру блоки", run: () => this.gatherBlocks(40) };
@@ -1133,7 +1133,7 @@ export class EndFight {
       const d = b.dragonNear(8);
       if (d && !(d.phase === PHASE.LANDING && Math.hypot(b.pos.x, b.pos.z) > 11.5)) throw new Interrupt("дракон рядом", d);
     }
-    if (this.bot.health <= (perch ? 7 : 10) && this.bot.food < 20 && b.foodItem()) throw new Interrupt("мало здоровья");
+    if (this.bot.health <= (perch ? 7 : 10) && this.bot.food < 20 && b.foodItem() && !b.cloudHere(0.4)) throw new Interrupt("мало здоровья");
   }
   async handle(e) {
     const { b } = this;
@@ -1143,8 +1143,31 @@ export class EndFight {
     if (e.kind === "мало здоровья") return this.recover();
     return b.tick();
   }
+  /** Внутри своей трубы убегать некуда: шаг в сторону закрыт со всех четырёх сторон. */
+  boxed() {
+    const { b, w } = this;
+    const c = b.startCell();
+    return [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([x, z]) => !w.open(c.x + x, c.y, c.z + z) || !w.open(c.x + x, c.y + 1, c.z + z));
+  }
+  /** Облако толщиной в полблока: на блок выше оно уже не достаёт. Подняться и переждать, пока растает. */
+  async rise() {
+    const { b, w } = this;
+    const c = b.startCell();
+    if (!w.open(c.x, c.y + 2, c.z) || !b.blockItem()) return false;
+    const y = c.y;
+    if (!(await b.pillar(1, { sturdy: false }))) return false;
+    const near = () => b.clouds().some((q) => Math.hypot(q.x - b.pos.x, q.z - b.pos.z) < q.r + 1 && Math.abs(q.y - y) < 3);
+    for (let i = 0; i < 640 && (i < 30 || near()); i += 1) {
+      if (b.cloudHere(0.1) && !(await b.pillar(1, { sturdy: false }))) break;
+      if (this.bot.food < 20 && this.bot.health < 16 && b.foodItem() && !b.cloudHere(0.1)) await b.eat();
+      await b.tick();
+    }
+    this.log(`${this.at()}с переждал облако в трубе, hp ${this.bot.health.toFixed(1)}`);
+    return true;
+  }
   async dodge(impact) {
     const { b } = this;
+    if (this.boxed() && (await this.rise())) return;
     const bad = () => {
       const l = b.clouds().map((c) => ({ x: c.x, y: c.y, z: c.z, r: c.r + 1 }));
       for (const h of b.hotSpots()) l.push({ ...h, r: h.r + 1, any: Math.abs(h.y - b.pos.y) < 6 });
