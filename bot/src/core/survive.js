@@ -83,6 +83,8 @@ export class Survive {
     const C = c.cells;
     C.refresh();
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
+    // everything went dark: a shrieker has heard the bot, and at the fourth cry the warden comes. Three of seventy runs ended so without a single alarm
+    if (c.dimension === "overworld" && !muted("dark") && this.dark()) return { kind: "dark" };
     // one stood in the flames for twenty seconds and went on building
     if (c.ticks - this.hurtAt < 25 && !muted("fire") && c.act.flames().length) return { kind: "fire" };
     // magma under the feet; at the bottom of a flooded cave it also pulls down harder than anyone can swim
@@ -110,6 +112,23 @@ export class Survive {
     return null;
   }
 
+  dark() {
+    const id = (this.darkId ??= this.ctx.bot.registry.effectsByName?.Darkness?.id ?? -1);
+    return id >= 0 && !!this.ctx.bot.entity.effects?.[id];
+  }
+  /** Away from the sculk for good: the lake and the frame site there are given up, fifty blocks on through the rock the work starts anew. */
+  async hush() {
+    this.step = "hush";
+    const c = this.ctx, p = c.nav.feet();
+    this.mute("dark", 700);
+    this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 40, cost: 60, until: c.ticks + 48000 }];
+    for (const dx of [-24, 0, 24]) for (const dz of [-24, 0, 24]) (c.badLakes ??= []).push([p.x + dx, p.y, p.z + dz]);
+    if (!c.memory.netherPortal) c.remember({ lake: null, site: null });
+    c.mine.dir = (c.mine.dir + 2) % 4;
+    const ok = await c.nav.go(goal.away([{ x: p.x, z: p.z }], 50), { mode: "mole", timeout: 2500, stall: 600, soft: true, plan: { maxNodes: 60000, waterCell: 40 } });
+    c.journal.log("survive", { what: "hush", ok, from: [p.x, p.y, p.z], at: c.where(), hp: +c.bot.health.toFixed(1) });
+  }
+
   buried(f) { const h = this.ctx.cells.at(f.x, f.y + 1, f.z); return !!(h & F.DIG) && !(h & (F.PASS | F.LOW | F.WATER | F.LAVA)); }
   /** In water with no ground under the feet. */
   afloat() { const f = this.ctx.nav.feet(); return !!this.ctx.bot.entity.isInWater && !(this.ctx.cells.refresh().at(f.x, f.y - 1, f.z) & F.STAND); }
@@ -126,6 +145,7 @@ export class Survive {
     try {
       if (threat.kind === "eat") { if (!(await c.act.eat({ safe: c.bot.food > 2 }))) this.mute("eat", 400); return; }
       if (threat.kind === "lava") return await this.outOfLava();
+      if (threat.kind === "dark") return await this.hush();
       if (threat.kind !== "drown") await c.act.douse();
       if (threat.kind === "fire") return this.mute("fire", 6);
       if (threat.kind === "magma") { const f = c.nav.feet(); if (!(await c.act.dig(f.offset(0, -1, 0)))) { this.mute("magma", 60); await c.nav.go({ done: (x, y, z) => c.cells.name(x, y - 1, z) !== "magma_block" && Math.abs(x - f.x) + Math.abs(z - f.z) > 0, h: () => 0 }, { timeout: 200, soft: true, plan: { maxNodes: 3000 } }); } return; }

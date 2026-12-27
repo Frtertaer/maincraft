@@ -49,3 +49,13 @@ test("the last pickaxe breaking is an alarm only while a new one can be made", (
   assert.equal(bag([sword, rock, table]).toolless(), false);
   assert.equal(bag([rock, table, log]).toolless(), false);
 });
+
+test("darkness is the cry of a shrieker, any other effect is not", () => {
+  const c = ctxOf([]);
+  c.bot.registry = { ...registry, effectsByName: { Darkness: { id: 32 } } };
+  const s = new Survive(c);
+  c.bot.entity = { ...me, effects: { 9: { id: 9 } } };
+  assert.equal(s.dark(), false);
+  c.bot.entity = { ...me, effects: { 32: { id: 32 } } };
+  assert.equal(s.dark(), true);
+});
