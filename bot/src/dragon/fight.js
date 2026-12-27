@@ -4,6 +4,7 @@
 // Гарантия при ok: дракон убит на глазах бота, бот жив (и вошёл в портал домой, если exit).
 import vec3 from "vec3";
 import { Body, Interrupt } from "./body.js";
+import { Climber } from "./tower.js";
 import { PHASE, anglesTo, closest, contactZones, dirOf, distToBox, dragonParts, flightPath, grow, inCloud, overlap, playerBox, rayBox } from "./math.js";
 const { Vec3 } = vec3;
 
@@ -22,13 +23,14 @@ export async function runEnd(bot, opts = {}) {
 }
 
 export class EndFight {
-  constructor(bot, { log = console.log, deadlineMs = 40 * 60000, exit = false } = {}) {
+  constructor(bot, { log = console.log, deadlineMs = 40 * 60000, exit = false, arm = null } = {}) {
     this.bot = bot;
     this.log = (m) => log(`[край] ${m}`);
     this.b = new Body(bot, this.log);
     this.w = this.b.w;
     this.deadline = Date.now() + deadlineMs;
     this.exit = exit;
+    this.arm = arm; // сделать меч и кирки из того, что в сумке; зовём один раз, из норы
     this.stats = { crystals: 0, shots: 0, dragonShots: 0, strikes: 0, perches: 0, interrupts: {}, hurt: this.b.hurtLog, t: {} };
     this.t0 = Date.now();
     this.seen = new Map(); // кристаллы: id -> {pos, shots, dead}
@@ -155,10 +157,14 @@ export class EndFight {
     if (this.inHole) return { name: "выхожу из ямы", run: () => this.leaveHole() };
     if (b.needFood() && !this.busyDragon(d)) return { name: "ем", run: () => b.eat() };
     if (!this.onIsland()) return { name: "к острову", run: () => this.arrive() };
+    if (this.arm) return { name: "вооружаюсь", run: () => this.armUp() };
     if (b.blocks() < 24) return { name: "беру блоки", run: () => this.gatherBlocks(40) };
     const left = this.liveCrystals();
+    const bow = b.hasBow();
+    // без лука кристаллы бьём руками, и пока они лечат дракона, посадки пропускаем
+    if (!bow && (left.length || this.needScan())) return left.length ? { name: "лезу к кристаллам", run: () => (this.climber ||= new Climber(this)).smash(left) } : { name: "ищу кристаллы", run: () => this.scan() };
     if (d?.sitting && d.pos.distanceTo(b.pos) < 60) return { name: "бью голову", run: () => this.perchFight() };
-    if ((left.length || this.needScan()) && b.hasBow()) return left.length ? { name: "сбиваю кристаллы", run: () => this.shootCrystals(left) } : { name: "ищу кристаллы", run: () => this.scan() };
+    if ((left.length || this.needScan()) && bow) return left.length ? { name: "сбиваю кристаллы", run: () => this.shootCrystals(left) } : { name: "ищу кристаллы", run: () => this.scan() };
     return { name: "жду посадку", run: () => this.waitPerch() };
   }
   // ---------- невидимость ----------
@@ -252,17 +258,51 @@ export class EndFight {
     const { b } = this;
     this.inHole = false;
     const top = b.startCell();
-    for (let y = top.y + 2; y <= top.y + 5; y += 1) if (!this.w.open(top.x, y, top.z)) await b.dig(top.x, y, top.z);
-    const deep = Math.min(3, Math.min(...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => {
+    for (let y = top.y + 2; y <= top.y + 6; y += 1) if (!this.w.open(top.x, y, top.z)) await b.dig(top.x, y, top.z);
+    const deep = Math.min(4, Math.min(...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => {
       const c = b.startCell();
       let n = 0;
-      while (n < 4 && this.w.solid(c.x + dx, c.y + n, c.z + dz)) n += 1;
+      while (n < 5 && this.w.solid(c.x + dx, c.y + n, c.z + dz)) n += 1;
       return n;
     })));
     if (deep >= 2) await b.pillar(deep, { sturdy: false });
   }
   busyDragon(d) {
     return d?.sitting && d.pos.distanceTo(this.b.pos) < 14 && this.bot.health > 8;
+  }
+
+  // Верстак и печь ставим под землёй: на поверхности дракон за это время накрывает облаком.
+  async armUp() {
+    const { b, w } = this;
+    const good = (x, y, z) => w.stand(x, y, z) && [1, 2, 3, 4, 5].every((i) => w.name(x, y - i, z) === "end_stone") && [[1, 0], [-1, 0]].every(([dx, dz]) => [2, 3, 4].every((i) => w.solid(x + dx, y - i, z + dz)));
+    if (!this.bagDone) {
+      this.bagDone = true;
+      const n = await b.clearBag();
+      const p = b.pos.clone();
+      this.dbg(`выбросил хлам: ${n}, свободно ${this.bot.inventory.emptySlotCount()}`);
+      // отойти, иначе всё вернётся в сумку
+      await b.go((x, y, z) => Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) > 5 && w.surface(x, z) === y - 1, () => 0, { maxTicks: 200, limit: 8000 });
+    }
+    if (!(await b.go(good, () => 0, { maxTicks: 300, limit: 8000 }))) {
+      if ((this.armTry = (this.armTry || 0) + 1) > 4) this.arm = null;
+      return;
+    }
+    const c = b.startCell();
+    for (let k = 1; k <= 4; k += 1) {
+      if (!(await b.dig(c.x, c.y - k, c.z))) return;
+      for (let i = 0; i < 14 && !(this.bot.entity.onGround && b.pos.y < c.y - k + 0.3); i += 1) await b.tick();
+    }
+    const y = c.y - 4;
+    await b.put(c.x, y + 2, c.z);
+    for (const dx of [1, -1]) for (const dy of [1, 0]) await b.dig(c.x + dx, y + dy, c.z);
+    const arm = this.arm;
+    this.arm = null;
+    b.guard = null;
+    this.inHole = true;
+    const wasDead = b.dead;
+    await arm();
+    if (b.dead && !wasDead) throw new Interrupt("death");
+    this.log(`${this.at()}с вооружился: ${b.weapon()?.name || "без оружия"}, hp ${this.bot.health.toFixed(1)}`);
   }
 
   // ---------- место ----------

@@ -7,6 +7,7 @@ const SOLID = 1;
 const PART = 2; // твёрдое, но не полный куб (решётка, факел на стене, сундук)
 const LIQUID = 3;
 const HARM = 4; // огонь, лава, портал
+const THIN = /^(fire|soul_fire|lava|end_portal|nether_portal|sweet_berry_bush|wither_rose|powder_snow)$/;
 const VOID = 5; // чанк не загружен
 
 export class World {
@@ -121,6 +122,7 @@ export class World {
       const c = p.floored();
       const kd = this.kind(c.x, c.y, c.z);
       if (kd === VOID || kd === OPEN || kd === LIQUID) continue;
+      if (kd === HARM && THIN.test(this.name(c.x, c.y, c.z) || "")) continue; // сквозь огонь видно и взрыв достаёт
       if (ignore && ignore(c)) continue;
       if (kd === PART) {
         const key = `${c.x},${c.y},${c.z}`;

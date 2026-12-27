@@ -17,7 +17,7 @@ export class Interrupt extends Error {
 const FOOD = ["golden_carrot", "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_salmon", "cooked_chicken", "bread", "baked_potato", "cooked_cod", "cooked_rabbit", "apple", "carrot", "beef", "porkchop", "mutton"];
 // Дракон ломает собой почти всё, кроме этих; для ступени берём их первыми.
 const STURDY = /^(end_stone|obsidian|crying_obsidian|end_stone_bricks)$/;
-const FILL = /^(cobblestone|cobbled_deepslate|end_stone|end_stone_bricks|stone|deepslate|blackstone|basalt|netherrack|dirt|andesite|diorite|granite|tuff|stone_bricks|nether_bricks|obsidian|.*_planks)$/;
+const FILL = /^(cobblestone|cobbled_deepslate|end_stone|end_stone_bricks|stone|deepslate|blackstone|basalt|netherrack|dirt|andesite|diorite|granite|tuff|stone_bricks|nether_bricks|obsidian|.*_planks|.*_(log|stem)|(mossy_|cracked_)?stone_bricks|warped_wart_block)$/;
 
 export class Body {
   constructor(bot, log = () => {}) {
@@ -402,7 +402,7 @@ export class Body {
   }
   weapon() {
     for (const m of ["netherite", "diamond", "iron", "stone", "golden", "wooden"]) {
-      const s = this.find(new RegExp(`^${m}_sword$`));
+      const s = this.items().filter((i) => i.name === `${m}_sword`).sort((a, q) => this.usesLeft(q) - this.usesLeft(a))[0];
       if (s) return s;
     }
     return this.find(/_axe$/);
@@ -438,7 +438,10 @@ export class Body {
 
   // ---------- еда ----------
   needFood() {
-    return this.bot.food < 20 && (this.bot.health < 19 || this.bot.food <= 14) && !!this.foodItem();
+    if (this.bot.food >= 20 || !this.foodItem()) return false;
+    // еды мало, а в Краю её взять негде: тратим только на лечение и когда уже не побежать
+    const few = this.items().filter((i) => FOOD.includes(i.name)).reduce((n, i) => n + i.count, 0) < 8;
+    return few ? (this.bot.health < 14 && this.bot.food < 18) || this.bot.food <= 7 : this.bot.health < 19 || this.bot.food <= 14;
   }
   async eat() {
     const f = this.foodItem();
@@ -615,11 +618,36 @@ export class Body {
   }
 
   // ---------- блоки ----------
-  async dig(x, y, z, { maxTicks = 200 } = {}) {
+  // Чем этот блок ломается быстрее всего; any — подойдёт и топор (доски, брёвна).
+  digger(block, any) {
+    const good = this.items().filter((i) => (any ? /_(pickaxe|axe|shovel)$/ : /_pickaxe$/).test(i.name) && this.usesLeft(i) > 2);
+    let best = null;
+    for (const i of good) {
+      const t = block.digTime(i.type, false, false, false, [], {});
+      if (!best || t < best.t - 1 || (t < best.t + 1 && this.usesLeft(i) < this.usesLeft(best.i))) best = { i, t };
+    }
+    return best?.i || null;
+  }
+  // Полная сумка не принимает ни добытый камень, ни сделанный меч. В Краю хлам уже не пригодится.
+  async clearBag(free = 8) {
+    const USEFUL = /_(sword|pickaxe|axe|helmet|chestplate|leggings|boots|planks|log|stem|ingot)$|^(shield|bow|arrow|stick|string|coal|charcoal|raw_iron|furnace|crafting_table|water_bucket|ender_pearl|golden_apple|enchanted_golden_apple)$/;
+    const junk = this.items().filter((i) => !FOOD.includes(i.name) && !FILL.test(i.name) && (!USEFUL.test(i.name) || this.usesLeft(i) <= 2));
+    for (const i of junk) {
+      if (this.bot.inventory.emptySlotCount() >= free) break;
+      await this.limit(this.bot.tossStack(i), 700);
+      await this.tick();
+    }
+    return junk.length;
+  }
+  usesLeft(i) {
+    const max = this.bot.registry.itemsByName[i.name]?.maxDurability;
+    return max ? max - (i.durabilityUsed || 0) : Infinity;
+  }
+  async dig(x, y, z, { maxTicks = 200, any = false } = {}) {
     const b = this.bot.blockAt(new Vec3(x, y, z));
     if (!b || this.w.open(x, y, z)) return true;
-    const pick = this.find(/_pickaxe$/);
-    if (pick) await this.hold(new RegExp(`^${pick.name}$`));
+    const pick = this.digger(b, any);
+    if (pick && this.bot.heldItem !== pick) await this.limit(this.bot.equip(pick, "hand"), 700);
     let done = false;
     const c = b.position.offset(0.5, 0.5, 0.5);
     this.lookAtPoint(c);
