@@ -833,6 +833,11 @@ export class Farm {
       if (missing <= 0) { c.nav.halt(); return "enough"; }
       const drops = this.drops();
       for (const e of drops) e.seenAt ??= c.ticks;
+      for (const e of Object.values(bot.entities)) if (e.name === "item" && !e.told && c.act.dropName(e) === "blaze_rod") { // where they come down says what the farm loses
+        e.told = true;
+        const { S } = this.L, q = e.position;
+        c.journal.log("cell", { what: "rod", at: [q.x - S.x - 0.5, q.y - S.y, q.z - S.z - 0.5].map((v) => +v.toFixed(1)).join("/"), v: e.velocity ? [e.velocity.x, e.velocity.y, e.velocity.z].map((v) => +v.toFixed(2)).join("/") : "", kills: this.f.stats.kills });
+      }
       if (bot.health < 12.5) return "weak"; // one hit and the fire after it take eight
       if (starving(c, enoughHearts(c))) return "weak"; // hearts do not come back any more, and the way home takes some
       const did = this.f.douse() ? "wait" : this.f.step();

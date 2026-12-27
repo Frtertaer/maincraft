@@ -90,7 +90,7 @@ export function install(c) {
     }
     // by a drop or lava every blow is a throw: walls first, swords never
     // with a sword already at the throat the walls come too late: two died laying bricks with a wither skeleton two blocks away. The shield first
-    const close = /^(wither_skeleton|piglin|zombified_piglin|hoglin|magma_cube)$/.test(threat.name) && !archer(e) && s.gap(e) < 3.6 && s.canSee(e) && c.bot.inventory.slots[45]?.name === "shield";
+    const close = /^(wither_skeleton|piglin|zombified_piglin|hoglin|magma_cube)$/.test(threat.name) && !archer(e) && s.gap(e) < (threat.name === "wither_skeleton" ? 7 : 3.6) && s.canSee(e) && c.bot.inventory.slots[45]?.name === "shield";
     if (threat.name !== "ghast" && s.ledge() && !close) {
       const ok = c.inv.countBlocks() >= 6 && (await hull(c));
       c.journal.log("survive", { what: "walls", mob: threat.name, d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });

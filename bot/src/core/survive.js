@@ -423,7 +423,26 @@ export class Survive {
     if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
-    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
+    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health, at: c.where() });
+    if (ok()) await this.dryOut();
+  }
+  /**
+   * Air, and straight back down to the same flooded hole: sixteen times in a row, until the stage gave up or the bot drowned (seven
+   * of forty runs). The third time at one place it is left: over to dry ground, and the work goes on from there.
+   */
+  async dryOut() {
+    const c = this.ctx, p = c.bot.entity.position, now = c.ticks;
+    this.soaked = [...(this.soaked ?? []).filter((q) => now - q.t < 2400 && Math.hypot(q.x - p.x, q.z - p.z) < 18), { x: p.x, z: p.z, t: now }];
+    if (this.soaked.length < 3) return;
+    this.soaked = [];
+    this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 16, cost: 90, until: now + 9000 }];
+    const C = c.cells.refresh(), x0 = p.x, z0 = p.z;
+    const dry = (x, y, z) => { for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const dy of [-1, 0, 1]) if (C.at(x + dx, y + dy, z + dz) & F.WATER) return false; return !!(C.at(x, y - 1, z) & F.STAND); };
+    const far = (x, z) => Math.hypot(x + 0.5 - x0, z + 0.5 - z0);
+    const target = { done: (x, y, z) => far(x, z) >= 17 && dry(x, y, z), h: (x, y, z) => Math.max(0, 17 - far(x, z)) * 4 };
+    let went = await c.nav.go(target, { timeout: 900, stall: 300, soft: true, plan: { maxNodes: 30000, swim: 8, dive: 60 } });
+    if (!went) went = await c.nav.go(target, { mode: "mole", timeout: 1500, stall: 400, soft: true, plan: { maxNodes: 40000 } });
+    c.journal.log("survive", { what: "dry", ok: !!went, from: [Math.round(x0), Math.round(z0)], at: c.where() });
   }
   async outOfLava() {
     const c = this.ctx;
