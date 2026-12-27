@@ -1221,6 +1221,20 @@ function poolMirrorUnderSky(bot, pool) {
   }
   return open >= 2 && open * 4 >= sampled;
 }
+// m2e: paired with shoreUnderSky so an open shore shaft cannot unlock a cave
+// lake whose mirror is roofed over rock (open = 0 above every source).
+function poolMirrorAnyUnderSky(bot, pool) {
+  const sources = Array.isArray(pool?.sources) ? pool.sources : [];
+  if (!sources.length) return false;
+  const want = Math.min(16, sources.length);
+  const stride = Math.max(1, Math.floor(sources.length / want));
+  let sampled = 0;
+  for (let i = 0; i < sources.length && sampled < want; i += stride, sampled += 1) {
+    const source = sources[i];
+    if (skyColumnAbove(bot, Math.floor(source.x), Math.floor(source.y) + 1, Math.floor(source.z))) return true;
+  }
+  return false;
+}
 // m2b29: a raw/shoreOnly beacon must keep its shore or mirror open to the sky,
 // not just a cave_air pocket above the lava. Returns null when the deadline
 // expires before a verdict.
@@ -1258,7 +1272,7 @@ function lavaPoolNear(bot, state, maxDistance = 48, { minSources = LAVA_LAKE_MIN
       }
       continue;
     }
-    if (!ignoreBans && !shoreUnderSky(bot, pool.shore || pool.pos) && !poolMirrorUnderSky(bot, pool)) continue;
+    if (!ignoreBans && !poolMirrorUnderSky(bot, pool) && !(shoreUnderSky(bot, pool.shore || pool.pos) && poolMirrorAnyUnderSky(bot, pool))) continue;
     if (state && typeof state === "object") {
       state._portalPoolChoice = {
         x: pool.pos.x,
