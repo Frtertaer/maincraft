@@ -602,7 +602,13 @@ export class EndFight {
           const off = Math.acos(Math.min(1, ((p.x - pos.x) * parts.f.x + (p.z - pos.z) * parts.f.z) / Math.max(0.1, Math.hypot(p.x - pos.x, p.z - pos.z)))) * 57.3;
           const tight = grow(me, 0.6);
           const risky = z.bite.some((q) => overlap(q, tight)) || z.push.some((q) => overlap(q, tight));
-          const score = (burn ? 40 : 0) + (risky ? 14 : 0) + (blind ? 0 : Math.max(0, off - 8) * 0.6) + cost[lift] + d + far * 0.15 + (b.ents(/^enderman$/).some((e) => e.position.distanceTo(p) < 2.5) ? 8 : 0);
+          // к месту с другой стороны головы дорога идёт прямо под пастью
+          let through = false;
+          for (let k = 1; k < 8 && far < 16 && !through; k += 1) {
+            const q = grow(playerBox(new Vec3(b.pos.x + ((p.x - b.pos.x) * k) / 8, Math.max(b.pos.y, p.y), b.pos.z + ((p.z - b.pos.z) * k) / 8)), 0.1);
+            through = z.bite.some((v) => overlap(v, q));
+          }
+          const score = (burn ? 40 : 0) + (through ? 25 : 0) + (risky ? 14 : 0) + (blind ? 0 : Math.max(0, off - 8) * 0.6) + cost[lift] + d + far * 0.15 + (b.ents(/^enderman$/).some((e) => e.position.distanceTo(p) < 2.5) ? 8 : 0);
           if (!best || score < best.score) best = { x, y, z: zz, lift, base: s, burn, score, p };
         }
       }
