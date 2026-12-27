@@ -67,7 +67,7 @@ export class Climber {
       while (g > w.minY && w.open(x, g, z)) g -= 1;
       if (g <= w.minY + 1 || feet - g > 60) continue;
       const cost = feet - g + Math.hypot(x - b.pos.x, z - b.pos.z) * 0.6 - ((dx * cx + dz * cz) / -out) * 14;
-      if (!best || cost < best.cost) best = { cost, cx, cz, dx, dz, r, x, z, ground: g + 1, feet, caged, need: feet - g + 5 };
+      if (!best || cost < best.cost) best = { cost, cx, cz, dx, dz, r, x, z, ground: g + 1, feet, caged, need: (feet - g) * 3 + 8 };
     }
     return best;
   }
@@ -179,11 +179,26 @@ export class Climber {
     f.trackCrystals();
     await this.descend(t);
   }
+  /**
+   * Стенки вокруг столба на уровне головы, пока ноги ещё внизу: снаружи сплошная, с боков через уровень. Крыло толкает
+   * только туда, где пусто, а без прямого взгляда дракон не плюётся. С четвёртой стороны стоит сама башня.
+   */
+  async wall(t, y) {
+    const { b, w } = this;
+    if (b.startCell().x !== t.x || b.startCell().z !== t.z) return;
+    const out = [t.x + t.dx, t.z + t.dz];
+    const want = [];
+    if (y <= t.ground + 1) want.push([out[0], y, out[1]]);
+    want.push([out[0], y + 1, out[1]]);
+    if ((y - t.ground) % 2 === 0) want.push([t.x + t.dz, y + 1, t.z + t.dx], [t.x - t.dz, y + 1, t.z - t.dx]);
+    for (const q of want) if (w.open(...q)) await this.held(() => b.put(...q));
+  }
   async climb(c, t) {
     const { b, w } = this;
     let fails = 0;
     while (b.startCell().y < t.feet) {
       const y = b.startCell().y;
+      await this.wall(t, y);
       if (!(await this.held(() => b.pillar(1, { sturdy: false }))) || b.startCell().y <= y) fails += 1;
       if (b.startCell().x !== t.x || b.startCell().z !== t.z) return "сбили со столба";
       if (fails > 5) return "столб не растёт";
@@ -206,6 +221,7 @@ export class Climber {
       await b.tick();
     }
     b.stop();
+    await b.tick(4);
     const src = new Vec3(t.cx + 0.5, t.feet + 1, t.cz + 0.5);
     const seen = exposure(w, src, playerBox(b.pos));
     const hurt = blast(b.pos.distanceTo(src), seen);
@@ -215,7 +231,11 @@ export class Climber {
       const e = this.bot.entities[c.id];
       if (!e) return null;
       const aim = this.aim(t);
-      if (!aim) return "кристалл из-за стенки не видно";
+      if (!aim) {
+        if (k >= 11) return `кристалл из-за стенки не видно, глаза на ${(b.eye.y - t.feet).toFixed(2)}`;
+        await b.tick(3);
+        continue;
+      }
       this.bot.look(aim.yaw, aim.pitch, true);
       await b.tick();
       const hp = this.bot.health;
@@ -241,6 +261,11 @@ export class Climber {
       }
     return null;
   }
+  /** Облако висит полминуты, а сквозь него падать три блока: дешевле постоять над ним в своей трубе. */
+  cloudBelow() {
+    const p = this.b.pos;
+    return this.b.clouds().some((c) => Math.hypot(c.x - p.x, c.z - p.z) < c.r + 0.8 && c.y > p.y - 4 && c.y < p.y + 1.8);
+  }
   /** Вниз по своему столбу: блок из-под ног, шаг вниз, блок в сумку. */
   async descend(t) {
     const { b, w } = this;
@@ -262,6 +287,11 @@ export class Climber {
     let bad = 0;
     while (here().y > t.ground + 2 && bad < 6) {
       const c = here();
+      if (this.cloudBelow()) {
+        if (b.cloudHere(0.2)) await b.pillar(1, { sturdy: false });
+        await b.tick(5);
+        continue;
+      }
       const ok = await this.held(async () => {
         for (let i = 0; i < 10 && Math.hypot(b.pos.x - t.x - 0.5, b.pos.z - t.z - 0.5) > 0.2; i += 1) {
           b.steer({ x: t.x + 0.5, z: t.z + 0.5 }, { sprint: false });
