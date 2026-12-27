@@ -81,11 +81,12 @@ export class Climber {
     }
     return best;
   }
-  /** Пока висим на столбе: дракон рядом — щит (он гасит и урон, и толчок), облако — просто лезем дальше, оно тонкое. */
+  /** Пока висим на столбе: дракон рядом — щит (он гасит и урон, и толчок), облако — на блок выше и ждать. */
   async held(step) {
     const { b } = this;
     for (let k = 0; k < 8; k += 1) {
       b.guard = () => {
+        if (b.cloudHere(0.15)) throw new Interrupt("облако");
         if (b.dragonNear(16, 1.8)) throw new Interrupt("дракон рядом");
         if (this.wantScreen()) throw new Interrupt("ширма");
         if (this.bot.health <= 13 && this.bot.food < 20 && b.foodItem() && !b.cloudHere(0.2)) throw new Interrupt("мало здоровья");
@@ -96,7 +97,8 @@ export class Climber {
         if (!(e instanceof Interrupt) || e.kind === "death") throw e;
         b.guard = null;
         b.stop();
-        if (e.kind === "дракон рядом") await this.cover();
+        if (e.kind === "облако") await this.overCloud();
+        else if (e.kind === "дракон рядом") await this.cover();
         else if (e.kind === "ширма") await this.screen();
         else await b.eat();
       } finally {
@@ -104,6 +106,17 @@ export class Climber {
       }
     }
     return false;
+  }
+  /** На столбе от облака не убежать: блок вверх, переждать, вернуться на свою высоту. */
+  async overCloud() {
+    const { b } = this;
+    const y = b.startCell().y;
+    if (!(await this.f.rise())) return;
+    for (let k = 0; k < 4 && b.startCell().y > y; k += 1) {
+      const c = b.startCell();
+      if (!(await b.dig(c.x, c.y - 1, c.z, { any: true }))) return;
+      for (let i = 0; i < 10 && !(this.bot.entity.onGround && b.startCell().y < c.y); i += 1) await b.tick();
+    }
   }
   async cover() {
     const { b } = this;
