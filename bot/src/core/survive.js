@@ -390,7 +390,7 @@ export class Survive {
       hp = c.bot.health;
       if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
       if (c.ticks - t0 >= min && c.bot.health >= to) break;
-      if (c.bot.food < 17 && !c.inv.food()) break;
+      if (c.bot.food < 18 && !c.inv.food()) break; // hearts come back from eighteen up: at seventeen one waited fifteen minutes behind every wall
       if ((c.bot.oxygenLevel ?? 20) < 12) break;
       const near = this.hostiles(3).find((x) => this.canSee(x.e));
       if (near) break;

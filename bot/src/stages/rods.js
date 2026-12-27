@@ -9,7 +9,7 @@ import { hatches, room } from "../nether/hatch.js";
 import { Farm } from "../nether/cell.js";
 import { F } from "../core/cells.js";
 import { canMakePick, install, leg, picks, price, roof } from "../nether/roam.js";
-import { starving, toolless } from "./supper.js";
+import { enoughHearts, starving, toolless } from "./supper.js";
 const { Vec3 } = vec3;
 
 export const RODS = 7; // 14 powder: 12 eyes for the frame and two to find it
@@ -29,7 +29,7 @@ export default {
     install(c);
     // the way in under the cage has cost runs that set out with fourteen hearts' halves and nine meals in the bag
     if (c.bot.health < 19 && (c.bot.food >= 18 || c.inv.food())) await c.survive.rest({ max: 2400, to: 19.5 });
-    if (starving(c, 17)) { c.remember({ supper: true }); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
+    if (starving(c, enoughHearts(c))) { c.remember({ supper: true }); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
     await picks(c, 200);
     if (toolless(c)) throw new Fail("toolless");
     await shields(c);

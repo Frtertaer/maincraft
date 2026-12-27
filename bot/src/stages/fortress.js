@@ -6,7 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
-import { balcony, heed, install, ledge, leg, peek, picks, windows, roof } from "../nether/roam.js";
+import { balcony, digsLeft, gather, heed, install, ledge, leg, peek, picks, windows, roof } from "../nether/roam.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
 
@@ -30,6 +30,18 @@ export default {
     const m = c.memory;
     const here = c.nav.feet();
     if (!m.netherHome) c.remember({ netherHome: { x: here.x, y: here.y, z: here.z } });
+    // three hundred starts in a row without a step, until the hunger came: whatever the reason, elsewhere it looks different
+    const w = c.fortRun;
+    const n = w && w.x === here.x && w.z === here.z && c.ticks - w.t < 60 ? w.n + 1 : 0;
+    c.fortRun = { x: here.x, z: here.z, t: c.ticks, n };
+    if (n >= 4) {
+      c.journal.log("fortress", { what: "idle", n, fort: m.fort ? [m.fort.x, m.fort.y, m.fort.z] : null, hint: !!m.fortHint, blocks: c.inv.countBlocks(), digs: digsLeft(c), hp: +c.bot.health.toFixed(1), food: c.bot.food, looks: m.fort?.from?.length ?? 0, stops: m.stops?.length ?? 0 });
+      if (n >= 8) {
+        const to = next(c);
+        c.remember({ ...(m.fort ? { emptyForts: [...(m.emptyForts ?? []), { x: m.fort.x, z: m.fort.z }], fort: null, fortHint: null } : {}), ...(to ? { stops: [...(m.stops ?? []), to.key] } : {}) });
+      }
+      await gather(c, c.inv.countBlocks() + 30);
+    }
     await picks(c);
     look(c);
     if (spawner(c)) return true;

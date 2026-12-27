@@ -4,6 +4,7 @@
  * In the open the bot walks fast and looks around; as soon as something hunts it, it goes into the rock and travels as a
  * mole until the danger is behind. Ghasts are answered with their own fireball: a blow sends it back along the look.
  */
+import { strew } from "./crumbs.js";
 import vec3 from "vec3";
 import { F } from "../core/cells.js";
 import { goal } from "../core/nav.js";
@@ -23,6 +24,7 @@ const RESERVE = 36; // stone for a dozen pickaxes: without one netherrack gives 
 export function install(c) {
   if (c.netherReady) return;
   c.netherReady = true;
+  strew(c);
   tube(c);
   Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" ? RESERVE : 0), configurable: true });
   c.heat = -1e9;

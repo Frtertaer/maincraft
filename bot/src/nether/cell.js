@@ -19,7 +19,7 @@ import { Fail } from "../core/errors.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint, seesMe } from "./rays.js";
 import { Hatch, room } from "./hatch.js";
-import { starving } from "../stages/supper.js";
+import { enoughHearts, starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
 const V = (x, y, z) => new Vec3(x, y, z);
@@ -557,7 +557,7 @@ export class Farm {
       if (full && c.ticks - t0 >= ticks) break;
       await c.tick(5);
     }
-    if (starving(c, 17)) return false;
+    if (starving(c, enoughHearts(c))) return false;
     for (let w = 0; w < 110 && this.f.mobs(/^blaze$/, 12).some((e) => Number(e.metadata?.[16] ?? 0) & 1); w++) await c.tick();
     await this.open();
     return true;
@@ -834,7 +834,7 @@ export class Farm {
       const drops = this.drops();
       for (const e of drops) e.seenAt ??= c.ticks;
       if (bot.health < 12.5) return "weak"; // one hit and the fire after it take eight
-      if (starving(c, 17)) return "weak"; // hearts do not come back any more, and the way home takes some
+      if (starving(c, enoughHearts(c))) return "weak"; // hearts do not come back any more, and the way home takes some
       const did = this.f.douse() ? "wait" : this.f.step();
       quiet = did === "idle" ? quiet + 1 : 0;
       if (did === "hit" || this.blowAt === undefined) this.blowAt = c.ticks;
@@ -990,6 +990,6 @@ Farm.prototype.heal = async function heal() {
     await c.tick(this.f.busy ? 1 : 10);
   }
   // hearts do not come back any more: home for meat, the cage does not run away
-  if (starving(c, 17)) { c.remember({ supper: true }); await this.seal(); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
+  if (starving(c, enoughHearts(c))) { c.remember({ supper: true }); await this.seal(); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
 };
 const S0 = (cell) => ({ x: cell.L.S.x + 0.5, y: cell.L.S.y, z: cell.L.S.z + 0.5 });
