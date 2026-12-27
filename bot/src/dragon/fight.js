@@ -970,6 +970,21 @@ export class EndFight {
     const c = this.b.startCell();
     return c.x === t.a.x && c.z === t.a.z && c.y === t.a.y;
   }
+  async standAside(seat) {
+    const { b, w } = this;
+    const at = seat.p.pos;
+    const f = dragonParts(at, seat.p.yaw, false).f;
+    const ok = (x, y, z) => {
+      const [px, pz] = [x + 0.5 - at.x, z + 0.5 - at.z];
+      const r = Math.hypot(px, pz) || 1;
+      const a = Math.acos(Math.max(-1, Math.min(1, (px * f.x + pz * f.z) / r))) * 57.3;
+      return r >= 12 && r <= 20 && a > 60 && a < 125 && w.stand(x, y, z);
+    };
+    const c = b.startCell();
+    if (!ok(c.x, c.y, c.z) && (await b.go(ok, (x, y, z) => Math.max(0, 12 - Math.hypot(x + 0.5 - at.x, z + 0.5 - at.z)), { maxTicks: 50, limit: 4000, dig: false, place: false, until: () => b.dragon()?.sitting }))) return;
+    b.stop();
+    await b.tick(2);
+  }
   async takeSeat(seat) {
     const { b, w } = this;
     if (b.sees === false && !(this.dug?.glide === b.glide)) {
@@ -979,8 +994,14 @@ export class EndFight {
       if (t) this.dbg(`окоп ${t.a.x},${t.a.y},${t.a.z} ступень ${t.b.x},${t.b.y},${t.b.z} к месту ${seat.spot.x},${seat.spot.y},${seat.spot.z}, до посадки ${seat.left}`);
     }
     if (this.dug?.a && !this.inTrench()) {
+      // не успели зарыться: садящийся дракон идёт сквозь это место головой вперёд, ждём сбоку
+      if (seat.left < 30) {
+        await this.standAside(seat);
+        return true;
+      }
       const glide = b.glide;
-      await this.digIn(this.dug, () => b.glide !== glide || this.fireball());
+      const end = b.ticks + seat.left - 30;
+      await this.digIn(this.dug, () => b.glide !== glide || this.fireball() || (b.ticks > end && !this.inTrench()));
       return true;
     }
     const c = this.waitCell(seat);
