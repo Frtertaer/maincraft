@@ -30,6 +30,9 @@ export default {
     const here = () => { const f = c.nav.feet(); return front.find((q) => q.at.x === f.x && q.at.z === f.z && Math.abs(q.at.y - f.y) <= 1); };
     if (!here()) await c.nav.go(goal.any(front.map((q) => goal.at(q.at))), { mode: "mole", timeout: 900, soft: true });
     if (here()) { b.x = here().b.x; b.z = here().b.z; }
+    // a frame one step higher than the floor in front of it: the jump needs the cell over the head, and the bot's own roof was there
+    const f = c.nav.feet();
+    if (y > f.y) for (const q of [f.offset(0, 2, 0), new Vec3(f.x, y + 1, f.z)]) if (!(C.at(q.x, q.y, q.z) & 1)) await c.act.dig(q);
     // the portal is not a cell for the navigator: stand in front, then step in
     const { bot } = c;
     c.survive.enabled = false;
