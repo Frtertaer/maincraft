@@ -496,7 +496,7 @@ export async function gather(c, want = 64) {
   const n0 = c.inv.countBlocks(), t0 = c.ticks;
   const enough = () => c.inv.countBlocks() >= want;
   const open = (x, y, z, g) => (g.f(x, y, z) & F.PASS ? 30 : 0) + (g.f(x, y + 1, z) & F.PASS ? 30 : 0) + (g.f(x, y - 1, z) & F.STAND ? 0 : 200);
-  for (let k = 0; k < 6 && !enough(); k++) {
+  for (let k = 0; k < 6 && !enough() && digsLeft(c) >= 2; k++) {
     const p = c.nav.feet();
     await c.nav.go(goal.away([{ x: p.x, z: p.z }], 20), { mode: "mole", timeout: 700, stall: 300, soft: true, until: enough, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, weight: 1.5, maxDrop: 3, extra: open } });
   }

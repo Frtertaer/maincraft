@@ -358,13 +358,13 @@ export class Farm {
     const niche = async (p) => {
       if (!(await this.walk(x, z, { soft: true }))) return false;
       for (const q of [low + 1, low]) if (this.solid(p.x, q, p.z) && !(await act.dig(V(p.x, q, p.z)))) return false;
-      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        if (p.x + dx === x && p.z + dz === z) continue;
-        for (const q of [low, low + 1]) if (!this.solid(p.x + dx, q, p.z + dz) && !(await act.place(V(p.x + dx, q, p.z + dz)))) return false;
-      }
       if (!this.solid(p.x, low - 1, p.z) && !(await act.place(V(p.x, low - 1, p.z)))) return false;
+      // the far side from here, the two beside it from inside: behind them may be open air
+      const wall = async () => { for (const [dx, dz] of [[p.x - x, p.z - z], [p.z - z, p.x - x], [z - p.z, x - p.x]]) for (const q of [low, low + 1]) if (!this.solid(p.x + dx, q, p.z + dz)) await act.place(V(p.x + dx, q, p.z + dz), { tries: 2 }); };
+      await wall();
       await c.nav.go(goal.at(V(p.x, low, p.z)), { timeout: 160, plan: { minY: low, maxY: low }, soft: true });
       const f = c.nav.feet();
+      if (f.x === p.x && f.z === p.z) await wall();
       return f.x === p.x && f.z === p.z;
     };
     let bad = 0;
@@ -373,7 +373,7 @@ export class Farm {
       const from = lean(p);
       if (!from) { bad++; continue; }
       const deep = !inner(p);
-      if (!(deep ? await niche(p) : await this.walk(p.x, p.z, { soft: true }))) { bad++; continue; }
+      if (!(deep ? await niche(p) : await this.walk(p.x, p.z, { soft: true }))) { bad++; c.journal.log("cell", { what: "blind.way", at: `${p.x - S.x},${p.z - S.z}`, me: `${c.nav.feet()}` }); continue; }
       await this.bar();
       await c.nav.center();
       for (let k = 0; k < 3 && !this.solid(p.x, y, p.z); k++) {
@@ -396,6 +396,8 @@ export class Farm {
       }
     }
     await this.walk(x, z, { soft: true });
+    // one of them is missing: the rest goes the old way, and that needs the cell open
+    if (bad && this.solid(x, y, z) && c.cells.name(x, y, z) === "netherrack") { await this.calm(); if (this.solid(x, y - 1, z)) await act.dig(V(x, y - 1, z)); if (this.y < y - 2) await this.rise(); await act.dig(V(x, y, z)); }
     c.journal.log("cell", { what: "blind", bad, ticks: c.ticks - t0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), walls: [...win, ...shut].map((q) => +this.solid(q.x, y, q.z)).join("") });
     return !bad;
   }

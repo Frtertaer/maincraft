@@ -25,6 +25,7 @@ import { Brace } from "../core/brace.js";
 import { lavaLevel } from "../core/versions.js";
 import { ascend, openSky } from "../core/camp.js";
 import { daylight } from "./hunt.js";
+import stone from "./stone.js";
 import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
@@ -385,8 +386,13 @@ export const quarry = {
   name: "quarry",
   budget: 6000,
   attempts: 4,
-  done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 150 || digsLeft(c) < 20,
+  done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 150,
   async run(c) {
+    // back from the Nether with bare hands: from the wooden pickaxe up once more
+    if (digsLeft(c) < 60) {
+      if (!canMakePick(c)) await stone.run(c);
+      await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
+    }
     const f = c.nav.feet(), n0 = stones(c), t0 = c.ticks;
     if (c.inv.freeSlots() < 4) await c.inv.tidy({ keepFree: 5 });
     c.quarryDir = (c.quarryDir ?? -1) + 1;

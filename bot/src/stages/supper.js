@@ -19,7 +19,7 @@ export default {
   budget: 30000,
   attempts: 12,
   done(c) {
-    if (c.dimension === "overworld" && c.memory.supper) c.remember({ supper: false, packed: false });
+    if (c.dimension === "overworld" && c.memory.supper) c.remember({ supper: false, packed: false, quarried: false });
     if (c.dimension !== "nether") return true;
     if (!c.memory.supper && toolless(c)) { c.remember({ supper: true }); c.journal.note(`no pickaxe, wood ${c.inv.count(/_(log|planks|stem)$/)}, stone ${c.inv.count(["cobblestone", "cobbled_deepslate", "blackstone"])}: home for tools`); }
     if (!c.memory.supper && starving(c)) { c.remember({ supper: true }); c.journal.note(`nothing to eat, hp ${c.bot.health.toFixed(1)}, food ${c.bot.food}: home for meat, portal ${JSON.stringify(c.memory.netherPortal)}`); }
