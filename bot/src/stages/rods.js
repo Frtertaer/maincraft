@@ -8,7 +8,7 @@ import { goal } from "../core/nav.js";
 import { hatches, room } from "../nether/hatch.js";
 import { Farm } from "../nether/cell.js";
 import { F } from "../core/cells.js";
-import { canMakePick, install, leg, picks, price } from "../nether/roam.js";
+import { canMakePick, install, leg, picks, price, roof } from "../nether/roam.js";
 import { starving } from "./supper.js";
 const { Vec3 } = vec3;
 
@@ -37,6 +37,12 @@ export default {
     await hatches(c);
     await room(c);
     const below = under(c, S);
+    // seen from a balcony far away: the straight way there is a bridge in front of every blaze, two were shot off it
+    const flat = () => { const f = c.nav.feet(); return Math.hypot(f.x - S.x, f.z - S.z); };
+    for (let k = 0, d = flat(); k < 3 && d > 50 && !below.there(); k++, d = flat()) {
+      if (await leg(c, roof(goal.xz(S, 34)), { mode: "mole", timeout: 3000, rock: true, plan: { cave: 20, openAir: 45 } })) break;
+      if (flat() > d - 8) break;
+    }
     // the platform stands on a solid pillar of brick down to the ground: through the pillar nobody sees the bot come
     if (!below.there() && !(await leg(c, below.goal, { mode: "mole", timeout: 4000, plan: below.plan })) && !below.there()) return true; // the next attempt goes on from here
     const farm = new Farm(c, S, { need: () => RODS - rodsLike(c) });

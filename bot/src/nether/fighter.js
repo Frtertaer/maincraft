@@ -37,7 +37,7 @@ export class Fighter {
         // what the farm costs, blow by blow: the phase, the shield, the way it looked and who was near
         const p = c.bot.entity.position, shot = this.incoming();
         const way = (q) => `${(q.x - p.x).toFixed(1)}/${(q.y - p.y).toFixed(1)}/${(q.z - p.z).toFixed(1)}`;
-        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: c.bot.inventory.slots[45]?.name !== "shield" ? -2 : this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
+        c.journal.log("blow", { phase: this.phase(), lost: +(this.hp - h).toFixed(1), hp: +h.toFixed(1), fire: !!(Number(c.bot.entity.metadata?.[0] ?? 0) & 1), shield: c.bot.inventory.slots[45]?.name !== "shield" ? -2 : this.up ? c.ticks - this.upAt : -1, look: `${(-Math.sin(c.bot.entity.yaw)).toFixed(1)}/${(-Math.cos(c.bot.entity.yaw)).toFixed(1)}`, y: +p.y.toFixed(1), shot: shot ? way(shot.e.position) : "", near: this.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube|piglin|zombified_piglin)$/, 5).map((e) => `${e.name[0]}${way(e.position)}${this.glow?.has(e.id) ? "*" : ""}`).join(" ") });
       }
       this.hurtAt = c.ticks;
       if (this.hp - h > 2 && this.mobs(/^zombified_piglin$/, 2.6).length) this.angry = c.ticks;

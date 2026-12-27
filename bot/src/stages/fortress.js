@@ -6,7 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
-import { balcony, heed, install, ledge, leg, peek, picks, windows } from "../nether/roam.js";
+import { balcony, heed, install, ledge, leg, peek, picks, windows, roof } from "../nether/roam.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
 
@@ -283,7 +283,7 @@ function next(c) {
  * bridges, no ghasts, no lava lakes, and one iron or stone blow a block. To look around the bot comes down to the ceiling of the
  * nearest cave, and from there it sees more than from any tunnel at the height of the fortress.
  */
-const ROOF = 112, GLANCE = 84; // blocks between two looks on the way
+const GLANCE = 84; // blocks between two looks on the way
 async function explore(c) {
   const m = c.memory;
   const to = next(c);
@@ -313,7 +313,6 @@ async function explore(c) {
   if (!ok) c.journal.log("fortress", { what: "leg", n: m.stops?.length ?? 0, to: [to.x, to.z], left: Math.round(far(now, to)) });
   return true;
 }
-const roof = (g) => ({ done: g.done, h: (x, y, z) => g.h(x, y, z) + Math.max(0, Math.abs(y - ROOF) - 4) * 8 });
 
 /** Down to the ceiling of a cave with a wide view and out to its edge for one look. True when there was something to see. */
 async function skylight(c, seen) {

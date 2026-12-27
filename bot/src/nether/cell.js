@@ -69,6 +69,7 @@ export function layouts(c, S) {
 const GATE = process.env.GATE === "1";
 const GUEST = /^(blaze|piglin|piglin_brute|wither_skeleton|skeleton|magma_cube|hoglin)$/; // who falls into an open hole
 const PIT_FIRST = process.env.PIT_FIRST === "1";
+const BLIND = process.env.BLIND !== "0";
 const STALE = 900; // ticks without a single blow
 
 export class Farm {
@@ -240,7 +241,8 @@ export class Farm {
   /** A blaze that sank into the bot's own column takes five points every second: digging down under it is death, the axe is not. */
   async column() {
     const c = this.c, me = () => c.bot.entity.position;
-    const inside = () => this.f.mobs(GUEST, 3).find((e) => Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + (this.ports().some((q) => q.lid) ? 1.95 : 2.3)); // on a shut hatch it only sits
+    const mad = () => this.f.angry && c.ticks - this.f.angry < 600;
+    const inside = () => this.f.mobs(/./, 3).find((e) => (GUEST.test(e.name) || (e.name === "zombified_piglin" && mad())) && Math.abs(e.position.x - me().x) < 0.85 && Math.abs(e.position.z - me().z) < 0.85 && e.position.y > me().y - 1 && e.position.y < me().y + (this.ports().some((q) => q.lid) ? 1.95 : 2.3)); // on a shut hatch it only sits
     if (!inside() || c.ticks < (this.notHere ?? 0)) return false;
     const hp = c.bot.health, t0 = c.ticks, who = inside().name;
     c.bot.setControlState("jump", false);
@@ -337,6 +339,67 @@ export class Farm {
     return out;
   }
 
+  /**
+   * The four walls from under the floor, unseen. Each is put from its own column: the floor block out, the wall clicked
+   * against its neighbour right over the hole, and nobody has had more than three ticks to look down. The cell itself is
+   * filled with netherrack for that time: the outer walls lean on it, and it hides the bot until the last moment.
+   * Building in the open took three hundred ticks and thirty hearts' halves. True when all four stand.
+   */
+  async blind() {
+    const c = this.c, { act } = c, { S, x, y, z, low, win, shut } = this.L;
+    const t0 = c.ticks, hp = c.bot.health;
+    this.phase = "blind";
+    const lean = (p) => [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dz]) => {
+      const q = { x: p.x + dx, z: p.z + dz };
+      return this.solid(q.x, y, q.z) && ((q.x === S.x && q.z === S.z) || (q.x === x && q.z === z) || win.some((w) => w.x === q.x && w.z === q.z));
+    });
+    const inner = (p) => Math.abs(p.x - S.x) <= 1 && Math.abs(p.z - S.z) <= 1;
+    const above = (p) => this.f.mobs(/./, 9).some((e) => e.name !== "item" && Math.abs(e.position.x - p.x - 0.5) < 1.1 && Math.abs(e.position.z - p.z - 0.5) < 1.1 && e.position.y > y - 0.9 && e.position.y < y + 2.2);
+    const niche = async (p) => {
+      if (!(await this.walk(x, z, { soft: true }))) return false;
+      for (const q of [low + 1, low]) if (this.solid(p.x, q, p.z) && !(await act.dig(V(p.x, q, p.z)))) return false;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (p.x + dx === x && p.z + dz === z) continue;
+        for (const q of [low, low + 1]) if (!this.solid(p.x + dx, q, p.z + dz) && !(await act.place(V(p.x + dx, q, p.z + dz)))) return false;
+      }
+      if (!this.solid(p.x, low - 1, p.z) && !(await act.place(V(p.x, low - 1, p.z)))) return false;
+      await c.nav.go(goal.at(V(p.x, low, p.z)), { timeout: 160, plan: { minY: low, maxY: low }, soft: true });
+      const f = c.nav.feet();
+      return f.x === p.x && f.z === p.z;
+    };
+    let bad = 0;
+    for (const p of [...win, { x, z, own: true }, ...shut]) {
+      if (this.solid(p.x, y, p.z)) continue;
+      const from = lean(p);
+      if (!from) { bad++; continue; }
+      const deep = !inner(p);
+      if (!(deep ? await niche(p) : await this.walk(p.x, p.z, { soft: true }))) { bad++; continue; }
+      await this.bar();
+      await c.nav.center();
+      for (let k = 0; k < 3 && !this.solid(p.x, y, p.z); k++) {
+        await this.calm();
+        for (let w = 0; w < 300 && above(p); w++) { await this.repel(); await c.tick(); }
+        if (this.solid(p.x, y - 1, p.z) && !(await act.dig(V(p.x, y - 1, p.z)))) break;
+        const item = p.own ? (c.inv.find("netherrack") ?? undefined) : undefined;
+        for (let t = 0; t < 24 && !this.solid(p.x, y, p.z); t++) {
+          if (t === 0) this.placedAt = -9;
+          if (this.taken(p.x, y, p.z)) this.f.step(); else this.click(p.x, y, p.z, [from[0], 0, from[1]], item);
+          await c.tick();
+        }
+        if (!this.solid(p.x, y, p.z)) await act.place(V(p.x, y - 1, p.z)); // somebody is in the way: shut the hole and try again
+      }
+      if (!this.solid(p.x, y, p.z)) bad++;
+      if (!p.own && !this.solid(p.x, y - 1, p.z)) await act.place(V(p.x, y - 1, p.z));
+      if (deep) {
+        await this.walk(x, z, { soft: true });
+        for (const q of [low, low + 1]) if (!this.solid(p.x, q, p.z)) await act.place(V(p.x, q, p.z));
+      }
+    }
+    await this.walk(x, z, { soft: true });
+    c.journal.log("cell", { what: "blind", bad, ticks: c.ticks - t0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), walls: [...win, ...shut].map((q) => +this.solid(q.x, y, q.z)).join("") });
+    return !bad;
+  }
+
   /** Raise the shell from below. Every tick either strikes, shields or puts the next block. */
   async build({ limit = 1200 } = {}) {
     const c = this.c;
@@ -345,6 +408,7 @@ export class Farm {
     this.phase = "build";
     this.stats.shells++;
     c.journal.log("cell", { what: "build", zone: this.zone().length, near: this.f.mobs(/^blaze$/, 14).length, hp: +bot.health.toFixed(1) });
+    if (BLIND && this.y <= this.L.low) { await this.blind(); this.phase = "build"; }
     await this.bar();
     await this.center(0.08);
     if (!this.solid(x, y - 1, z) && this.y < y - 2) { /* the lid is already open */ } else if (this.y < y - 2 && !(await c.act.dig(V(x, y - 1, z)))) throw new Fail("cell_floor");
@@ -384,6 +448,11 @@ export class Farm {
         // the walls stand, the lid is still to come, and over it the near ones reach the bot: let them drift away first
         if (this.f.mobs(/^blaze$/, 8).some((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < 2.7 && e.position.y > y - 1 && e.position.y < y + 3) && (this.lidWait = (this.lidWait ?? 0) + 1) < 260) { this.f.step(); await c.tick(); continue; }
         this.lidWait = 0;
+        // still under the plug: up only when nobody is loaded and no walker stands by, the rest takes a second and a half
+        if (this.solid(x, y, z)) {
+          await this.calm();
+          for (let w = 0; w < 600 && this.walkers(2.6).length; w++) await c.tick();
+        }
         if (!(await this.rise())) throw new Fail("cell_rise");
         risen = true;
         continue;
@@ -626,9 +695,9 @@ export class Farm {
   }
 
   /** Walkers on the platform: one of them on the head in a hole one block wide killed two runs. They stroll on when they see nobody. */
-  walkers() {
+  walkers(r = 4.5) {
     const { x, y, z } = this.L;
-    return this.f.mobs(/^(piglin|piglin_brute|hoglin|wither_skeleton|magma_cube)$/, 12).filter((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < 4.5 && e.position.y > y - 1.3 && e.position.y < y + 3);
+    return this.f.mobs(/^(piglin|zombified_piglin|piglin_brute|hoglin|wither_skeleton|skeleton|magma_cube)$/, 12).filter((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < r && e.position.y > y - 1.3 && e.position.y < y + 3);
   }
 
   /** From the gallery into the current cell. False when the shell could not be raised. */
@@ -636,7 +705,7 @@ export class Farm {
     const { x, y, z } = this.L;
     await this.walk(x, z);
     await this.calm();
-    if (this.missing().length && this.walkers().length) {
+    if (!BLIND && this.missing().length && this.walkers().length) {
       const t0 = this.c.ticks, who = this.walkers()[0].name;
       for (let free = 0; this.c.ticks - t0 < 1500 && free < 40; ) { await this.repel(); free = this.walkers().length ? 0 : free + 1; await this.c.tick(); }
       this.c.journal.log("cell", { what: "walker", mob: who, ticks: this.c.ticks - t0, left: this.walkers().length });
@@ -819,7 +888,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
       if (this.leaky && this.y <= this.L.low) { this.leaky = false; await this.seal(); }
       if (c.bot.health < 16) { await this.heal(); if (c.bot.health < 12 && ++lost > 6) throw new Fail("farm_weak"); }
       // five or six at the hole and no walls yet: that killed one run and cost the others twenty hearts' halves. They go when nobody is near
-      if (this.zone().length >= 5 && this.y <= this.L.low && this.missing().length && (c.crowds = (c.crowds ?? 0) + 1) <= 3) { await this.seal(); c.journal.log("cell", { what: "crowd", n: c.crowds, zone: this.zone().length }); return "crowd"; }
+      if (!BLIND && this.zone().length >= 5 && this.y <= this.L.low && this.missing().length && (c.crowds = (c.crowds ?? 0) + 1) <= 3) { await this.seal(); c.journal.log("cell", { what: "crowd", n: c.crowds, zone: this.zone().length }); return "crowd"; }
       inside = await this.enter();
       if (!inside) { await this.heal(); if (++lost > 8) throw new Fail("farm_shell"); continue; }
       lost = 0;

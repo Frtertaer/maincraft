@@ -183,10 +183,12 @@ export async function parry(c) {
   let calm = 0;
   try {
     while (c.ticks - t0 < 110 && calm < 6) {
-      const near = c.survive.hostiles(30).filter((x) => x.e.name === "blaze" && c.survive.canSee(x.e));
-      f.step();
-      if (near.length) { await c.bot.lookAt(near[0].e.position.offset(0, 1, 0), true); f.raise(); }
-      calm = near.length || f.incoming() ? 0 : calm + 1;
+      const near = c.survive.hostiles(30).filter((x) => x.e.name === "blaze" && c.survive.canSee(x.e)), shot = f.incoming();
+      // the shield counts only after five ticks without a break: step() lowered it whenever nobody's eyes were in line. It faces the ball, not the nearest one
+      if (f.target()) f.step();
+      else if (near.length || shot) { f.face(shot && shot.eta < 12 ? shot.e.position : near[0]?.e.position.offset(0, 1, 0) ?? shot.e.position); f.raise(); }
+      else if (calm > 3) f.lower();
+      calm = near.length || shot ? 0 : calm + 1;
       await c.tick();
     }
   } finally { f.close(); }
@@ -461,6 +463,9 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   const dry = spent();
   return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until: () => (!dry && spent()) || !!until?.(), plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
 }
+/** Under the ceiling of the Nether there is nothing but rock: no ghasts, no bridges, nobody to knock the bot off one. */
+export const ROOF = 112;
+export const roof = (g) => ({ done: g.done, h: (x, y, z) => g.h(x, y, z) + Math.max(0, Math.abs(y - ROOF) - 4) * 8 });
 const WAY = process.env.WAY ?? "mole";
 
 /**
