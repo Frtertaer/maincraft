@@ -188,7 +188,7 @@ const SCOUT_CLIFF_HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 function scoutCliffColumn(bot, x, y, z) {
   const at = (xx, yy, zz) => blockAt(bot, xx, yy, zz), solid = (b) => b && b.boundingBox === "block", hot = (b) => SCOUT_CLIFF_HOT_RE.test(normalizeName(b?.name));
   if (hot(at(x, y, z)) || hot(at(x, y + 1, z))) return true;
-  for (const oy of [1, 2]) { const b = at(x, y - oy, z); if (solid(b) && !hot(b)) return false; }
+  for (const oy of [1, 2]) { const b = at(x, y - oy, z); if (hot(b)) return true; if (solid(b)) return false; }
   let open = 0; for (let yy = y - 1; yy >= y - 7; yy--) { const b = at(x, yy, z); if (hot(b)) return true; if (solid(b)) return open >= 3; open++; }
   return open >= 3; }
 function scoutRayUnsafe(bot, ux, uz, p = posOf(bot?.entity?.position)) {
@@ -202,7 +202,10 @@ function scoutLedgeTrapped(bot, me) {
   for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, ux = Math.cos(th), uz = Math.sin(th); if (!scoutCliffColumn(bot, Math.floor(me.x + ux * 2.0), y, Math.floor(me.z + uz * 2.0))) return false; }
   return true; }
 async function scoutGoto(bot, ctx, target, timeoutMs, locked = false) {
+  const gb = ctx?.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), limit = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2;
+  if (gb && spent >= limit) return { ok: false, message: "goto budget spent" };
   const mv = bot?.pathfinder?.movements, prevCanDig = mv?.canDig, prevLock = bot._cliffSneakLock;
+  if (gb) gb.count = spent + 1;
   if (locked) bot._cliffSneakLock = true; if (mv) mv.canDig = false;
   try { return await controlled(ctx.control, ctx.token, () => executeAction(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs, allowWet: false }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))); } finally {
     if (mv && prevCanDig !== undefined) mv.canDig = prevCanDig;
@@ -215,7 +218,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   if (!me) return blocked(`no position for ${label} scouting`, { reason: "no-position" });
   const forced = forcedRelocate === true || (label === "gold" && (state._forceTunnelRelocate === true || state.memory?._forceTunnelRelocate === true));
   const course = state[key] && typeof state[key] === "object" ? state[key] : (state[key] = { slot: 0, ring: 0 });
-  if (forced) { course.slot = (Number(course.slot) || 0) + 2; } let angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
+  let angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
   const portal = label === "gold" ? knownPortalTarget(bot, state, snapshot || ctx.snapshot) : null;
   if (label === "gold" && portal && Math.hypot(me.x - portal.x, me.z - portal.z) < 24 && (forced || Number(course.stuck) >= 1)) angle = Math.atan2(me.z - portal.z, me.x - portal.x) + ((course.slot % 3) - 1) * (Math.PI / 6);
   let target = null, fallback = null, standableFallback = null;
@@ -226,20 +229,21 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (standableAt(bot, cand)) {
       if (!inNether) { target = cand; break; }
       if (!standableFallback) standableFallback = cand;
-      const dx = cand.x + 0.5 - me.x, dz = cand.z + 0.5 - me.z, n = Math.hypot(dx, dz) || 1; if (!scoutRayUnsafe(bot, dx / n, dz / n, me)) { target = cand; break; }
+      const tx = Math.floor(cand.x) + 0.5, tz = Math.floor(cand.z) + 0.5, dx = tx - me.x, dz = tz - me.z, n = Math.hypot(dx, dz) || 1; if (!scoutRayUnsafe(bot, dx / n, dz / n, me)) { target = cand; break; }
     }
     angle += Math.PI / 4;
   }
   target = target || standableFallback || fallback;
   if (!target) { if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; } return blocked(`${label} scout has no dry sector`, { reason: `${label}-scout` }); }
+  const chosenSlot = (Math.round(Math.atan2(target.z - me.z, target.x - me.x) * 4 / Math.PI) + 8) % 8;
   const gb = ctx.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), cap = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2, budgetOk = !gb || spent < cap, ledgeLock = inNether && scoutLedgeTrapped(bot, me), stepTimeout = Math.min(timeoutMs, 3000);
   if (inNether) {
-    const p = bot.entity?.position, ly = Number(p?.y ?? me.y) + 1.62, dx = target.x + 0.5 - Number(p?.x ?? me.x), dz = target.z + 0.5 - Number(p?.z ?? me.z);
-    if (typeof bot.lookAt === "function") try { await bot.lookAt(new Vec3(target.x + 0.5, ly, target.z + 0.5), true); } catch { /* look best-effort */ }
+    const p = bot.entity?.position, ly = Number(p?.y ?? me.y) + 1.62, tx = Math.floor(target.x) + 0.5, tz = Math.floor(target.z) + 0.5, dx = tx - Number(p?.x ?? me.x), dz = tz - Number(p?.z ?? me.z);
+    if (typeof bot.lookAt === "function") try { await bot.lookAt(new Vec3(tx, ly, tz), true); } catch { /* look best-effort */ }
     if (bot.entity && Math.hypot(dx, dz) > 1e-6) bot.entity.yaw = Math.atan2(-dx, -dz); }
   let result = budgetOk ? await scoutGoto(bot, ctx, target, ledgeLock ? stepTimeout : timeoutMs, ledgeLock) : { ok: false, message: "goto budget spent" };
   if (budgetOk && inNether && !ledgeLock && !result?.ok && /goal superseded/i.test(String(result?.message || result?.reason || "")) && spent + 1 < cap) result = await scoutGoto(bot, ctx, target, stepTimeout, true);
-  const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5; advanceCourse(course);
+  const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5; course.slot = chosenSlot; advanceCourse(course);
   course.stuck = failed || !moved ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
   if (failed && label === "gold") {
     const carved = await carveScoutWall(bot, me, target);
