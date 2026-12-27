@@ -69,6 +69,10 @@ const MILESTONES = [
 ];
 
 const pad = (n, w = 2) => String(n).padStart(w, "0");
+const LEGIT_CONSOLE_CMDS = new Set(["save-off", "save-all flush", "save-on"]);
+export function isAllowedLegitConsoleCmd(cmd) {
+  return LEGIT_CONSOLE_CMDS.has(String(cmd ?? "").trim());
+}
 export function fmtClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
@@ -110,6 +114,8 @@ function ckScore(meta) {
 export class RunHarness {
   constructor(opts = {}) {
     this.t0 = opts.t0 ?? Date.now();
+    this.meta = opts.meta || {};
+    this.legitRun = this.meta.legitRun === true || this.meta.legitRun === 1 || this.meta.legitRun === "1" || process.env.LEGIT_RUN === "1";
     this.maxMs = num(process.env.RUN_MAX_MS ?? opts.maxMs, 30 * MIN);
     this.split1Ms = num(process.env.RUN_SPLIT1_MS, 6 * MIN);
     this.split2Ms = num(process.env.RUN_SPLIT2_MS, 18 * MIN);
@@ -138,6 +144,7 @@ export class RunHarness {
     this.serverDir = process.env.MC_SERVER_DIR || path.join(REPO, "server");
     this.worldName = process.env.MC_WORLD_NAME || "speedrun1";
     this.noCheckpoint = process.env.RUN_NO_CHECKPOINT === "1";
+    if (this.noCheckpoint && this.legitRun) throw new Error("LEGIT_RUN=1 forbids RUN_NO_CHECKPOINT=1");
     this.runTarget = String(process.env.RUN_TARGET || "").toLowerCase() || null;
     this.targetMetrics = {
       preparationMs: null,
@@ -209,6 +216,12 @@ export class RunHarness {
     // lag_parked and the stall watchdog freezes until reconnected() clears it
     this._disconnectedAt = null;
 
+    this.totalDriftMs = 0;
+    this.maxDriftMs = 0;
+    this.lagSpikeMs = 0;
+    this.simTicks = 0;
+    this._lastTimeOfDay = null;
+    this._lastTickDim = null;
     this._lastT = 0;
     this._lastPhase = null;
     this._lastKaT = 0;
@@ -624,10 +637,29 @@ export class RunHarness {
     const now = Date.now();
     const dt = now - this._lastT;
     this._lastT = now;
+    const drift = Math.max(0, dt - this.sampleMs);
+    this.totalDriftMs += drift;
+    this.maxDriftMs = Math.max(this.maxDriftMs, drift);
 
     // server/client tick lag: sampler drift >5s means the event loop (or the
     // server) stalled a tick that should have fired 5s ago
-    if (dt - this.sampleMs > 5000) this._lagSpike(`tick drift ${dt}ms`);
+    if (dt - this.sampleMs > 5000) {
+      this.lagSpikeMs += drift;
+      this._lagSpike(`tick drift ${dt}ms`);
+    }
+    const tod = bot?.time?.timeOfDay;
+    const dim = String(bot?.game?.dimension || "");
+    if (typeof tod === "number" && Number.isFinite(tod)) {
+      if (this._lastTimeOfDay != null && this._lastTickDim === dim) {
+        const delta = (((tod - this._lastTimeOfDay) % 24000) + 24000) % 24000;
+        if (delta <= 12000) this.simTicks += delta;
+      }
+      this._lastTimeOfDay = tod;
+      this._lastTickDim = dim;
+    } else {
+      this._lastTimeOfDay = null;
+      this._lastTickDim = null;
+    }
     // accumulate BEFORE the entity guard: a null-entity sample right after a
     // freeze would otherwise drop the whole parked span and burn the splits
     if (dt > 10000) this._parkMs += dt - 10000; // frozen span — not bot time
@@ -1253,10 +1285,15 @@ export class RunHarness {
   // the line reached a channel; false means the caller falls back to an
   // in-game /command (the bot is op level 4 in ops.json).
   _consoleCmd(cmd) {
+    const legit = this.legitRun === true || process.env.LEGIT_RUN === "1";
+    if (legit && !isAllowedLegitConsoleCmd(cmd)) {
+      throw new Error(`LEGIT_RUN=1: console command rejected: ${JSON.stringify(String(cmd))}`);
+    }
+    const payload = legit ? String(cmd).trim() : cmd;
     try {
       const fn = this.state?.serverConsole || globalThis.__mcConsole;
       if (typeof fn === "function") {
-        fn(cmd);
+        fn(payload);
         return true;
       }
     } catch {
@@ -1272,7 +1309,7 @@ export class RunHarness {
         // sampler inside open() — a plain O_WRONLY open would block.
         const fd = fs.openSync(f, fs.constants.O_WRONLY | (fs.constants.O_NONBLOCK || 0o004000));
         try {
-          fs.writeSync(fd, `${cmd}\n`);
+          fs.writeSync(fd, `${payload}\n`);
         } finally {
           fs.closeSync(fd);
         }
@@ -1629,6 +1666,15 @@ export class RunHarness {
     const inv = invAll(bot).map((i) => `${i.name} x${i.count}`);
     const startDate = new Date(this.t0);
     const runId = `run_${fmtStamp(startDate)}_${stopReason}`;
+    const headSha = ctx.headSha ?? this.meta?.headSha ?? "—";
+    const plannerMode = ctx.plannerMode ?? this.meta?.plannerMode ?? "—";
+    const legitRun = ctx.legitRun ?? this.meta?.legitRun ?? process.env.LEGIT_RUN === "1";
+    const legacyFallbacks = Number(ctx.legacyFallbacks ?? this.meta?.legacyFallbacks) || 0;
+    const wallMs = Number.isFinite(wall) && wall > 0 ? wall : 0;
+    const simTicks = Number.isFinite(this.simTicks) ? this.simTicks : 0;
+    const expectedTicks = wallMs > 0 ? Math.round((wallMs / 1000) * 20) : 0;
+    const effectiveTps = wallMs > 0 ? +(simTicks / (wallMs / 1000)).toFixed(2) : 0;
+    const timeDilation = expectedTicks > 0 ? +(simTicks / expectedTicks).toFixed(3) : 1;
 
     // time breakdown rows
     const rows = [...this.actTimes.entries()]
@@ -1685,6 +1731,10 @@ export class RunHarness {
 | food | ${food} |
 | food_bank | ${this.bot ? this._foodPts(bot) : "?"} (cooked ${this.bot ? this._cookedPts(bot) : "?"}) |
 | llmOk | ${ctx.llmOk === true} |
+| head_sha | ${headSha} |
+| planner_mode | ${plannerMode} |
+| legit_run | ${legitRun ? 1 : 0} |
+| legacy_fallbacks | ${legacyFallbacks} |
 | checkpoint | ${this.checkpointInfo ? `saved -> checkpoints/${this.checkpointInfo.tag}` : "not reached"} |${targetMetricRows}
 
 ### Inventory (final)
@@ -1721,6 +1771,13 @@ ${rows.join("\n") || "| _none_ | 0 | 0% |"}
 | relocations | ${this.counters.relocations} |
 | column_relocations | ${this.counters.column_relocations} |
 | phase_changes | ${this.counters.phase_changes} |
+| total_drift_ms | ${this.totalDriftMs} |
+| max_drift_ms | ${this.maxDriftMs} |
+| lag_spike_ms | ${this.lagSpikeMs} |
+| sim_ticks | ${simTicks} |
+| expected_ticks | ${expectedTicks} |
+| effective_tps | ${effectiveTps} |
+| time_dilation | ${timeDilation} |
 
 ## Last ${lastEvents.length} Events (blackbox)
 | t+MM:SS | event | pos | detail |

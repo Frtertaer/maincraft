@@ -22,6 +22,8 @@ const SUPPLY_HOLD_STREAK_LIMIT = 3;
 const SUPPLY_HOLD_MOVE_METERS = 2;
 const SUPPLY_RESOLVE_STREAK_LIMIT = 2;
 const SUPPLY_ROUTE_RE = /:(?:portal-supply|supply-stone-pickaxe)(?:$|\+)/;
+const LEGIT_LEGACY_PHASES = new Set(["wood", "stone", "iron", "diamond", "stronghold", "end", "dragon"]);
+const MIGRATED_MODULE_IDS = new Set(["overworld.portal", "nether.expedition"]);
 const LOW_AIR_BUDGET_MS = 11000;
 const LOW_AIR_HARD_BUDGET_MS = 4000;
 const LOW_AIR_SUBMERGED_STREAK_LIMIT = 2;
@@ -434,6 +436,8 @@ export class UtilityGoalPlanner {
   constructor({
     modules = [],
     legacyAdapter = null,
+    strictUtility = false,
+    legitRun = false,
     control = null,
     fireTracker = null,
     detectPhase = null,
@@ -446,6 +450,9 @@ export class UtilityGoalPlanner {
     this.modules = [];
     for (const module of modules) this.register(module);
     this.legacyAdapter = legacyAdapter;
+    this.strictUtility = strictUtility === true || process.env.CLEAR_PLANNER === "utility";
+    this.legitRun = legitRun === true || process.env.LEGIT_RUN === "1";
+    this.legacyFallbacks = 0;
     this.control = control || new MotionControl({ now });
     this.fireTracker = fireTracker || new FireResistanceTracker({ now });
     this.detectPhase = detectPhase;
@@ -2188,10 +2195,23 @@ export class UtilityGoalPlanner {
     if (n >= 2) this._armRouteCooldown(module, result, key, now, { alternativeCount, state });
   }
 
+  get legacy_fallbacks() {
+    return this.legacyFallbacks;
+  }
+
+  _strictModuleErrors(module, ctx) {
+    if (this.strictUtility === true || this.legitRun === true || process.env.LEGIT_RUN === "1") return true;
+    if (process.env.CLEAR_PLANNER !== "utility") return false;
+    if (MIGRATED_MODULE_IDS.has(module?.id)) return true;
+    const phase = ctx?.phase ?? null;
+    return !!phase && !LEGIT_LEGACY_PHASES.has(phase);
+  }
+
   _moduleRunnable(module, ctx) {
     try {
       return module.isDone(ctx) !== true && module.canRun(ctx) === true;
-    } catch {
+    } catch (err) {
+      if (this._strictModuleErrors(module, ctx)) throw new Error(`planner ${module?.id || "?"} canRun failed: ${err?.message || err}`);
       return false;
     }
   }
@@ -2201,6 +2221,7 @@ export class UtilityGoalPlanner {
       if (typeof module.estimate === "function") return normalizeEstimate(module.estimate(ctx.snapshot, ctx));
       if (typeof module.utility === "function") return normalizeEstimate(module.utility(ctx.snapshot, ctx));
     } catch (err) {
+      if (this._strictModuleErrors(module, ctx)) throw new Error(`planner ${module?.id || "?"} estimate failed: ${err?.message || err}`);
       return { deficit: 0, cost: 1, utility: 0, goal: null, error: err?.message || String(err) };
     }
     return { deficit: 1, cost: 1, utility: 1, goal: null };
@@ -2257,7 +2278,16 @@ export class UtilityGoalPlanner {
   }
 
   async _legacyStep(bot, mcData, state, log) {
-    if (!this.legacyAdapter) return { ok: false, phase: this._phase(bot, state), message: "no legacy adapter" };
+    const phase = this._phase(bot, state);
+    const legitPhase = LEGIT_LEGACY_PHASES.has(phase);
+    const strict = this.strictUtility === true || this.legitRun === true || process.env.LEGIT_RUN === "1" || process.env.CLEAR_PLANNER === "utility";
+    if (!this.legacyAdapter) {
+      if (strict && !legitPhase) throw new Error(`strict planner: no legacy adapter in migrated phase ${phase}`);
+      return { ok: false, phase, message: "no legacy adapter" };
+    }
+    if (strict && !legitPhase) throw new Error(`strict planner: legacy fallback refused in migrated phase ${phase}`);
+    this.legacyFallbacks += 1;
+    this.log?.(`[planner] legacy_fallback count=${this.legacyFallbacks} phase=${phase} reason=${legitPhase ? "unmigrated-phase" : "migrated-phase"}`);
     return await this.legacyAdapter.step(bot, mcData, state, log);
   }
 

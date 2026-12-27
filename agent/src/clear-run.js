@@ -432,8 +432,39 @@ export function createLavaReflex({ bot, combat = null, state = null, log = () =>
   return api;
 }
 
+function detectHeadSha() {
+  try {
+    const out = child_process.execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: path.resolve(__dirname, "../.."), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out.trim() || "unknown";
+  } catch { return "unknown"; }
+}
+
+export function resolvePlannerMode(env = process.env) {
+  const raw = env.CLEAR_PLANNER;
+  if (raw === undefined || raw === "") {
+    if (env.LEGIT_RUN === "1") throw new Error("LEGIT_RUN=1 requires CLEAR_PLANNER=utility");
+    return "legacy";
+  }
+  if (raw === "legacy" || raw === "utility") return raw;
+  throw new Error(`invalid CLEAR_PLANNER=${JSON.stringify(raw)}`);
+}
+
+export function assertLegitRunConfig(env = process.env, state = null) {
+  if (env.LEGIT_RUN !== "1") return;
+  resolvePlannerMode(env);
+  if (env.RUN_NO_CHECKPOINT === "1") throw new Error("LEGIT_RUN=1 forbids RUN_NO_CHECKPOINT=1");
+  if (String(env.MC_SERVER_START ?? "").trim() !== "") throw new Error("LEGIT_RUN=1 forbids MC_SERVER_START override");
+  if (state?.boss?.allowStickTp) throw new Error("LEGIT_RUN=1 forbids state.boss.allowStickTp=true");
+}
+
 async function main() {
-  const seeded = seedStrategyFromLog(LOG_PATH);
+  const legitRun = process.env.LEGIT_RUN === "1";
+  const headSha = detectHeadSha();
+  assertLegitRunConfig(process.env, null);
+  const plannerMode = resolvePlannerMode(process.env);
+  const seeded = legitRun ? null : seedStrategyFromLog(LOG_PATH);
   try {
     fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
     fs.writeFileSync(LOG_PATH, "");
@@ -454,16 +485,17 @@ async function main() {
     maxDistance: 48,
   };
 
-  log(`CLEAR_RUN start maxMs=${MAX_MS}`);
+  log(`CLEAR_RUN start maxMs=${MAX_MS} head=${headSha} planner_mode=${plannerMode} legit_run=${legitRun ? 1 : 0}`);
   resetPhaseFloor(); // run-scoped ratchet — must not inherit a prior process's tier
 
   // Run state lives OUTSIDE the connection — host parks sever the Netty
   // keepalive and used to kill every run as CONNECTION_LOST. connect() can
   // re-attach a fresh bot while splits, milestones and the ledger persist.
   const state = { phase: "wood", milestones: [], boss: { allowStickTp: false }, _strat: seeded };
+  assertLegitRunConfig(process.env, state);
   const useUtilityPlanner = process.env.CLEAR_PLANNER === "utility";
   log(`[planner] mode=${useUtilityPlanner ? "utility" : "legacy"} target=${process.env.RUN_TARGET || "full"}`);
-  const utilityPlanner = useUtilityPlanner ? createUtilityPlanner({ progressionStep, detectPhase, log }) : null;
+  const utilityPlanner = useUtilityPlanner ? createUtilityPlanner({ progressionStep, detectPhase, log, strictUtility: true, legitRun: process.env.LEGIT_RUN === "1" }) : null;
   let connectionGeneration = 0;
   let bot = null;
   let combat = null;
@@ -812,7 +844,7 @@ async function main() {
   // nothing is listening and a launcher script exists locally, setsid it so
   // the world comes back instead of dying CONNECTION_LOST. Opt-in via
   // MC_SERVER_START / a file on disk; dev machines have neither.
-  const MC_SERVER_START = process.env.MC_SERVER_START || "/tmp/start-lane1.sh";
+  const MC_SERVER_START = legitRun ? "" : process.env.MC_SERVER_START || "/tmp/start-lane1.sh";
   let lastServerSpawn = 0;
 
   function probeServerPort() {
@@ -885,7 +917,7 @@ async function main() {
   const startPhase = bot.entity ? detectPhase(bot) : "wood";
 
   // ---- benchmark harness: splits, stall watchdog, counters, run report ----
-  harness = new RunHarness({ t0, maxMs: MAX_MS });
+  harness = new RunHarness({ t0, maxMs: MAX_MS, meta: { headSha, plannerMode, legitRun } });
   _harness = harness;
   harness.attach({ bot, state, combat, log });
   harness.start();
@@ -987,6 +1019,7 @@ async function main() {
 
     // fair: no stick tp
     state.boss = state.boss || {};
+    assertLegitRunConfig(process.env, state);
     state.boss.allowStickTp = false;
 
     const gov = readRisk(bot, state);
@@ -1634,6 +1667,10 @@ async function main() {
         finalPhase: bot?.entity ? detectPhase(bot) : "dead",
         startPhase,
         llmOk,
+        headSha,
+        plannerMode,
+        legitRun,
+        legacyFallbacks: utilityPlanner?.legacyFallbacks ?? 0,
       });
     } catch {
       /* the report is best-effort — never let it mask the run's own error */
@@ -1686,7 +1723,7 @@ Fair run: no /give gear, no stickTp. Hybrid progression skills + combat + option
 
   fs.writeFileSync(RESULT_PATH, md);
   try {
-    const rep = harness.writeReport(stopReason, { clear, finalPhase, startPhase, llmOk });
+    const rep = harness.writeReport(stopReason, { clear, finalPhase, startPhase, llmOk, headSha, plannerMode, legitRun, legacyFallbacks: utilityPlanner?.legacyFallbacks ?? 0 });
     log(`written ${rep.runPath}`);
   } catch (err) {
     log(`[harness] report write failed ${err?.message || err}`);
