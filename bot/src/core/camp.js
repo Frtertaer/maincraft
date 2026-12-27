@@ -45,7 +45,8 @@ function site(c) {
   };
 }
 
-export async function nightCamp(c) {
+/** `each` is called all night long, about once a second: whatever can be done from the hole. */
+export async function nightCamp(c, { each = null } = {}) {
   const t0 = c.ticks;
   const found = await c.nav.go(site(c), { timeout: 700, stall: 300, soft: true, plan: { maxNodes: 12000 } });
   const f = c.nav.feet();
@@ -58,6 +59,7 @@ export async function nightCamp(c) {
     if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
     // somebody found the way in: that is for the survival layer
     if (!closed && c.survive.hostiles(6).some((x) => c.survive.canSee(x.e))) return false;
+    if (each) await each(c);
     await c.tick(20);
   }
   return true;

@@ -52,7 +52,7 @@ try {
     // normal mode: a new life, the runner finds the first stage that is not done any more
     if (!(c.bot.health > 0)) await new Promise((r) => c.bot.once("spawn", r));
     c.dead = false;
-    c.remember({ kit: false, netherDone: false, foothold: null });
+    c.remember({ kit: false, netherDone: false, foothold: null, armed: false });
     try { await c.chunksLoaded(); } catch (e) { if (e?.name !== "Dead" && !c.dead) throw e; } // killed again next to the bed: one more life
   }
   if (res.ok && env.LIVE_OUT) await idle(c); // the stand stops the run itself once it has seen the goal

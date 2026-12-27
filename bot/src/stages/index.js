@@ -29,7 +29,7 @@ export const ROUTE = until("dragonDead", [
   ...until("kit", [wood, hunt, stone, iron]), mark("kit", "kit"),
   meals, ...TO_NETHER,
   ...until("netherDone", [supper, fortress, rods, pearls, eyes]), mark("eyes_made", "netherDone"),
-  leaveNether, archer, stronghold, endPortal, dragon,
+  leaveNether, archer, { ...mark("armed", "armed"), done: (c) => !!c.memory.armed || c.dimension !== "overworld" }, stronghold, endPortal, dragon,
 ]);
 
 /** The stand starts in the middle of the game: LIVE_STAGE -> the first stage that matters there. */

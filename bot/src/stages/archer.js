@@ -1,9 +1,10 @@
 /**
- * Bow, arrows and provisions for the End, gathered on the surface in iron.
- * In: overworld, the iron kit. Out: a bow, ARROWS arrows, FOOD cooked meals, BLOCKS blocks.
+ * Bow, arrows, a fresh sword and shield and provisions for the End, gathered on the surface in iron.
+ * In: overworld, the iron kit. Out: a bow, ARROWS arrows, FOOD cooked meals, BLOCKS blocks, an iron sword, a shield.
  *
- *   string    spiders. The bot sits the night out in a hole, so they gather around it; at daybreak zombies and skeletons
- *             burn, the spiders stay and are peaceful until they are hit
+ *   iron      two ingots for the sword and one for the shield, from the rock on the way up
+ *   string    spiders. The bot sits the night out in a hole and hits them from below (../end/well.js); at daybreak
+ *             zombies and skeletons burn, the spiders stay and are peaceful until they are hit. Cobwebs give string too
  *   feathers  chickens; flint: gravel put down and dug again; sticks: any tree
  *
  * Fails: no_way_up, craft_*, and the runner's own nav_* reasons.
@@ -14,13 +15,15 @@ import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
 import { ascend, isNight, nightCamp } from "../core/camp.js";
 import { kill, nearest, meat } from "./hunt.js";
-import { cook } from "./stone.js";
+import { cook, furnaces } from "./stone.js";
 import wood from "./wood.js";
 import { locate } from "./stronghold.js";
 import { leg } from "../core/outlook.js";
+import { fuelFor } from "./fuel.js";
+import { spiderWell } from "../end/well.js";
 const { Vec3 } = vec3;
 
-export const NEED = { arrows: 24, food: 12, blocks: 100 };
+export const NEED = { arrows: 32, food: 18, blocks: 100 }; // six meals are for the way
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const RAW = /^(beef|porkchop|mutton|chicken|rabbit)$/;
 const LOOT = ["arrow", "string", "feather", "flint", "bow"];
@@ -30,13 +33,18 @@ const lack = (c) => ({
   string: bow(c) ? 0 : Math.max(0, 3 - c.inv.count("string")),
   batches: Math.max(0, Math.ceil((NEED.arrows - c.inv.count("arrow")) / 4)),
 });
+const uses = (c, re) => c.inv.items.concat(c.bot.inventory.slots[45] ?? []).filter((i) => re.test(i.name)).reduce((s, i) => s + c.inv.usesLeft(i), 0);
+const ORE = ["raw_iron", "iron_ore", "deepslate_iron_ore"];
+/** Ingots that the sword and the shield still ask for. */
+const iron = (c) => (uses(c, /^(iron|diamond|netherite)_sword$/) < 100 ? 2 : 0) + (uses(c, /^shield$/) < 200 ? 1 : 0);
 const logs = (c) => c.inv.count(/_log$/) + c.inv.count(/_planks$/) / 4;
 
 export default {
   name: "archer",
   budget: 24000,
   attempts: 12,
-  done: (c) => c.dimension === "end" || (bow(c) && c.inv.count("arrow") >= NEED.arrows && meat(c) >= NEED.food && !c.inv.has(RAW)),
+  // once complete is enough: a steak eaten on the way is no reason to climb out of the stronghold again
+  done: (c) => c.dimension === "end" || (!!c.memory.armed && bow(c)) || (bow(c) && !iron(c) && c.inv.count("arrow") >= NEED.arrows && meat(c) >= NEED.food && !c.inv.has(RAW)),
   ready: (c) => (c.dimension !== "overworld" ? "not_overworld" : true),
 
   async run(c) {
@@ -52,12 +60,21 @@ export default {
       return true;
     }
     if (c.inv.has(RAW) && meat(c) >= NEED.food) { try { await cook(c, { keep: 1 }); } catch (e) { if (e.reason !== "no_fuel") throw e; return tree(c); } return true; }
+    if (iron(c)) {
+      const have = c.inv.count("iron_ingot") + c.inv.count(ORE);
+      // seen ore first, else a gallery at the best level: the bot comes from down there anyway
+      if (have < iron(c)) { await c.mine.ore("iron", iron(c) - c.inv.count("iron_ingot")); return true; }
+      if (c.inv.count(/_planks$/) + 4 * c.inv.count(/_log$/) < 12) return tree(c);
+      await forge(c);
+      if (iron(c)) throw new Fail("arm");
+      return true;
+    }
     const flints = need.batches - c.inv.count("flint");
     // flint can be made anywhere, best inside the rock where nobody disturbs
     if (flints > 0 && c.inv.has("gravel")) { await knap(c, need.batches); return true; }
 
     if (!(await ascend(c))) throw new Fail("no_way_up");
-    if (isNight(c)) { await c.inv.wear(); await nightCamp(c); return true; }
+    if (isNight(c)) { await c.inv.wear(); await nightCamp(c, { each: need.string ? () => (lack(c).string ? spiderWell(c) : null) : null }); return true; }
     const item = onGround(c);
     if (item) { await c.act.collect(item.position, { radius: 3, names: LOOT, timeout: 160 }); (c.lootSeen ??= new Set()).add(item.id); return true; }
     if (logs(c) + c.inv.count("stick") / 8 < sticks / 8 + 1) return tree(c);
@@ -66,13 +83,27 @@ export default {
       if (g) { await quarry(c, g); return true; }
     }
     const web = need.string ? c.sight.known(["cobweb"], { radius: 24, limit: 1 })[0] : null;
-    if (web) { await c.nav.go(goal.reach(web), { timeout: 600 }); if (await c.act.dig(new Vec3(web.x, web.y, web.z))) await c.act.collect(new Vec3(web.x, web.y, web.z), { radius: 4, names: LOOT, timeout: 80 }); return true; }
+    if (web) { await c.nav.go(goal.reach(web), { timeout: 600 }); if (await c.act.dig(new Vec3(web.x, web.y, web.z), { mustHarvest: true })) await c.act.collect(new Vec3(web.x, web.y, web.z), { radius: 4, names: LOOT, timeout: 80 }); return true; }
     const t = target(c, need);
     if (t) { await kill(c, t); return true; }
     await roam(c, need);
     return true;
   },
 };
+
+async function forge(c) {
+  const raw = c.inv.find(ORE), n = Math.min(iron(c) - c.inv.count("iron_ingot"), c.inv.count(ORE));
+  if (n > 0 && raw) {
+    const fuel = await fuelFor(c, n);
+    if (!c.nav.sealed()) await c.nav.bunker();
+    await furnaces(c, 1);
+    await c.act.smelt(raw.name, "iron_ingot", Math.min(n, raw.count), { fuel });
+  }
+  if (uses(c, /^shield$/) < 200) await c.act.make("shield", c.inv.count("shield") + 1);
+  if (iron(c) >= 2) await c.act.make("iron_sword", c.inv.count("iron_sword") + 1);
+  await c.inv.wear();
+  c.journal.note(`archer: iron still ${iron(c)}, ${c.act.why ?? ""}`);
+}
 
 async function tree(c) { await wood.run(c); return true; }
 
@@ -86,9 +117,16 @@ function onGround(c) {
 function target(c, need) {
   const me = c.bot.entity.position;
   const near = (names, r) => Object.values(c.bot.entities).filter((e) => names.includes(e.name) && e.isValid && !c.badPrey?.has(e.id) && Math.abs(e.position.y - me.y) < 24 && e.position.distanceTo(me) < r).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0] ?? null;
-  if (need.string) { const s = near(["spider"], 64); if (s) return s; }
+  if (need.string) { const s = near(["spider"], 96); if (s && (c.survive.canSee(s) || outside(c, s.position))) return s; }
   if (need.batches > c.inv.count("feather")) { const h = near(["chicken"], 64); if (h) return h; }
   return meat(c) < NEED.food ? nearest(c) : null;
+}
+
+/** Under the open sky, not in a cave below: a hunt down there costs an hour and ends with nothing. */
+function outside(c, p) {
+  const C = c.cells.refresh(), x = Math.floor(p.x), z = Math.floor(p.z);
+  for (let y = Math.floor(p.y) + 1; y < p.y + 60; y++) if (!(C.at(x, y, z) & F.PASS)) return false;
+  return true;
 }
 
 /** A few blocks of gravel to work with. */

@@ -1,0 +1,98 @@
+/**
+ * Spiders at night, from the hole the bot sleeps in. A spider is wider than the hole: it sits on the rim and cannot bite two
+ * blocks down, while the sword reaches it from below, and what it drops lies within the hands. The hole is three deep with
+ * a lid. For a fight the lid comes off and the floor goes up by one; for anything that blows up or shoots it is shut again.
+ */
+import vec3 from "vec3";
+import { F } from "../core/cells.js";
+import { goal } from "../core/nav.js";
+import { screams } from "../core/survive.js";
+import { Fighter } from "../nether/fighter.js";
+const { Vec3 } = vec3;
+
+const GUESTS = /^(spider|zombie|zombie_villager|husk)$/;
+const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+
+/** Mobs around the mouth of the hole. */
+function around(c, names, r) {
+  const p = c.bot.entity.position;
+  return Object.values(c.bot.entities).filter((e) => e.isValid && names.test(e.name ?? "") && flat(e.position, p) < r && e.position.y - p.y > -3 && e.position.y - p.y < 9);
+}
+function danger(c) {
+  if (around(c, /^creeper$/, 9).length || around(c, /^(witch|phantom|cave_spider)$/, 14).length || around(c, /^(skeleton|stray|bogged)$/, 9).length) return "shooter";
+  if (around(c, /^enderman$/, 24).some((e) => screams(c, e))) return "enderman";
+  if (around(c, /^(zombie|zombie_villager|husk)$/, 10).length > 1) return "crowd";
+  return null;
+}
+
+/** One look out of the closed hole; opens it when there is a spider worth it. Call it all night long. */
+export async function spiderWell(c) {
+  if (!c.nav.sealed() || c.bot.health < 14 || c.ticks < (c.wellAfter ?? 0)) return false;
+  // a player hears them walk about over his head
+  if (!around(c, /^spider$/, 15).length || danger(c)) return false;
+  const C = c.cells.refresh(), f = c.nav.feet();
+  const lid = new Vec3(f.x, f.y + 2, f.z);
+  const wall = (y) => [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => C.at(f.x + dx, y, f.z + dz) & F.STAND);
+  if (!(C.at(lid.x, lid.y, lid.z) & F.DIG) || !wall(lid.y) || ![3, 4, 5].every((h) => C.at(f.x, f.y + h, f.z) & F.PASS) || c.inv.countBlocks() < 4) { c.wellAfter = c.ticks + 2000; return false; }
+  const had = c.inv.count("string"), hp = c.bot.health, t0 = c.ticks;
+  const was = c.survive.enabled;
+  let why = "over", kills = 0;
+  c.survive.enabled = false;
+  const fight = new Fighter(c, { targets: GUESTS, minor: null, shield: /^$/ });
+  try {
+    const w = fight.weapon();
+    if (w) await c.act.hold(w);
+    if (!(await c.act.dig(lid))) return false;
+    const up = await c.nav.trip.walker._pillar({ x: f.x, y: f.y, z: f.z }, { x: f.x, y: f.y + 1, z: f.z }, () => null);
+    if (!up.ok) return false;
+    if (w) await c.act.hold(w);
+    for (let quiet = 0; c.ticks - t0 < 1500; ) {
+      if ((why = danger(c))) break;
+      if (c.bot.health < 10) { why = "hp"; break; }
+      if (c.inv.count("string") >= 3) { why = "enough"; break; }
+      const spiders = around(c, /^spider$/, 16);
+      const did = fight.step();
+      quiet = spiders.length ? 0 : quiet + 1;
+      if (quiet > 60) { why = "gone"; break; }
+      // it has to see somebody to come: a jump lifts the eyes over the rim
+      const close = spiders.some((e) => flat(e.position, c.bot.entity.position) < 2.6);
+      const look = did === "idle" && spiders.length && !close && c.bot.entity.onGround && (c.ticks - t0) % 12 === 0;
+      if (look) await c.bot.lookAt(spiders[0].position.offset(0, 0.5, 0), true);
+      c.bot.setControlState("jump", !!look);
+      await c.tick();
+    }
+    c.bot.setControlState("jump", false);
+    kills = fight.stats.kills;
+    if (kills) await c.tick(12); // the drops fly for a moment
+  } finally {
+    fight.close();
+    c.nav.halt();
+    // down again and the lid on
+    try {
+      if (!c.dead) {
+        for (let k = 0; k < 3 && c.nav.feet().y > f.y; k++) {
+          await c.act.dig(new Vec3(f.x, c.nav.feet().y - 1, f.z));
+          for (let t = 0; t < 10 && !(c.bot.entity.onGround && c.bot.entity.position.y < f.y + 0.1); t++) await c.tick();
+        }
+        for (let k = 0; k < 4 && !c.nav.sealed(); k++) if (!(await c.act.place(lid, { tries: 2 }))) await c.nav.bunker();
+      }
+    } finally { c.survive.enabled = was; }
+  }
+  c.journal.log("well", { why, kills, string: c.inv.count("string") - had, lost: +(hp - c.bot.health).toFixed(1), ticks: c.ticks - t0, sealed: c.nav.sealed(), pos: c.where() });
+  c.wellAfter = c.ticks + (kills ? 40 : 300);
+  await fetch(c, f);
+  return kills > 0;
+}
+
+/** String that fell out of reach: a quick trip while nobody is about. */
+async function fetch(c, home) {
+  const lying = () => Object.values(c.bot.entities).filter((e) => e.name === "item" && e.isValid && c.act.dropName(e) === "string" && !(c.wellLost ??= new Set()).has(e.id) && flat(e.position, c.bot.entity.position) < 9 && Math.abs(e.position.y - c.bot.entity.position.y) < 7);
+  const e = lying()[0];
+  if (!e || danger(c) || around(c, /^(spider|zombie|zombie_villager|husk|skeleton|creeper|stray)$/, 14).length) return;
+  c.wellLost.add(e.id);
+  const n = c.inv.count("string");
+  await c.act.collect(e.position.clone(), { radius: 4, names: "string", timeout: 160 });
+  await c.nav.go(goal.at(new Vec3(home.x, home.y, home.z)), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 4000 } });
+  if (!c.nav.sealed()) await c.nav.bunker();
+  c.journal.log("well", { why: "fetch", string: c.inv.count("string") - n, sealed: c.nav.sealed(), pos: c.where() });
+}
