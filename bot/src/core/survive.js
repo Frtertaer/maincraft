@@ -49,7 +49,8 @@ export class Survive {
   }
   /** A melee mob on another floor of the cave is no business of ours until it finds the way. */
   matters({ e, k, d }) {
-    if ((this.ignore.get(e.id) ?? -1) >= this.ctx.ticks && d >= 4) return false;
+    // let be for a while: far enough, or stuck where neither side reaches the other (a silverfish behind the bars held the bot for good)
+    if ((this.ignore.get(e.id) ?? -1) >= this.ctx.ticks && (d >= 4 || (!k.blast && !k.shoots && this.gap(e) > 3))) return false;
     return k.shoots || k.blast || k.flee || k.tall || Math.abs(e.position.y - this.ctx.bot.entity.position.y) < 2.3;
   }
   canSee(e) {
@@ -165,7 +166,7 @@ export class Survive {
     }
     if ((await this.fight(e, k)) !== "unreached") return;
     if (k.shoots) await this.screen(e);
-    else this.ignore.set(e.id, c.ticks + 100); // it comes within 4 blocks once it finds the way
+    else this.ignore.set(e.id, c.ticks + 300); // it comes within reach once it finds the way
   }
 
   /** A fall of four blocks or more within two steps. */
