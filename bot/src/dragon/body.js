@@ -561,6 +561,7 @@ export class Body {
 
   async follow(path, { until = null, sprint = true, budget = 400 } = {}) {
     let i = 0;
+    let pulls0 = this.pulls || 0;
     let stuck = 0;
     let lastP = this.pos.clone();
     const t0 = this.ticks;
@@ -601,6 +602,20 @@ export class Body {
       if (slow && d < 0.7 && t.y > this.pos.y - 0.4) this.bot.setControlState("sneak", true);
       else this.bot.setControlState("sneak", false);
       await this.tick();
+      // Бот на два сантиметра в стене: наша физика ведёт его дальше вглубь, а сервер каждый такт возвращает.
+      // Прыгать бесполезно, надо отойти к середине своей клетки.
+      if ((this.pulls || 0) - pulls0 >= 4) {
+        const q = this.startCell();
+        for (let k = 0; k < 8 && Math.hypot(q.x + 0.5 - this.pos.x, q.z + 0.5 - this.pos.z) > 0.08; k += 1) {
+          this.steer({ x: q.x + 0.5, z: q.z + 0.5 }, { sprint: false });
+          this.bot.setControlState("sneak", true);
+          await this.tick();
+        }
+        this.stop();
+        await this.tick();
+        if (process.env.END_DEBUG) this.log(`· отошёл от стены: ${this.pos}, возвратов ${(this.pulls || 0) - pulls0}`);
+        pulls0 = this.pulls || 0;
+      }
       if (this.pos.distanceTo(lastP) < 0.03) stuck += 1;
       else stuck = Math.max(0, stuck - 1);
       lastP = this.pos.clone();
@@ -638,6 +653,9 @@ export class Body {
       await this.tick();
     }
     return junk.length;
+  }
+  usesPick() {
+    return this.items().filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + this.usesLeft(i), 0);
   }
   usesLeft(i) {
     const max = this.bot.registry.itemsByName[i.name]?.maxDurability;
