@@ -137,6 +137,9 @@ export async function escape(c) {
   }
   nav.halt();
   n += await dam(c);
+  // the way led through the block that is a dam now: planned anew it leads through it again. One dug the same dam out sixteen times and
+  // then walked on into the lava. Each time the place gets dearer
+  if (n) { const f = nav.feet(), k = nav.trip.scars.filter((s) => s.dam && Math.hypot(s.x - f.x, s.y - f.y, s.z - f.z) < 4).length; nav.trip.scar(f.x, f.y, f.z, 3.2, 30 * 3 ** Math.min(k, 4), 240000); nav.trip.scars.at(-1).dam = true; }
   // it runs beside the bot and no block fits: an alarm that changes nothing only stops the way out of here
   if (!n && !touched(c) && flow(c).length) {
     const f = nav.feet(), w = c.lavaIdle;

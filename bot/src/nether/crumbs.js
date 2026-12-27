@@ -40,7 +40,13 @@ export async function back(c) {
     let at = 0;
     for (let i = 0; i < list.length; i++) if (d3(list[i], p) <= d3(list[at], p)) at = i;
     if (d3(list[at], p) > 24) return false;
-    const to = list[Math.max(0, at - 4 + lost)] ?? list[at];
+    // a bend of the way may bring a mark from before within arm's reach: that is no errand. Sent there again and again without a step
+    // or a tick between, a whole run stood still for good
+    let i = Math.max(0, at - 4 + lost);
+    while (i > 0 && d3(list[i], p) <= 4) i--;
+    const to = list[i];
+    if (d3(to, p) <= 4) return i === 0;
+    await c.tick();
     const ok = await c.nav.go(goal.near(new Vec3(...to), 2), { mode: "mole", timeout: 900, stall: 500, soft: true, tries: 1, plan: { cave: 20, openAir: 60, weight: 1.6, maxNodes: 20000, maxDrop: 3 } });
     if (ok) { lost = 0; continue; }
     if (++lost > 3) return false;
