@@ -423,8 +423,17 @@ export const foothold = {
     const C = c.cells.refresh();
     // a stand next to the frame, not in it: nothing may push the bot back through. Over lava the navigator lays the floor.
     const g = { done: (x, y, z) => !(C.at(x, y, z) & F.HURT) && !nearPortal(c, x, y, z) && !C.grid.lavaNear(x, y, z) && Math.hypot(x - home.x, z - home.z) >= 1.9 && Math.hypot(x - home.x, z - home.z) <= 6, h: (x, y, z) => Math.max(0, 2 - Math.hypot(x - home.x, z - home.z)) * 3.6 };
+    // the world on the other side comes in pieces: with none of it there every step is forbidden, and six tries were over in five seconds
+    const there = () => { C.refresh(); for (const [dx, dz] of [[0, 0], [16, 0], [-16, 0], [0, 16], [0, -16]]) if (C.at(home.x + dx, home.y, home.z + dz) & F.VOID) return false; return true; };
+    for (let t = 0; t < 1200 && !there(); t += 10) await c.tick(10);
     // a frame between two walls of rock: through the rock then
-    if (!(await c.nav.go(g, { timeout: 1200, soft: true, plan: { maxDrop: 2 } }))) await c.nav.go(g, { mode: "mole", timeout: 1500, plan: { maxDrop: 2, cave: 0, openAir: 0 } });
+    if (!(await c.nav.go(g, { timeout: 1200, soft: true, plan: { maxDrop: 2 } }))) {
+      const f = c.nav.feet(), around = [];
+      for (const dy of [-1, 0, 1, 2]) for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) around.push(C.name(f.x + dx, f.y + dy, f.z + dz));
+      c.journal.note(`no way out of the frame at ${f}, blocks ${c.inv.countBlocks()}: ${around.join(" ")}`);
+      await c.tick(60);
+      await c.nav.go(g, { mode: "mole", timeout: 1500, plan: { maxDrop: 2, cave: 0, openAir: 0 } });
+    }
     const closed = await c.nav.bunker();
     const t0 = c.ticks;
     while (c.ticks - t0 < 1200 && (c.ticks - t0 < 100 || c.bot.health < 18)) {
