@@ -23,7 +23,7 @@ import { fuelFor } from "./fuel.js";
 import { spiderWell, stalk } from "../end/well.js";
 const { Vec3 } = vec3;
 
-export const NEED = { arrows: 32, food: 18, blocks: 100 }; // six meals are for the way
+export const NEED = { arrows: 32, food: 24, blocks: 100 }; // half of the meals are for the way
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const RAW = /^(beef|porkchop|mutton|chicken|rabbit)$/;
 const LOOT = ["arrow", "string", "feather", "flint", "bow"];

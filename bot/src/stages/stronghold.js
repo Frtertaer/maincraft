@@ -104,7 +104,9 @@ async function travel(c, to) {
 }
 /** Two thousand blocks at a run eat two full stomachs: whatever grazes by the way goes along, cooked. */
 const RAW = /^(beef|porkchop|mutton|chicken|rabbit)$/;
-const meal = (c) => c.inv.foodBank() < 24 && c.ticks > (c.dineAfter ?? 0) && daylight(c) && openSky(c) && (c.inv.count(RAW) >= 6 || (c.inv.has(RAW) && c.bot.food < 8) || !!nearest(c));
+const meal = (c) => (c.inv.foodBank() < 24 || (c.inv.foodBank() < 130 && beside(c))) && c.ticks > (c.dineAfter ?? 0) && daylight(c) && openSky(c) && (c.inv.count(RAW) >= 6 || (c.inv.has(RAW) && c.bot.food < 8) || !!nearest(c));
+/** The bag is not empty yet, but this one stands by the way. */
+const beside = (c) => { const p = nearest(c); return !!p && p.position.distanceTo(c.bot.entity.position) < 14; };
 async function dine(c) {
   try {
     for (let k = 0; k < 6 && c.inv.count(RAW) < 6; k++) { const p = nearest(c); if (!p) break; await kill(c, p); }
@@ -134,6 +136,7 @@ async function advance(c, x, k, watch, found) {
   c.sight.scan();
   if (found()) return true;
   await ensurePick(c);
+  if (c.bot.inventory.slots[45]?.name !== "shield" && c.inv.has("shield")) await c.inv.wear(); // the old one broke in a fight
   const t = x.next(c.nav.feet());
   if (k % 25 === 24) c.journal.log("end", { what: "explore", step: k + 1, air: x.air.size, pos: c.where(), to: t && [t.x, t.y, t.z], d: t?.d });
   if (!t) return false;

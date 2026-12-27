@@ -5,6 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { F } from "../core/cells.js";
 import { hasEye, killSpawner, missing, onRing, reach, ring } from "../end/frames.js";
 import { ensurePick } from "../end/kit.js";
 const { Vec3 } = vec3;
@@ -26,6 +27,7 @@ export default {
       if (!r) { c.remember({ endPortal: null }); throw new Fail("ring_lost"); }
     }
     await ensurePick(c, 5);
+    await c.inv.wear(); // a fresh shield into the hand: there is no quiet minute on the other side
     await killSpawner(c, r);
     if (missing(c, r).length) await fill(c, r);
     await stepIn(c, r);
@@ -62,6 +64,13 @@ async function stepIn(c, r) {
   c.remember({ endPortal: { ...c.memory.endPortal, missing: 0 } });
   const f = c.nav.feet();
   if (!onRing(r).done(f.x, f.y, f.z)) await c.nav.go(onRing(r), { timeout: 1200, soft: true });
+  // walls put up against the silverfish may stand between the frame and the middle
+  const at = c.nav.feet(), C = c.cells.refresh();
+  const sx = Math.sign(r.cx - at.x), sz = Math.sign(r.cz - at.z);
+  for (let k = 1; k <= 2; k++) for (const h of [1, 0]) {
+    const q = new Vec3(at.x + (at.x === r.cx ? 0 : sx * k), at.y + h, at.z + (at.x === r.cx ? sz * k : 0));
+    if (q.y > r.y && !(C.at(q.x, q.y, q.z) & F.PASS)) c.journal.log("end", { what: "clear", at: [q.x, q.y, q.z], block: C.name(q.x, q.y, q.z), ok: await c.act.dig(q) });
+  }
   c.survive.enabled = false;
   try {
     for (let t = 0; t < 160 && c.dimension !== "end"; t++) {
