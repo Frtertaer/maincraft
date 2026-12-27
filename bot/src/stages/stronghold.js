@@ -15,7 +15,7 @@ import { campTime, nightCamp } from "../end/camp.js";
 import { ascend, openSky } from "../core/camp.js";
 import { column, dry, dryNear } from "../end/ground.js";
 import { seaShaft } from "../end/dive.js";
-import { ensurePick, outfit } from "../end/kit.js";
+import { ensurePick, outfit, room } from "../end/kit.js";
 import { daylight, kill, nearest } from "./hunt.js";
 import { cook } from "./stone.js";
 const { Vec3 } = vec3;
@@ -160,6 +160,7 @@ export const library = {
   ready: (c) => (c.dimension !== "overworld" ? "not_overworld" : !c.memory.endPortal ? "no_portal_known" : true),
   async run(c) {
     const x = explorer(c), lost = new Set();
+    await room(c, 5);
     const web = () => c.sight.known(["cobweb"], { radius: 40, limit: 1, filter: (p) => !lost.has(`${p.x},${p.y},${p.z}`) })[0];
     const watch = () => { if (c.ticks - x.lastLook >= 8) x.look(); return c.ticks % 10 === 0 && !!web(); };
     for (let k = 0; k < 400; k++) {

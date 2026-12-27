@@ -9,6 +9,7 @@ export const firm = (c) => c.bot.entity.onGround && !c.bot.entity.isInWater;
 export async function outfit(c) {
   if ((c.outfitTry ?? -1e9) > c.ticks - 6000 || c.nav.feet().y < 50 || !firm(c)) return;
   c.outfitTry = c.ticks;
+  await room(c, 8, 1);
   if (!c.inv.has(/_shovel$/)) await c.act.make("stone_shovel");
   // thirty endermen wear an iron sword out, and without one the bot hides from every spider
   if (!c.inv.items.some((i) => /_sword$/.test(i.name) && c.inv.usesLeft(i) > 40)) await c.act.make("stone_sword", c.inv.count("stone_sword") + 1);
@@ -20,6 +21,7 @@ export async function ensurePick(c, least = 100) {
   const left = () => c.inv.items.filter((i) => PICK.test(i.name)).reduce((s, i) => s + Math.max(0, c.inv.usesLeft(i) - 1), 0);
   if (left() >= least) return true;
   if ((c.noPickUntil ?? 0) > c.ticks || !firm(c)) return left() > 0;
+  await room(c, 5); // a full bag has no place for what is made
   const ok = await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1);
   c.journal.log("end", { what: "pickaxe", ok, left: left(), why: ok ? undefined : c.act.why });
   if (!ok) c.noPickUntil = c.ticks + 1200;
@@ -27,7 +29,7 @@ export async function ensurePick(c, least = 100) {
 }
 
 /** A full bag picks up nothing, neither pearls nor logs. What the route needs no more goes first, then the rock beyond `rock` stacks. */
-const TRASH = /^(.*_wool|sandstone|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|wooden_.*|stone_(shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|bone|magma_cream)$/; // feathers, flint, string and arrows are for the bow (archer.js)
+const TRASH = /^(glowstone_dust|redstone|.*_wool|sandstone|raw_iron|quartz|gold_nugget|iron_nugget|nether_brick_fence|warped_wart_block|wooden_.*|stone_(shovel|hoe)|golden_.*|warped_(nylium|roots|fungus)|crimson_.*|twisting_vines|nether_sprouts|soul_(sand|soil)|basalt|rotten_flesh|bone|magma_cream)$/; // feathers, flint, string and arrows are for the bow (archer.js)
 export async function room(c, free = 3, rock = 3) {
   const { inv, bot } = c;
   for (let k = 0; k < 24 && inv.freeSlots() < free; k++) {
