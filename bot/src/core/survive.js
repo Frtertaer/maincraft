@@ -397,6 +397,24 @@ export class Survive {
     if (c.bot.health < to) this.mute("rest", 1200);
   }
 
+  /** His own boat right over the head is a lid that no plan sees: one full blow breaks it. */
+  async hull() {
+    const c = this.ctx, { bot } = c;
+    if (!this.headWet()) return false;
+    const me = bot.entity.position;
+    const lid = Object.values(bot.entities).find((e) => e.isValid && /boat|raft/.test(e.name ?? "") && Math.abs(e.position.x - me.x) < 1.1 && Math.abs(e.position.z - me.z) < 1.1 && e.position.y - me.y > 1 && e.position.y - me.y < 3);
+    if (!lid) return false;
+    const w = c.inv.weapon();
+    if (w) await c.act.hold(w);
+    for (let k = 0; k < 4 && bot.entities[lid.id]; k++) {
+      await bot.lookAt(lid.position.offset(0, 0.2, 0), true);
+      bot.attack(lid);
+      for (let t = 0; t < 13 && bot.entities[lid.id]; t++) { bot.setControlState("jump", true); await c.tick(); }
+    }
+    c.journal.log("survive", { what: "hull", broken: !bot.entities[lid.id], air: bot.oxygenLevel ?? 20 });
+    return !bot.entities[lid.id];
+  }
+
   /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
     this.step = "surface";
@@ -407,6 +425,7 @@ export class Survive {
     // straight up only when the water above ends in air, and only while it brings the head higher
     const shaft = () => { const f = c.nav.feet(), C = c.cells.refresh(); for (let y = f.y + 1; y < f.y + 24; y++) { const w = C.at(f.x, y, f.z); if (w & F.WATER) continue; return !!(w & F.PASS); } return false; };
     for (let t = 0, best = -1e9, at = 0; t < 160 && !ok() && shaft(); t++) {
+      if (await this.hull()) at = t;
       const y = bot.entity.position.y;
       if (y > best + 0.1) { best = y; at = t; }
       if (t - at > 15 && this.headWet()) break;
