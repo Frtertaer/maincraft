@@ -555,6 +555,24 @@ async function floor(c, fr) {
   for (const [u, w] of [[1, 2], [1, 1], [1, 0], [2, 0]]) { const p = fr.at(u, -1, w); if (c.cells.refresh().at(p.x, p.y, p.z) & (F.PASS | F.LAVA)) await c.act.place(p); }
 }
 
+/**
+ * Air for the bot and a block for the server: a break that the server took back and nobody told. The body runs against nothing, ten
+ * tries long, with nine of ten stones of the frame in place. The pickaxe goes through the motions once more.
+ */
+async function ghost(c, cells) {
+  const pick = c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => /iron|diamond/.test(b.name) - /iron|diamond/.test(a.name))[0];
+  if (pick) await c.act.hold(pick);
+  for (const p of cells) {
+    await c.bot.lookAt(p.offset(0.5, 0.5, 0.5), true);
+    c.bot._client.write("block_dig", { status: 0, location: p, face: 1, sequence: c.bot._nextSequence() });
+    for (let t = 0; t < 90; t++) { if (t % 6 === 0) c.bot.swingArm(); await c.tick(); }
+    c.bot._client.write("block_dig", { status: 2, location: p, face: 1, sequence: c.bot._nextSequence() });
+    await c.tick(10);
+  }
+  c.journal.note(`the step into the frame is barred by nothing at ${cells.join(" ")}: struck once more`);
+  return true;
+}
+
 /** Tunnel to the doorway and stand inside the frame. */
 async function enter(c, fr) {
   if (inside(c, fr)) return;
@@ -571,10 +589,10 @@ async function enter(c, fr) {
   await floor(c, fr);
   await stepTo(c, fr.at(1, 0, 1));
   await floor(c, fr);
-  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w)))) {
+  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w))) && !(await ghost(c, [fr.at(1, 1, w), fr.at(1, 0, w)]) && (await stepTo(c, fr.at(1, 0, w))))) {
     const why = `w=${w} ${[2, 1, 0].map((q) => [1, 0, -1].map((v) => c.cells.nameAt(fr.at(1, v, q))).join("/")).join(" ")}, at ${c.bot.entity.position.x.toFixed(2)},${c.bot.entity.position.y.toFixed(2)},${c.bot.entity.position.z.toFixed(2)}`;
     // the same threshold three times: this place will not let the bot in, and a frame just begun is cheap to leave
-    if ((c._door = (c._door ?? 0) + 1) >= 3 && missing(c, fr).length > 5) { c._door = 0; c.brace?.free(); c.remember({ site: null }); }
+    if ((c._door = (c._door ?? 0) + 1) >= (missing(c, fr).length > 5 ? 3 : 7)) { c._door = 0; c.brace?.free(); c.remember({ site: null }); }
     throw new Fail("door_step", why);
   }
   c._door = 0;
