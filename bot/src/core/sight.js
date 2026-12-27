@@ -64,6 +64,18 @@ export class Sight {
     return list;
   }
 
+  /** Index what lies within `range` ahead of a far look, a few milliseconds at a time. True while there is more to do. */
+  prepare(range) {
+    const C = this.ctx.cells.refresh(), eye = this.ctx.act.eye(), t0 = performance.now();
+    const r = Math.ceil(range / 16), ex = Math.floor(eye.x) >> 4, ez = Math.floor(eye.z) >> 4, ey = (Math.floor(eye.y) - C.grid.minY) >> 4;
+    for (let cx = ex - r; cx <= ex + r; cx++) for (let cz = ez - r; cz <= ez + r; cz++) for (let sy = Math.max(0, ey - r); sy <= ey + r; sy++) {
+      if (this.index.has(`${cx},${sy},${cz}`)) continue;
+      if (performance.now() - t0 > 8) return true;
+      this.section(cx, sy, cz, C);
+    }
+    return false;
+  }
+
   /** Look around. Called by the agent every 20 ticks; call it yourself after opening a wall. `only`: a Set of names to look for, so that a sea of lava does not take all the rays. */
   scan({ range = this.range, rays = 60, only = null } = {}) {
     const C = this.ctx.cells.refresh();

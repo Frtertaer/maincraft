@@ -1,3 +1,3 @@
-{ "branch": "claude/bot-fresh", "jobs": [
-  { "name": "nether-hc", "from": 4601, "to": 4630, "perMachine": 3, "lanes": 2, "until": "nether", "minutes": 100, "hardcore": true, "note": "v5: the cave price on every step" }
+{ "branch": "claude/bot-rods", "jobs": [
+  { "name": "rods-hc", "from": 5601, "to": 5628, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r12: r11 and no freeze on the way home, a dam is not dug out again, digging afloat with the head in the air, away from a shrieker, angry wolves, the first step in the Nether waits for the chunks" }
 ] }

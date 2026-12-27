@@ -25,6 +25,8 @@ import { Brace } from "../core/brace.js";
 import { lavaLevel } from "../core/versions.js";
 import { ascend, openSky } from "../core/camp.js";
 import { daylight } from "./hunt.js";
+import stone from "./stone.js";
+import wood, { logs } from "./wood.js";
 import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
@@ -73,12 +75,14 @@ function rockAt(C, p, dig) {
 }
 
 /** Closest place in solid rock where the whole shape fits, a few steps away from the lake. */
-function pickSite(c, near, lake) {
+function pickSite(c, near, lake, wide = false) {
   const C = c.cells.refresh();
   const cand = [];
-  for (let dx = -16; dx <= 16; dx++) for (let dz = -16; dz <= 16; dz++) for (let dy = -3; dy <= 10; dy++) {
-    const d = Math.hypot(dx, dz) + Math.abs(dy) * 1.5;
-    if (d < 4 || d > 20) continue;
+  // a lake on a mountain side has caves and air all around: then the rock deeper down and farther off will do
+  const R = wide ? 34 : 16, low = wide ? -32 : -3, step = wide ? 2 : 1;
+  for (let dx = -R; dx <= R; dx += step) for (let dz = -R; dz <= R; dz += step) for (let dy = low; dy <= 10; dy += step) {
+    const d = Math.hypot(dx, dz) + Math.abs(dy) * (wide ? 1 : 1.5);
+    if (d < 4 || d > (wide ? 44 : 20)) continue;
     cand.push([d, near.x + dx, near.y + dy, near.z + dz]);
   }
   cand.sort((a, b) => a[0] - b[0]);
@@ -94,7 +98,7 @@ function pickSite(c, near, lake) {
     }
   }
   c.journal.log("note", { text: `no solid rock for the frame, ${tested} places looked at` });
-  return null;
+  return wide ? null : pickSite(c, near, lake, true);
 }
 
 const isObsidian = (c, p) => c.cells.nameAt(p) === "obsidian";
@@ -376,6 +380,37 @@ export const nether = {
   },
 };
 
+/** Stone for the pickaxes of a long search: down there is none to be had, and the frame stands in the middle of deepslate. */
+const QUARRY = 200;
+const stones = (c) => c.inv.count(STONES);
+export const quarry = {
+  name: "quarry",
+  budget: 12000,
+  attempts: 4,
+  done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 150,
+  async run(c) {
+    // back from the Nether with bare hands: from the wooden pickaxe up once more
+    if (digsLeft(c) < 60) {
+      if (!canMakePick(c)) {
+        for (let k = 0; k < 12 && logs(c) < 4; k++) await wood.run(c); // no handles: trees first
+        await stone.run(c);
+      }
+      await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
+    }
+    const f = c.nav.feet(), n0 = stones(c), t0 = c.ticks;
+    if (c.inv.freeSlots() < 4) await c.inv.tidy({ keepFree: 5 });
+    c.quarryDir = (c.quarryDir ?? -1) + 1;
+    // through solid rock only: a walk along a cave gives nothing and its bridges eat what there was
+    const open = (x, y, z, g) => (g.f(x, y, z) & F.PASS ? 30 : 0) + (g.f(x, y + 1, z) & F.PASS ? 30 : 0) + (g.f(x, y - 1, z) & F.STAND ? 0 : 200);
+    for (let k = 0; k < 4 && stones(c) < QUARRY && digsLeft(c) >= 20; k++) {
+      const p = c.nav.feet();
+      await c.nav.go(goal.away([{ x: p.x, z: p.z }], 16), { mode: "mole", timeout: 900, stall: 400, soft: true, until: () => stones(c) >= QUARRY || digsLeft(c) < 20, plan: { cave: 60, openAir: 80, weight: 1.5, maxDrop: 2, minY: f.y - 2, maxY: f.y + 6, maxNodes: 40000, extra: open } });
+    }
+    c.journal.note(`stone for pickaxes: ${n0} to ${stones(c)} in ${c.ticks - t0} ticks`);
+    if (c.quarryDir >= 2 || stones(c) >= 150) c.remember({ quarried: true });
+  },
+};
+
 export const foothold = {
   name: "foothold",
   budget: 6000,
@@ -388,7 +423,17 @@ export const foothold = {
     const C = c.cells.refresh();
     // a stand next to the frame, not in it: nothing may push the bot back through. Over lava the navigator lays the floor.
     const g = { done: (x, y, z) => !(C.at(x, y, z) & F.HURT) && !nearPortal(c, x, y, z) && !C.grid.lavaNear(x, y, z) && Math.hypot(x - home.x, z - home.z) >= 1.9 && Math.hypot(x - home.x, z - home.z) <= 6, h: (x, y, z) => Math.max(0, 2 - Math.hypot(x - home.x, z - home.z)) * 3.6 };
-    await c.nav.go(g, { timeout: 1200, plan: { maxDrop: 2 } });
+    // the world on the other side comes in pieces: with none of it there every step is forbidden, and six tries were over in five seconds
+    const there = () => { C.refresh(); for (const [dx, dz] of [[0, 0], [16, 0], [-16, 0], [0, 16], [0, -16]]) if (C.at(home.x + dx, home.y, home.z + dz) & F.VOID) return false; return true; };
+    for (let t = 0; t < 1200 && !there(); t += 10) await c.tick(10);
+    // a frame between two walls of rock: through the rock then
+    if (!(await c.nav.go(g, { timeout: 1200, soft: true, plan: { maxDrop: 2 } }))) {
+      const f = c.nav.feet(), around = [];
+      for (const dy of [-1, 0, 1, 2]) for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) around.push(C.name(f.x + dx, f.y + dy, f.z + dz));
+      c.journal.note(`no way out of the frame at ${f}, blocks ${c.inv.countBlocks()}: ${around.join(" ")}`);
+      await c.tick(60);
+      await c.nav.go(g, { mode: "mole", timeout: 1500, plan: { maxDrop: 2, cave: 0, openAir: 0 } });
+    }
     const closed = await c.nav.bunker();
     const t0 = c.ticks;
     while (c.ticks - t0 < 1200 && (c.ticks - t0 < 100 || c.bot.health < 18)) {
@@ -408,7 +453,7 @@ function nearPortal(c, x, y, z) {
   return false;
 }
 
-export const TO_NETHER = [picks, water, lighter, lava, portal, nether, foothold];
+export const TO_NETHER = [picks, water, lighter, lava, portal, quarry, nether, foothold];
 
 // ---- lava ----------------------------------------------------------------------------------------------------------
 /** Ten still sources close together, all of them seen by the bot. */
@@ -510,6 +555,24 @@ async function floor(c, fr) {
   for (const [u, w] of [[1, 2], [1, 1], [1, 0], [2, 0]]) { const p = fr.at(u, -1, w); if (c.cells.refresh().at(p.x, p.y, p.z) & (F.PASS | F.LAVA)) await c.act.place(p); }
 }
 
+/**
+ * Air for the bot and a block for the server: a break that the server took back and nobody told. The body runs against nothing, ten
+ * tries long, with nine of ten stones of the frame in place. The pickaxe goes through the motions once more.
+ */
+async function ghost(c, cells) {
+  const pick = c.inv.items.filter((i) => /_pickaxe$/.test(i.name)).sort((a, b) => /iron|diamond/.test(b.name) - /iron|diamond/.test(a.name))[0];
+  if (pick) await c.act.hold(pick);
+  for (const p of cells) {
+    await c.bot.lookAt(p.offset(0.5, 0.5, 0.5), true);
+    c.bot._client.write("block_dig", { status: 0, location: p, face: 1, sequence: c.bot._nextSequence() });
+    for (let t = 0; t < 90; t++) { if (t % 6 === 0) c.bot.swingArm(); await c.tick(); }
+    c.bot._client.write("block_dig", { status: 2, location: p, face: 1, sequence: c.bot._nextSequence() });
+    await c.tick(10);
+  }
+  c.journal.note(`the step into the frame is barred by nothing at ${cells.join(" ")}: struck once more`);
+  return true;
+}
+
 /** Tunnel to the doorway and stand inside the frame. */
 async function enter(c, fr) {
   if (inside(c, fr)) return;
@@ -526,10 +589,10 @@ async function enter(c, fr) {
   await floor(c, fr);
   await stepTo(c, fr.at(1, 0, 1));
   await floor(c, fr);
-  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w)))) {
+  for (const w of [1, 0]) if (!(await stepTo(c, fr.at(1, 0, w))) && !(await ghost(c, [fr.at(1, 1, w), fr.at(1, 0, w)]) && (await stepTo(c, fr.at(1, 0, w))))) {
     const why = `w=${w} ${[2, 1, 0].map((q) => [1, 0, -1].map((v) => c.cells.nameAt(fr.at(1, v, q))).join("/")).join(" ")}, at ${c.bot.entity.position.x.toFixed(2)},${c.bot.entity.position.y.toFixed(2)},${c.bot.entity.position.z.toFixed(2)}`;
     // the same threshold three times: this place will not let the bot in, and a frame just begun is cheap to leave
-    if ((c._door = (c._door ?? 0) + 1) >= 3 && missing(c, fr).length > 5) { c._door = 0; c.brace?.free(); c.remember({ site: null }); }
+    if ((c._door = (c._door ?? 0) + 1) >= (missing(c, fr).length > 5 ? 3 : 7)) { c._door = 0; c.brace?.free(); c.remember({ site: null }); }
     throw new Fail("door_step", why);
   }
   c._door = 0;
