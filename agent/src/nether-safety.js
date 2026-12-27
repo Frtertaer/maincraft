@@ -1,4 +1,5 @@
 import { Vec3 } from "vec3";
+import { guardHarvestTool, mostWornStonePickaxe } from "./core/equip.js";
 
 // Floors the pathfinder may stand on. Liquids and hot blocks are full cubes
 // in some registries and empty in others — the name check is the real ban.
@@ -62,60 +63,12 @@ function applyNetherCosts(movements) {
 
 // m2s1c: pathfinder digs via bestHarvestTool — a soft block (basalt,
 // netherrack, stone) must never burn iron_pickaxe durability. Blocks that
-// genuinely require an iron pick keep the original answer.
-const IRON_TIER_BLOCKS = new Set(["gold_ore", "deepslate_gold_ore", "diamond_ore", "deepslate_diamond_ore", "emerald_ore", "deepslate_emerald_ore", "redstone_ore", "deepslate_redstone_ore", "obsidian", "crying_obsidian", "ancient_debris", "raw_gold_block"]);
-const IRON_TOOL_RE = /^(iron|diamond|netherite)_/;
-const itemName = (item) => String(item?.name || "").toLowerCase().replace(/^minecraft:/, "");
-const usedDurability = (item) => Number(item?.durabilityUsed ?? item?.used ?? item?.nbt?.value?.Damage?.value ?? 0);
-const stonePickLeft = (item) => (Number(item?.maxDurability || 0) || 131) - usedDurability(item);
-export function mostWornStonePickaxe(bot) {
-  let best = null, bestLeft = Infinity;
-  for (const item of bot?.inventory?.items?.() || []) {
-    if (itemName(item) !== "stone_pickaxe") continue;
-    const left = stonePickLeft(item);
-    if (left > 0 && left < bestLeft) { best = item; bestLeft = left; }
-  }
-  return best;
-}
+// genuinely require an iron pick keep the original answer. The NBT-aware
+// guard itself lives in core/equip.js; this wrapper keeps the nether-only
+// dimension gate and the historical export names.
+export { mostWornStonePickaxe };
 export function guardNetherHarvestTool(bot) {
-  const pf = bot?.pathfinder;
-  let installed = false;
-  if (pf && typeof pf.bestHarvestTool === "function" && !pf._m2s1cIronGuard) {
-    const orig = pf.bestHarvestTool.bind(pf);
-    pf.bestHarvestTool = (block) => {
-      if (!block) return null;
-      if (!isNetherDimension(bot)) return orig(block);
-      const tool = orig(block), name = itemName(block);
-      if (IRON_TIER_BLOCKS.has(name)) return tool;
-      const toolName = itemName(tool);
-      if (IRON_TOOL_RE.test(toolName) || toolName === "stone_pickaxe") return mostWornStonePickaxe(bot) || null;
-      return tool;
-    };
-    pf._m2s1cIronGuard = true;
-    installed = true;
-  }
-  if (typeof bot?.dig === "function" && !bot._m2s1cDigGuard) {
-    const origDig = bot.dig.bind(bot);
-    bot.dig = async (block, ...args) => {
-      if (!isNetherDimension(bot) || IRON_TIER_BLOCKS.has(itemName(block))) return origDig(block, ...args);
-      const badHeld = () => { const hn = itemName(bot.heldItem); return IRON_TOOL_RE.test(hn) || (/_pickaxe$/.test(hn) && stonePickLeft(bot.heldItem) <= 0); };
-      if (badHeld()) {
-        const had = !!bot._toolLock;
-        bot._toolLock = true;
-        try {
-          const pick = mostWornStonePickaxe(bot);
-          if (pick) try { await bot.equip?.(pick, "hand"); } catch { /* equip refused */ }
-        } finally {
-          bot._toolLock = had;
-        }
-      }
-      if (badHeld()) throw new Error(`nether harvest guard refused dig (${itemName(block)}) with ${itemName(bot.heldItem) || "empty"}`);
-      return origDig(block, ...args);
-    };
-    bot._m2s1cDigGuard = true;
-    installed = true;
-  }
-  return installed;
+  return guardHarvestTool(bot, { netherOnly: true });
 }
 
 export function tuneNetherMovements(bot) {
