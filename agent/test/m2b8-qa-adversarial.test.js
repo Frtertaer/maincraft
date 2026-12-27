@@ -1,6 +1,6 @@
 // m2b8 independent adversarial QA for commit 6e90316 (lava-mold.js + portal.js).
 // Real engine exports on a prismarine-world 1.21.1; no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
@@ -33,7 +33,6 @@ const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 const REPO_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const BASE_KIT = { cobblestone: 64, bucket: 1, water_bucket: 1, flint_and_steel: 1, stone_pickaxe: 1, iron_pickaxe: 1, cooked_beef: 4, oak_log: 3, stick: 4, crafting_table: 1 };
 const MOLD_MC = { version: { minecraftVersion: "1.21.1" }, blocksByName: registry.blocksByName, itemsByName: registry.itemsByName };
 const STAGE_MC = { itemsByName: registry.itemsByName, blocksByName: registry.blocksByName };
@@ -201,6 +200,7 @@ async function runStage(world, state, exec) {
   } finally { tracker.detach(); control.release(token); }
 }
 
+describe("m2b8-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] #19I wet goal rejected (route) in scoop reposition keeps 2-obsidian site, bans stand 60s, finishes cast with 0 water", async () => {
   const world = mw(-16, 48, -16, 48, 63);
   const sources = lakeSources(8, 12, 5, 2, 63);
@@ -494,4 +494,4 @@ test("[QA-5] wet-route manual fallback trace safety + hygiene (warnings, iron we
   assert.equal(added.filter((l) => /\b-?\d+,-?\d+,-?\d+\b/.test(l)).length, 0, "QA-5 0 hardcoded seed coordinates in the m2b8 src diff");
   const dirty = spawnSync("git", ["diff", "--name-only", "f000a30", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(dirty.stdout.trim(), "", "QA-5 agent/src unchanged vs f000a30-pin");
-});
+}); });

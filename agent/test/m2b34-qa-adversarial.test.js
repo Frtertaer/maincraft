@@ -1,5 +1,5 @@
 // #20H. Real 1.21.1 block states, Mineflayer digTime, virtual time and local controls.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -23,8 +23,6 @@ const hook = registerHooks({ load(id, context, next) {
 const P = await import(url).finally(() => hook.deregister());
 const registry = Registry("1.21.1"), B = Block(registry), eq = assert.deepEqual;
 const warnings = [], watch = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 const xyz = p => p && [p.x, p.y, p.z];
 
 // Collect independent failures so an early counterexample cannot hide the other probes.
@@ -162,6 +160,7 @@ function visits(search, target) {
   } finally { Set.prototype.add = add; }
 }
 
+describe("m2b34-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 suite("[QA-1] #20H wall, two-cell passage, isolated updates and open-volume BFS", async (check, t) => {
   await check("sealed wall and remembered stair", async a => {
     a.column(2, 0, "air");
@@ -513,4 +512,4 @@ suite("[QA-5] immutable bb1eb97..b640018, deletions, frozen files, coordinates a
     await a.step();
     eq([a.gotoBudget.count, a.digs, a.forwards], [1, [], 0]);
   });
-});
+}); });

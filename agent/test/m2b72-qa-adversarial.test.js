@@ -1,5 +1,5 @@
 // Cycle B. Exercise the live stages with a deterministic block map and real action dispatch.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -12,8 +12,6 @@ import * as S from "../src/stages/overworld/shoreline.js";
 
 const eq = assert.deepStrictEqual, ok = assert.ok, warnings = [], ledger = [];
 const warn = w => warnings.push(w.message);
-if (process.listenerCount("warning") < process.getMaxListeners()) process.on("warning", warn);
-after(() => { process.off("warning", warn); eq(warnings, []); });
 
 const base = "13473bc", author = "a1ce464", src = "agent/src/";
 const ow = src + "stages/overworld/", nether = src + "stages/nether/";
@@ -178,6 +176,7 @@ async function crossing(width) {
   eq((await bank.cross()).reason, "far-bank");
   eq(bank.water.bridge, null);
 }
+describe("m2b72-qa", () => { before(() => process.on("warning", warn)); after(() => { process.off("warning", warn); eq(warnings, []); });
 test("[QA-1] flank distance, launch bank, side spur, narrow stream and sector exhaustion", () => matrix({
   distance() {
     for (const bestDist of [null, undefined]) {
@@ -509,4 +508,4 @@ test("[QA-5] pinned author diff, protected functions, navigation, wear and hygie
   ok(ledger.length > 0);
   for (const b of ledger) eq([b.wet, ...b.iron], [0, 0, 0]);
   eq(ledger.filter(b => Math.max(b.spent + b.actual, b.count, b.used) > 2), [], "over-budget beats");
-});
+}); });

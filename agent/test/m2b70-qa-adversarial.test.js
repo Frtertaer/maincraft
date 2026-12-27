@@ -1,5 +1,5 @@
 // m2b70-qa independent adversarial suite for pinned author range e7f4164..c99a376 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -12,9 +12,6 @@ const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => 
 const lines = (s) => (s.endsWith("\n") ? s.slice(0, -1) : s).split("\n").length;
 const settle = async (n = 8) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
 const ledger = [], note = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron, o.sneak], [true, true, 0, [0, 0], 0], `${o.label} max=${o.max} count=${o.count} wet=${o.wet} iron=${o.iron} sneak=${o.sneak}`); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
 
@@ -56,6 +53,11 @@ const qa1cEnv = () => { const blocks = new Map(); lakeArena(blocks, -4, -4); for
 const qa1dEnv = () => { const blocks = new Map(); lakeArena(blocks, -4, -4); return { env: mkEnv({ blocks, pos: [0.5, 64, 0.5], gotoMode: "timeout", entities: zombies(0.5, 0.5) }), pool: arenaPool("qa-lakeD", -4, -4, { x: 28.5, y: 64, z: 0.5 }) }; };
 const distXZ = (p, q) => Math.hypot(Number(p.x) - Number(q.x), Number(p.z) - Number(q.z));
 
+const USE_A = 'const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, bfs, { ref: cand.border, target: tgt });';
+const instr = (s) => rep(rep("const __qa = { caps: [], use: [] };\n" + s + "\nexport { __qa };", "export function speedrunBfsReachable(bot, from, maxNodes = 420) {", "export function speedrunBfsReachable(bot, from, maxNodes = 420) { __qa.caps.push(maxNodes);"), USE_A, 'const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, (__qa.use.push({ size: bfs.size, trunc: !!bfs.truncated, stand: cand.stand.key }), bfs), { ref: cand.border, target: tgt });');
+const SI = await loadMod(SURL, "si", instr);
+
+describe("m2b70-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] portal 12m approach, 12..20m handoff, no approach<->speedrun ping-pong, 2-fail recovery", async (check) => {
   await check("(a) before=18: dry hop to <=12m, next tick executeSpeedrunCastStep cool, 0 bans", async () => {
     const { env, pool } = qa1aEnv();
@@ -107,9 +109,6 @@ suite("[QA-1] portal 12m approach, 12..20m handoff, no approach<->speedrun ping-
   });
 });
 
-const USE_A = 'const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, bfs, { ref: cand.border, target: tgt });';
-const instr = (s) => rep(rep("const __qa = { caps: [], use: [] };\n" + s + "\nexport { __qa };", "export function speedrunBfsReachable(bot, from, maxNodes = 420) {", "export function speedrunBfsReachable(bot, from, maxNodes = 420) { __qa.caps.push(maxNodes);"), USE_A, 'const preWater = itemCount(bot, "water_bucket"), used = await useAt(bot, sc, [{ cell: cand.stand }], "water_bucket", cand.border.face, ctx, runAction, (__qa.use.push({ size: bfs.size, trunc: !!bfs.truncated, stand: cand.stand.key }), bfs), { ref: cand.border, target: tgt });');
-const SI = await loadMod(SURL, "si", instr);
 function mkSEnv({ blocks, pos }) {
   const C = { gotos: [], wet: [], logs: [], sneakTrue: 0, pours: 0, scoops: 0 }, inv = [{ name: "iron_pickaxe", count: 1, maxDurability: 250, durabilityUsed: 0, used: 0 }, { name: "water_bucket", count: 1 }, { name: "bucket", count: 0 }], iron0 = [inv[0].used, inv[0].durabilityUsed];
   const item = (n) => inv.find((i) => i.name === n), count = (n) => inv.filter((i) => i.name === n).reduce((s, i) => s + (Number(i.count) || 0), 0), take = (n) => { const it = item(n); if (!it || (it.count || 0) < 1) return false; it.count -= 1; return true; }, give = (n) => { let it = item(n); if (!it) { it = { name: n, count: 0 }; inv.push(it); } it.count += 1; return it; };
@@ -333,4 +332,4 @@ suite("[QA-5] immutable git audit e7f4164..c99a376, protected functions, invaria
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"c99a376"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

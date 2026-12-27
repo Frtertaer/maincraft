@@ -1,6 +1,6 @@
 // m2b16 independent adversarial QA for commit dee9069 (equipment.js + goal-planner.js).
 // Strictly additive: real engine exports, synthetic prismarine world (1.21.1), no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -32,7 +32,6 @@ const T0 = 2_000_000_000_000;
 const EMPTY_RE = /^(air|cave_air|void_air|water|flowing_water|lava|flowing_lava|bubble_column)$/;
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 
 function item(name, count = 1, extra = {}) {
   return { name, count, type: 1, slot: -1, metadata: 0, nbt: null, enchants: [], durabilityUsed: 0, ...extra };
@@ -145,6 +144,7 @@ function setCount(bot, name, count) {
   return false;
 }
 
+describe("m2b16-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] tunnel tier-2 ores rotate without iron wear, stoneOnly blocks iron fallback, lock restored", async () => {
   for (const ore of ["gold_ore", "deepslate_gold_ore", "redstone_ore", "diamond_ore"]) {
     const fx = worldFixture();
@@ -463,4 +463,4 @@ test("[QA-5] immutable git audit f8d7153..dee9069, frozen/test invariants, hygie
   assert.equal(self.includes(`"${HEAD_TOKEN}"`), false, "no floating HEAD reference in test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

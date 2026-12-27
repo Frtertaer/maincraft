@@ -1,5 +1,5 @@
 // Independent #19Y repros. Only movement, action delivery and the clock are simulated.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -21,8 +21,6 @@ const source = path => readFileSync(new URL("../src/" + path, import.meta.url), 
 const portal = source("stages/overworld/portal.js");
 const warnings = [];
 const warn = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", warn);
-after(() => process.off("warning", warn));
 
 // Report every independent observation even if the first variant is broken.
 function cases(run, virtual = true) {
@@ -140,6 +138,7 @@ function corridor(y, bag) {
   return a;
 }
 
+describe("m2b25-qa", () => { before(() => process.on("warning", warn)); after(() => process.off("warning", warn));
 test("[QA-1] dry roof detection before stair/pillar, wet origins, aquifers, descent and reverse", cases(async (check, settle) => {
   for (const [y, x, dy, z, name] of [
     [55, 0, 4, 0, "water"], [55, 0, 4, 0, "oak_slab"], [55, 0, 9, 0, "water"],
@@ -529,4 +528,4 @@ test("[QA-5] immutable 3424f3b..d295e2d limits, frozen files, coordinates and hy
   assert.ok(!self.includes("HE" + "AD") && !/\bsetTimeout\s*\(/.test(self));
   await drain();
   assert.deepEqual(warnings, []);
-});
+}); });

@@ -1,5 +1,5 @@
 // #20E. Exercise the private placement filters through the public smelter.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -16,8 +16,6 @@ const warnings = [];
 function watch(w) {
   if (w.name === "MaxListenersExceededWarning") warnings.push(w.message);
 }
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 
 const base = new Vec3(209, 13, 84), target = base.offset(0, 0, 1);
 const spare = base.offset(2, 0, 0), west = target.offset(-1, 0, 0);
@@ -122,6 +120,7 @@ function site({ cells = [target, spare], raw = 8, move, reserve = false } = {}) 
   return { bot, stock, open, byType, turbo, step, verify };
 }
 
+describe("m2b31-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 test("[QA-1] #20E body, head, grazing faces, clear floor and absent position", async () => {
   // Offsets from the minimum corner of the first dry cell. The next one
   // is on ring two, outside every tested hitbox.
@@ -344,4 +343,4 @@ test("[QA-5] immutable b8710b3..b7ec046 budgets, frozen files, coordinates and h
   assert.doesNotMatch(self, /[ \t]+$|\bsetTimeout\s*\(/m);
   await flush();
   assert.deepEqual(warnings, []);
-});
+}); });

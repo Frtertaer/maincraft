@@ -1,5 +1,5 @@
 // #20C. Exercise the public scanner and stage, with real 1.21.1 chunk updates.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
@@ -17,8 +17,6 @@ const registry = registryFactory("1.21.1"), blocks = registry.blocksByName;
 const Chunk = chunkFactory(registry), World = worldFactory(registry);
 const v = (x, y, z) => new Vec3(x, y, z);
 const warnings = [], watch = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 
 // Independent failures must not hide later variants, even with isolation disabled.
 function suite(body) {
@@ -167,6 +165,7 @@ function openCount(a) {
   }).length;
 }
 
+describe("m2b29-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 test("[QA-1] 14,23 survives empty scans and cuts, including changed revisions under an overhang", suite(async (check, advance) => {
   for (const n of [12, 15]) await check("empty pass " + n, a => {
     const b = verify(a, n);
@@ -444,4 +443,4 @@ test("[QA-5] pinned dd9952d..4348833, frozen paths, coordinates, EOF and listene
   assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
   await flush();
   assert.deepEqual(warnings, []);
-});
+}); });

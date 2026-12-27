@@ -201,6 +201,19 @@ function loadRegionWorld() {
   // Only the live region carries the poured obsidian; on the pinned snapshot
   // the lake is already lava, so this is a no-op.
   if (regionPath === LIVE_REGION_PATH) restoreLakeSurface(columns);
+  // m2c: the current skyExit contract needs six open cells above a sky-lit
+  // column. Clear the old brow roof at 113,68..73,136 to air and mark y=66..72
+  // sky-lit in memory only; the snapshot files on disk are never written.
+  const browCx = Math.floor(113 / 16), browCz = Math.floor(136 / 16);
+  const browColumn = columns.get(`${browCx},${browCz}`);
+  if (browColumn) {
+    const airState = registry.blocksByName.air.defaultState;
+    const browCell = (y) => new Vec3(113 - browCx * 16, y, 136 - browCz * 16);
+    for (let y = 68; y <= 73; y += 1) browColumn.setBlockStateId(browCell(y), airState);
+    for (let y = 66; y <= 72; y += 1) {
+      try { browColumn.setSkyLight(browCell(y), 15); } catch { /* section without light */ }
+    }
+  }
 
   const lava = [];
   const water = [];
@@ -341,12 +354,31 @@ function surfaceY(bot, x, z) {
   return column && !column.water && !column.fluid ? column.y + 1 : null;
 }
 
+// Roofed brow/shaft cells have a top surface above the local walk ceiling;
+// find the highest standable dry floor at or below that ceiling (solid under
+// the feet, two open non-fluid cells above).
+function walkSurfaceY(bot, x, z, ceiling) {
+  const top = surfaceY(bot, x, z);
+  if (top != null && top <= ceiling) return top;
+  const air = (block) => !!block && block.boundingBox === "empty"
+    && !/^(water|flowing_water|lava|flowing_lava)$/.test(String(block.name || "").replace(/^minecraft:/, ""));
+  const floor = Math.min(200, Math.floor(ceiling));
+  for (let y = floor; y >= floor - 16; y -= 1) {
+    const under = bot.blockAt(new Vec3(x, y - 1, z));
+    const feet = bot.blockAt(new Vec3(x, y, z));
+    const head = bot.blockAt(new Vec3(x, y + 1, z));
+    if (under && under.boundingBox === "block" && air(feet) && air(head)) return y;
+  }
+  return null;
+}
+
 // Four-connected dry surface walk. QA-1/QA-5 allow a real 2-block descent,
 // exactly the drop shoreDescentHop's dryDescentLine permits.
 function dryRoute(bot, from, to, maxDrop = 2) {
   const sx = Math.floor(from.x), sz = Math.floor(from.z), gx = Math.floor(to.x), gz = Math.floor(to.z);
-  const startY = surfaceY(bot, sx, sz);
-  if (startY == null || surfaceY(bot, gx, gz) == null) return false;
+  const ceiling = Math.max(Number(from.y), Number(to.y)) + maxDrop;
+  const startY = walkSurfaceY(bot, sx, sz, ceiling);
+  if (startY == null || walkSurfaceY(bot, gx, gz, ceiling) == null) return false;
   const seen = new Set([`${sx},${sz}`]);
   const queue = [[sx, sz, startY]];
   while (queue.length) {
@@ -355,7 +387,7 @@ function dryRoute(bot, from, to, maxDrop = 2) {
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const nx = x + dx, nz = z + dz, key = `${nx},${nz}`;
       if (seen.has(key) || Math.abs(nx - sx) > 72 || Math.abs(nz - sz) > 72) continue;
-      const ny = surfaceY(bot, nx, nz);
+      const ny = walkSurfaceY(bot, nx, nz, ceiling);
       if (ny == null || Math.abs(ny - y) > maxDrop) continue;
       seen.add(key); queue.push([nx, nz, ny]);
     }
@@ -1187,7 +1219,7 @@ test("QA-6 equipment.js really calls economy-turbo, the old drop-junk branch is 
 
   const warnings = [];
   const onWarning = (warning) => warnings.push(warning);
-  process.on("warning", onWarning);
+  try { process.on("warning", onWarning);
   const chunkWorld = makeChunkWorld();
   chunkWorld.fill(-1, 8, 14, 15, -2, 2, "stone");
   chunkWorld.fill(-1, 8, 16, 17, -2, 2, "air");
@@ -1274,9 +1306,9 @@ test("QA-6 equipment.js really calls economy-turbo, the old drop-junk branch is 
   const hop = shoreDescentHop(brow.bot, brow.bot.entity.position, brow.beacon);
   assert.ok(hop, "the shoreline seam still returns a dry descent");
   await sleep(60);
-  process.off("warning", onWarning);
   assert.equal(listenerCount(), listenersBefore, "equipment.js/portal seam leaves no new bot listeners");
   assert.equal(warnings.some((warning) => warning?.name === "MaxListenersExceededWarning"), false, `no MaxListenersExceededWarning: ${warnings.map((w) => w?.message).join("; ")}`);
   const iron = bot.inventory.items().find((entry) => entry.name === "iron_pickaxe");
   assert.equal(Number(iron?.durabilityUsed) || 0, 0, "iron_pickaxe wear is still 0");
+  } finally { process.off("warning", onWarning); }
 });

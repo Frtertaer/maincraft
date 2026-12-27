@@ -1,6 +1,6 @@
 // m2b23 independent adversarial QA for commit 8ed5244 (surface admission + enter-nether handoff).
 // Strictly additive: real planner/equipment exports on synthetic bot/snapshots, no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -24,7 +24,6 @@ const { Vec3 } = req("vec3");
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 
 function item(name, count = 1, extra = {}) {
   return { name, count, type: 1, slot: -1, metadata: 0, nbt: null, durabilityUsed: 0, ...extra };
@@ -99,6 +98,7 @@ const mkPlanner = (modules, nowFn = () => 5_000_000_000, progressionStep = async
   createUtilityPlanner({ progressionStep, modules, detectPhase, now: nowFn });
 const attachPlanner = (planner, bot, state) => planner.attach({ bot, mcData: { itemsByName: {}, blocksByName: {} }, state, generation: 1 });
 
+describe("m2b23-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] #19W surface 40-use floor vs underground/non-overworld 96-use floor", async () => {
   const portalStage = createOverworldPortalStage();
   const expStage = createNetherExpeditionStage();
@@ -498,10 +498,8 @@ test("[QA-4] m2b16 armorSoftBypass TTL/core contract, migrated scope hold and 0 
   }
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-  process.on("warning", onWarn);
 });
-
-test("[QA-5] immutable git audit 18064e3..8ed5244, frozen files, coord literals and hygiene", () => {
+test("[QA-5] immutable git audit 18064e3..8ed5244, frozen files, coord literals and hygiene", () => { try { process.on("warning", onWarn);
   const git = (...args) => {
     const r = spawnSync("git", args, { cwd: REPO_ROOT, encoding: "utf8" });
     assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
@@ -545,4 +543,4 @@ test("[QA-5] immutable git audit 18064e3..8ed5244, frozen files, coord literals 
   assert.equal(/\bsetTimeout\s*\(/.test(self), false, "no real timer calls in test file");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+} finally { process.off("warning", onWarn); } }); });

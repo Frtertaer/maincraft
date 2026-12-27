@@ -1,5 +1,5 @@
 // m2b49-qa independent adversarial suite for pinned author range 04de19d..d892943 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`, ok = (b) => assert.ok(b);
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [], noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron], [true, true, 0, [0, 0]]); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
 
@@ -170,6 +168,7 @@ async function runLake({ borderXs = [1, 2, 3], onPlace = null, onBucket = null }
   return { sc, res };
 }
 
+describe("m2b49-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] honest Paper 1.62/8-9 AABB/380ms blockUpdate, 7-control reset, far+valid border, alt stand", async (check) => {
   await check("(a) far border >4 rejected at 1.62 (accepted at 1.27); valid overhang border -> cooled/recovered, 8/9 water hit, controls/sneak/ticks/listeners", async () => {
     const w = mainWorld(), b = mapBot(w.blocks), eyeS = v(20.5, 63 + 1.62, 10.5), eyeN = v(20.5, 63 + 1.27, 10.5), V = { x: 21, y: 61, z: 8 }, F = { x: 17, y: 61, z: 9 };
@@ -409,4 +408,4 @@ suite("[QA-5] immutable git audit 04de19d..d892943, invariants and hygiene", asy
     assert.doesNotMatch(self, /[ \t]+\n/); assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"d892943"[,)]/);
   });
-});
+}); });

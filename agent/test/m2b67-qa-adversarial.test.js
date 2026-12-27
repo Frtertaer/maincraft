@@ -1,5 +1,5 @@
 // m2b67-qa independent adversarial suite for pinned author range 156423a..d199443 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -13,9 +13,6 @@ const eq = assert.deepEqual, ok = (b, m) => assert.ok(b, m), kk = (x, y, z) => `
 const lines = (s) => (s.endsWith("\n") ? s.slice(0, -1) : s).split("\n").length;
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
 function suite(name, run) {
   test(name, async () => {
     const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } };
@@ -190,6 +187,7 @@ function mkSnap(list, { armorPts = 15, shield = true } = {}) {
   };
 }
 
+describe("m2b67-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] pickaxe anti-overcraft, m2k6 preservation, reserve and iron_pickaxe protection", async (check) => {
   await check("(a) 2x70: ensurePortalPickaxe(120) and ensureStonePickaxeStep(120) return null, 0 crafts/mats", async () => {
     const t = await run1a(E);
@@ -381,4 +379,4 @@ suite("[QA-5] immutable git audit 156423a..d199443, invariants and hygiene", asy
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"d199443"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

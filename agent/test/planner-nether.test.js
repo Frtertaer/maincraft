@@ -175,8 +175,10 @@ function makeBot({
   bot.equip = async (equipItem, dest) => {
     bot.equips = bot.equips || [];
     bot.equips.push({ item: equipItem, dest });
+    if (dest === "hand") bot.heldItem = equipItem;
     return true;
   };
+  bot.heldItem = null;
   bot.setGoalCalls = [];
   bot.pathfinder = {
     goal: null,
@@ -188,6 +190,9 @@ function makeBot({
     setGoal(goal) {
       bot.setGoalCalls.push(goal);
       this.goal = goal;
+    },
+    setMovements(movements) {
+      this.movements = movements;
     },
     stop() {
       this.goal = null;
@@ -275,6 +280,10 @@ async function runEquipmentWithActions(bot, state = {}, executeAction = null) {
         actions.push(action);
         if (executeAction) return await executeAction(action);
         if (action.type === "goto") bot.entity.position = new Vec3(action.x, action.y, action.z);
+        if (action.type === "equip") {
+          const match = bot.inventory.items().find((it) => normalizeTestName(it.name) === normalizeTestName(action.item));
+          if (match) bot.heldItem = match;
+        }
         return { ok: true, message: `${action.type} ok` };
       },
     })
@@ -870,7 +879,7 @@ test("iron scouting mines visible ore before the Y-band guard and ascends from Y
       dimension: "minecraft:overworld",
       position,
       offhand: item("shield"),
-      inventory: [item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+      inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
     });
 
   const oreBot = makeScoutBot([0, 24, 0]);
@@ -929,7 +938,7 @@ test("ascend-iron-band places cobble supports under open upward steps", async ()
     dimension: "minecraft:overworld",
     position: [0, 6, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const x = Math.floor(pos.x);
@@ -960,7 +969,7 @@ test("ascend-iron-band scans every upward stair and interrupts for visible ore",
     dimension: "minecraft:overworld",
     position: [0, 6, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
   });
   const ore = { name: "deepslate_iron_ore", boundingBox: "block", position: new Vec3(2, 9, -3) };
   bot.findBlock = (opts = {}) => (bot.entity.position.z <= -3 && (!opts.matching || opts.matching(ore)) ? ore : null);
@@ -981,7 +990,7 @@ test("Y=20 iron strip-tunnel advances 16m in one direction with concrete reason 
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const state = {};
   const run = await runEquipmentWithActions(bot, state);
@@ -1021,7 +1030,7 @@ test("iron band descent above Y=24 walks a 4-6 step forward staircase toward Y=1
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const state = {};
   const run = await runEquipmentWithActions(bot, state);
@@ -1061,7 +1070,7 @@ test("iron band descent rotates 90 degrees immediately when water blocks the sta
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const cell = { name: "stone", boundingBox: "block", position: pos };
@@ -1085,7 +1094,7 @@ test("iron band descent scans on the four-cell cadence and stops for visible iro
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const ore = { name: "iron_ore", boundingBox: "block", position: new Vec3(2, 28, -2) };
   bot.findBlock = (opts = {}) => (bot.entity.position.z <= -2 && (!opts.matching || opts.matching(ore)) ? ore : null);
@@ -1117,7 +1126,7 @@ test("iron strip-tunnel rotates 90 degrees only when lava blocks the face", asyn
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const cell = { name: "stone", boundingBox: "block", position: pos };
@@ -1142,7 +1151,7 @@ test("iron strip-tunnel scans every 4m and immediately mines newly visible iron 
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const ore = { name: "deepslate_iron_ore", boundingBox: "block", position: new Vec3(4, 20, -4) };
   bot.findBlock = (opts = {}) => (bot.entity.position.z <= -4 && (!opts.matching || opts.matching(ore)) ? ore : null);
@@ -1167,7 +1176,7 @@ test("iron strip-tunnel never rotates 180 back into a visited corridor", async (
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const state = {};
   await runEquipmentWithActions(bot, state);
@@ -1197,7 +1206,7 @@ test("visited-only iron tunnel dead-end resets local visited and leaves through 
     dimension: "minecraft:overworld",
     position: [0, 24, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const visited = {};
   for (const [x, z] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) visited[`cell:${x},24,${z}`] = 1;
@@ -1230,7 +1239,7 @@ test("physically blocked iron tunnel dead-end relocates 4-6 blocks down instead 
     dimension: "minecraft:overworld",
     position: [0, 24, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const x = Math.floor(pos.x);
@@ -1258,7 +1267,7 @@ test("water-blocked iron tunnel dead-end uses a safe vertical relocation shaft",
     dimension: "minecraft:overworld",
     position: [0, 24, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const x = Math.floor(pos.x);
@@ -1286,7 +1295,7 @@ test("Y=18 physically blocked iron relocation prefers the upward 4-6 block escap
     dimension: "minecraft:overworld",
     position: [0, 18, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const x = Math.floor(pos.x);
@@ -1313,7 +1322,7 @@ test("open cave cavity inside Y=12..44 is preferred before a blind iron tunnel",
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const center = new Vec3(6, 20, 0);
   bot.blockAt = (pos) => {
@@ -1344,7 +1353,7 @@ test("seek-cave-iron rejects cavities below Y=12 but accepts the inclusive bound
       dimension: "minecraft:overworld",
       position: [0, 20, 0],
       offhand: item("shield"),
-      inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+      inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
     });
     bot.blockAt = (pos) => {
       const inBubble = Math.abs(Math.floor(pos.x) - center.x) <= 1 && Math.abs(Math.floor(pos.y) - center.y) <= 1 && Math.abs(Math.floor(pos.z) - center.z) <= 1;
@@ -1378,7 +1387,7 @@ test("cave air inside the 12m zone of an already driven tunnel is not reselected
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const center = new Vec3(6, 20, 0);
   bot.blockAt = (pos) => {
@@ -1405,7 +1414,7 @@ test("empty cave seek blacklists the cavity zone and the next beat tunnels inste
     dimension: "minecraft:overworld",
     position: [170, 18, 121],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   const caveCells = new Set();
@@ -1480,7 +1489,7 @@ test("iron ore vein mining digs all adjacent cluster blocks and vacuums raw iron
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
   const orePositions = [
@@ -2074,9 +2083,13 @@ test("low-air emergency actively swims toward air and returns acted instead of y
   };
   for (let y = 37; y <= 44; y += 1) put(0, y, 0, "water");
   put(0, 45, 0, "stone", "block");
+  put(1, 37, 0, "water");
+  put(1, 38, 0, "water");
+  put(1, 39, 0, "water");
   put(2, 36, 0, "stone", "block");
-  put(2, 37, 0, "air");
+  put(2, 37, 0, "stone", "block");
   put(2, 38, 0, "air");
+  put(2, 39, 0, "air");
   const bot = makeBot({ dimension: "minecraft:overworld", position: [0, 37, 0], oxygenLevel: 2 });
   bot.blockAt = (pos) => {
     const hit = overrides.get(keyOf(pos.x, pos.y, pos.z));
@@ -2206,8 +2219,9 @@ test("low-air escape is hard-bounded instead of burning four 6.5s dig timeouts",
   const out = await planner.step();
   const elapsed = Date.now() - t0;
 
-  assert.equal(out.status, "acted");
+  assert.equal(out.status, "blocked");
   assert.equal(out.reason, "low-air-escape");
+  assert.match(out.message, /no dry air route|low-air/);
   assert.ok(elapsed < 1800, `low-air act must respect its budget, took ${elapsed}ms`);
   assert.ok(digs >= 1 && digs <= 2, `one bounded dig pass instead of 4x6.5s, dug=${digs}`);
   assert.equal(legacyCalls, 0, "the emergency owns the beat");
@@ -2804,9 +2818,10 @@ test("a failed lava-scout bearing rotates the target and is blacklisted instead 
     const step = Math.hypot(action.x, action.z);
     assert.ok(step >= 13 && step <= 21, `short dry hop (14-18m), got ${step.toFixed(1)}`);
   }
+  const bearingSet = new Set(gotos.map((a) => Math.round((Math.atan2(a.z, a.x) * 4) / Math.PI + 8) % 8));
   assert.ok(
-    (Number(state._portalLavaCourse?.ring) || 0) >= 1,
-    `a failed bearing does not reset the course to ring 0: ${state._portalLavaCourse?.ring}`
+    bearingSet.size >= 4,
+    `failed bearings rotate the target azimuth instead of repeating: ${JSON.stringify([...bearingSet])}`
   );
   assert.ok(Object.keys(state._portalLavaCourse?.failed || {}).length >= 6, "the failed bearing/target is blacklisted");
   assert.ok(results.every((result) => result.reason === "seek-lava-pool" || result.reason === "no-path"), JSON.stringify(results.map((r) => [r.reason, r.status])));
@@ -3019,6 +3034,7 @@ function undergroundLadderRun({ position = [0, 18, 0], waterAbove = null } = {})
     armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
     offhand: item("shield"),
     inventory: [
+      item("stone_pickaxe"),
       item("iron_pickaxe"),
       item("water_bucket"),
       item("flint_and_steel"),
@@ -3096,13 +3112,14 @@ test("surface-for-lava-cast turns the stair 90 degrees when water sits above the
   assert.equal(actions.some((action) => action.type === "dig" && Math.floor(action.x) === 1 && Math.floor(action.z) === 0), false);
 });
 
-function blockedAscentRun({ position = [0, 27, 0], water = [], cobble = 32 } = {}) {
+function blockedAscentRun({ position = [0, 27, 0], water = [], cobble = 32, stonePick = true } = {}) {
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position,
     armor: { torso: item("iron_chestplate"), legs: item("iron_leggings"), feet: item("iron_boots") },
     offhand: item("shield"),
     inventory: [
+      ...(stonePick ? [item("stone_pickaxe")] : []),
       item("iron_pickaxe"),
       item("water_bucket"),
       item("flint_and_steel"),
@@ -3265,7 +3282,7 @@ test("a genuinely sealed ascent cell returns blocked instead of spamming fake ac
     water.push([x, 29, z]);
     water.push([x, 30, z]);
   }
-  const { bot, actions, executeAction } = blockedAscentRun({ water });
+  const { bot, actions, executeAction } = blockedAscentRun({ water, stonePick: false });
   const state = {};
   const stage = createOverworldPortalStage();
 
@@ -3476,7 +3493,7 @@ test("a failed iron vein is blacklisted for five minutes and the same step tries
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   const first = new Vec3(4, 20, 0);
   const second = new Vec3(-6, 20, 0);
@@ -3522,7 +3539,7 @@ test("an unreachable vein with no fresh ore tunnels in the same step instead of 
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   installIronOreWorld(bot, [new Vec3(4, 20, 0)]);
   const state = {};
@@ -3566,7 +3583,7 @@ test("mine-iron-ore aborts the vein as soon as a hostile closes in", async () =>
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   installIronOreWorld(bot, [new Vec3(4, 20, 0), new Vec3(5, 20, 0), new Vec3(5, 21, 0)]);
   let mines = 0;
@@ -3591,7 +3608,7 @@ test("mine-iron-ore aborts the vein when hp drops mid-vein", async () => {
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   installIronOreWorld(bot, [new Vec3(4, 20, 0), new Vec3(5, 20, 0), new Vec3(5, 21, 0)]);
   let mines = 0;
@@ -3616,7 +3633,7 @@ test("a superseded dig blacklists the vein and aborts instead of mining blind", 
     dimension: "minecraft:overworld",
     position: [0, 20, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   installIronOreWorld(bot, [new Vec3(4, 20, 0)]);
   const state = {};
@@ -3759,9 +3776,14 @@ test("m1q guarded dig: 400 stone blocks stay on stone picks, recraft in time and
       return { ok: true, message: "dug" };
     }
     if (action.type === "craft" && action.item === "stone_pickaxe") {
-      removeInventoryCount(bot, "cobblestone", 3);
-      removeInventoryCount(bot, "stick", 2);
-      addInventoryCount(bot, "stone_pickaxe", 1);
+      const reps = Math.max(1, Number(action.count) || 1);
+      if (removeInventoryCount(bot, "cobblestone", 3 * reps) !== 3 * reps || removeInventoryCount(bot, "stick", 2 * reps) !== 2 * reps) {
+        return { ok: false, message: "mock missing pick materials" };
+      }
+      for (let n = 0; n < reps; n += 1) {
+        const free = bot.inventory.slots.findIndex((it, idx) => idx >= 9 && idx < 45 && !it);
+        if (free >= 0) bot.inventory.slots[free] = { ...item("stone_pickaxe"), slot: free };
+      }
       return { ok: true, message: "crafted stone_pickaxe" };
     }
     if (action.type === "craft" && action.item === "stick") {
@@ -4465,7 +4487,7 @@ test("m1s B1/M4 an ascent step clears the cell above the current head (curY+2) a
   const bot = makeBot({
     dimension: "minecraft:overworld",
     position: [0, 18, 0],
-    inventory: [item("iron_pickaxe"), item("cobblestone", 8)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("cobblestone", 8)],
   });
   bot.pathfinder = { movements: { canDig: true } };
   const keyOf = (x, y, z) => `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`;
@@ -5871,7 +5893,7 @@ test("m1v iron descent refuses a step whose curY+2 ceiling is an aquifer", async
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const cell = { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
@@ -5901,7 +5923,7 @@ test("m1v iron descent refuses a gravel column that buried the bot at 140,38,103
     dimension: "minecraft:overworld",
     position: [0, 30, 0],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const cell = { name: "stone", boundingBox: "block", position: new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)) };
@@ -6526,11 +6548,13 @@ test("m1x two scaffold refusals at i<=1 ban the mould plane, reset the site and 
   assert.equal(feet.length, 2, "the refusal is not repeated 23 times on one plane");
 
   const third = await runPortalStageStep(stage, bot, state, executeAction);
-  assert.equal(third.status, "waiting", third.message);
-  assert.equal(feet.length, 3, "the next cast runs from the relocated stance");
+  assert.equal(third.status, "acted", third.message);
+  assert.equal(third.reason, "seek-lava-pool", third.message);
+  assert.equal(feet.length, 2, "the next beat approaches the relocated shore pad instead of re-casting the banned plane");
+  assert.ok(moldSiteBanned(state, { ox: 8, oy: 64, oz: 10 }), "the banned plane stays banned on the next beat");
   assert.ok(
-    Math.hypot(feet[2].x - feet[0].x, feet[2].z - feet[0].z) >= 2,
-    `the alternative pad is a different stance: ${JSON.stringify(feet)}`
+    Math.hypot(bot.entity.position.x - 10, bot.entity.position.z - 10) >= 2,
+    `the bot works from the relocated stance: ${JSON.stringify(feet)}`
   );
 });
 
@@ -7637,9 +7661,9 @@ test("m2d underground gravel dead-end cuts a dry bypass and resumes the descent"
 
   assert.equal(run.result.status, "acted", `${run.result.message} :: ${run.actions.length} actions`);
   assert.equal(run.result.reason, "relocate-iron-band", run.result.message);
-  assert.match(run.result.message, /dry bypass E \+4m/, run.result.message);
+  assert.match(run.result.message, /dry bypass E \+2m/, run.result.message);
   assert.equal(run.actions.some((action) => action.type === "dig" || action.type === "mine"), false, "the dry bypass opens only air cells");
-  assert.deepEqual([Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)], [4, 30, 0]);
+  assert.deepEqual([Math.floor(bot.entity.position.x), Math.floor(bot.entity.position.y), Math.floor(bot.entity.position.z)], [2, 30, 0]);
   assert.ok(state.memory.ironTunnel.hazardCells["0,29,-1"] > 0, "the gravel descent face is banned");
   assert.ok(state.memory.ironTunnel.hazardCells["1,29,0"] > 0);
   assert.ok(state.memory.ironTunnel.bypassCooldownUntil > 0);
@@ -8319,7 +8343,7 @@ test("m2g run #13 descent @143,54,100: water beside the opened clearance cell ro
     dimension: "minecraft:overworld",
     position: [142, 55, 100],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe"), item("bucket"), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const x = Math.floor(pos.x);
@@ -8372,7 +8396,7 @@ test("m2g run #13 submerged @142,55,100 with hazard-banned 143,54,100 retreats t
     dimension: "minecraft:overworld",
     position: [142, 55, 100],
     offhand: item("shield"),
-    inventory: [item("iron_pickaxe", 1, { durabilityUsed: 0 }), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
+    inventory: [item("stone_pickaxe"), item("iron_pickaxe", 1, { durabilityUsed: 0 }), item("bucket"), item("cobblestone", 16), item("cooked_beef", 2)],
   });
   bot.blockAt = (pos) => {
     const x = Math.floor(pos.x);
@@ -8530,9 +8554,8 @@ test("m2h run #14 @133,61,106: the wet retreat is banned and the same act opens 
     assert.equal(out.ok, true, out.message);
     assert.doesNotMatch(String(out.message), /retreated to dry air 133,63,107/, out.message);
     assert.match(String(out.message), /dug overhang air above 133,63,106/, out.message);
-    assert.ok(planner._wetTargetBans.has("133,63,107"), "the unreachable dry cell is banned after the wet retreat");
-    assert.equal(steers.length, 1, "only one retreat steering burst, no 133<->132 replay");
-    assert.ok(steers[0] > 106.5, "the retreat really moved ~0.8m under water before the post-check");
+    assert.equal(planner._wetTargetBans.has("133,63,107"), false, "the unreachable dry bank is rejected by reachability before steering");
+    assert.equal(steers.length, 0, "no retreat steering burst is wasted on the unreachable bank (no 133<->132 replay)");
     assert.deepEqual(digs, [[133, 63, 106], [133, 64, 106]], "the cap is opened from below in the same act");
     assert.equal(planner._headSubmerged(bot), false, "the head is in air at the end of the same beat");
     assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);
@@ -8617,8 +8640,8 @@ test("m2h critical oxygen @133,61,104: no 133<->132 oscillating, the one-block o
     assert.equal(out.ok, true, out.message);
     assert.doesNotMatch(String(out.message), /retreated to dry air 134,63,106/, out.message);
     assert.match(String(out.message), /dug overhang air above 133,63,104/, out.message);
-    assert.ok(planner._wetTargetBans.has("134,63,106"), "the wet retreat target is banned at critical oxygen");
-    assert.equal(steerBursts, 1, "the act steers the failed target once, never 133<->132 on repeat");
+    assert.equal(planner._wetTargetBans.has("134,63,106"), false, "the unreachable wet target is rejected before steering at critical oxygen");
+    assert.equal(steerBursts, 0, "no steering burst is spent on the unreachable target (never 133<->132 on repeat)");
     assert.deepEqual(digs, [[133, 63, 104]], "the one-block ceiling comes out in the same beat");
     assert.equal(planner._headSubmerged(bot), false, "breathing is restored");
     assert.equal(bot.inventory.items().find((it) => it.name === "iron_pickaxe").durabilityUsed, 0);

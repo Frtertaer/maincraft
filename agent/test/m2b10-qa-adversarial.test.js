@@ -1,6 +1,6 @@
 // m2b10 independent adversarial QA for commit e0fe466 (lava-mold.js).
 // Read-only against agent/src; synthetic worlds and the real engine source.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,6 @@ import {
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { maxGotosPerBeat: 0, ironWear: 0, digs: 0, equips: 0, placements: [] };
 
 const SRC = fs.readFileSync(new URL("../src/stages/overworld/lava-mold.js", import.meta.url), "utf8");
@@ -93,6 +92,7 @@ function evacCtx(bot, ev, { inSleep = false, gotoMove = true } = {}) {
   };
 }
 
+describe("m2b10-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] edge proximity guard rejects open lava dy 0/+1, cliffs over lava, blocks transitions and bans edge stands 65s", async () => {
   const map = platformMap(63, -6, 8, -6, 8);
   const { bot } = makeBot({ map });
@@ -458,4 +458,4 @@ test("[QA-5] invariants and hygiene: warnings 0, protected aux 0, frozen/coord/c
   assert.equal(telemetry.equips, 0, "0 equips telemetry");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning must be 0: ${warnings.join(",")}`);
-});
+}); });

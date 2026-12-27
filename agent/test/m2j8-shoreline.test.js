@@ -38,6 +38,48 @@ const registry = prismarineRegistryFactory("1.21.1");
 const Chunk = prismarineChunkFactory(registry);
 const Block = prismarineBlockFactory(registry);
 
+// Deterministic virtual clocks: the far-beacon scan budgets and TTL checks use
+// performance.now()/Date.now(), so advancing virtual time by a fixed step on
+// every clock read keeps the scan work identical under any CPU load.
+const VIRTUAL_PERF_STEP_MS = 0.001;
+const VIRTUAL_DATE_STEP_MS = 1;
+const VIRTUAL_DATE_EPOCH = 1_700_000_000_000;
+const REAL_PERF_NOW = performance.now;
+const REAL_DATE_NOW = Date.now;
+let virtualPerfMs = 0;
+let virtualDateMs = 0;
+let virtualClockDepth = 0;
+function installVirtualClock() {
+  if (virtualClockDepth++ > 0) return;
+  virtualPerfMs = 0;
+  virtualDateMs = 0;
+  performance.now = () => {
+    const at = virtualPerfMs;
+    virtualPerfMs += VIRTUAL_PERF_STEP_MS;
+    return at;
+  };
+  Date.now = () => {
+    const at = VIRTUAL_DATE_EPOCH + virtualDateMs;
+    virtualDateMs += VIRTUAL_DATE_STEP_MS;
+    return at;
+  };
+}
+function restoreVirtualClock() {
+  if (--virtualClockDepth > 0) return;
+  performance.now = REAL_PERF_NOW;
+  Date.now = REAL_DATE_NOW;
+}
+function testWithVirtualClock(name, fn) {
+  test(name, async (...args) => {
+    installVirtualClock();
+    try {
+      return await fn(...args);
+    } finally {
+      restoreVirtualClock();
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Real split3 chunks: the checkpoint's r.0.0.mca, decoded in memory with the
 // real 1.21.1 palette/state ids. No saved extract, no teleport, no hardcoded
@@ -307,7 +349,7 @@ async function runStageBeat(stage, bot, state, executeAction, logs) {
 // #18F: (164,66,167) -> the real 18-source lake at 107,61,188 across the bay
 // whose surface is y=62 and whose direct chord is 37-38 blocks of water.
 // ---------------------------------------------------------------------------
-test("m2j8 #18F the far beacon finds the real split3 lake in <=6 calls and the water-blocked ray is flanked and bridged dry", async () => {
+testWithVirtualClock("m2j8 #18F the far beacon finds the real split3 lake in <=6 calls and the water-blocked ray is flanked and bridged dry", async () => {
   const world = loadRegionWorld();
   const bot = makeKitBot(world, START);
   const me = bot.entity.position;
@@ -406,7 +448,7 @@ test("m2j8 #18F the far beacon finds the real split3 lake in <=6 calls and the w
 // and (144,147), all inside the y=62 bay. They must leave baseSweepPending
 // instead of returning as a 60s defer that drags the scout east again.
 // ---------------------------------------------------------------------------
-test("m2j8 ring-0 water sectors 3/4/5 are water_blocked and leave baseSweepPending", () => {
+testWithVirtualClock("m2j8 ring-0 water sectors 3/4/5 are water_blocked and leave baseSweepPending", () => {
   const world = loadRegionWorld();
   const bot = makeKitBot(world, START);
   const me = bot.entity.position;
@@ -495,7 +537,7 @@ function flatChannelWorld(width = 20) {
   };
 }
 
-test("m2j8 a continuous 20-block river is crossed by a dry face-placed cobble causeway with zero water steps", async () => {
+testWithVirtualClock("m2j8 a continuous 20-block river is crossed by a dry face-placed cobble causeway with zero water steps", async () => {
   const world = flatChannelWorld(20);
   const bot = makeKitBot(world, { x: 0.5, y: 64, z: -0.5 });
   const course = {};
@@ -560,7 +602,7 @@ test("m2j8 a continuous 20-block river is crossed by a dry face-placed cobble ca
 // the body must cross to the west shore in <=25 dry hops with zero water steps.
 // ---------------------------------------------------------------------------
 const START_18P = { x: 169.5, y: 67, z: 163.5 };
-test("m2j10 #18P from (169,67,163) the far beacon captures 107,61,188 in <=6 calls and owns the crossing over any boomerang", async () => {
+testWithVirtualClock("m2j10 #18P from (169,67,163) the far beacon captures 107,61,188 in <=6 calls and owns the crossing over any boomerang", async () => {
   const world = loadRegionWorld();
   const bot = makeKitBot(world, START_18P);
   const me = bot.entity.position;
@@ -654,7 +696,7 @@ test("m2j10 #18P from (169,67,163) the far beacon captures 107,61,188 in <=6 cal
 // re-entering. m2j10 closes a water-covered outer sector and any sector that
 // already boomeranged more than once, instead of looping forever.
 // ---------------------------------------------------------------------------
-test("m2j10 outer-ring water sector and an over-limit boomerang sector are water_blocked instead of re-selected", () => {
+testWithVirtualClock("m2j10 outer-ring water sector and an over-limit boomerang sector are water_blocked instead of re-selected", () => {
   const world = loadRegionWorld();
   const bot = makeKitBot(world, { x: 164.5, y: 65, z: 167.5 });
   const me = bot.entity.position;
@@ -718,7 +760,7 @@ test("m2j10 outer-ring water sector and an over-limit boomerang sector are water
 // the shore in <=40 dry scout beats.
 // ---------------------------------------------------------------------------
 const START_18W = { x: 57.5, y: 95, z: 83.5 };
-test("m2j12 #18W NW hills scout is angular-continuous, hill-adaptive and reaches the real lake shore in <=40 dry beats", async () => {
+testWithVirtualClock("m2j12 #18W NW hills scout is angular-continuous, hill-adaptive and reaches the real lake shore in <=40 dry beats", async () => {
   const world = loadRegionWorld();
   const bot = makeKitBot(world, START_18W);
   const me = bot.entity.position;
@@ -918,7 +960,7 @@ test("m2j12 #18W NW hills scout is angular-continuous, hill-adaptive and reaches
 // jumps to the opposite side of the ring (1 -> 7), and it immediately walks
 // the adjacent passable sector 3.
 // ---------------------------------------------------------------------------
-test("m2j12 adjacent timeout sectors become terrain_blocked in <=2 attempts and the scout continues to the adjacent passable sector", async () => {
+testWithVirtualClock("m2j12 adjacent timeout sectors become terrain_blocked in <=2 attempts and the scout continues to the adjacent passable sector", async () => {
   const world = loadRegionWorld();
   const START_TB = { x: 70.5, y: 77, z: 83.5 };
   const bot = makeKitBot(world, START_TB);
@@ -1016,7 +1058,7 @@ test("m2j12 adjacent timeout sectors become terrain_blocked in <=2 attempts and 
 });
 
 const START_18Y = { x: 175.5, y: 67, z: 137.5 };
-test("m2j13 #18Y east start (175,67,137): beacon catches lake in <=6 calls at 85m, dry frontier reaches shore in <=30 beats", async () => {
+testWithVirtualClock("m2j13 #18Y east start (175,67,137): beacon catches lake in <=6 calls at 85m, dry frontier reaches shore in <=30 beats", async () => {
   const world = loadRegionWorld();
   const bot = makeKitBot(world, START_18Y);
   const me = bot.entity.position;
@@ -1120,7 +1162,7 @@ function flatScoutWorld() {
   return { getColumn, lava: [], water: [] };
 }
 
-test("m2j13 frontier memory prefers the unscanned dry lane over a scanned adjacent bearing", () => {
+testWithVirtualClock("m2j13 frontier memory prefers the unscanned dry lane over a scanned adjacent bearing", () => {
   const bot = makeKitBot(flatScoutWorld(), { x: 0.5, y: 64, z: 0.5 });
   const now = Date.now();
   const chunks = {};
@@ -1138,7 +1180,7 @@ test("m2j13 frontier memory prefers the unscanned dry lane over a scanned adjace
   assert.equal(course.chunks[`${target.x >> 4},${target.z >> 4}`], "scanned", "chosen chunk is recorded in frontier memory");
 });
 
-test("m2j13 surface anchor pulls a fresh underground ascent direction back toward the dry surface entry", () => {
+testWithVirtualClock("m2j13 surface anchor pulls a fresh underground ascent direction back toward the dry surface entry", () => {
   const read = (x, y, z) => ({ name: y <= 80 ? "stone" : "air", solid: y <= 80, block: { skyLight: 15 } });
   const start = { x: 0, y: 70, z: 0 };
   const anchor = { x: -60, y: 80, z: 0 };

@@ -1,6 +1,6 @@
 // m2b19 independent adversarial QA for commit fbb3ed9 (scanned-empty disc history + scout oscillation traps).
 // Strictly additive: real exports, synthetic prismarine world (1.21.1), no src edits, no real timers.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -26,7 +26,6 @@ const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SRC = fs.readFileSync(new URL("../src/stages/overworld/portal.js", import.meta.url), "utf8");
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { maxGotos: 0, water: 0, ironWear: 0 };
 
 function flatWorld(r = 80, groundY = 63) {
@@ -209,6 +208,7 @@ async function runOscillation(world, state, { injectSweep = false, trackDelete =
   return { bot, logs, beats, trapBearing, injected, t0, deleted, absent };
 }
 
+describe("m2b19-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] persistent scanEmptyHistory: <=24, dedup <24m, pending vs old disc, gates and no starvation", () => {
   const now = Date.now();
   const world = flatWorld(80);
@@ -540,4 +540,4 @@ test("[QA-5] immutable git audit a241aab..fbb3ed9 and hygiene", () => {
   assert.equal(/setTimeout\s*\(/.test(self), false, "no real setTimeout in test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

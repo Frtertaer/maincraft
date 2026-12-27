@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -37,7 +37,6 @@ const I = new Function(
 )(Vec3, async () => ({ ok: false }), isLavaSource);
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { placements: [], equips: [], digs: [] };
 const ST = (n) => registry.blocksByName[n].defaultState;
 const keyOf = (s) => `${Math.round(s.x / 8)},${Math.round(s.z / 8)}`;
@@ -139,6 +138,7 @@ function makeBot(world, pos, kit = {}) {
   return bot;
 }
 
+describe("m2b13-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] safe setback/elevated shore selection and hostile dy=+3 3D reach rejection", async () => {
   const w = makeWorld({ groundY: 63 });
   const sources = [];
@@ -475,4 +475,4 @@ test("[QA-5] immutable git audit a12bf8e..05d0819 and hygiene", () => {
   assert.ok(self.endsWith("\n") && !self.endsWith("\n\n"), "clean EOF single newline");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

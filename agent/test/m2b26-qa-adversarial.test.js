@@ -1,5 +1,5 @@
 // #19Z. Keep a separate record of actual item use, independent of the reflex's flags.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -14,8 +14,6 @@ const warnings = [];
 function watch(w) {
   if (w.name === "MaxListenersExceededWarning") warnings.push(w.message);
 }
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 
 // Collect all discrepancies in a group, including those after a failed control.
 function scenarios(run) {
@@ -142,6 +140,7 @@ function scene({ hp = 18, food = 20, hand = sword, weapon = true, shield = true,
   return { c, bot, p, log, slots, spawn, tick, hurt, up, cancel, select };
 }
 
+describe("m2b26-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 test("[QA-1] #19Z yaw throughout the tick, LOS, threat filters and rear dive priority", scenarios(async (check, advance) => {
   for (const locked of [false, true, "reblocking"]) {
     const { c, spawn, bot, log, tick, up, hurt, p } = scene({ hp: 18.4, food: 17 });
@@ -492,4 +491,4 @@ test("[QA-5] immutable a3c8ef0..6bfd4eb, frozen sources, coordinates, EOF and li
     c.stop();
   }
   check("listeners after stop", bot.eventNames(), []);
-}));
+})); });

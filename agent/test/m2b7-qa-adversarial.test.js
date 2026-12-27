@@ -1,6 +1,6 @@
 // m2b7 independent adversarial QA for commit 3dc2e0c (equipment.js + portal.js).
 // Strictly additive: real engine calls, synthetic worlds, no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
@@ -19,7 +19,6 @@ const T0 = 2_000_000_000_000;
 const REPO_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 
 function item(name, count = 1, extra = {}) {
   return { name, count, type: 1, slot: -1, metadata: 0, nbt: null, enchants: [], durabilityUsed: 0, ...extra };
@@ -166,6 +165,7 @@ function openGatherWorld() {
 }
 function baseTunnelMemory() { return { dirIndex: 0, lastDirIndex: null, distance: 0, rotations: 0, targetY: 16, visited: {}, caveBlocked: {}, visitedCaves: {}, caveCooldownUntil: 0, lastCaveSeek: null, trail: [], junkDrop: null, hazardCells: {}, surfaceBans: {}, surfaceRelocateCooldownUntil: 0, bypassCooldownUntil: 0 }; }
 
+describe("m2b7-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] dryReachCells 512, direct stand priority, ironTunnelBandStep ban filters, sealed pocket rejection", async () => {
   // 1B: the open ore with a direct dry stand outranks the farther/detour ore.
   {
@@ -482,4 +482,4 @@ test("[QA-6] hygiene and contracts: warnings 0, listener leaks 0, no hardcoded c
   assert.equal(added.filter((l) => /\b\d+,\d+,\d+\b/.test(l)).length, 0, "6 no hardcoded coordinates in the m2b7 src diff");
   const dirty = spawnSync("git", ["diff", "--name-only", "3dc2e0c", "532af34", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(dirty.stdout.trim(), "", "6 agent/src is unchanged vs 3dc2e0c");
-});
+}); });

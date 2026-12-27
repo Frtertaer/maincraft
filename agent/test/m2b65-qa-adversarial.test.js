@@ -1,4 +1,4 @@
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 const v=(x,y,z)=>new Vec3(x,y,z), eq=assert.deepEqual, ok=(b,m)=>assert.ok(b,m), kk=(x,y,z)=>`${x},${y},${z}`;
 const lines=(s)=>(s.endsWith("\n")?s.slice(0,-1):s).split("\n").length;
 const settle=async(n=6)=>{for(let i=0;i<n;i+=1)await flush();};
-const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);}; let warnAttached=false;
-before(()=>{if(process.listenerCount("warning")<process.getMaxListeners()){process.on("warning",onWarn);warnAttached=true;}});
-after(()=>{if(warnAttached)process.off("warning",onWarn);eq(warnings,[]);});
+const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);};
 const ledger=[];
 const ironDelta=(s)=>{const it=s.item("iron_pickaxe");return[it.used||0,it.durabilityUsed||0];};
 const clean=(s)=>s.wet.length===0&&s.sneakTrue.length===0&&s.bot._sneak===false&&s.bot._toolLock===false&&s.actN===s.deactN&&s.listeners()===0&&ironDelta(s)[0]===0&&ironDelta(s)[1]===0&&(s.maxBudget||0)<=2&&(s.maxGotos||0)<=2;
@@ -183,6 +181,7 @@ const base1a=async()=>{cache.qa1a=cache.qa1a||await qa1a(S);return cache.qa1a;};
 const base2=async()=>{cache.qa2=cache.qa2||await qa2(S);return cache.qa2;};
 const base3a=async()=>{cache.qa3a=cache.qa3a||await qa3a(S);return cache.qa3a;};
 
+describe("m2b65-qa", () => { before(() => process.on("warning", onWarn)); after(()=>{process.off("warning",onWarn);eq(warnings,[]);});
 suite("[QA-1] BFS widening 420->900->1800 and strict early exits",async(check)=>{
  await check("(a) truncated hill (420 misses rim, 900 reaches rim): coolStarterPadStep widens, propagates wide bfs into useAt->reachStand and cools multi-beat",async()=>{
   const t=await base1a();note("qa1a",t.s);
@@ -319,4 +318,4 @@ suite("[QA-5] immutable git audit e74c720..38366e1, anchors, invariants and hygi
   assert.doesNotMatch(self,/git\([^)]*"HEAD"/);assert.doesNotMatch(self,/git\("diff",\s*"38366e1"\s*[,)]/);
   for(const m of self.matchAll(/git\("diff"[^)]*\)/g))ok(m[0].includes("base")||m[0].includes("from")||m[0].includes("author"),`unpinned diff: ${m[0]}`);
  });
-});
+}); });

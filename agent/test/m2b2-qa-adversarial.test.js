@@ -741,7 +741,7 @@ test("[QA-6] combat + food-gate + mold integrate with no listener leak, iron wea
   const bot = makeCombatBot({ world, entities: { 801: phantom }, inventory: [item("iron_sword")], offhand: item("shield"), held: item("iron_sword") });
   const warnings = [];
   const onWarning = (warning) => { if (warning?.name === "MaxListenersExceededWarning") warnings.push(warning); };
-  process.on("warning", onWarning);
+  try { process.on("warning", onWarning);
   const baseListeners = bot.listenerCount("physicsTick");
   const reflex = new CombatReflex({ bot, cfg: { engageDistance: 20 }, log: () => {} });
   const clock = virtualClock();
@@ -751,6 +751,7 @@ test("[QA-6] combat + food-gate + mold integrate with no listener leak, iron wea
   await flush();
   assert.equal(warnings.length, 0, `no MaxListenersExceededWarning: ${warnings.map((w) => w.message).join("; ")}`);
   assert.equal(bot.listenerCount("physicsTick"), baseListeners, "combat ticks do not leak bot listeners");
+  } finally { process.off("warning", onWarning); }
 
   // Food gate integration: the #19A state is escapable and the strict gate holds.
   const lake = { _lavaMold: { ox: 1 } };
@@ -766,7 +767,6 @@ test("[QA-6] combat + food-gate + mold integrate with no listener leak, iron wea
   assert.ok(lit, "integration: the mold lit");
   assert.equal(env.events.ironUses, 0, "integration: iron_pickaxe wear === 0");
   verifyFullFrame(env.world, env.bot, lit.mold, "QA-6");
-  process.off("warning", onWarning);
 
   // QA-1 determinism: the m2b1 QA-1 fixture must pass on its own.
   const run = spawnSync(process.execPath, ["--test", "--test-name-pattern=QA-1 ", "m2b1-qa-adversarial.test.js"], { cwd: TEST_DIR, encoding: "utf8", timeout: 120000 });

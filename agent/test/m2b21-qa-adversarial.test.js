@@ -1,6 +1,6 @@
 // m2b21 independent adversarial QA for commit 86d3c78 (shield melee hold vs stopBlock drops).
 // Strictly additive: real combat-reflex exports, synthetic 1.21.1 flat world, no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -17,7 +17,6 @@ const STONE = registry.blocksByName.stone.defaultState;
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 function makeWorld() {
   const aw = new World(null, null);
   for (let cx = -1; cx <= 3; cx += 1) {
@@ -138,6 +137,7 @@ function yawTo(bot, pos) {
 function sameYaw(a, b) {
   return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) < 1e-6;
 }
+describe("m2b21-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] #19U zombie@2.4m: tick hold, instant re-block in _meleeHit and hp<=12 veto", async () => {
   const clock = useClock();
   try {
@@ -542,4 +542,4 @@ test("[QA-5] immutable git audit 80e32fb..86d3c78, frozen files, coord literals 
   assert.equal(/\bsetTimeout\s*\(/.test(self), false, "no real timer calls in test file");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

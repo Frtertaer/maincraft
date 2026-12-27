@@ -1,5 +1,5 @@
 // m2b54-qa independent adversarial suite for pinned author range b428709..d7b8479 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`, ok = (b, m) => assert.ok(b, m);
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [];
 const noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron, o.sneak, o.bal, o.listen], [true, true, 0, [0, 0], 0, true, 0]); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
@@ -98,6 +96,7 @@ async function runPhase(mod, phaseIdx, oriIdx, fallback = false) {
   return { ...x, pre, hops1, hops3, r, budget: w.budget.count, goto: w.gotoLog.slice(), safeAtPos: S.speedrunFootSafe(w.bot, p.x, p.y, p.z), bfsAtPos: S.speedrunBfsReachable(w.bot, w.bot.entity.position, 420).size, safeS1: S.speedrunFootSafe(w.bot, x.s1.x, x.s1.y, x.s1.z), safeCur: S.speedrunFootSafe(w.bot, x.cur.x, x.cur.y, x.cur.z), bfsCur: S.speedrunBfsReachable(w.bot, { x: x.cur.x, y: x.cur.y, z: x.cur.z }, 420).size };
 }
 
+describe("m2b54-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] proactive predictedWaterKeys/standSafeAfterWater filter in placePhaseWater (phase/axis/sign matrix + fallback)", async (check) => {
   await check("(a) phase0/phase1 x all 4 orientations, negative coords: CUR filtered, S1(h1) chosen over S3(h3), 1 goto, S1 safe + BFS>0 post-waterfall", async () => {
     for (const phaseIdx of [0, 1]) for (let oriIdx = 0; oriIdx < 4; oriIdx += 1) {
@@ -321,4 +320,4 @@ suite("[QA-5] immutable git audit b428709..d7b8479, invariants and hygiene", asy
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"d7b8479"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

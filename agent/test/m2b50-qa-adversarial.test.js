@@ -1,5 +1,5 @@
 // m2b50-qa independent adversarial suite for pinned author range 4d4f8f1..63ca8e4 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`, ok = (b, m) => assert.ok(b, m);
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [], noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron], [true, true, 0, [0, 0]]); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
 
@@ -139,6 +137,7 @@ async function runBlocked(mod) { const w = lakeWorld({ permanentMold: true }), s
   return { w, sc, r1, r2, s1, s2 }; }
 const clickResetOK = (sc) => { const i = sc.ops.findIndex((o) => o === "look" || o.startsWith("act:")); return i >= 7 && ["forward", "back", "left", "right", "jump", "sprint", "sneak"].every((n) => sc.ops.slice(0, i).includes(`ctl:${n}:false`)) && sc.sneakTrue === 0; };
 
+describe("m2b50-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] MC 1.21.1 spread/drain physics + waitCoolSpread matrix", async (check) => {
   await check("(a) end-to-end cool(spread>=900ms) -> scoop(1.62) -> drain(foreign water[0] kept) -> site -> build, 0 goto/wet/sneak", async () => {
     const { w, sc, r1, r2 } = await runFull(S);
@@ -341,4 +340,4 @@ suite("[QA-5] immutable git audit 4d4f8f1..63ca8e4, invariants and hygiene", asy
     assert.doesNotMatch(self, /[ \t]+\n/); assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"63ca8e4"[,)]/); assert.doesNotMatch(self, /git\("diff",\s*"4d4f8f1"[,)]/);
   });
-});
+}); });

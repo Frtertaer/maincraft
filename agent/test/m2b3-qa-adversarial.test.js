@@ -1919,8 +1919,8 @@ test("[QA-5] 1-bucket mode and a single remaining cast with 2 empty buckets stay
 test("[QA-6] new 2-bucket, needsWater refill, rear-phantom and frontier paths leak 0 listeners, wear 0 iron pickaxe and hardcode 0 seed coordinates", async () => {
   const warnings = [];
   const onWarning = (warning) => { if (warning?.name === "MaxListenersExceededWarning") warnings.push(warning); };
-  process.on("warning", onWarning);
   try {
+    process.on("warning", onWarning);
     // 2-bucket scoop + cap path (stop once the double-scoop and two pours are
     // exercised on the real chunks).
     const env2 = await setupRealMoldRun({ ...KIT_MOLD, bucket: 2, water_bucket: 1 });

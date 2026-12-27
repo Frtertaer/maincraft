@@ -1,5 +1,5 @@
 // m2b52-qa independent adversarial suite for pinned author range 28369bb..380c610 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`, ok = (b, m) => assert.ok(b, m);
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [], noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron, o.sneak], [true, true, 0, [0, 0], 0]); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
 
@@ -122,6 +120,7 @@ const withCast = (sim, site, poolKey) => { sim.state._speedrunCast = { poolKey, 
 const mk3A = () => { const site = siteObj({ ox: 470, oy: 0, oz: 0, key: "qa-site-a" }), pool = { key: "qa-resume-a", pos: { x: 470, y: 0, z: 0 }, sources: [{ x: 475, y: 0, z: 5 }] }, sim = mkSim({ blocks: mkCorridor({ len: 481, branch: true, lava: { x: 475, y: 0, z: 5 }, site }), items: mkItems({ wb: 0, bucket: 1 }), start: [0.5, 0, 0.5], pool }); const sc = withCast(sim, site, "qa-resume-a"); return { site, pool, sim, sc }; };
 const mk3B = () => { const site = siteObj({ ox: 1900, oy: 0, oz: 0, key: "qa-site-b" }), pool = { key: "qa-resume-b", pos: { x: 1900, y: 0, z: 0 }, sources: [{ x: 1905, y: 0, z: 5 }] }, sim = mkSim({ blocks: mkCorridor({ len: 2000, watersEvery: 10, lava: { x: 1905, y: 0, z: 5 }, site }), items: mkItems({ wb: 0, bucket: 1 }), start: [0.5, 0, 0.5], pool }); const sc = withCast(sim, site, "qa-resume-b"); return { site, pool, sim, sc }; };
 
+describe("m2b52-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] speedrunBfsReachable hops and truncated matrix", async (check) => {
   await check("(a) branched cyclic grid with negative coords: exact shortest hops (not long walk)", () => {
     const m = new Map(); for (let x = -3; x <= -1; x += 1) for (let z = -3; z <= -1; z += 1) setB(m, x, -1, z, STONE);
@@ -327,4 +326,4 @@ suite("[QA-5] immutable git audit 28369bb..380c610, invariants and hygiene", asy
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"380c610"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

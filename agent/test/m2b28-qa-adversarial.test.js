@@ -1,5 +1,5 @@
 // #20B. Drive public stages with real 1.21.1 columns, virtual clocks and recorded actions.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -20,8 +20,6 @@ const registry = registryFactory("1.21.1"), blocks = registry.blocksByName;
 const World = worldFactory(registry), Chunk = chunkFactory(registry);
 const T = 1800000000000, v = (x, y, z) => new Vec3(x, y, z), key = p => [p.x, p.y, p.z].join(",");
 const warnings = [], watch = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 
 // Keep testing independent variants on failure, including in the shared-process run.
 function suite(body) {
@@ -126,6 +124,7 @@ async function bypass(settle, setup, y = 42, descending = true) {
   return a;
 }
 
+describe("m2b28-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 test("[QA-1] post-bypass ladder, live hazards, aquifers and reserved pick", suite(async (check, settle) => {
   for (const west of [null, "gold_ore", "diamond_ore"]) await check("20B west " + west, async () => {
     const a = await bypass(settle, a => {
@@ -547,4 +546,4 @@ test("[QA-5] immutable 26ef339..a5f3cf8, frozen files, coordinates and hygiene",
   assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
   await flush();
   assert.deepEqual(warnings, []);
-});
+}); });

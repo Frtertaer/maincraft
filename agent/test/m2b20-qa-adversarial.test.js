@@ -1,6 +1,6 @@
 // m2b20 independent adversarial QA for commit 404ec35 (multi-point verified pour face aim + safe pour-stance pool).
 // Strictly additive: real engine source, synthetic prismarine world (1.21.1), no src edits, no real timers.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -22,7 +22,6 @@ const I = new Function("Vec3", "liveExecuteAction", "isLavaSource", SRC.replace(
 )(Vec3, async () => ({ ok: false }), isLavaSource);
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const tel = { placements: [], fluidVisits: 0, ironWear: 0, digs: [], maxGotos: 0 };
 
 function makeWorld() {
@@ -84,6 +83,7 @@ function assertNoInteriorPour(bot) {
   }
 }
 
+describe("m2b20-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] multi-point face aim (#19U), partial/full occlusion, wrong normal and >4.2m rejection", async () => {
   const info = I.moldFacePoints(GZ, 1, 0);
   assert.deepEqual(info.back, { x: -1, y: 64, z: 1 });
@@ -459,4 +459,4 @@ test("[QA-5] immutable git audit b020b09..404ec35, frozen files, coord literals 
   assert.equal(tel.ironWear, 0, "iron_pickaxe wear === 0 telemetry");
   assert.ok(tel.maxGotos <= 2, `gotoBudget <= 2 telemetry (${tel.maxGotos})`);
   assert.equal(tel.fluidVisits, 0, "0 entries into water/lava telemetry");
-});
+}); });

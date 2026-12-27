@@ -1,6 +1,6 @@
 // m2b12 independent adversarial QA for commit 6740569 (portal.js + shoreline.js).
 // Read-only against agent/src; synthetic worlds and real engine exports only.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
@@ -14,7 +14,6 @@ import { flankHop, shoreDescentHop, waterlineExitHop } from "../src/stages/overw
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { digs: 0, waterEntries: 0 };
 const allBots = [];
 const AIR_RE = /^(air|cave_air|void_air)$/;
@@ -214,6 +213,7 @@ function git(...args) {
   assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout;
 }
+describe("m2b12-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] #19M y=63 hop-area ban catches floor(at.y)=65/66 (Δy 2,3), allows y=67 (Δy 4)", async () => {
   const beaconDef = () => ({ key: "beacon:40,0", x: 40, y: 61, z: 0, count: 12, fails: 0 });
   const runCase = async (y, areas, opts = {}) => {
@@ -547,4 +547,4 @@ test("[QA-5] m2b11/m2b9 non-regression, invariants and immutable git audit 21805
   assert.equal(git("diff", "--name-only", "21805d6", "6740569", "--", "agent/test/").trim(), "", "QA-5 author commit untouched agent/test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `QA-5 MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

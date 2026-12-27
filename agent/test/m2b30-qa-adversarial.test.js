@@ -1,5 +1,5 @@
 // Independent #20D replay. Drive private movement code through the public stage.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
@@ -21,8 +21,6 @@ import { createLavaReflex, isOverworldLavaContact, lavaColumnTop, lavaBodyDry,
 const registry = Registry("1.21.1"), Column = Chunk(registry), Level = World(registry);
 const v = (...a) => new Vec3(...a), point = p => v(p.x, p.y, p.z), key = p => point(p).floored().toArray().join(",");
 const warnings = [], watch = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 const noop = async () => {};
 function suite(name, run) {
   test(name, async t => {
@@ -115,6 +113,7 @@ function refused(e, r) {
   assert.equal(e.state._lavaMold.i, 4);
 }
 
+describe("m2b30-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 suite("[QA-1] #20D, replans, diagonal sides, edits and unknown cells before movement", async check => {
   const path = () => [v(112, 64, 186), v(111, 64, 186), v(110, 63, 186), v(106, 62, 186)];
   await check("106 -> 105", async () => {
@@ -532,4 +531,4 @@ suite("[QA-5] full dry casts, lost second scoop, recovery, immutable audit and h
     assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
     await flush(); assert.deepEqual(warnings, []);
   });
-});
+}); });

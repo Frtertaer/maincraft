@@ -1,6 +1,6 @@
 // m2b17 independent adversarial QA for commit cc531cd (lava-mold.js #19R/wall-build timeout churn).
 // Strictly additive: real engine exports, synthetic prismarine world (1.21.1), no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -26,7 +26,6 @@ const I = new Function(
 )(Vec3, async () => ({ ok: false }), isLavaSource);
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 
 function makeWorld({ min = 0, max = 15, groundY = null } = {}) {
   const aw = new World(null, null);
@@ -89,6 +88,7 @@ function cellBanned(state, key) {
     && (k === `workstand:${key}` || k === `workblock:${key}` || k === `stand:${key}` || k.endsWith(`>${key}`)));
 }
 
+describe("m2b17-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] #19R scoop shore timeout: near*0.5+|dy|*3 rank, stop goal, immediate ban, rotate to flat stand", async () => {
   {
     const w = makeWorld();
@@ -446,4 +446,4 @@ test("[QA-5] immutable git audit 20883e7..cc531cd, frozen/test invariants, hygie
   assert.equal(self.includes(`"${HEAD_TOKEN}"`), false, "no floating HEAD reference in test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

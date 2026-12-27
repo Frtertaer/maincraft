@@ -1,6 +1,6 @@
 // m2b6 independent adversarial QA for commit 5e1332f (equipment.js + lava-mold.js).
 // Strictly additive: live engine calls, synthetic worlds, no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
@@ -21,7 +21,6 @@ const T0 = 2_000_000_000_000;
 const REPO_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 
 function item(name, count = 1, extra = {}) { return { name, count, type: 1, slot: -1, metadata: 0, nbt: null, enchants: [], durabilityUsed: 0, ...extra }; }
 function makeWorld(defaultName = "air") {
@@ -194,6 +193,7 @@ async function runMoldBeat(world, botPos, state, hook) {
   return { res, bot, ctx };
 }
 
+describe("m2b6-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] fast direct step <=4m rejects lava/water/pit/wall and clean stand is reached fast", async () => {
   const traps = [
     ["lava", (w) => w.set(2, 20, 0, "lava")],
@@ -510,4 +510,4 @@ test("[QA-6] thresholds 3/4/2, shoreish rule, listener/warning hygiene, no hardc
   assert.equal(added.filter((l) => /\b\d+,\d+,\d+\b/.test(l)).length, 0, "no hardcoded coordinates in the m2b6 src diff");
   const dirty = spawnSync("git", ["diff", "--name-only", "5e1332f", "9f7ac79", "--", "agent/src/"], { cwd: REPO_ROOT, encoding: "utf8" });
   assert.equal(dirty.stdout.trim(), "", "agent/src is unchanged vs 5e1332f");
-});
+}); });

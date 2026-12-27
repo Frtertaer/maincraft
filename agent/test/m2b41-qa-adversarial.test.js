@@ -1,4 +1,4 @@
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -37,8 +37,6 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const settle = async (n = 8) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [];
 const onWarn = (w) => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", onWarn);
-after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 
 function suite(name, run) {
   test(name, async () => {
@@ -157,6 +155,7 @@ async function runWallHop() {
   return { res, budget, bot, pf, m0, flags, ...out };
 }
 
+describe("m2b41-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 suite("[QA-1] strict tuneFragile inside runAction absorbed, descriptors restored", async (check) => {
   for (const drop of [4, 1, 0]) {
     await check(`locked accessor maxDropDown=${drop} and setMovements(mNew)`, async () => {
@@ -487,4 +486,4 @@ suite("[QA-5] immutable git audit 885718e..3a29718, invariants and hygiene", asy
     const actions = git("show", `${author}:agent/src/actions.js`);
     for (const line of tune) { assert.ok(actions.includes(line), `actions.js drift: ${line}`); assert.ok(self.includes(line), `local tuneFragile drift: ${line}`); }
   });
-});
+}); });

@@ -1,5 +1,5 @@
 // m2b62-qa independent adversarial suite for pinned author range e798f97..cd6d90d (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => assert.ok(b, m), kk = (x, y, z) => `${x},${y},${z}`;
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [];
 function note(e) { ledger.push(e); }
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
@@ -66,6 +64,7 @@ function pathBfs(start, target, hops, mid = null) { const map = new Map(), s = {
 async function qa1a(mod) { const blocks = mkWorld(), w = mkBot(blocks), pKeys = mod.predictedWaterKeys(w.bot, SITE, PH0), rimSafe = mod.standSafeAfterWater(RIM, pKeys), shoreSafe = mod.standSafeAfterWater(SHORE, pKeys), sc = { standBans: {}, waypointModeUntil: 0, waypointHopCap: 3, waypointSteps: 0, stalls: 0 }, budget = budgetOf(0), ctx = makeCtx(w, { budget }); const r = await mod.placePhaseWater(w.bot, sc, SITE, PH0, ctx, null, chainBfs([RIM, SHORE]), () => {}); const water = blocks.get(kk(WC.x, WC.y, WC.z))?.name; note({ label: "qa1a", max: budget.max, count: budget.count, gotosMax: w.gotoLog.length, wet: w.wet.length, iron: w.iron(), sneak: w.sneakTrue.length, bal: w.actBal(), listen: w.listeners() }); return { r, w, blocks, sc, budget, pKeys, rimSafe, shoreSafe, water, good: rimSafe === false && shoreSafe === true && r?.ok === true && r?.acted === true && r?.reason === "speedrun-water" && w.gotoLog.length === 1 && w.gotoLog[0] === SHORE.key && water === "water" && budget.count <= 2 && Object.keys(sc.standBans).length === 0 && w.wet.length === 0 && w.sneakTrue.length === 0 && w.actBal() && w.listeners() === 0 && w.iron()[0] === 0 && w.iron()[1] === 0 }; }
 async function qa1b(mod) { const blocks = mkWorld(), w = mkBot(blocks), pKeys = mod.predictedWaterKeys(w.bot, SITE, PH0), hSafe = mod.standSafeAfterWater(HIGH, pKeys), sSafe = mod.standSafeAfterWater(SHORE, pKeys), sc = { standBans: {}, waypointModeUntil: 0, waypointHopCap: 3, waypointSteps: 0, stalls: 0 }, budget = budgetOf(0), ctx = makeCtx(w, { budget }); const r = await mod.placePhaseWater(w.bot, sc, SITE, PH0, ctx, null, chainBfs([HIGH, SHORE]), () => {}); const water = blocks.get(kk(WC.x, WC.y, WC.z))?.name; note({ label: "qa1b", max: budget.max, count: budget.count, gotosMax: w.gotoLog.length, wet: w.wet.length, iron: w.iron(), sneak: w.sneakTrue.length, bal: w.actBal(), listen: w.listeners() }); return { r, w, sc, budget, water, hSafe, sSafe, good: hSafe === true && sSafe === true && r?.ok === true && r?.acted === true && r?.reason === "speedrun-water" && w.gotoLog.length === 1 && w.gotoLog[0] === SHORE.key && w.gotoLog[0] !== HIGH.key && water === "water" && budget.count <= 2 && Object.keys(sc.standBans).length === 0 && w.wet.length === 0 && w.sneakTrue.length === 0 && w.actBal() && w.listeners() === 0 && w.iron()[0] === 0 && w.iron()[1] === 0 }; }
 
+describe("m2b62-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] standSafeAfterWater y-1 rejection + placePhaseWater shore priority (s.y<=wc.y) and fallback/budget branches", async (check) => {
   await check("(a) rim R (y=wc.y+1) over predicted y-1 overflow is rejected; placePhaseWater picks shore S (y=wc.y, hops 3) and places water", async () => {
     const t = await qa1a(E), pKeys = t.pKeys;
@@ -231,4 +230,4 @@ suite("[QA-5] immutable git audit e798f97..cd6d90d, anchors, invariants and hygi
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"cd6d90d"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

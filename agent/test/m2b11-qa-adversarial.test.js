@@ -1,6 +1,6 @@
 // m2b11 independent adversarial QA for commit 81ec9cc (portal.js + shoreline.js).
 // Read-only against agent/src; synthetic worlds and the real engine source.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,6 @@ import { waterlineExitHop } from "../src/stages/overworld/shoreline.js";
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { maxGotos: 0, digs: 0, equips: 0, waterEntries: 0, ironWear: 0 };
 
 const AIR_RE = /^(air|cave_air|void_air)$/;
@@ -182,6 +181,7 @@ async function runStage(bot, state, executeAction) {
   }
 }
 
+describe("m2b11-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] waterlineExitHop: nearest dry support 1..16m at y=60..64, rejects wet/overhead liquid, null outside gate", () => {
   const from = { x: 0.5, y: 61, z: 0.5 };
   const probe = (world) => ({ blockAt: (p) => world.get(p.x, p.y, p.z) });
@@ -380,4 +380,4 @@ test("[QA-5] invariants and hygiene: warnings 0, 0 hardcoded coords, diff/frozen
   }
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `QA-5 MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

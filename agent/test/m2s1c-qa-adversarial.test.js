@@ -1,5 +1,5 @@
 // Offline cross-model QA. Only the historical scope audit uses Git.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -19,8 +19,6 @@ const root = new URL("../../", import.meta.url), src = "agent/src/", nether = sr
 const travel = nether + "travel.js", combat = src + "combat-reflex.js", guard = src + "nether-safety.js";
 const read = file => readFileSync(new URL(file, root), "utf8");
 const warnings = [], warn = w => warnings.push(w.message);
-if (process.listenerCount("warning") < process.getMaxListeners()) process.on("warning", warn);
-after(() => { process.off("warning", warn); eq(warnings, []); });
 
 let serial = 0;
 async function load(file, source) {
@@ -222,6 +220,7 @@ async function tunnel(mode) {
   bot.emit("physicsTick"); await flush();
   if (mode === "ok") eq(f.digs.map(d => d.slot), [12], "real A* did not dig through basalt with stone");
 }
+describe("m2s1c-qa", () => { before(() => process.on("warning", warn)); after(() => { process.off("warning", warn); eq(warnings, []); });
 test("[QA-1] utility spawn, harvest, actual pathfinder digs, chase lifecycle and corridor", async () => {
   const cases = { utility,
     nullBlock() { const f = world(), pf = realFinder(f); safety.tuneNetherMovements(f.bot); pf.bestHarvestTool(null); },
@@ -516,4 +515,4 @@ test("[QA-5] pinned Git audit, protected code, hygiene and measured safety", asy
   t.diagnostic("scenes=" + ledger.length + " max goto=" + Math.max(0, ...ledger.map(f => f.gotos.length)) +
     " hazards=" + ledger.reduce((sum, f) => sum + f.hits.length, 0));
   eq(violations, []);
-});
+}); });

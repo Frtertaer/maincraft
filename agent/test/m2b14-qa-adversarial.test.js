@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -19,7 +19,6 @@ const I = new Function("Vec3", "liveExecuteAction", "isLavaSource", SRC.replace(
 )(Vec3, async () => ({ ok: false }), isLavaSource);
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const EYE = (x, y, z) => new Vec3(x + 0.5, y + 1.62, z + 0.5);
 function makeWorld({ min = 0, max = 31, groundY = null } = {}) {
   const aw = new World(null, null);
@@ -94,6 +93,7 @@ async function runEscalation({ progress = "none", mode = "timeout" }) {
   const action = mode === "timeout" ? async () => ({ ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" }) : async () => ({ ok: false, reason: "wet-stance", message: "wet goal rejected" });
   return { state, run: async () => { const ctx = makeCtx(bot, ev, { state, action }); const res = await executeLavaMoldStep(bot, ctx, {}); return { res, budget: ctx.gotoBudget.count, idle: state._lavaMoldIdle?.n, wet: state._lavaMoldWet?.n, site: !!state._lavaMold }; } };
 }
+describe("m2b14-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] dry footing recovery: 4.2m safe stance, protected aux block ban, single locked scaffold and throw-safety", async () => {
   {
     const w = makeWorld({ min: 0, max: 7 });
@@ -536,4 +536,4 @@ test("[QA-5] immutable git audit 36e885e..6119e6f, frozen/portal/test invariants
   assert.equal(self.includes("git(\"diff\", \"6119e6f\")"), false, "no one-arg floating git diff in test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

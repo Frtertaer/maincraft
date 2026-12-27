@@ -1,5 +1,5 @@
 // m2b43-qa independent adversarial suite for pinned author range a71451c..bb986b9 (TEMP_SAME_FAMILY_QA)
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -49,8 +49,6 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const settle = async (n = 8) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], ledger = [];
 const onWarn = (w) => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", onWarn);
-after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 const pick = () => ({ name: "iron_pickaxe", count: 1, maxDurability: 250, used: 0, durabilityUsed: 0 });
 const pickClean = (p) => eq([p.name, p.used, p.durabilityUsed], ["iron_pickaxe", 0, 0]);
 const noteRun = (p, budget, wet = 0) => {
@@ -209,6 +207,7 @@ function chunkScene(sources, me, iron) {
   });
   return bot;
 }
+describe("m2b43-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 suite("[QA-1] real Movements guards, strict tuneFragile/setupMovements, scaffold/maxDropDown lock and restore", async (check) => {
   for (const guard of ["mold", "scout"]) await check(`${guard}: real Movements lock, 3 geometries, 0/1 preserved, restore`, async () => {
     const geo = geoWorlds(), ref = mkReal(geo.flat), origScaff = ref.m.scafoldingBlocks;
@@ -521,4 +520,4 @@ suite("[QA-5] immutable git audit a71451c..bb986b9, invariants and hygiene", asy
     assert.ok(self.includes('"a71451c"') && self.includes('"bb986b9"'));
     eq(warnings, []);
   });
-});
+}); });

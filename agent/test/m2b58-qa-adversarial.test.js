@@ -1,5 +1,5 @@
 // m2b58-qa independent adversarial suite for pinned author range 05fe5d9..d5695c6 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => assert.ok(b, m), kk = (x, y, z) => `${x},${y},${z}`;
 const settle = async (n = 4) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [];
 const note = (w, label) => ledger.push({ label, max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: [w.item("iron_pickaxe").used, w.item("iron_pickaxe").durabilityUsed], sneak: w.sneakTrue.length, bal: w.actBal(), listen: w.listeners() });
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
@@ -98,6 +96,7 @@ async function runLat(mod, ori = 0, level = "same") {
   return { ...f, pre, r, goto: f.w.gotoLog.slice(), budget: f.w.budget.count, safeAtPos: S.speedrunFootSafe(f.w.bot, p.x, p.y, p.z), bfsAtPos: S.speedrunBfsReachable(f.w.bot, f.w.bot.entity.position, 420).size, safeCur: S.speedrunFootSafe(f.w.bot, f.cur.x, f.cur.y, f.cur.z), bfsCur: S.speedrunBfsReachable(f.w.bot, { x: f.cur.x, y: f.cur.y, z: f.cur.z }, 420).size, safeS3: S.speedrunFootSafe(f.w.bot, f.s3.x, f.s3.y, f.s3.z) };
 }
 
+describe("m2b58-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] expanded predictedWaterKeys in placePhaseWater (lateral DIRS4 + addDrop + bounds + compat)", async (check) => {
   await check("(a) phase1 both axes/negative coords, both CUR levels: CUR filtered, S1(h1) before S3(h3), 1 goto, S1 safe+BFS>0 post spill", async () => {
     for (const ori of [0, 1]) for (const level of ["same", "below"]) {
@@ -305,4 +304,4 @@ suite("[QA-5] immutable git audit 05fe5d9..d5695c6, invariants and hygiene", asy
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"d5695c6"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

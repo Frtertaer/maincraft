@@ -495,8 +495,8 @@ test("[QA-5] no false zone ban and honest aquifer reset rules", async () => {
 test("[QA-6] wet-gravel gravity niche boundary, listener hygiene and no hardcoded coordinates", async () => {
   const warnings = [];
   const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-  process.on("warning", onWarn);
   try {
+    process.on("warning", onWarn);
     const cx = 0, cy = 15, cz = 0;
     const world = makeWorld("air");
     fillBox(world, -5, 5, 10, 25, -5, 5, "stone");

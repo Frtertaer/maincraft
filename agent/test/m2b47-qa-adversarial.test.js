@@ -1,5 +1,5 @@
 // m2b47-qa independent adversarial suite for pinned author range 32663fe..032afaf (TEMP_SAME_FAMILY_QA)
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,6 @@ import { Vec3 } from "vec3";
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`;
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], onWarn = (w) => warnings.push(`${w?.name || "Warning"}: ${w?.message || ""}`);
-const warnAttached = process.listenerCount("warning") < process.getMaxListeners();
-if (warnAttached) process.on("warning", onWarn);
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
 const ledger = [], noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron], [true, true, 0, [0, 0]]); };
 function suite(name, run) {
   test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); });
@@ -143,6 +140,7 @@ function lavaScene() {
   return { ...w, sc: { standBans: {} }, site: { blockedKeys: new Set() }, bfs: new Map([[kk(80, 63, 0), 0]]), pool: { key: "qa-lava", sources: [{ x: 80, y: 61, z: 2 }] } };
 }
 
+describe("m2b47-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] honest Paper 1.27 vs frozen mineflayer 1.62, lookAim signs and lake-bench #3 repro", async (check) => {
   await check("(a) lookAim vector/angles on 4 quadrants + up/down + effectiveEyeHeight contract", async () => {
     eq([S.EYE_STAND, S.EYE_SNEAK, S.SPEEDRUN_REACH], [1.62, 1.27, 4.0]);
@@ -367,4 +365,4 @@ suite("[QA-5] immutable git audit 32663fe..032afaf, invariants and hygiene", asy
     assert.ok(self.endsWith("\n") && !self.endsWith("\n\n"), "clean EOF");
     assert.doesNotMatch(self, /[ \t]+\n/); assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
   });
-});
+}); });

@@ -1,5 +1,5 @@
 // m2b42-qa independent adversarial suite for pinned author range fa9cf4e..cbbefbc (TEMP_SAME_FAMILY_QA)
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -40,8 +40,6 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const settle = async (n = 8) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [];
 const onWarn = (w) => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", onWarn);
-after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 
 function suite(name, run) {
   test(name, async () => {
@@ -122,6 +120,7 @@ function straddleWorld(pos, overrides = []) {
 }
 const mkStraddle = (pos, overrides = []) => { const w = straddleWorld(pos, overrides); const m0 = new ProtoMovements(), pf = new ProtoPathfinder(m0), bot = mkBot(pf, w.blockAt, v(pos.x, pos.y, pos.z)); return { w, bot, pos, pf, m0 }; };
 
+describe("m2b42-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 suite("[QA-1] strict tuneFragile/setMovements inside runAction absorbed, descriptors restored", async (check) => {
   for (const drop of [4, 1, 0]) await check(`locked accessor drop=${drop} and setMovements(mNew)`, async () => {
     const m0 = new ProtoMovements({ maxDropDown: drop }), pf = new ProtoPathfinder(m0), bot = mkBot(pf);
@@ -488,4 +487,4 @@ suite("[QA-5] immutable git audit fa9cf4e..cbbefbc, invariants and hygiene", asy
     assert.ok(!/["'`]diff["'`]\s*,\s*["'`]cbbefbc["'`]/.test(self), "one-arg cbbefbc diff");
     assert.ok(self.includes('"fa9cf4e"') && self.includes('"cbbefbc"'));
   });
-});
+}); });

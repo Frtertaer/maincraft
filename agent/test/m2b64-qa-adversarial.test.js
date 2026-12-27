@@ -1,5 +1,5 @@
 // m2b64-qa independent adversarial suite for pinned author range ac49378..46cb7c2 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -11,9 +11,7 @@ import { Vec3 } from "vec3";
 const v=(x,y,z)=>new Vec3(x,y,z), eq=assert.deepEqual, ok=(b,m)=>assert.ok(b,m), kk=(x,y,z)=>`${x},${y},${z}`;
 const lines=(s)=>(s.endsWith("\n")?s.slice(0,-1):s).split("\n").length;
 const settle=async(n=6)=>{for(let i=0;i<n;i+=1)await flush();};
-const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);}; let warnAttached=false;
-before(()=>{if(process.listenerCount("warning")<process.getMaxListeners()){process.on("warning",onWarn);warnAttached=true;}});
-after(()=>{if(warnAttached)process.off("warning",onWarn);eq(warnings,[]);});
+const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);};
 const ledger=[];
 const noteRun=(o)=>{ledger.push(o);eq([o.max<=2,o.count<=2,o.gotosMax<=2,o.wet,o.iron,o.sneak,o.bal,o.listen],[true,true,true,0,[0,0],0,true,0],o.label);};
 function suite(name,run){test(name,async()=>{const fails=[],check=async(label,probe)=>{try{await probe();}catch(e){fails.push(`${label} -> ${e.message}`);}};await run(check);await settle();if(fails.length)assert.fail(fails.join("\n"));});}
@@ -138,6 +136,7 @@ async function qa3c(mod){
  return{good,r,w,sim:w.now(),fb};
 }
 
+describe("m2b64-qa", () => { before(() => process.on("warning", onWarn)); after(()=>{process.off("warning",onWarn);eq(warnings,[]);});
 suite("[QA-1] extended 2400ms confirmation on consumed pending + 8-neighbor scan (delayed 2700ms and diagonal reject/flow ignore)",async(check)=>{
  await check("(a) delayed blockUpdate at 2700ms with wb 1->0: early waitWaterSource exit (not 3600ms), listener active then cleaned, spread newObs=1, 1 pour, tgt scooped back (wb=1), ok/cooled",async()=>{
   const t=await qa1a(S);ok(t.good,`QA-1a bad: r=${JSON.stringify(t.r)} fires=${JSON.stringify(t.fires)} scoops=${JSON.stringify(t.scoops)} wc=${t.w.waterClicks.length} sim=${t.sim} wb=${t.w.item("water_bucket").count} logs=${JSON.stringify(t.w.logs)}`);
@@ -275,4 +274,4 @@ suite("[QA-5] immutable git audit ac49378..46cb7c2, anchors, line audit, invaria
   assert.doesNotMatch(self,/git\([^)]*"HEAD"/);assert.doesNotMatch(self,/git\("diff",\s*"46cb7c2"\s*[,)]/);
   for(const m of self.matchAll(/git\("diff"[^)]*\)/g))ok(m[0].includes("base")||m[0].includes("from")||m[0].includes("author"),`unpinned diff: ${m[0]}`);
  });
-});
+}); });

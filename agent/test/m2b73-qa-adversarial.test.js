@@ -1,5 +1,5 @@
 // m2b73-qa independent adversarial suite for pinned author range dff5602..6df3fb3 (TEMP_SAME_FAMILY_QA)
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -12,8 +12,6 @@ import * as M from "../src/stages/overworld/lava-mold.js";
 const eq = assert.deepStrictEqual, ok = (v, m) => assert.ok(v, m), warnings = [], ledger = [];
 const warn = (w) => warnings.push(String(w?.message || w));
 let warningAttached = false;
-if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", warn); warningAttached = true; }
-after(() => { if (warningAttached) process.off("warning", warn); eq(warnings, []); });
 
 const root = new URL("../../", import.meta.url);
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -332,6 +330,7 @@ async function qa3Refuse(api, opts, label) {
 }
 
 // ==== TESTS ====
+describe("m2b73-qa", () => { before(() => process.on("warning", warn)); after(() => { process.off("warning", warn); eq(warnings, []); });
 test("[QA-1] alternate cool stands, in-place budget 2/2, shared stand and speedrun-lava abort", () => matrix({
   a1: () => castA1(S), a2: () => castA2(S), inPlace: () => castInPlace(S),
   sharedStand: () => castShared(S), oneStand: () => castOne(S), lavaAbort: () => castLava(S),
@@ -480,4 +479,4 @@ function lavaSrcRows(src) {
   const out = [];
   src.split("\n").forEach((ln, i) => { if (/bot\.dig\(/.test(ln)) out.push([i + 1, ln]); });
   return out;
-}
+} });

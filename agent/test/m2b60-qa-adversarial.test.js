@@ -1,5 +1,5 @@
 // m2b60-qa independent adversarial suite for pinned author range 56a9818..acb3bfd (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -9,9 +9,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => assert.ok(b, m), kk = (x, y, z) => `${x},${y},${z}`;
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [];
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
 
@@ -116,6 +114,7 @@ async function assertGateAdmissible(mod, which, opts, label) {
   eq([t.wet, t.iron], [0, [0, 0]], `${label}: ${which} hygiene`);
 }
 
+describe("m2b60-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] activeSpeedrunCast guard at runLavaMold:3763 and seekLavaStep:7239", async (check) => {
   await check("(a) active valid _speedrunCast under dirt/grass ceiling (with/without leftover dry bypass): 0 ascent, delegates to speedrun-cast", async () => {
     for (const bypass of [true, false]) {
@@ -280,4 +279,4 @@ suite("[QA-5] immutable git audit 56a9818..acb3bfd, protected fns, hygiene and i
     assert.doesNotMatch(self, /git\("diff",\s*"acb3bfd"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(/base|from|author/.test(m[0]), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

@@ -1,5 +1,5 @@
 // m2b69-qa independent adversarial suite for pinned author range 4ead957..9f8a424 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -12,9 +12,6 @@ const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => 
 const lines = (s) => (s.endsWith("\n") ? s.slice(0, -1) : s).split("\n").length;
 const settle = async (n = 10) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
 const ledger = [];
 const note = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron, o.leaks], [true, true, 0, [0, 0], 0], `${o.label} max=${o.max} count=${o.count} wet=${o.wet} iron=${o.iron} leaks=${o.leaks}`); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
@@ -186,6 +183,7 @@ const ROOF_OLD = `      const roof = [2, 3, 4].some((dy) => COBBLE_RE.test(norma
 const PACK_NEW = `    const packInfo = !this._inNether() ? this._surfacePackInfo(7) : null;\n    if (packInfo?.packed && (hp <= 16 || packInfo.threats.length >= 3) && await this._surfacePackEscape(packInfo, now)) { bot._combatReflexUntil = now + 400; return; }`;
 const GATE_NEW = `  if (meleeNear >= 3 || (meleeNear >= 1 && Number(bot.health ?? 20) < 16)) {`;
 
+describe("m2b69-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] portal roof/night-shelter-hold + real clear-run -> RunHarness 570s STALL immunity", async (check) => {
   await check("(a1) real ceiling blocks at fy+2..4 (stone/dirt/grass/granite/diorite/andesite, plain stone) -> waiting night-shelter-hold, expectedWait, 0 dig/goto", async () => {
     const roofs = [[2, STONE], [2, DIRT], [2, GRASS], [2, GRANITE], [2, DIORITE], [2, ANDESITE], [2, PLAIN_STONE], [3, STONE], [4, DIRT]];
@@ -361,4 +359,4 @@ suite("[QA-5] immutable git audit 4ead957..9f8a424, protected functions, invaria
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"9f8a424"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

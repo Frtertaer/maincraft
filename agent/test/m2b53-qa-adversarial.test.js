@@ -1,5 +1,5 @@
 // m2b53-qa independent adversarial suite for pinned author range c0c2ad9..f3e9223 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`, ok = (b, m) => assert.ok(b, m);
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [];
 const noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron, o.sneak, o.bal], [true, true, 0, [0, 0], 0, true]); };
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
@@ -106,6 +104,7 @@ const run1a = async (mod) => { const w = lakeSim({ borderXs: [2], hook: hook1a()
 const run1b = async (mod) => { const w = lakeSim({ borderXs: [2], hook: hook1b() }); const r = await mod.coolStarterPadStep(w.bot, w.state, w.pool, w.ctx, null, (s) => w.logs.push(s)); return { w, r, clicks: w.waterClicks.length, wb: w.item("water_bucket").count, cooled: !!r?.cooled }; };
 const run3a = async (mod) => { const w = lakeSim({ borderXs: [2], hook: hook3a() }); const r = await mod.coolStarterPadStep(w.bot, w.state, w.pool, w.ctx, null, (s) => w.logs.push(s)); return { w, r, clicks: w.waterClicks.length, misses: w.logs.filter((l) => /cool miss/.test(l)).length, wb: w.item("water_bucket").count, cooled: !!r?.cooled }; };
 
+describe("m2b53-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] lake-bench #9 >1200ms confirmation / CONSUMED-PENDING (picks.length===1)", async (check) => {
   await check("(a) flowing water[1]@1400ms ignored; set_slot+water[0]@1800ms => 1 click, 0 cool miss, recovered", async () => {
     const w = lakeSim({ borderXs: [2], hook: hook1a() });
@@ -279,4 +278,4 @@ suite("[QA-5] immutable git audit c0c2ad9..f3e9223, invariants and hygiene", asy
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"f3e9223"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

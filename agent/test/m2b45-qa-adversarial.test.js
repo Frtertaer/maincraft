@@ -1,5 +1,5 @@
 // m2b45-qa independent adversarial suite for pinned author range bf87e46..e9a53bd (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, registerHooks } from "node:module";
@@ -12,9 +12,7 @@ import { Vec3 } from "vec3";
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`;
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [], noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron], [true, true, 0, [0, 0]]); };
 function suite(name, run) {
   test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); });
@@ -142,6 +140,7 @@ async function runPipeline(sc, { max = 70, stopOnIgnite = true } = {}) {
   return { results, lit, stuck, maxCount };
 }
 
+describe("m2b45-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] SPEEDRUN_MOLD_PLAN geometry, two-phase water, cobblestone, full runLavaMold -> handleMoldOutcome -> PORTAL_LIT", async (check) => {
   await check("(a) frozen plan shape, collisions, pourRef solids and all work faces reachable <= 4.0 from w=+1/+2", () => {
     eq([PL.frame.length, PL.interior.length, PL.mold.length, PL.lip.length, PL.phases.length, PL.phases.map((p) => p.cells.length), Object.keys(PL.pourRef).length], [10, 6, 17, 2, 2, [5, 5], 10]);
@@ -457,4 +456,4 @@ suite("[QA-5] immutable git audit bf87e46..e9a53bd, invariants and hygiene", asy
     assert.ok(n <= 550, `lines ${n} <= 550`); assert.ok(self.endsWith("\n") && !self.endsWith("\n\n"), "clean EOF");
     assert.doesNotMatch(self, /[ \t]+\n/); assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
   });
-});
+}); });

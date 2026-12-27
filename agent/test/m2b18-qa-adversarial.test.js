@@ -1,6 +1,6 @@
 // m2b18 independent adversarial QA for commit f1b4244 (equipment.js step-budget guard + craft/tunnel stalls).
 // Strictly additive: real engine exports, synthetic prismarine world (1.21.1), no src edits, no real timers.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -27,7 +27,6 @@ const EMPTY_RE = /^(air|cave_air|void_air|water|flowing_water|lava|flowing_lava|
 const T0 = 2_000_000_000_000;
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 
 function item(name, count = 1, extra = {}) {
   return { name, count, type: 1, slot: -1, metadata: 0, nbt: null, enchants: [], durabilityUsed: 0, ...extra };
@@ -152,6 +151,7 @@ function smeltFixture({ cobble = 24, extraFurnace = true, pick = true, temporary
 }
 const smelts = (ctx) => ctx.actions.filter((a) => a.type === "smelt");
 
+describe("m2b18-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] slow unhandled turbo >3s arms 120s backoff, defers smelt >5s, clamps timeoutMs and skips reclaim >75s", async () => {
   try {
     useClock();
@@ -444,4 +444,4 @@ test("[QA-5] immutable git audit 9000e77..f1b4244, frozen/test invariants, hygie
   assert.equal(/setTimeout\s*\(/.test(self), false, "no real setTimeout in the test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

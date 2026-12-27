@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -26,7 +26,6 @@ const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SRC = fs.readFileSync(new URL("../src/stages/overworld/portal.js", import.meta.url), "utf8");
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { maxGotosPerBeat: 0, waterEntries: 0, ironWear: 0, digs: 0 };
 const circ = (a, b) => { const d = Math.abs(a - b) % 8; return Math.min(d, 8 - d); };
 
@@ -209,6 +208,7 @@ async function runStage(bot, state, executeAction) {
   }
 }
 
+describe("m2b15-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] circular angular closeness 0<->7, no cross-center sweep, rotational symmetry", () => {
   const world = flatWorld({ r: 80 });
   const bot = scoutBot(world, [0.5, 64, 0.5]);
@@ -544,4 +544,4 @@ test("[QA-5] immutable git audit 07576f0..497c70f, frozen/portal/test invariants
   assert.equal(self.includes(`"${HEAD_TOKEN}"`), false, "no floating HEAD reference in test");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+}); });

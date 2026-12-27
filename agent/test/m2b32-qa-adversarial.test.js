@@ -1,5 +1,5 @@
 // #20F. Real equipment, planner and mining paths. Only the server and clock are simulated.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -19,8 +19,6 @@ import { computeIronAndFuelPlan, equipmentStep, equipmentDeficits, portalSupplyD
 
 const warnings = [];
 const watch = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 const T = 1_800_000_000_000;
 const iron = "iron_pickaxe", stone = "stone_pickaxe", chest = "iron_chestplate", legs = "iron_leggings";
 const raw = "raw_iron", bar = "iron_ingot", ore = "iron_ore", kiln = "furnace";
@@ -157,6 +155,7 @@ function scene(t, ingots = 0, input = 0, worn = null) {
   return f;
 }
 
+describe("m2b32-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 test("[QA-1] reserve eight, preserve shield, Nether and zero-deficit boundaries", async t => {
   clock(t);
   const hunt = scene(t, 7);
@@ -481,4 +480,4 @@ test("[QA-5] pinned author patch, frozen paths, coordinates, EOF and listeners",
   assert.doesNotMatch(self, /[ \t]+$|\bsetTimeout\s*\(/m);
   await flush();
   eq(warnings, []);
-});
+}); });

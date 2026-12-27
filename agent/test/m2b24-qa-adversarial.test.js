@@ -1,5 +1,5 @@
 // #19Y, d7acf15. Observe real CombatReflex calls, including attempts later vetoed.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -14,8 +14,6 @@ const warnings = [];
 function onWarning(w) {
   if (w.name === "MaxListenersExceededWarning") warnings.push(w.message);
 }
-process.on("warning", onWarning);
-after(() => process.off("warning", onWarning));
 
 // Collect independent failures so an early broken shield cannot mask later races.
 function scenarios(run) {
@@ -130,6 +128,7 @@ function fail(kind) {
   return Promise.reject(error);
 }
 
+describe("m2b24-qa", () => { before(() => process.on("warning", onWarning)); after(() => process.off("warning", onWarning));
 test("[QA-1] #19Y broken 0->1, spare, lock, retry and post-equip invalidation", scenarios(async (check, advance) => {
   for (const [label, opts] of [["healthy", {}], ["hurt", { hp: 10 }], ["under", { deep: true }], ["air", { air: 13 }]]) {
     const s = scene(opts), { c, bot, log, calls } = s;
@@ -490,4 +489,4 @@ test("[QA-5] immutable 8407e5a..d7acf15, frozen files, coordinates and hygiene",
   assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
   await drain();
   assert.deepEqual(warnings, []);
-});
+}); });

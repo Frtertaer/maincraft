@@ -1,5 +1,5 @@
 // m2b48-qa independent adversarial suite for pinned author range 407aa16..c51b4ee (TEMP_SAME_FAMILY_QA)
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -11,9 +11,6 @@ import { Vec3 } from "vec3";
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, kk = (x, y, z) => `${x},${y},${z}`;
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], onWarn = (w) => warnings.push(`${w?.name || "Warning"}: ${w?.message || ""}`);
-const warnAttached = process.listenerCount("warning") < process.getMaxListeners();
-if (warnAttached) process.on("warning", onWarn);
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
 const ledger = [], noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.wet, o.iron], [true, true, 0, [0, 0]]); };
 function suite(name, run) {
   test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); });
@@ -156,6 +153,7 @@ function lakeScene({ lakeW = 4, borderXs = [1, 2, 3], floorXs = null, start = [2
   return { ...w, pool: { key: "qa-m2b48-lake", pos: { x: start[0], y: 60, z: start[2] }, sources }, sources };
 }
 
+describe("m2b48-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] honest Paper 1.62->1.27 tick settle, delayed/flowing blockUpdate, waitWaterSource cleanup", async (check) => {
   await check("(a) honest Paper: waitForTicks(1) between sneak and activate, ignore water[1], catch delayed water[0] @480ms", async () => {
     const w = honestScene({ delayed: true });
@@ -363,4 +361,4 @@ suite("[QA-5] immutable git audit 407aa16..c51b4ee, invariants and hygiene", asy
     assert.doesNotMatch(self, /[ \t]+\n/); assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
     assert.doesNotMatch(self, /git\("diff",\s*"c51b4ee"|git\("diff",\s*"HEAD"/);
   });
-});
+}); });

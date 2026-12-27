@@ -1,4 +1,4 @@
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 const v=(x,y,z)=>new Vec3(x,y,z), eq=assert.deepEqual, ok=(b,m)=>assert.ok(b,m), kk=(x,y,z)=>`${x},${y},${z}`;
 const lines=(s)=>(s.endsWith("\n")?s.slice(0,-1):s).split("\n").length;
 const settle=async(n=6)=>{for(let i=0;i<n;i+=1)await flush();};
-const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);}; let warnAttached=false;
-before(()=>{if(process.listenerCount("warning")<process.getMaxListeners()){process.on("warning",onWarn);warnAttached=true;}});
-after(()=>{if(warnAttached)process.off("warning",onWarn);eq(warnings,[]);});
+const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);};
 const ledger=[], ironDelta=(items)=>{const it=items.find((i)=>i.name==="iron_pickaxe")||{};return [it.used||0,it.durabilityUsed||0];};
 const note=(label,o)=>{ledger.push({label,max:o.max??0,wet:o.wet??0,iron:o.iron??[0,0],sneak:o.sneak??0,bal:o.bal!==false,listen:o.listen??0});eq([o.max<=2,o.wet,o.iron,o.sneak,o.bal!==false,o.listen],[true,0,[0,0],0,true,0],label);};
 function suite(name,run){test(name,async()=>{const fails=[],check=async(label,probe)=>{try{await probe();}catch(e){fails.push(`${label} -> ${e.message}`);}};await run(check);await settle();if(fails.length)assert.fail(fails.join("\n"));});}
@@ -141,6 +139,7 @@ async function qa2b(mod){
 }
 P=await loadPortal("base");
 
+describe("m2b66-qa", () => { before(() => process.on("warning", onWarn)); after(()=>{process.off("warning",onWarn);eq(warnings,[]);});
 suite("[QA-1] immediate exit from 64-loop on sr?.nostall / null (1 pass, no 64-spin, no legacy)",async(check)=>{
  for(const reason of ["speedrun-waypoint","speedrun-budget"]) await check(`(a) nostall ${reason}: srCalls===1, exact sr returned, 0 legacy, 0 pool ban`,async()=>{
   const msg=reason==="speedrun-budget"?"speedrun-cast: waypoint budget spent":"speedrun-cast: waypoint step in progress";
@@ -276,4 +275,4 @@ suite("[QA-5] immutable git audit 97c8f5b..32fe80b, protected funcs/m2b60, invar
   assert.doesNotMatch(self,/git\([^)]*"HEAD"/); assert.doesNotMatch(self,/git\("diff",\s*"32fe80b"\s*[,)]/);
   for(const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base")||m[0].includes("from")||m[0].includes("author"),`unpinned diff: ${m[0]}`);
  });
-});
+}); });

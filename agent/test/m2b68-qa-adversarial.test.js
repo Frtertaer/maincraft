@@ -1,5 +1,5 @@
 // m2b68-qa independent adversarial suite for pinned author range 1df84d9..2b5c62a (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -12,9 +12,6 @@ const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => 
 const lines = (s) => (s.endsWith("\n") ? s.slice(0, -1) : s).split("\n").length;
 const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
 const ledger = [];
 const noteRun = (o) => { ledger.push(o); eq([o.max <= 2, o.count <= 2, o.gotosMax <= 2, o.wet, o.iron, o.sneak, o.bal, o.listen], [true, true, true, 0, [0, 0], 0, true, 0], `${o.label} max=${o.max} count=${o.count} gotos=${o.gotosMax} wet=${o.wet} iron=${o.iron} sneak=${o.sneak} bal=${o.bal} listen=${o.listen}`); };
 function suite(name, run) {
@@ -129,6 +126,7 @@ async function lavaBoundary(mod) {
   return { ...t, good };
 }
 
+describe("m2b68-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] arrival on short-hop timeout (hops 1..3): no false ban, waypoint reset, same-tick cool action", async (check) => {
   await check("(a) direct reachStand hops=1,2,3: timeout + botCellKey===key -> ok:true, no ban, waypointModeUntil/Steps/HopCap=0/0/3", async () => {
     for (const hops of [1, 2, 3]) {
@@ -346,4 +344,4 @@ suite("[QA-5] immutable git audit 1df84d9..2b5c62a, versions/anchors, invariants
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"2b5c62a"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

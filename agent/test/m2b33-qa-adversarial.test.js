@@ -1,5 +1,5 @@
 // #20G. Real Prismarine block states and lava columns, deterministic movement and time.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { EventEmitter } from "node:events";
@@ -22,8 +22,6 @@ const P = await import(url).finally(() => hook.deregister());
 const registry = Registry("1.21.1"), Level = World(registry), Column = Chunk(registry), B = Block(registry);
 const v = (x, y, z) => new Vec3(x, y, z), vec = p => v(p.x, p.y, p.z), start = v(0, 64, 8);
 const eq = assert.deepEqual, warnings = [], watch = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", watch);
-after(() => process.off("warning", watch));
 const wet = b => b?.waterlogged || b?.getProperties?.().waterlogged || /water|lava|bubble_column/.test(b?.name);
 const success = { ok: true }, refused = { ok: false, message: "no path" };
 
@@ -168,6 +166,7 @@ function stair(a) {
     _portalAscentMemory: { planIndex: 2, ladderTop: start.clone(), ladderDir: 0 } });
 }
 
+describe("m2b33-qa", () => { before(() => process.on("warning", watch)); after(() => process.off("warning", watch));
 suite("[QA-1] six loaded cells beyond first light and a stone-only ascent", async check => {
   for (const canopy of [false, true]) await check("dry canopy=" + canopy, a => {
     const seen = [], read = a.bot.blockAt;
@@ -547,4 +546,4 @@ async function rejectPath(a, build, status, repeat = 1) {
   };
   const r = await a.beat(0, () => P.scoutGoto(a.bot, a.ctx, start.offset(2, 0, 1)));
   eq([lengths, a.stops, r.reason, a.moves[0].listeners], [[1, ...Array(repeat).fill(0)], Array(repeat).fill(0), "unsafe-route", 1]);
-}
+} });

@@ -1,5 +1,5 @@
 // m2b56-qa independent adversarial suite for pinned author range 5b4d29b..520bd3a (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -10,9 +10,7 @@ import { Vec3 } from "vec3";
 
 const v = (x, y, z) => new Vec3(x, y, z), eq = assert.deepEqual, ok = (b, m) => assert.ok(b, m), kk = (x, y, z) => `${x},${y},${z}`;
 const settle = async (n = 4) => { for (let i = 0; i < n; i += 1) await flush(); };
-const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); }; let warnAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warnAttached = true; } });
-after(() => { if (warnAttached) process.off("warning", onWarn); eq(warnings, []); });
+const warnings = [], onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
 const ledger = [];
 const note = (w, label) => ledger.push({ label, max: w.budget.max, count: w.budget.count, wet: w.wet.length, iron: [w.item("iron_pickaxe").used, w.item("iron_pickaxe").durabilityUsed], sneak: w.sneakTrue.length, bal: w.actBal(), listen: w.listeners() });
 function suite(name, run) { test(name, async () => { const fails = [], check = async (label, probe) => { try { await probe(); } catch (e) { fails.push(`${label} -> ${e.message}`); } }; await run(check); await settle(); if (fails.length) assert.fail(fails.join("\n")); }); }
@@ -67,6 +65,7 @@ const mkLightWorld = (site, stand) => { const blocks = new Map(), put = (x, y, z
 const mkLakeWorld = (extraFloor) => { const blocks = new Map(), put = (x, y, z, b) => blocks.set(kk(x, y, z), b); for (let x = 0; x <= 3; x += 1) for (let z = 0; z <= 3; z += 1) put(x, 0, z, LAVA); for (const [x, y, z] of [[-1, 0, 0], [0, 0, -1], ...extraFloor]) put(x, y, z, STONE); return blocks; };
 const lavaPool = (key) => { const sources = []; for (let x = 0; x <= 3; x += 1) for (let z = 0; z <= 3; z += 1) sources.push({ x, y: 0, z }); return { key, pos: { x: 1.5, y: 0, z: 1.5 }, sources }; };
 
+describe("m2b56-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] isLavaHazardNow 4 triggers, early speedrun-lava abort, cool/pad propagation and obsidian negative check", async (check) => {
   await check("(a) 4 entry triggers -> exact lavaAbort, 0 activate/goto, state object + stalls + waypointSteps preserved", async () => {
     const cases = [["isInLava", (w) => { w.bot.entity.isInLava = true; }], ["rescue", (w) => { w.bot._lavaRescueActive = true; }], ["feetLava", (w) => { w.blocks.set(kk(312, 24, -473), LAVA); }], ["headLava", (w) => { w.blocks.set(kk(312, 25, -473), LAVA); }], ["belowLava", (w) => { w.blocks.set(kk(312, 23, -473), LAVA); }]];
@@ -264,4 +263,4 @@ suite("[QA-5] immutable git audit 5b4d29b..520bd3a, invariants and hygiene", asy
     assert.doesNotMatch(self, /git\([^)]*"HEAD"/); assert.doesNotMatch(self, /git\("diff",\s*"520bd3a"\s*[,)]/);
     for (const m of self.matchAll(/git\("diff"[^)]*\)/g)) ok(m[0].includes("base") || m[0].includes("from") || m[0].includes("author"), `unpinned diff: ${m[0]}`);
   });
-});
+}); });

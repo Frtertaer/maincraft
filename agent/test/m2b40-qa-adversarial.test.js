@@ -1,4 +1,4 @@
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -21,8 +21,6 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const settle = async (n = 8) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [];
 const onWarn = (w) => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", onWarn);
-after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 
 function suite(name, run) {
   test(name, async () => {
@@ -140,6 +138,7 @@ async function runSlopeHop() {
   return { res, budget, bot, pf, m0, flags, ...out };
 }
 
+describe("m2b40-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); assert.equal(warnings.length, 0, warnings.join("\n")); });
 suite("[QA-1] prototype movements, setMovements sequence, outcomes and frozen canDig hook", async (check) => {
   await check("setMovements sequence m1/m1/m2(0)/null and return values", async () => {
     const m0 = new ProtoMovements(), m1 = new ProtoMovements(), m2 = new ProtoMovements({ maxDropDown: 0 });
@@ -442,4 +441,4 @@ suite("[QA-5] immutable git audit 57f7888..103e18b, invariants and hygiene", asy
     assert.doesNotMatch(self, /[ \t]+\n/);
     assert.doesNotMatch(self, /\bsetTimeout\s*\(/);
   });
-});
+}); });

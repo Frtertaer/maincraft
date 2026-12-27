@@ -1,5 +1,5 @@
 // Cycle B. Only QA-5 reads Git. All movements use the working tree's executeAction.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -11,8 +11,6 @@ const root = new URL("../../", import.meta.url), travel = "agent/src/stages/neth
 const read = path => readFileSync(new URL(path, root), "utf8");
 const eq = assert.deepStrictEqual, ok = assert.ok, ledger = [], warnings = [];
 const warn = w => warnings.push(w.message);
-if (process.listenerCount("warning") < process.getMaxListeners()) process.on("warning", warn);
-after(() => { process.off("warning", warn); eq(warnings, []); });
 
 let serial = 0;
 async function load(path, source, observe = false) {
@@ -203,6 +201,7 @@ async function rotate(forced) {
   }
   ok(new Set(picks).size > 1, "stuck on one safe sector: " + picks);
 }
+describe("m2s1b-qa", () => { before(() => process.on("warning", warn)); after(() => { process.off("warning", warn); eq(warnings, []); });
 test("[QA-1] eight headings, real cliff scan, unloaded chunk, heat, ledge and relocation", async () => {
   const cases = {
     ledge: () => edge(live), missingLook: () => edge(live, "missing"), throwLook: () => edge(live, "throw"),
@@ -389,4 +388,4 @@ test("[QA-5] pinned scope, protected files and functions, frozen plan, ledger an
   eq(warnings, []);
   ok(ledger.length > 0);
   ledger.forEach(invariant);
-});
+}); });

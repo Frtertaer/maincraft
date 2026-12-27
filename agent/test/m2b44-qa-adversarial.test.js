@@ -1,5 +1,5 @@
 // m2b44-qa independent adversarial suite for pinned author range f529159..0c58165 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -51,9 +51,6 @@ const eq = assert.deepEqual, v = (x, y, z) => new Vec3(x, y, z), own = (o, k) =>
 const settle = async (n = 4) => { for (let i = 0; i < n; i += 1) await flush(); };
 const warnings = [], ledger = [];
 const onWarn = (w) => { if (w?.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-let warningsAttached = false;
-before(() => { if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", onWarn); warningsAttached = true; } });
-after(() => { if (warningsAttached) process.off("warning", onWarn); eq(warnings, []); });
 const ironPick = () => ({ name: "iron_pickaxe", count: 1, maxDurability: 250, used: 0, durabilityUsed: 0 });
 const pickClean = (p) => eq([p.name, p.used, p.durabilityUsed], ["iron_pickaxe", 0, 0]);
 const noteRun = (p, budget, wet = 0) => {
@@ -217,6 +214,7 @@ const runCombat = async (c) => { await c.reflex._tickImpl(); await settle(); ret
 const noIgnore = (c) => { eq(c.log.filter((l) => /0 hits in 10s — ignore/.test(l)), []); eq(Number(c.bot._attackBan?.get(77)) || 0, 0); pickClean(c.pick); noteRun(c.pick, { max: 2, count: 0 }, 0); };
 const ignored = (c) => { assert.ok(c.log.some((l) => /0 hits in 10s — ignore 77 /.test(l)), c.log.join(" | ")); assert.ok(Number(c.bot._attackBan?.get(77)) > Date.now()); pickClean(c.pick); noteRun(c.pick, { max: 2, count: 0 }, 0); };
 
+describe("m2b44-qa", () => { before(() => process.on("warning", onWarn)); after(() => { process.off("warning", onWarn); eq(warnings, []); });
 suite("[QA-1] Block A findBridgeLaunchPlan, launch approach wiring, bans TTL/isolation and #20R reachability", async (check) => {
   const opts = { maxWidth: 28, waterY: 63 }, target = { x: 60, y: 63, z: 0 };
   await check("(a) direct dist=0 and 6m inland finds dry <=28 launch in <5ms CPU", () => {
@@ -478,4 +476,4 @@ suite("[QA-5] immutable git audit f529159..0c58165, invariants and hygiene", asy
     assert.ok(self.includes('"f529159"') && self.includes('"0c58165"'));
     eq(warnings, []);
   });
-});
+}); });

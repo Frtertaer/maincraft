@@ -1,5 +1,5 @@
 // m2s-1-qa independent adversarial suite for pinned author range 7063dd3..18b9a61 (TEMP_SAME_FAMILY_QA)
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,8 +10,6 @@ import { Vec3 } from "vec3";
 const eq = assert.deepStrictEqual, ok = (v, m) => assert.ok(v, m), warnings = [], ledger = [];
 const warn = (w) => warnings.push(String(w?.message || w));
 let warningAttached = false;
-if (process.listenerCount("warning") < process.getMaxListeners()) { process.on("warning", warn); warningAttached = true; }
-after(() => { if (warningAttached) process.off("warning", warn); eq(warnings, []); });
 const root = new URL("../../", import.meta.url);
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const show = (rev, path) => git("show", rev + ":" + path);
@@ -308,6 +306,7 @@ async function qa3Refuse(api, opts, label) {
   return f;
 }
 // ==== TESTS ====
+describe("m2s1-qa", () => { before(() => process.on("warning", warn)); after(() => { process.off("warning", warn); eq(warnings, []); });
 test("[QA-1] non-contact magma_cube stays passive; contact/freshHurt/blaze/Nether melees interrupt", () => matrix({
   nonContact: () => qa1NonContact(CR), contact: () => combatCheck(CR, "contact 2.6", { spawn: ["magma_cube", 2.6] }, true), freshHurt: () => combatCheck(CR, "4.6 freshHurt", { spawn: ["magma_cube", 4.6], hurt: true }, true),
   blaze: () => combatCheck(CR, "blaze 5.5 LOS", { spawn: ["blaze", 5.5] }, true), piglinBrute: () => combatCheck(CR, "piglin_brute 3.5", { spawn: ["piglin_brute", 3.5] }, true),
@@ -389,4 +388,4 @@ test("[QA-5] immutable git audit 7063dd3..18b9a61, protected functions, invarian
     ok((b.spent || 0) + (b.gotos || 0) <= 2 && (b.max || 0) <= 2 && (b.count || 0) <= 2 && (b.used || 0) <= 2, "budget ledger " + JSON.stringify(b));
     eq([b.hazard || 0, b.iron?.[0] || 0, b.iron?.[1] || 0], [0, 0, 0], "hazard/iron ledger " + JSON.stringify(b));
   }
-});
+}); });

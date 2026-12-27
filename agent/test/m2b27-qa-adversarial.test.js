@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
@@ -27,7 +27,6 @@ const cell = (x, z = 0, y = 64) => new Vec3(x, y, z);
 const key = p => [p.x, p.y, p.z].join(",");
 const warnings = [];
 const onWarning = w => { if (w.name === "MaxListenersExceededWarning") warnings.push(w.message); };
-process.on("warning", onWarning);
 
 // Keep independent repros running even if the first assertion finds a defect.
 function scenarios(body) {
@@ -230,6 +229,7 @@ async function beat(t, e, run) {
   return out;
 }
 
+describe("m2b27-qa", () => { before(() => process.on("warning", onWarning)); after(() => process.off("warning", onWarning));
 test("[QA-1] #20A dry refill at 40 m, goal budget, lock, 60 s bans and isolation", scenarios(async (check, t, advance) => {
   for (const mode of ["helper", "equipment", "portal"]) await check("1A " + mode, async () => {
     const e = fixture({ mold: mode !== "equipment" });
@@ -542,4 +542,4 @@ test("[QA-5] immutable 428c6d5..a118c6c audit, frozen files, coordinates, EOF an
   assert.doesNotMatch(self, /[ \t]+$/m);
   await flush();
   assert.deepEqual(warnings, []);
-});
+}); });

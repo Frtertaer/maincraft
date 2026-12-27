@@ -1,6 +1,6 @@
 // m2b9 independent adversarial QA for commit c43fd7c (portal.js + clear-run.js).
 // Read-only against agent/src; synthetic worlds and real engine exports.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
@@ -21,7 +21,6 @@ const STAGE_MC = { itemsByName: registry.itemsByName, blocksByName: registry.blo
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const telemetry = { waterEntries: 0, maxGotosPerBeat: 0, ironWear: 0 };
 let q2Course = null;
 
@@ -198,6 +197,7 @@ function beatExec(bot, { teleport = false, moveStep = 4.5 } = {}) {
   };
 }
 
+describe("m2b9-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] farLavaBeacon logs zero complete pass at view-distance=5, throttles incomplete scans 30s, keeps capture", () => {
   function chunkWorld({ radius = 5, lava = [] } = {}) {
     const columns = new Map();
@@ -486,4 +486,4 @@ test("[QA-5] invariants and hygiene: iron wear 0, gotoBudget<=2, 0 water entries
   assert.equal(added.filter((l) => /\b-?\d+,-?\d+,-?\d+\b/.test(l)).length, 0, "QA-5 0 hardcoded seed coordinates in added src lines");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `QA-5 MaxListenersExceededWarning must be 0: ${warnings.join(",")}`);
-});
+}); });

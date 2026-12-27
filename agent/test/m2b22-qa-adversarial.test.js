@@ -1,6 +1,6 @@
 // m2b22 independent adversarial QA for commit b35d897 (dry 1x2 bypass + bounded dry step-down).
 // Strictly additive: real portal.js exports on a synthetic prismarine-world 1.21.1, no src edits.
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -21,7 +21,6 @@ const GRAVITY_RE = /^(gravel|sand|red_sand|suspicious_sand|suspicious_gravel)$/;
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const warnings = [];
 const onWarn = (w) => warnings.push(w?.name || w?.code || "warning");
-process.on("warning", onWarn);
 const norm = (n) => String(n || "").replace(/^minecraft:/, "");
 function makeWorld() {
   const aw = new World(null, null);
@@ -163,6 +162,7 @@ async function runAsc(bot, state, exec, opts = {}) {
   const res = await ascendToSurface(bot, ctx, opts.maxSteps ?? 8, { gotoBudget: budget });
   return { res, budget, logs };
 }
+describe("m2b22-qa", () => { before(() => process.on("warning", onWarn)); after(() => process.off("warning", onWarn));
 test("[QA-1] #19V y=48 void=4 escalated+exhausted: dry step-down, dry 1x2 corridor, stair resumes above y=48", async () => {
   const w = makeWorld();
   w.fill(-2, 44, -2, 5, 55, 2, "stone");
@@ -514,9 +514,8 @@ test("[QA-4] cross-run state isolation and m2b12/m2b7 non-regression", async () 
   }
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-  process.on("warning", onWarn);
 });
-test("[QA-5] immutable git audit 9988baf..b35d897, frozen files, coord literals and hygiene", () => {
+test("[QA-5] immutable git audit 9988baf..b35d897, frozen files, coord literals and hygiene", () => { try { process.on("warning", onWarn);
   const git = (...args) => {
     const r = spawnSync("git", args, { cwd: REPO_ROOT, encoding: "utf8" });
     assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
@@ -546,4 +545,4 @@ test("[QA-5] immutable git audit 9988baf..b35d897, frozen files, coord literals 
   assert.equal(/\bsetTimeout\s*\(/.test(self), false, "no real timer calls in test file");
   process.removeListener("warning", onWarn);
   assert.equal(warnings.filter((w) => w === "MaxListenersExceededWarning").length, 0, `MaxListenersExceededWarning = 0: ${warnings.join(",")}`);
-});
+} finally { process.off("warning", onWarn); } }); });

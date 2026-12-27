@@ -1,5 +1,5 @@
 // m2b71 independent QA. Exercise the public dig, vein and search paths.
-import test, { after } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -13,11 +13,6 @@ import * as E from "../src/stages/nether/equipment.js";
 const eq = assert.deepEqual;
 const warnings = [], ledger = [];
 const warn = w => warnings.push(w.message);
-if (process.listenerCount("warning") < process.getMaxListeners()) process.on("warning", warn);
-after(() => {
-  process.off("warning", warn);
-  eq(warnings, []);
-});
 
 // Keep independent probes running even if another probe finds a regression.
 async function cases(probes) {
@@ -163,6 +158,7 @@ async function threshold(a, b, craft) {
   }
 }
 
+describe("m2b71-qa", () => { before(() => process.on("warning", warn)); after(() => { process.off("warning", warn); eq(warnings, []); });
 test("[QA-1] actual hand, breakage, equal uses, empty tools and recraft boundary", () => cases({
   "18 then 60": async () => checkWear(await wear(E)),
   "iron/stone 60": async () => {
@@ -448,4 +444,4 @@ test("[QA-5] dc79814..8d93379 only, protected files, wear, navigation and hygien
   assert.match(self, /\S\n$/);
   assert.doesNotMatch(self, /[ \t]+\n|\bsetTimeout\s*\(/);
   eq(warnings, []);
-});
+}); });

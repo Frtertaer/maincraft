@@ -1,5 +1,5 @@
 // m2b63-qa independent adversarial suite for pinned author range 95fca6b..358d439 (TEMP_SAME_FAMILY_QA)
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { registerHooks } from "node:module";
@@ -11,9 +11,7 @@ import { Vec3 } from "vec3";
 const v=(x,y,z)=>new Vec3(x,y,z), eq=assert.deepEqual, ok=(b,m)=>assert.ok(b,m), kk=(x,y,z)=>`${x},${y},${z}`;
 const lines=(s)=>(s.endsWith("\n")?s.slice(0,-1):s).split("\n").length;
 const settle=async(n=6)=>{for(let i=0;i<n;i+=1)await flush();};
-const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);}; let warnAttached=false;
-before(()=>{if(process.listenerCount("warning")<process.getMaxListeners()){process.on("warning",onWarn);warnAttached=true;}});
-after(()=>{if(warnAttached)process.off("warning",onWarn);eq(warnings,[]);});
+const warnings=[], onWarn=(w)=>{if(w?.name==="MaxListenersExceededWarning")warnings.push(w.message);};
 const ledger=[];
 function suite(name,run){test(name,async()=>{const fails=[],check=async(label,probe)=>{try{await probe();}catch(e){fails.push(`${label} -> ${e.message}`);}};await run(check);await settle();if(fails.length)assert.fail(fails.join("\n"));});}
 
@@ -182,6 +180,7 @@ async function qa3c(mod){
   return{good,r,w,sc,budget,mm,stands,bp,portalCount};
 }
 
+describe("m2b63-qa", () => { before(() => process.on("warning", onWarn)); after(()=>{process.off("warning",onWarn);eq(warnings,[]);});
 suite("[QA-1] clickUseItem block_place 1.21.1 for flint_and_steel+fire_charge, activateBlock fallback, ray/reach refusal, untouched buckets, legacy",async(check)=>{
   await check("(a) Paper 1.21.1 simulator (write present, use_item rejected): flint_and_steel, fire_charge and +/-0.45 stand offsets send exactly 1 block_place with exact fields + swingArm, 0 activateItem/deactivateItem, 6/6 nether_portal",async()=>{
     const t=await qa1a(E); ok(t.good,`QA-1a bad: ${JSON.stringify(t.cases.map(c=>({item:c.item,off:c.off,good:c.good,r:c.r,writes:c.w.writes.length,acts:c.w.activates,deacts:c.w.deactivates,swings:c.w.swings,portal:c.portalCount})))}`);
@@ -326,4 +325,4 @@ suite("[QA-5] immutable git audit 95fca6b..358d439, anchors, invariants and hygi
     assert.doesNotMatch(self,/git\([^)]*"HEAD"/); assert.doesNotMatch(self,/git\("diff",\s*"358d439"\s*[,)]/);
     for(const m of self.matchAll(/git\("diff"[^)]*\)/g))ok(m[0].includes("base")||m[0].includes("from")||m[0].includes("author"),`unpinned diff: ${m[0]}`);
   });
-});
+}); });
