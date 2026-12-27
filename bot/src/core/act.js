@@ -158,20 +158,25 @@ export class Act {
     this.bot.swingArm();
   }
 
-  /** Fire that burns in the bot's own cells is struck out by hand. On netherrack it never goes out by itself. True when there was one. */
-  async douse() {
-    const { ctx, bot } = this, C = ctx.cells.refresh(), p = bot.entity.position, seen = new Set();
+  /** Cells with fire in them that the body touches. */
+  flames() {
+    const { ctx, bot } = this, C = ctx.cells.refresh(), p = bot.entity.position, out = new Map();
     for (const dy of [0.05, 1, 1.7]) for (const [ox, oz] of [[0, 0], [0.29, 0.29], [-0.29, 0.29], [0.29, -0.29], [-0.29, -0.29]]) {
       const x = Math.floor(p.x + ox), y = Math.floor(p.y + dy), z = Math.floor(p.z + oz), k = `${x},${y},${z}`;
-      if (seen.has(k) || !/^(soul_)?fire$/.test(C.name(x, y, z) ?? "")) continue;
-      seen.add(k);
-      const at = new Vec3(x, y, z);
+      if (!out.has(k) && /^(soul_)?fire$/.test(C.name(x, y, z) ?? "")) out.set(k, new Vec3(x, y, z));
+    }
+    return [...out.values()];
+  }
+  /** Fire that burns in the bot's own cells is struck out by hand. On netherrack it never goes out by itself. True when there was one. */
+  async douse() {
+    const { ctx, bot } = this, list = this.flames();
+    for (const at of list) {
       await bot.lookAt(at.offset(0.5, 0.3, 0.5), true);
       bot._client.write("block_dig", { status: 0, location: at, face: 1, sequence: bot._nextSequence() });
       bot.swingArm();
       await ctx.tick();
     }
-    return seen.size > 0;
+    return list.length > 0;
   }
 
   /** Put a block on top of the one below `pos`, which is above the eyes: clicked at the top of a jump, as a player does. */
