@@ -108,7 +108,11 @@ export class Traveller {
         fails += 1;
         if (fails > 12) return { ok: false, reason: "stuck" };
         if (fails % 4 === 3) await this.unstick();
-      }
+      } else if (!this.handle && /^(alarm|dead|gone|air|budget)$/.test(r.reason)) {
+        // the word of the guard is final. Asked again one tick later it could answer "nothing": mobs are looked for on every other tick,
+        // and so a bot with a zombie at its throat took one step back and forth for a hundred ticks and never drew the sword
+        return { ok: false, reason: r.reason };
+      } else await tick(bot); // a hook said no: without a tick the loop would freeze the whole program
     }
     return { ok: false, reason: "timeout" };
   }
