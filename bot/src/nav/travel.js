@@ -126,7 +126,13 @@ export class Traveller {
     let yaw = null;
     // a wall ahead is no safety either: the body slides along it to the edge beside. With a drop anywhere near only a jump on the spot
     const near = Array.from({ length: 16 }, (_, k) => (k * Math.PI) / 8).some((a) => [0.8, 1.6, 2.4].some((r) => this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r))));
-    for (let n = 0; n < 12 && yaw === null && !near; n += 1) {
+    if (near) {
+      // leaning over an edge even a jump on the spot is a fall: creep back over the cell that carries the body
+      await this.walker.center(c.x, c.z, 0.12, 12);
+      await tick(bot, 2);
+      return;
+    }
+    for (let n = 0; n < 12 && yaw === null; n += 1) {
       const a = Math.random() * Math.PI * 2;
       const safe = [0.8, 1.6, 2.4].every((r) => !this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r)));
       if (safe) yaw = a;

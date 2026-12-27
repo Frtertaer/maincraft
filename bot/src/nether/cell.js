@@ -268,7 +268,7 @@ export class Farm {
     const { S, low } = this.L;
     const C = this.c.cells;
     const inner = (x, z) => Math.abs(x - S.x) <= 1 && Math.abs(z - S.z) <= 1;
-    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW)) !== 0;
+    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW | F.REPL)) !== 0;
     let closed = 0;
     for (let round = 0; round < 12; round++) {
       C.refresh();

@@ -15,6 +15,8 @@ import { Alarm, Dead, Fail } from "./errors.js";
 import { F } from "./cells.js";
 
 const { Vec3 } = vec3;
+/** Passable for a body or a ball: air, a slab, lava, and a flame (water is a wall of its own kind). */
+const gap = (f) => (f & (F.PASS | F.LOW | F.LAVA)) !== 0 || ((f & F.HURT) !== 0 && (f & F.REPL) !== 0);
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const RUN = 3.6;
@@ -120,7 +122,7 @@ export class Nav {
   feet() { const s = startCell(this.bot); return new Vec3(s.x, s.y, s.z); }
 
   go(target, opt) { return this.ctx.spend(`go.${opt?.mode ?? "walk"}`, () => this._go(target, opt)); }
-  async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false, strict = false } = {}) {
+  async _go(target, { mode = "walk", timeout = 6000, until = null, plan = {}, sprint = true, stall = 1800, soft = false, strict = false, tries = undefined } = {}) {
     const c = this.ctx;
     const run = (extra, maxFails) => this.trip.go(onFloor(c.cells.refresh(), target), {
       timeoutMs: timeout * 50, stall: stall * 50, until, maxFails, sprint: sprint && mode === "walk",
@@ -129,7 +131,7 @@ export class Nav {
     const bare = mode === "mole" && c.survive.bare();
     this.mode = mode;
     const lost = () => !r.ok && /^no-(path|progress)$/.test(r.reason);
-    let r = await run(bare ? SOLID : {}, bare ? 1 : undefined);
+    let r = await run(bare ? SOLID : {}, bare ? 1 : tries);
     if (bare && !strict && lost()) r = await run(BARE);
     if (bare && !strict && !soft && lost()) r = await run({});
     this.mode = null;
@@ -162,7 +164,7 @@ export class Nav {
     let ok = true;
     // over a drop there is nothing to lean the wall on: lay its foot against our own floor first
     if (C.refresh().at(cell.x, cell.y, cell.z) & (F.PASS | F.LOW) && C.at(cell.x, cell.y - 1, cell.z) & F.PASS) await act.place(new Vec3(cell.x, cell.y - 1, cell.z));
-    for (const y of [cell.y, cell.y + 1]) if (C.refresh().at(cell.x, y, cell.z) & (F.PASS | F.LOW | F.LAVA)) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
+    for (const y of [cell.y, cell.y + 1]) if (gap(C.refresh().at(cell.x, y, cell.z))) ok = (await act.place(new Vec3(cell.x, y, cell.z))) && ok;
     return ok;
   }
   /** Wall in the current cell: sides, floor, roof. */
@@ -176,7 +178,7 @@ export class Nav {
     // the side the danger comes from goes up first
     const side = from ? [...DIRS].sort((a, b) => b[0] * (from.x - p.x) + b[1] * (from.z - p.z) - a[0] * (from.x - p.x) - a[1] * (from.z - p.z)) : DIRS;
     for (const [dx, dz] of side) ok = (await this.plug(new Vec3(f.x + dx, f.y, f.z + dz))) && ok;
-    const open = (y) => C.refresh().at(f.x, y, f.z) & (F.PASS | F.LOW | F.LAVA);
+    const open = (y) => gap(C.refresh().at(f.x, y, f.z));
     if (open(f.y - 1)) ok = (await act.place(new Vec3(f.x, f.y - 1, f.z))) && ok;
     if (open(f.y + 2) && !(await act.place(new Vec3(f.x, f.y + 2, f.z), { tries: 1 }))) {
       // open sky: a block on top of one wall, put there in a jump, then the roof leans on it
@@ -203,7 +205,7 @@ export class Nav {
   sealed() {
     const C = this.ctx.cells.refresh();
     const f = this.feet();
-    const open = (x, y, z) => (C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA)) !== 0;
+    const open = (x, y, z) => gap(C.at(x, y, z));
     return !DIRS.some(([dx, dz]) => open(f.x + dx, f.y, f.z + dz) || open(f.x + dx, f.y + 1, f.z + dz)) && !open(f.x, f.y + 2, f.z) && !open(f.x, f.y - 1, f.z);
   }
 }

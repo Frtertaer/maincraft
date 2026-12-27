@@ -10,7 +10,7 @@ import { HARD, TOOLSTONE } from "../core/inv.js";
 import { canMakePick, digsLeft, parry } from "./roam.js";
 const { Vec3 } = vec3;
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-const OPEN = F.PASS | F.LOW | F.LAVA;
+const OPEN = F.PASS | F.LOW | F.LAVA | F.REPL; // fire in the next cell is a hole in the wall like any other: one run died behind it, three hits through the flames
 
 /** Ticks since a blaze lit up, 0 when it is dark. It burns for three seconds before it shoots. */
 export function burning(c, e) {

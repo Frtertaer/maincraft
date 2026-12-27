@@ -77,7 +77,7 @@ export function install(c) {
         if (!ok && c.inv.countBlocks() >= 6) { how = "walls"; ok = await hull(c); }
         for (let t = 0, calm = 0, h = c.bot.health; ok && t < 400 && calm < 60; t++) {
           calm = c.bot.entities[e.id]?.isValid && aims(c, e) ? 0 : calm + 1;
-          await c.tick();
+          if (!(await c.act.douse())) await c.tick();
           if (c.bot.health < h - 1) { h = c.bot.health; if (faces(c).length && !(await hull(c))) break; } // a hole in the wall: mend it at once
           h = Math.max(h, c.bot.health);
         }
@@ -242,7 +242,7 @@ export async function cover(c, run = true) {
   if (pressed(c)) return "pressed";
   const f = nav.feet();
   C.refresh();
-  const open = (x, y, z) => +!!(C.at(x, y, z) & (F.PASS | F.LOW));
+  const open = (x, y, z) => +!!(C.at(x, y, z) & (F.PASS | F.LOW | F.REPL));
   const count = (f) => SIDES.reduce((n, [dx, dz]) => n + open(f.x + dx, f.y, f.z + dz) + open(f.x + dx, f.y + 1, f.z + dz), 0) + open(f.x, f.y + 2, f.z);
   const holes = count(f);
   if (holes <= 4 && c.inv.countBlocks() > holes && (await nav.bunker())) return true;
@@ -266,7 +266,7 @@ export async function cover(c, run = true) {
 async function backIn(c) {
   const { nav } = c;
   const C = c.cells.refresh();
-  const rock = (x, y, z) => !(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA));
+  const rock = (x, y, z) => !(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA | F.REPL));
   const inside = (x, y, z) => {
     if (!nav.isTunnel(x, y, z) || !(C.at(x, y - 1, z) & F.STAND) || !rock(x, y + 2, z)) return false;
     let own = 0;
@@ -278,7 +278,7 @@ async function backIn(c) {
     return own <= 2;
   };
   const f = nav.feet();
-  if (!inside(f.x, f.y, f.z) && !(await nav.go({ h: () => 0, done: inside }, { mode: "walk", timeout: 140, stall: 100, soft: true, plan: { maxNodes: 1500, canDig: false, canPlace: false, extra: (x, y, z) => (Math.abs(x - f.x) + Math.abs(z - f.z) > 14 ? 500 : 0) } }))) return false;
+  if (!inside(f.x, f.y, f.z) && !(await nav.go({ h: () => 0, done: inside }, { mode: "walk", timeout: 140, stall: 100, soft: true, tries: 0, plan: { maxNodes: 1500, canDig: false, canPlace: false, extra: (x, y, z) => (Math.abs(x - f.x) + Math.abs(z - f.z) > 14 ? 500 : 0) } }))) return false;
   return nav.bunker();
 }
 

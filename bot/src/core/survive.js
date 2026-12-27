@@ -382,7 +382,12 @@ export class Survive {
     const c = this.ctx;
     if (!c.nav.sealed() && c.inv.countBlocks() >= 4) await c.nav.bunker();
     const t0 = c.ticks;
+    let hp = c.bot.health;
     while (c.ticks - t0 < max) {
+      await c.act.douse();
+      // hit through a hole in the wall: shut it, sitting still under fire was the end of two runs
+      if (c.bot.health < hp - 1.5 && !c.nav.sealed() && c.inv.countBlocks() >= 2) await c.nav.bunker();
+      hp = c.bot.health;
       if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
       if (c.ticks - t0 >= min && c.bot.health >= to) break;
       if (c.bot.food < 17 && !c.inv.food()) break;
