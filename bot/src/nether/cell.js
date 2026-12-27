@@ -840,6 +840,8 @@ export class Farm {
         const { S } = this.L, q = e.position;
         c.journal.log("cell", { what: "rod", at: [q.x - S.x - 0.5, q.y - S.y, q.z - S.z - 0.5].map((v) => +v.toFixed(1)).join("/"), v: e.velocity ? [e.velocity.x, e.velocity.y, e.velocity.z].map((v) => +v.toFixed(2)).join("/") : "", kills: this.f.stats.kills });
       }
+      // the last ones wanted lie there: nothing else counts any more. One run fought on for a thousand ticks beside its seventh rod, and died hungry on the way home
+      if (drops.length >= missing && bot.health >= 8 && !this.f.underFire() && c.ticks - Math.max(...drops.map((e) => e.seenAt)) > (this.below() ? 160 : 12)) return "collect";
       if (bot.health < 12.5) return "weak"; // one hit and the fire after it take eight
       if (starving(c, enoughHearts(c))) return "weak"; // hearts do not come back any more, and the way home takes some
       const did = this.f.douse() ? "wait" : this.f.step();
@@ -1053,6 +1055,7 @@ Farm.prototype.heal = async function heal() {
     await c.tick(this.f.busy ? 1 : 10);
   }
   // hearts do not come back any more: home for meat, the cage does not run away
+  if (starving(c, enoughHearts(c)) && this.drops().length && !this.lastly) { this.lastly = true; try { await this.collect(); } finally { this.lastly = false; } if (this.need() <= 0) return; }
   if (starving(c, enoughHearts(c))) { c.remember({ supper: true }); await this.seal(); throw new Fail("hungry", `hp ${c.bot.health.toFixed(1)} food ${c.bot.food}`); }
 };
 const S0 = (cell) => ({ x: cell.L.S.x + 0.5, y: cell.L.S.y, z: cell.L.S.z + 0.5 });

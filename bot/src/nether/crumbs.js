@@ -31,6 +31,7 @@ export function strew(c) {
 /** Back along the marks. True when the first of them is reached, false when the way is lost. */
 export async function back(c) {
   let lost = 0;
+  c.tube = true; // what has been shot out of the walls since is put back on the way
   for (;;) {
     const list = c.memory.crumbs ?? [], p = c.where();
     if (list.length < 2) return list.length === 1 && d3(list[0], p) < 8;
