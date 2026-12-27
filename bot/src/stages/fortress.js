@@ -1,0 +1,173 @@
+/**
+ * Find a fortress with the eyes and a blaze spawner in it. Start: in the Nether with a pickaxe and blocks.
+ * Result: c.memory.spawner, a spawner block that the bot has seen among nether bricks.
+ */
+import vec3 from "vec3";
+import { Fail } from "../core/errors.js";
+import { goal } from "../core/nav.js";
+import { balcony, heed, install, ledge, leg, peek, picks, windows } from "../nether/roam.js";
+import { rodsLike, RODS } from "./rods.js";
+const { Vec3 } = vec3;
+
+const BRICK = ["nether_bricks", "nether_brick_fence", "nether_brick_stairs"];
+const STEP = 208; // the bot sees about 80 blocks to each side of its way, a fortress is wider than that
+
+export default {
+  name: "fortress",
+  budget: 48000,
+  attempts: 12,
+  done: (c) => !!c.memory.spawner || rodsLike(c) >= RODS || !!c.memory.eyesPlaced,
+  ready: (c) => (c.dimension !== "nether" ? "not_in_nether" : !c.inv.has(/_pickaxe$/) ? "no_pickaxe" : true),
+
+  async run(c) {
+    install(c);
+    const m = c.memory;
+    const here = c.nav.feet();
+    if (!m.netherHome) c.remember({ netherHome: { x: here.x, y: here.y, z: here.z } });
+    await picks(c);
+    look(c);
+    if (spawner(c)) return true;
+    const bricks = c.sight.known(BRICK, { limit: 4000, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) });
+    if (bricks.length >= 6) return inspect(c, bricks);
+    if (m.fortHint && !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - m.fortHint.x, f.z - m.fortHint.z) < 130)) return inspect(c, [m.fortHint, ...bricks]);
+    return explore(c);
+  },
+};
+
+/** A wide look around: the common scan sees 64 blocks and runs once a second. */
+const CAGE = new Set(["spawner"]);
+const SIGNS = new Set([...BRICK, "polished_blackstone_bricks", "gilded_blackstone"]);
+function look(c) {
+  c.sight.scan({ range: 96, rays: 60, only: CAGE }); // one block among thousands of bricks needs its own turn
+  c.sight.scan({ range: 96, rays: 700, only: SIGNS });
+  const met = (c.metBlazes ??= new Set());
+  for (const e of Object.values(c.bot.entities)) if (e.name === "blaze" && !met.has(e.id) && c.survive.canSee(e)) { met.add(e.id); heed(c, e.position); }
+  // blazes and wither skeletons live nowhere else
+  if (c.memory.fort || c.memory.fortHint) return;
+  const e = Object.values(c.bot.entities).find((q) => /^(blaze|wither_skeleton)$/.test(q.name ?? "") && c.survive.canSee(q));
+  if (e) c.remember({ fortHint: { x: Math.floor(e.position.x), y: Math.floor(e.position.y), z: Math.floor(e.position.z) } });
+}
+
+function spawner(c) {
+  const list = c.sight.known("spawner").filter((p) => bricksAround(c, p) >= 12 && !(c.memory.badSpawners ?? []).some((b) => b.x === p.x && b.y === p.y && b.z === p.z));
+  if (!list.length) return false;
+  // two spawners side by side feed on each other's blazes: take a lonely one if there is a choice
+  const near = (p) => list.some((q) => q !== p && Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 16);
+  const best = list.find((p) => !near(p)) ?? list[0];
+  c.remember({ spawner: { x: best.x, y: best.y, z: best.z } });
+  c.journal.log("fortress", { what: "spawner", at: [best.x, best.y, best.z], from: c.where() });
+  return true;
+}
+function bricksAround(c, p) {
+  const C = c.cells.refresh();
+  let n = 0;
+  for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) for (let dy = -1; dy <= 1; dy++) if (/^nether_brick/.test(C.name(p.x + dx, p.y + dy, p.z + dz))) n++;
+  return n;
+}
+
+/** Walk along the fortress: always to the seen bricks that are farthest from every place already looked from. */
+async function inspect(c, bricks) {
+  const m = c.memory;
+  if (!m.fort) { c.remember({ fort: { x: bricks[0].x, z: bricks[0].z, from: [] } }); c.journal.log("fortress", { what: "seen", at: [bricks[0].x, bricks[0].y, bricks[0].z], from: c.where() }); }
+  const from = m.fort.from;
+  const me = c.nav.feet();
+  from.push({ x: me.x, y: me.y, z: me.z });
+  c.remember({ fort: m.fort });
+  const fresh = (p) => Math.min(...from.map((q) => Math.hypot(p.x - q.x, (p.y - q.y) * 1.5, p.z - q.z)));
+  // several places at once: the nearest by the look of it may hang over an abyss
+  const pick = (list, gap) => {
+    const rated = list.map((p) => ({ p, f: fresh(p) })).filter((q) => q.f >= gap).map(({ p, f }) => ({ p, s: f - Math.hypot(p.x - me.x, p.z - me.z) * 0.6 })).sort((a, b) => b.s - a.s);
+    const out = [];
+    for (const { p } of rated) { if (out.length === 10) break; if (!out.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 10)) out.push(p); }
+    return out;
+  };
+  const near = (list, gap) => list.filter((p) => fresh(p) >= gap).sort((p, q) => dist(p, me) - dist(q, me)).slice(0, 12);
+  // order: where blazes were seen or heard; one look at the whole from a height; then along the walls, nearest first
+  let gap = 0, how = "blaze";
+  let goals = (m.fort.blazes ?? []).filter((q) => !q.done);
+  if (goals.length) goals = [goals.sort((p, q) => dist(p, me) - dist(q, me))[0]];
+  else if (from.length <= 2 && (goals = pick(bricks, 34)).length) { gap = 30; how = "high"; }
+  else for (gap of [22, 14]) { how = "along"; goals = near(bricks, gap); if (goals.length) break; }
+  if (!goals.length) {
+    how = "ring";
+    // nothing new in sight: go round the seen part, near ring first
+    const mx = bricks.reduce((q, b) => q + b.x, 0) / bricks.length, mz = bricks.reduce((q, b) => q + b.z, 0) / bricks.length;
+    const ring = [];
+    for (const r of [34, 68]) for (let k = 0; k < 8; k++) ring.push({ x: Math.round(mx + r * Math.cos((k * Math.PI) / 4)), y: bricks[0].y, z: Math.round(mz + r * Math.sin((k * Math.PI) / 4)), r });
+    const next = ring.filter((p) => from.every((q) => Math.hypot(p.x - q.x, p.z - q.z) > 18)).sort((a, b) => a.r - b.r || Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0];
+    if (next) goals.push(next);
+  }
+  if (!goals.length || from.length > 45) {
+    c.journal.log("fortress", { what: "empty", looks: from.length });
+    c.remember({ emptyForts: [...(m.emptyForts ?? []), { x: m.fort.x, z: m.fort.z }], fort: null, fortHint: null });
+    return true;
+  }
+  let lastLook = 0;
+  const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };
+  // a cage in the open is seen from a ledge above it; one that is walled in by rock only through a hole beside it
+  const target = how === "high" ? vantage(c, goals, from, gap) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : 8)));
+  const ok = await leg(c, target, { timeout: 1500, until: found });
+  const again = () => { lastLook = -99; return found(); };
+  if (!found() && how === "high") await balcony(c, again);
+  if (!found()) await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: 3 }));
+  if (how === "blaze") { goals[0].tries = (goals[0].tries ?? 0) + 1; goals[0].done = ok || goals[0].tries >= 2; }
+  c.journal.log("fortress", { what: "look", from: c.where(), how, ok, bricks: bricks.length, gap, cage: found() });
+  if (!ok && c.nav.feet().distanceTo(me) < 5) for (const p of goals) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
+  return true;
+}
+
+/** Cells at the edge of open space, higher than the bricks and not far from them. */
+function vantage(c, places, from, gap) {
+  const C = c.cells.refresh();
+  const flat = (x, z, p) => Math.max(0, Math.hypot(x - p.x, z - p.z) - 20) * 3.6;
+  return {
+    h: (x, y, z) => Math.min(...places.map((p) => flat(x, z, p) + Math.max(0, p.y + 5 - y) * 5)),
+    done: (x, y, z) => places.some((p) => { const d = Math.hypot(x - p.x, z - p.z); return y >= p.y + 5 && y <= p.y + 40 && d <= 26 && d >= (y - p.y) * 0.3; }) && from.every((q) => Math.hypot(x - q.x, y - q.y, z - q.z) >= gap) && ledge(C, x, y, z).length > 0,
+  };
+}
+
+const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+
+/** No bricks in sight: go round the place of arrival in a widening square. */
+async function explore(c) {
+  const m = c.memory;
+  const legs = m.legs ?? 0;
+  if (legs > 60) throw new Fail("no_fortress");
+  const w = corner(legs);
+  const to = { x: m.netherHome.x + w.x * STEP, z: m.netherHome.z + w.z * STEP };
+  const me = c.nav.feet();
+  let last = 0;
+  const seen = () => { if (c.ticks - last >= 20) { last = c.ticks; look(c); } return c.sight.known(BRICK, { limit: 12, filter: (p) => !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130) }).length >= 6 || !!m.fortHint; };
+  // out of the tunnel a window every 20 blocks or so, wherever there is something to look at
+  const lookout = () => {
+    const p = c.nav.feet();
+    if (Math.hypot(p.x - (c.looked?.x ?? 1e9), p.z - (c.looked?.z ?? 1e9)) < 18 || !c.bot.entity.onGround) return false;
+    return windows(c, { rock: 3, min: 20 }).length > 0;
+  };
+  const ok = await leg(c, level(goal.xz(to, 24)), { timeout: 1800, until: () => seen() || lookout() });
+  const now = c.nav.feet();
+  if (!seen() && lookout()) {
+    await peek(c, () => { last = -99; return seen(); }, windows(c, { rock: 3, min: 20 }).slice(0, 2));
+    c.looked = { x: now.x, z: now.z };
+    if (Math.hypot(now.x - to.x, now.z - to.z) > 26) return true;
+  }
+  c.legTicks = (c.legTicks ?? 0) + (Math.hypot(now.x - me.x, now.z - me.z) < 24 ? 1 : 0);
+  if (seen() || Math.hypot(now.x - to.x, now.z - to.z) <= 26 || c.legTicks >= 4) {
+    if (!seen()) c.remember({ legs: legs + 1 });
+    c.legTicks = 0;
+  }
+  if (!ok) c.journal.log("fortress", { what: "leg", n: legs, to: [to.x, to.z], left: Math.round(Math.hypot(now.x - to.x, now.z - to.z)) });
+  return true;
+}
+/** Fortresses stand at 48 to 75: from the caves by the lava sea they are not seen, so the way goes at their height. */
+const level = (g) => ({ done: g.done, h: (x, y, z) => g.h(x, y, z) + Math.max(0, Math.abs(y - 72) - 9) * 8 });
+
+/** n-th corner of a square spiral around zero. */
+export function corner(n) {
+  let x = 0, z = 0, dx = 1, dz = 0, run = 1, done = 0, turns = 0;
+  for (let i = 0; i <= n; i++) {
+    x += dx; z += dz;
+    if (++done === run) { done = 0; [dx, dz] = [-dz, dx]; if (++turns % 2 === 0) run++; }
+  }
+  return { x, z };
+}

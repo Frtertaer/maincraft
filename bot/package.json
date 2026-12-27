@@ -1,0 +1,15 @@
+{
+  "name": "maincraft-mole",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A small Minecraft bot that lives in tunnels: honest survival clear, stage by stage",
+  "type": "module",
+  "main": "src/main.js",
+  "scripts": { "start": "node src/main.js" },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "minecraft-data": "^3.99.0",
+    "mineflayer": "^4.33.0",
+    "vec3": "^0.1.10"
+  }
+}

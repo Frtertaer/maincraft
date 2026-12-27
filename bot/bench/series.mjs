@@ -1,0 +1,44 @@
+/**
+ * Debug series on accelerated worlds: node bench/series.mjs --seeds 1001-1008 --until iron [--lanes 2] [--minutes 60] [--hardcore 1] [--show 1]
+ * --show prints the end of the journal of every world that did not make it (for GitHub Actions, where only logs are kept).
+ * Prints one line per world and the reasons of the failures. Official numbers come from tools/live/run.mjs.
+ */
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+const a = Object.fromEntries(process.argv.slice(2).join(" ").split("--").filter(Boolean).map((s) => s.trim().split(/[ =]/)));
+const seeds = a.seeds.split(",").flatMap((s) => { const [x, y] = s.split("-").map(Number); return y ? Array.from({ length: y - x + 1 }, (_, i) => x + i) : [x]; });
+const until = a.until ?? "iron", lanes = Number(a.lanes ?? 2), minutes = a.minutes ?? "60", root = process.env.RUNS ?? "/home/claude/srv/runs";
+const here = new URL(".", import.meta.url).pathname;
+const rows = [];
+const run = (seed, lane) => new Promise((res) => {
+  const p = spawn(`${here}try.sh`, [String(seed), String(Number(a.port ?? 25650) + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
+  p.on("exit", () => {
+    let r = {}, deaths = [], close = [];
+    try {
+      const log = readFileSync(`${root}/${until}-${seed}/journal.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      r = log.findLast((e) => e.type === "run.end") ?? {};
+      deaths = log.filter((e) => e.type === "death").map((e) => `${e.stage}@${e.tick}: ${e.by}`);
+      // near misses tell where the next death will be
+      let stage = "";
+      for (const e of log) { stage = e.stage ?? stage; if (/^(alarm|survive)$/.test(e.type) && e.hp <= 7) { const w = `${stage}: ${e.kind ?? e.what} ${e.name ?? e.mob ?? e.mobs ?? ""}`.trim(); if (!close.some((q) => q.startsWith(w))) close.push(`${w} hp ${e.hp}@${e.tick}`); } }
+    } catch (e) { r = { reason: `no_log ${e.message.slice(0, 60)}` }; }
+    const at = Object.entries(r.stages ?? {}).map(([k, v]) => `${k} ${v.doneAt ?? "-"}`).join(", ");
+    const fails = Object.entries(r.stages ?? {}).flatMap(([k, v]) => Object.entries(v.fails).map(([f, n]) => `${k}:${f}x${n}`)).join(" ");
+    const row = { seed, ok: !!r.ok, stage: r.stage, reason: r.reason ?? "", minutes: +((r.ticks ?? 0) / 1200).toFixed(1), at, deaths, fails, close: close.slice(0, 8), error: r.error?.slice(0, 200) };
+    rows.push(row);
+    console.log(JSON.stringify(row));
+    res();
+  });
+});
+await Promise.all(Array.from({ length: lanes }, async (_, lane) => { while (seeds.length) await run(seeds.shift(), lane); }));
+if (a.show) for (const r of rows.filter((x) => !x.ok || x.deaths.length)) {
+  console.log(`\n===== ${r.seed} ${r.reason}`);
+  try {
+    const lines = readFileSync(`${root}/${until}-${r.seed}/journal.jsonl`, "utf8").trim().split("\n");
+    const cut = r.deaths.length ? lines.findIndex((l) => l.includes('"type":"death"')) + 1 : lines.length;
+    for (const l of lines.slice(Math.max(0, cut - 45), cut)) console.log(l.slice(0, l.includes("\"type\":\"death\"") ? 2600 : 700));
+  } catch (e) { console.log(String(e.message)); try { console.log(readFileSync(`${root}/${until}-${r.seed}/bot.log`, "utf8").slice(-3000)); } catch { console.log("no bot.log"); } }
+}
+const ok = rows.filter((r) => r.ok).length;
+console.log(`TOTAL ${ok}/${rows.length} reached ${until}, deaths ${rows.reduce((s, r) => s + r.deaths.length, 0)}`);
+writeFileSync(`${root}/series-${until}-${Date.now()}.json`, JSON.stringify(rows, null, 1));

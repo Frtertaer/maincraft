@@ -1,0 +1,79 @@
+name: Bot debug series
+
+# Отладочные серии нового бота на ускоренном Paper: много новых миров за несколько минут.
+# Запуск: пуш в claude/bot-**, если изменился bot/bench/plan.json и поле branch в нём совпадает с веткой.
+# Официальные доли считает live-bot.yml на обычной скорости.
+
+on:
+  push:
+    branches: ['claude/bot-**']
+    paths: ['bot/bench/plan.json']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bot-series-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: bot/bench
+      - id: m
+        run: |
+          node -e '
+            const p = JSON.parse(require("fs").readFileSync("bot/bench/plan.json", "utf8"));
+            const inc = [];
+            if (p.branch === process.env.GITHUB_REF_NAME) for (const j of p.jobs) for (let s = j.from, k = 1; s <= j.to; s += j.perMachine, k++)
+              inc.push({ name: `${j.name}-${k}`, args: `--seeds ${s}-${Math.min(j.to, s + j.perMachine - 1)} --until ${j.until} --lanes ${j.lanes ?? 2} --minutes ${j.minutes ?? 60} --rate ${j.rate ?? 100} --show 1${j.hardcore ? " --hardcore 1" : ""}` });
+            console.log("matrix=" + JSON.stringify({ include: inc }));' >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    if: needs.plan.outputs.matrix != '{"include":[]}'
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 14
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Packages
+        working-directory: bot
+        run: npm ci --no-audit --no-fund --ignore-scripts --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Series
+        env:
+          ARGS: ${{ matrix.args }}
+          PAPER_BASE: ${{ github.workspace }}/srv/base
+          WORLDS: ${{ github.workspace }}/srv/worlds
+          RUNS: ${{ github.workspace }}/srv/runs
+        run: |
+          mkdir -p srv/runs
+          bot/bench/base.sh "$PAPER_BASE"
+          node bot/bench/series.mjs $ARGS | tee series.log
+          grep -E '^(\{|TOTAL)' series.log >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bot-${{ matrix.name }}
+          path: |
+            srv/runs/*/journal.jsonl
+            srv/runs/*/bot.log
+            srv/runs/*/server/server.log
+          retention-days: 7
