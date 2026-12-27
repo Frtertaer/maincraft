@@ -2,6 +2,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
+import { back } from "../nether/crumbs.js";
 const { Vec3 } = vec3;
 
 export default {
@@ -11,6 +12,8 @@ export default {
   ready: (c) => (c.memory.netherPortal ? true : "no_portal_known"),
   async run(c) {
     const p = c.memory.netherPortal;
+    // the own tunnel first (nether/crumbs.js): a straight walk over the caves is a bridge under ghasts
+    if (!c.lostWay && (c.memory.crumbs?.length ?? 0) > 1 && c.nav.feet().distanceTo(new Vec3(p.x, p.y, p.z)) > 8) { await back(c); c.lostWay = true; return true; }
     await c.nav.go(goal.near(p, 2), { timeout: 18000, stall: 2400 });
     const C = c.cells.refresh();
     // the bot's own hut may stand in front of it, so what is not in sight is looked for where it was left

@@ -22,7 +22,7 @@ export function mark(list, p) {
 export function strew(c) {
   let n = 0;
   c.bot.on("physicsTick", () => {
-    if (++n % 10 || c.dimension !== "nether" || !c.memory.netherPortal || c.memory.netherDone || !c.bot.entity?.onGround) return;
+    if (++n % 10 || c.dimension !== "nether" || !c.memory.netherPortal || !c.bot.entity?.onGround) return;
     const list = c.memory.crumbs ?? [], next = mark(list, c.where());
     if (next !== list) c.remember({ crumbs: next.slice(0, 600) });
   });
