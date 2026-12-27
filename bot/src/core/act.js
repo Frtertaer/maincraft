@@ -74,6 +74,15 @@ export class Act {
     return false;
   }
 
+  eyeWet() { const e = this.eye(); return !!(this.ctx.cells.at(Math.floor(e.x), Math.floor(e.y), Math.floor(e.z)) & F.WATER); }
+  /** Afloat with air right over the water: held up, the head stays in it. */
+  buoyant() {
+    const b = this.bot.entity, C = this.ctx.cells;
+    if (!b.isInWater || b.onGround) return false;
+    const x = Math.floor(b.position.x), z = Math.floor(b.position.z);
+    for (let y = Math.floor(b.position.y), n = 0; n < 4; y++, n++) { const f = C.at(x, y, z); if (f & F.WATER) continue; return !!(f & F.PASS); }
+    return false;
+  }
   /** Dig one block (and whatever falls into its place). True when the cell is passable afterwards. */
   dig(pos, opt) { return this.ctx.spend("dig", () => this._dig(pos, opt)); }
   async _dig(pos, { mustHarvest = false, tool } = {}) {
@@ -98,6 +107,8 @@ export class Act {
       await bot.lookAt(face.point, true);
       let ticks = C.digTicks(s, bot.heldItem);
       if (!Number.isFinite(ticks)) return false;
+      const lift = ticks > 0 && this.buoyant();
+      if (lift) { bot.setControlState("jump", true); for (let t = 0; t < 25 && this.eyeWet(); t++) await ctx.tick(); }
       if (ticks > 0) {
         if (!bot.entity.onGround) ticks *= 5;
         const eye = this.eye();
@@ -112,7 +123,10 @@ export class Act {
         const hp = bot.health;
         try {
           for (const t0 = ctx.ticks; ctx.ticks - t0 < ticks; ) {
+            // whoever works afloat and keeps still sinks, and with the head under water the block takes five times longer than the breath
+            if (lift) bot.setControlState("jump", true);
             await ctx.tick();
+            if ((bot.oxygenLevel ?? 20) < 5 && ctx.survive.step !== "surface" && ticks - (ctx.ticks - t0) > 20 && this.eyeWet()) { bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 }); return false; }
             // a long dig behind the wall while somebody bites from the back: let go and turn round
             if (bot.health < hp - 1 && ctx.survive.step === "retreat" && ticks - (ctx.ticks - t0) > 8) { bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 }); return false; }
             if ((ctx.ticks - t0) % 6 === 5) bot.swingArm();
@@ -120,7 +134,7 @@ export class Act {
         } catch (e) {
           bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 });
           throw e;
-        }
+        } finally { if (lift) bot.setControlState("jump", false); }
         bot._client.write("block_dig", { status: 2, location: pos, face: dir, sequence: seq() });
       }
       let gone = false;

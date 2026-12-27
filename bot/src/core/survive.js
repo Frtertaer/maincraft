@@ -407,6 +407,9 @@ export class Survive {
 
   /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
+    if (await this.up()) await this.dryOut();
+  }
+  async up() {
     this.step = "surface";
     const c = this.ctx, { bot } = c;
     // a flooded cave under the ground: another way round next time
@@ -426,11 +429,11 @@ export class Survive {
       await c.tick();
     }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0 } }); // every tick counts now, not the danger of diving
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0, breath: 110 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health, at: c.where() });
-    if (ok()) await this.dryOut();
+    return ok();
   }
   /**
    * Air, and straight back down to the same flooded hole: sixteen times in a row, until the stage gave up or the bot drowned (seven
@@ -446,8 +449,13 @@ export class Survive {
     const dry = (x, y, z) => { for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const dy of [-1, 0, 1]) if (C.at(x + dx, y + dy, z + dz) & F.WATER) return false; return !!(C.at(x, y - 1, z) & F.STAND); };
     const far = (x, z) => Math.hypot(x + 0.5 - x0, z + 0.5 - z0);
     const target = { done: (x, y, z) => far(x, z) >= 17 && dry(x, y, z), h: (x, y, z) => Math.max(0, 17 - far(x, z)) * 4 };
-    let went = await c.nav.go(target, { timeout: 900, stall: 300, soft: true, plan: { maxNodes: 30000, swim: 8, dive: 60 } });
-    if (!went) went = await c.nav.go(target, { mode: "mole", timeout: 1500, stall: 400, soft: true, plan: { maxNodes: 40000 } });
+    // the alarms are off in here, and "surface" tells the guard that somebody looks after the air: nobody did, and one drowned on the way to dry land
+    let went = false;
+    for (let k = 0; k < 5 && !went; k++) {
+      this.step = "dry";
+      went = await c.nav.go(target, k % 2 ? { mode: "mole", timeout: 1500, stall: 400, soft: true, plan: { maxNodes: 40000 } } : { timeout: 900, stall: 300, soft: true, plan: { maxNodes: 30000, swim: 8, dive: 60 } });
+      if ((c.bot.oxygenLevel ?? 20) < 14 && this.headWet() && !(await this.up())) break;
+    }
     c.journal.log("survive", { what: "dry", ok: !!went, from: [Math.round(x0), Math.round(z0)], at: c.where() });
   }
   async outOfLava() {

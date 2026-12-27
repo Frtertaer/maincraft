@@ -112,6 +112,8 @@ export async function findPath(bot, start, goal, opts = {}) {
   const cave = opts.cave ?? 0;
   const openAir = opts.openAir ?? 0;
   const SWIM = opts.swim ?? SWIM_COST;
+  // a block that takes longer than the breath is never through: up for air, and the next try starts from nothing. Sixteen times in a row, or once too often
+  const breath = opts.breath ?? 60;
   const under = opts.dive ?? 25; // голова под водой: воздух кончается, утопленники рядом; плывём по поверхности
   // кто уже в воде, тому копать у воды не страшно: иначе из подводной ямы не выйти
   const wetDig = g.f(start.x, start.y, start.z) & F.WATER ? 40 : opts.wet ?? 40;
@@ -260,7 +262,8 @@ export async function findPath(bot, start, goal, opts = {}) {
 
     const hereF = g.f(x, y, z);
     const wet = !!(hereF & F.WATER);
-    const headWet = wet && !!(g.f(x, y + 1, z) & F.WATER);
+    // a swimmer under a ceiling has his head in the water as well
+    const lid = g.f(x, y + 1, z), headWet = wet && (!!(lid & F.WATER) || !(lid & (F.PASS | F.LOW)));
     const slow = floorSlow(x, y, z);
     const stock = blocks - B[i];
     const high = raised(x, y, z);
@@ -269,7 +272,7 @@ export async function findPath(bot, start, goal, opts = {}) {
 
     // под водой копается впятеро дольше, на плаву ещё впятеро: дешёвый на бумаге ход вверх топил бота
     const wk = (headWet ? 5 : 1) * (wet && !grounded ? 5 : 1);
-    const cl = wk === 1 ? clear : (a, b, e) => { const v = clear(a, b, e); return g.f(a, b, e) & (F.PASS | F.LOW) ? v : v * wk; };
+    const cl = wk === 1 ? clear : (a, b, e) => { const v = clear(a, b, e); return g.f(a, b, e) & (F.PASS | F.LOW) ? v : headWet && (v / digK) * wk > breath ? Infinity : v * wk; };
     // клетка над головой, в которую поднимаются: кувшинка, ковёр и плита снизу держат, как потолок
     const over = (x, y, z) => {
       const f = g.f(x, y, z);
