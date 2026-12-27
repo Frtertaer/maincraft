@@ -4,6 +4,7 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
+import { tunnelEscapeStep } from "./tunnel-escape.js";
 
 const FORTRESS_BLOCK_RE = /^nether_brick/;
 const EXPLORER_RING = [56, 72, 88, 112];
@@ -217,12 +218,13 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
   }
   return { reached, exhausted: !reached && qi >= queue.length, cells };
 }
-function scoutBfsAlt(cells, bot, me, slot, ledgeLock) {
+function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null) {
   let best = null, bestD = -Infinity;
   for (const c of cells) {
     const cx = c.x + 0.5, cz = c.z + 0.5, dx = cx - me.x, dz = cz - me.z, d = Math.hypot(dx, dz);
     if (d < 2.5 || (ledgeLock && d > 5)) continue;
     if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
+    if (zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) continue;
     if (scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
     if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; }
   }
@@ -234,15 +236,21 @@ function scoutLedgeTrapped(bot, me) {
   if (!footing) return false;
   for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, ux = Math.cos(th), uz = Math.sin(th); if (!scoutCliffColumn(bot, Math.floor(me.x + ux * 2.0), y, Math.floor(me.z + uz * 2.0))) return false; }
   return true; }
-async function scoutGoto(bot, ctx, target, timeoutMs, locked = false) {
+async function scoutGoto(bot, ctx, target, timeoutMs, locked = false, opts = {}) {
+  const options = locked && typeof locked === "object" ? locked : (opts && typeof opts === "object" ? opts : {});
+  const lock = locked === true || options.locked === true;
   const gb = ctx?.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), limit = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2;
   if (gb && spent >= limit) return { ok: false, message: "goto budget spent" };
   const mv = bot?.pathfinder?.movements, prevCanDig = mv?.canDig, prevLock = bot._cliffSneakLock;
   if (gb) gb.count = spent + 1;
-  if (locked) bot._cliffSneakLock = true; if (mv) mv.canDig = false;
-  try { return await controlled(ctx.control, ctx.token, () => executeAction(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 3, timeoutMs, allowWet: false }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))); } finally {
+  if (lock) bot._cliffSneakLock = true; if (mv) mv.canDig = false;
+  const me = posOf(bot?.entity?.position);
+  const d3 = me ? Math.hypot(Number(target.x) - me.x, Number(target.y) - me.y, Number(target.z) - me.z) : Infinity;
+  const askRange = Number(options?.range);
+  const range = Number.isFinite(askRange) ? askRange : d3 < 3.5 ? Math.min(1.2, Math.max(0.8, d3 - 1.5)) : 3;
+  try { return await controlled(ctx.control, ctx.token, () => executeAction(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range, timeoutMs, allowWet: false }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))); } finally {
     if (mv && prevCanDig !== undefined) mv.canDig = prevCanDig;
-    if (locked) { bot._cliffSneakLock = prevLock; if (prevLock !== true) bot.setControlState?.("sneak", false); }
+    if (lock) { bot._cliffSneakLock = prevLock; if (prevLock !== true) bot.setControlState?.("sneak", false); }
   }
 }
 /** Bounded deterministic scout move used when a piglin/blaze scan is empty. */
@@ -255,9 +263,12 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const portal = label === "gold" ? knownPortalTarget(bot, state, snapshot || ctx.snapshot) : null;
   if (label === "gold" && portal && Math.hypot(me.x - portal.x, me.z - portal.z) < 24 && (forced || Number(course.stuck) >= 1)) angle = Math.atan2(me.z - portal.z, me.x - portal.x) + ((course.slot % 3) - 1) * (Math.PI / 6);
   let target = null, fallback = null, standableFallback = null;
+  const tOrigin = course.tunnelOrigin, tDist = tOrigin ? Math.hypot(me.x - tOrigin.x, me.z - tOrigin.z) : 0;
+  const backTrack = (p) => tDist >= 22 && !!p && Math.hypot(Number(p.x) - tOrigin.x, Number(p.z) - tOrigin.z) <= tDist;
   for (let spin = 0; spin < 8 && !target; spin += 1) {
     const r = radius + (course.ring % 3) * 8, raw = { x: Math.round(me.x + Math.cos(angle) * r), y: Math.round(me.y), z: Math.round(me.z + Math.sin(angle) * r) }, cand = nearestSafePassableCell(bot, raw, 3) || raw;
     if ([blockAt(bot, cand.x, cand.y, cand.z), blockAt(bot, cand.x, cand.y + 1, cand.z), blockAt(bot, cand.x, cand.y - 1, cand.z)].some((b) => b && SCOUT_HAZARD_RE.test(normalizeName(b.name)))) { angle += Math.PI / 4; continue; }
+    if (inNether && (backTrack(cand) || backTrack(raw))) { angle += Math.PI / 4; continue; }
     if (!fallback) fallback = raw;
     if (standableAt(bot, cand)) {
       if (!inNether) { target = cand; break; }
@@ -267,15 +278,38 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     angle += Math.PI / 4;
   }
   target = target || standableFallback || fallback;
+  if (target && inNether && backTrack(target)) target = null;
   if (!target) { if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; } return blocked(`${label} scout has no dry sector`, { reason: `${label}-scout` }); }
   const gb = ctx.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), cap = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2, budgetOk = !gb || spent < cap, ledgeLock = inNether && scoutLedgeTrapped(bot, me), stepTimeout = Math.min(timeoutMs, 3000);
   const slotOf = () => (Math.round(Math.atan2(target.z - me.z, target.x - me.x) * 4 / Math.PI) + 8) % 8;
   let chosenSlot = slotOf();
+  let netherBfs = null;
   if (inNether) {
-    const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock), pickAlt = (slot) => scoutBfsAlt(bfs.cells, bot, me, slot, ledgeLock);
+    const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock);
+    const pickAlt = (slot) => {
+      const alt = scoutBfsAlt(bfs.cells, bot, me, slot, ledgeLock, course.zeroMoveBans);
+      if (alt && tDist >= 22 && Math.hypot(alt.x - tOrigin.x, alt.z - tOrigin.z) <= tDist) return null;
+      return alt;
+    };
     let alt = !bfs.reached ? pickAlt(chosenSlot) : null;
     for (let s = 0; !alt && !bfs.reached && s < 8; s += 1) if (s !== chosenSlot) alt = pickAlt(s);
     const hasAlt = bfs.cells.some((c) => Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) >= 2.5);
+    const stuckNow = Number(course.stuck) || 0;
+    const tunnelBfs = bfs.reached ? scoutBfsReachable(bot, me, { x: Math.floor(me.x) + 1000, y: Math.floor(me.y), z: Math.floor(me.z) + 1000 }, 256, ledgeLock) : bfs;
+    netherBfs = tunnelBfs;
+    let frontCarve = false;
+    if (!alt && !bfs.reached && bfs.exhausted && !hasAlt) {
+      const gdx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), gdz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
+      const gfx = Math.floor(me.x) + gdx, gfz = Math.floor(me.z) + gdz;
+      frontCarve = !!(gdx || gdz) && [blockAt(bot, gfx, Math.floor(me.y), gfz), blockAt(bot, gfx, Math.floor(me.y) + 1, gfz)].some((b) => SCOUT_CARVE_RE.test(normalizeName(b?.name)));
+    }
+    if (tunnelBfs.exhausted && (course.tunnelActive === true || (!frontCarve && (forced || stuckNow >= 2 || !alt)))) {
+      const tunneled = await tunnelEscapeStep(bot, ctx, { me, bfs: tunnelBfs, course, forcedRelocate: forced, scoutGoto, timeoutMs });
+      if (tunneled) {
+        if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
+        return tunneled;
+      }
+    }
     if (alt) { target = alt; chosenSlot = slotOf(); }
     else if (!bfs.reached && bfs.exhausted && !hasAlt) {
       const dx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), dz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
@@ -296,14 +330,21 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (bot.entity && Math.hypot(dx, dz) > 1e-6) bot.entity.yaw = Math.atan2(-dx, -dz); }
   let result = budgetOk ? await scoutGoto(bot, ctx, target, ledgeLock ? stepTimeout : timeoutMs, ledgeLock) : { ok: false, message: "goto budget spent" };
   if (budgetOk && inNether && !ledgeLock && !result?.ok && /goal superseded/i.test(String(result?.message || result?.reason || "")) && spent + 1 < cap) result = await scoutGoto(bot, ctx, target, stepTimeout, true);
-  const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5; course.slot = chosenSlot; advanceCourse(course);
-  course.stuck = failed || !moved ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
-  if (failed && label === "gold" && inNether) {
+  const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5;
+  const shift = !!end ? Math.hypot(end.x - me.x, end.y - me.y, end.z - me.z) : 0, targetOpen = [0, 1].every((dy) => { const b = blockAt(bot, target.x, target.y + dy, target.z); return !b || (b.boundingBox !== "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name))); }), zeroMove = !failed && !!end && shift < 0.75 && targetOpen;
+  if (zeroMove) { course.zeroMoveBans = course.zeroMoveBans && typeof course.zeroMoveBans === "object" ? course.zeroMoveBans : {}; course.zeroMoveBans[`${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`] = Date.now() + 45000; }
+  course.slot = chosenSlot; advanceCourse(course);
+  course.stuck = failed || !moved || zeroMove ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
+  if (zeroMove && inNether && netherBfs && netherBfs.exhausted) {
+    const tunneled = await tunnelEscapeStep(bot, ctx, { me: end, bfs: netherBfs, course, forcedRelocate: true, scoutGoto, timeoutMs });
+    if (tunneled) return tunneled;
+  }
+  if ((failed || zeroMove) && label === "gold" && inNether) {
     const carved = await carveScoutWall(bot, me, target);
     if (carved > 0) return acted(`scouting for ${label}: carved ${carved} block(s) bearing ${course.slot}`, { phase: label });
-    return blocked(`${label} scout route failed: ${result?.message || "no route"}`, { reason: `${label}-scout` });
+    return blocked(`${label} scout route failed: ${result?.message || (zeroMove ? "zero move" : "no route")}`, { reason: `${label}-scout` });
   }
-  if (!result?.ok) return blocked(`${label} scout route failed: ${result?.message || "no route"}`, { reason: `${label}-scout` });
+  if (!result?.ok || zeroMove) return blocked(`${label} scout route failed: ${result?.message || (zeroMove ? "zero move" : "no route")}`, { reason: `${label}-scout` });
   return acted(`scouting for ${label} bearing ${course.slot}`, { phase: label });
 }
 
