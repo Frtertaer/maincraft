@@ -1,8 +1,9 @@
+import fs from "node:fs";
 // Тело бота: такт, взгляд с оглядкой на эндерменов, еда, блоки, ходьба, меч и лук.
 import vec3 from "vec3";
 import { World } from "./world.js";
 import { cellOf, findPath, straightOk } from "./nav.js";
-import { ENDERMAN_EYE, EYE, PHASE, anglesTo, contactZones, dirOf, dragonParts, flightPath, grow, inCloud, isSitting, overlap, playerBox, solvePitch, staresAt } from "./math.js";
+import { ENDERMAN_EYE, EYE, PHASE, anglesTo, contactZones, dirOf, dragonParts, flightPath, grow, inCloud, isSitting, overlap, playerBox, predictLanding, solvePitch, staresAt } from "./math.js";
 const { Vec3 } = vec3;
 
 export class Interrupt extends Error {
@@ -29,6 +30,8 @@ export class Body {
     this.lastHp = 20;
     this.hurtLog = [];
     this.dead = false;
+    this.hot = new Map();
+    this.faced = new Map();
     this.trail = []; // след дракона: скорость и поворот считаем сами, пакетам скорости верить нельзя
     this.onTick = () => {
       this.ticks += 1;
@@ -40,15 +43,45 @@ export class Body {
         const phase = this.meta(d, "phase", 0);
         if (phase !== this.phase) {
           if (process.env.END_DEBUG) this.log(`· фаза ${this.phase ?? "?"} -> ${phase} (${this.ticks - (this.phaseAt ?? this.ticks)} тактов) дракон ${d.position.floored()}`);
+          this.wasPhase = this.phase;
           this.phase = phase;
           this.phaseAt = this.ticks;
         }
         this.watchSight(d, phase);
-        this.yaws = [d.yaw, ...(this.yaws || [])].slice(0, 6);
+        // урон сидящему копится от посадки к посадке; больше 50 — дракон взлетает, счёт заново
+        const hp = this.meta(d, "health", 200);
+        if (isSitting(phase) && this.dragonHp > hp) {
+          this.sat = (this.sat || 0) + this.dragonHp - hp;
+          if (this.sat > 50) {
+            this.sat = 0;
+            this.satAt = this.ticks;
+          }
+        }
+        this.dragonHp = hp;
+        if (process.env.DRAGON_TRACK) fs.appendFileSync(`${process.env.DRAGON_TRACK}-${process.env.MC_PORT}`, `${JSON.stringify([this.ticks, phase, ...[d.position.x, d.position.y, d.position.z, d.yaw].map((v) => Math.round(v * 1e4) / 1e4), bot.entity.position.x, bot.entity.position.y, bot.entity.position.z])}\n`);
+        if (phase === PHASE.LANDING) {
+          const p = d.position;
+          const g = (this.glide ||= []);
+          if (!g.length || p.distanceTo(g.at(-1)) > 0.01) g.push(Object.assign(p.clone(), { t: this.ticks, yaw: d.yaw }));
+        } else this.glide = null;
+        this.turnNeck(d, phase);
+        this.yaws = [d.yaw, ...(this.yaws || [])].slice(0, 9);
       }
       this.noteAnger();
+      // эндермен злится, если на него смотреть 5 тактов подряд; сам зашёл под взгляд — опускаем глаза
+      this.stare = this.gazeBad(bot.entity.yaw, bot.entity.pitch) ? (this.stare || 0) + 1 : 0;
+      if (this.stare >= 2) bot.look(bot.entity.yaw, bot.entity.pitch > -1 ? -1.35 : -0.7, true);
     };
+    this._swing = (e) => {
+      if (e?.name === "enderman") (this.swings ||= new Map()).set(e.id, this.ticks);
+    };
+    bot.on("entitySwingArm", this._swing);
     bot.on("physicsTick", this.onTick);
+    // сервер вернул бота назад: шаг, который он не принял
+    this.onForced = () => {
+      this.pulls = (this.pulls || 0) + 1;
+    };
+    bot.on("forcedMove", this.onForced);
     this._damage = (p) => {
       if (p.entityId !== bot.entity?.id) return;
       const cause = bot.entities[p.sourceCauseId - 1]?.name || null;
@@ -57,6 +90,15 @@ export class Body {
       this.lastDamage = { at: this.ticks, type: this.damageName(p.sourceTypeId), cause, direct };
     };
     bot._client.on("damage_event", this._damage);
+    this.told = new Map(); // клетка -> такт, когда о ней сказал сам сервер
+    this._change = (p) => this.told.set(`${p.location.x},${p.location.y},${p.location.z}`, this.ticks);
+    this._changes = (p) => {
+      const c = p.chunkCoordinates;
+      if (!c) return;
+      for (const r of p.records) this.told.set(`${c.x * 16 + (Number((BigInt(r) >> 8n) & 15n))},${c.y * 16 + Number(BigInt(r) & 15n)},${c.z * 16 + Number((BigInt(r) >> 4n) & 15n)}`, this.ticks);
+    };
+    bot._client.on("block_change", this._change);
+    bot._client.on("multi_block_change", this._changes);
     this._health = () => {
       const hp = bot.health;
       if (hp < this.lastHp - 0.01) {
@@ -88,6 +130,13 @@ export class Body {
       this.nearFor = 0;
     }
     if (phase === PHASE.ROAR || phase === PHASE.FLAME) this.sees = true;
+    // не нашёл цели за сто тактов: бросился в атаку — видит, просто взлетел — нет
+    if (this.wasPhase === PHASE.SCAN && this.scanFor >= 94 && this.sees == null) {
+      if (phase === PHASE.CHARGE) this.sees = true;
+      if (phase === PHASE.TAKEOFF) this.sees = false;
+    }
+    if (phase === PHASE.SCAN) this.scanFor = this.ticks - this.phaseAt;
+    else if (phase !== PHASE.TAKEOFF && phase !== PHASE.CHARGE) this.scanFor = 0;
     if (phase !== PHASE.SCAN) {
       this.nearFor = 0;
       return;
@@ -97,11 +146,34 @@ export class Body {
     this.nearFor = near ? (this.nearFor || 0) + 1 : 0;
     if (this.nearFor > 36 && this.sees !== true) this.sees = false; // видел бы — на 26-м такте заревел бы
   }
+  // Шея повёрнута туда, куда дракон доворачивал в полёте: yRotA = 10 * поворот за такт, угол шеи = yRotA * 0.01.
+  // Севший дракон, пока никого не видит, yRotA не меняет, и голова остаётся сбоку до самого взлёта.
+  turnNeck(d, phase) {
+    const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    const y = this.yaws || [];
+    if (!isSitting(phase)) {
+      const k = Math.min(5, y.length - 1);
+      const per = k > 0 ? wrap(d.yaw - y[k]) / (k + 1) : 0;
+      this.neck = Math.max(-0.5, Math.min(0.5, per * 5.73));
+      this.seatYaw = null;
+      return;
+    }
+    if (this.seatYaw == null) {
+      this.seatYaw = d.yaw;
+      if (process.env.END_DEBUG) this.log(`· шея при посадке ${(this.neck * 57.3).toFixed(0)}°`);
+    }
+    // начал крутиться за ботом: доворот гаснет сам
+    if (this.neck && Math.abs(wrap(d.yaw - this.seatYaw)) > 0.06) this.neck = 0;
+  }
   dispose() {
     this.bot.removeListener("physicsTick", this.onTick);
+    this.bot.removeListener("forcedMove", this.onForced);
+    this.bot.removeListener("entitySwingArm", this._swing);
     this.bot.removeListener("health", this._health);
     this.bot.removeListener("death", this._death);
     this.bot._client.removeListener("damage_event", this._damage);
+    this.bot._client.removeListener("block_change", this._change);
+    this.bot._client.removeListener("multi_block_change", this._changes);
     this.stop();
   }
 
@@ -158,10 +230,16 @@ export class Body {
       }
       if (!mad) this.mine.delete(e.id);
       else if (!this.mine.has(e.id)) {
-        // идёт прямо на нас
+        // злой на дракона тоже бежит к середине острова, мимо нас; наш смотрит на нас, а дракон в другой стороне
         const d = e.position.distanceTo(this.pos);
         const was = this.enderD?.get(e.id);
-        if (d < 5 && was != null && was - d > 0.12) this.mine.add(e.id);
+        const look = e.headYaw ?? e.yaw;
+        const side = (p) => Math.abs(Math.atan2(Math.sin(Math.atan2(-(p.x - e.position.x), -(p.z - e.position.z)) - look), Math.cos(Math.atan2(-(p.x - e.position.x), -(p.z - e.position.z)) - look)));
+        const dr = this.ents(/^ender_dragon$/)[0];
+        const ours = side(this.pos) < 0.35 && (!dr || side(dr.position) > 0.6);
+        const n = ours && d < 6 ? (this.faced.get(e.id) || 0) + 1 : 0;
+        this.faced.set(e.id, n);
+        if ((n >= 6 && was != null && was - d > 0.05) || (d < 2 && n >= 3)) this.mine.add(e.id);
       }
       (this.enderD ||= new Map()).set(e.id, e.position.distanceTo(this.pos));
       this.angry.set(e.id, mad);
@@ -197,7 +275,7 @@ export class Body {
     const e = this.ents(/^ender_dragon$/)[0];
     if (!e) return null;
     const phase = this.meta(e, "phase", e.metadata?.[16] ?? 0);
-    return { e, id: e.id, pos: e.position, yaw: e.yaw, phase, hp: this.meta(e, "health", 200), sitting: isSitting(phase) };
+    return { e, id: e.id, pos: e.position, yaw: e.yaw, neck: this.neck || 0, phase, hp: this.meta(e, "health", 200), sitting: isSitting(phase) };
   }
   // Где дракон будет через k тактов: средняя скорость последних тактов плюс поворот.
   dragonAhead(k) {
@@ -226,6 +304,15 @@ export class Body {
     }
     return p;
   }
+  // Где сядет дракон, который уже снижается: за сотню тактов ошибка в угле пара градусов.
+  landing(topY) {
+    const g = this.glide;
+    if (!g || g.length < 5) return null;
+    if (this._land?.n === g.length && this._land.g === g) return this._land.p;
+    const p = predictLanding(g, { x: 0.5, y: topY, z: 0.5 });
+    this._land = { n: g.length, g, p };
+    return p;
+  }
   // Дракон ещё докручивается после посадки: место у головы считать рано.
   spinning() {
     if (this.sees === false) return false;
@@ -247,6 +334,11 @@ export class Body {
   }
   clouds() {
     return this.ents(/^area_effect_cloud$/).map((e) => ({ x: e.position.x, y: e.position.y, z: e.position.z, r: Number(this.meta(e, "radius", 3)) || 3, e }));
+  }
+  // Куда вот-вот упадёт огненный шар или только что упал.
+  hotSpots() {
+    for (const [id, h] of this.hot) if (h.until < this.ticks) this.hot.delete(id);
+    return [...this.hot.values()];
   }
   angryEndermen(maxD = 24) {
     return this.ents(/^enderman$/)
@@ -318,6 +410,9 @@ export class Body {
   blockItem({ sturdy = false } = {}) {
     const all = this.items().filter((i) => FILL.test(i.name));
     return (sturdy && all.find((i) => STURDY.test(i.name))) || all.sort((a, b) => b.count - a.count)[0] || null;
+  }
+  hasShield() {
+    return this.bot.inventory.slots[45]?.name === "shield";
   }
   blocks() {
     return this.items().filter((i) => FILL.test(i.name)).reduce((s, i) => s + i.count, 0);
@@ -396,10 +491,10 @@ export class Body {
     return c;
   }
   hazards() {
-    this._hz = this.clouds();
+    this._hz = this.clouds().concat(this.hotSpots().flatMap((h) => [h, { ...h, y: h.y + 1 }, { ...h, y: h.y - 1 }]));
     this._em = this.ents(/^enderman$/).map((e) => e.position);
     const d = this.dragon();
-    this._dz = d?.sitting ? contactZones(dragonParts(d.pos, d.yaw, true)) : null;
+    this._dz = d?.sitting ? contactZones(dragonParts(d.pos, d.yaw, true, d.neck)) : null;
   }
 
   startCell() {
@@ -508,7 +603,7 @@ export class Body {
       lastP = this.pos.clone();
       if (stuck > 14) {
         // упёрлись: прыжок в сторону цели, потом новый путь
-        if (process.env.END_DEBUG) this.log(`· застрял в ${this.pos.x.toFixed(2)},${this.pos.y.toFixed(2)},${this.pos.z.toFixed(2)} по пути в ${t.x},${t.y},${t.z} ${t.kind || ""}`);
+        if (process.env.END_DEBUG) this.log(`· застрял в ${this.pos.x.toFixed(2)},${this.pos.y.toFixed(2)},${this.pos.z.toFixed(2)} по пути в ${t.x},${t.y},${t.z} ${t.kind || ""}; возвратов сервера ${this.pulls || 0}, скорость ${this.bot.entity.velocity}, на земле ${this.bot.entity.onGround}; там ${[0, 1, 2].map((k) => this.w.name(t.x, t.y + k, t.z)).join("/")}, нажато ${Object.entries(this.bot.controlState).filter(([, v]) => v).map(([k]) => k).join("+")}, взгляд ${this.bot.entity.yaw.toFixed(2)}/${this.bot.entity.pitch.toFixed(2)}`);
         this.bot.setControlState("jump", true);
         await this.tick(4);
         this.stop();
@@ -528,8 +623,16 @@ export class Body {
     let done = false;
     const c = b.position.offset(0.5, 0.5, 0.5);
     this.lookAtPoint(c);
+    const key = `${x},${y},${z}`;
+    this.told.delete(key);
+    const was = b.stateId;
+    // Библиотека убирает блок у себя, не дожидаясь сервера. Если сервер тогда не согласен, перед ботом
+    // остаётся невидимая стена. Поэтому блок возвращаем и ждём слова сервера.
     const p = this.bot.dig(b, "ignore").then(
-      () => (done = true),
+      () => {
+        done = true;
+        if (!this.told.has(key)) this.bot.world.setBlockStateId(b.position, was);
+      },
       () => (done = true)
     );
     try {
@@ -538,6 +641,9 @@ export class Body {
       if (!done) this.bot.stopDigging();
       void p;
     }
+    // отложенный слом сервер доводит сам, когда досчитает свои такты
+    for (let i = 0; i < 30 && !this.w.open(x, y, z); i += 1) await this.tick();
+    if (!this.w.open(x, y, z)) this.log(`· сервер не дал сломать ${b.name} в ${key}`);
     return this.w.open(x, y, z);
   }
 
@@ -746,7 +852,7 @@ export class Body {
     const me = grow(playerBox(this.pos), 0.6);
     for (const k of [0, ahead / 2, ahead]) {
       const at = this.dragonAhead(k);
-      const z = contactZones(dragonParts(at, d.yaw, false));
+      const z = contactZones(dragonParts(at, d.yaw, false, d.neck));
       if (z.bite.some((b) => overlap(b, me)) || z.push.some((b) => overlap(b, me))) return d;
     }
     return null;

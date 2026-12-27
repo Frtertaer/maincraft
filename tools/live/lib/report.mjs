@@ -37,14 +37,22 @@ export function annotate(results, file, skip = null) {
     }
     if (skip) tail = tail.filter((l) => !skip.test(l));
     const head = `${r.id} ${r.mode} ${r.pass ? "ПРОШЁЛ" : r.stop} ${Math.round(r.seconds || 0)}с смерти: ${(r.deaths || []).map((d) => `${d.t}с ${d.text}`).join("; ") || "нет"}`;
-    const body = [];
-    let left = (r.pass ? 1500 : 3900) - head.length;
-    for (const l of tail.reverse()) {
-      const line = l.slice(0, 420);
-      if ((left -= line.length + 1) < 0) break;
-      body.unshift(line);
+    // предел считается в байтах, а кириллица занимает по два
+    const size = (t) => Buffer.byteLength(t);
+    const parts = [];
+    for (let k = 0; k < (r.pass ? 1 : 4); k += 1) {
+      const part = [];
+      let left = 3900 - size(head);
+      while (tail.length) {
+        const line = tail.at(-1).slice(0, 400);
+        if ((left -= size(line) + 1) < 0) break;
+        tail.pop();
+        part.unshift(line);
+      }
+      if (part.length) parts.unshift(part);
     }
-    console.log(`::notice title=${r.id}::${esc([head, ...body].join("\n"))}`);
+    parts.forEach((p, k) => console.log(`::notice title=${r.id} ${k + 1}/${parts.length}::${esc([head, ...p].join("\n"))}`));
+    if (!parts.length) console.log(`::notice title=${r.id}::${esc(head)}`);
   }
 }
 

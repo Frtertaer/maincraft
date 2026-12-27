@@ -116,15 +116,17 @@ export function distToBox(b, p) {
   return closest(b, p).distanceTo(p);
 }
 // Части дракона, когда он сидит: голова на 1 ниже корня, без наклона.
-export function dragonParts(pos, yaw, sitting = true) {
-  const f = dragonForward(yaw);
-  const s = new Vec3(-f.z, 0, f.x);
+// neck — на сколько шея довёрнута от туловища (рад): сервер ставит голову по yRot - yRotA * 0.01.
+export function dragonParts(pos, yaw, sitting = true, neck = 0) {
+  const b = dragonForward(yaw);
+  const f = dragonForward(yaw - neck);
+  const s = new Vec3(-b.z, 0, b.x);
   const dy = sitting ? -1 : 0;
   return {
     f,
     head: box(pos.plus(f.scaled(6.5)).offset(0, dy, 0), 1, 1),
     neck: box(pos.plus(f.scaled(5.5)).offset(0, dy, 0), 3, 3),
-    body: box(pos.plus(f.scaled(0.5)), 5, 3),
+    body: box(pos.plus(b.scaled(0.5)), 5, 3),
     wing1: box(pos.plus(s.scaled(4.5)).offset(0, 2, 0), 4, 2),
     wing2: box(pos.plus(s.scaled(-4.5)).offset(0, 2, 0), 4, 2),
   };
@@ -160,4 +162,81 @@ export function rayBox(o, dir, b, maxT = 8) {
 // Облако дыхания бьёт того, чья коробка пересекает слой высотой 0.5 у пола.
 export function inCloud(p, c, margin = 0) {
   return Math.hypot(p.x - c.x, p.z - c.z) <= c.r + margin && p.y < c.y + 0.5 && p.y + 1.8 > c.y;
+}
+
+// ---------- посадка ----------
+// Полёт к стойке считается по тем же правилам, что на сервере: у садящегося дракона цель одна и известна.
+// Состояние: место, скорость за такт, угол сущности (mineflayer) и yRotA (градусы, как на сервере).
+export function glideStep(s, target) {
+  const R = 180 / Math.PI;
+  const wrap = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+  let [x, y, z] = [s.x, s.y, s.z];
+  let [vx, vy, vz] = [s.vx, s.vy, s.vz];
+  const dx = target.x - x;
+  const dy0 = target.y - y;
+  const dz = target.z - z;
+  const d3 = dx * dx + dy0 * dy0 + dz * dz;
+  const flat = Math.hypot(dx, dz);
+  const dy = flat > 0 ? Math.max(-1.5, Math.min(1.5, dy0 / flat)) : dy0;
+  vy += dy * 0.01;
+  let rot = s.rot;
+  const n = Math.sqrt(d3) || 1;
+  let look = [Math.sin(rot / R), vy, -Math.cos(rot / R)];
+  const ln = Math.hypot(...look);
+  look = look.map((v) => v / ln);
+  const f1 = Math.max(0, ((look[0] * dx + look[1] * dy0 + look[2] * dz) / n + 0.5) / 1.5);
+  let turn = s.turn;
+  if (Math.abs(dx) > 1e-5 || Math.abs(dz) > 1e-5) {
+    const a = Math.max(-50, Math.min(50, wrap(180 - Math.atan2(dx, dz) * R - rot)));
+    turn = turn * 0.8 + a;
+    rot += turn * 0.1;
+  }
+  const f3 = 2 / (d3 + 1);
+  const push = 0.06 * (f1 * f3 + (1 - f3));
+  vx += Math.sin(rot / R) * push;
+  vz -= Math.cos(rot / R) * push;
+  x += vx;
+  y += vy;
+  z += vz;
+  const vn = Math.hypot(vx, vy, vz) || 1;
+  const k = 0.8 + (0.15 * ((vx * look[0] + vy * look[1] + vz * look[2]) / vn + 1)) / 2;
+  return { x, y, z, vx: vx * k, vy: vy * 0.91, vz: vz * k, rot, turn, moved: [vx, vy, vz] };
+}
+export const rotOf = (yaw) => 180 - yaw * (180 / Math.PI);
+export const yawOf = (rot) => ((180 - rot) * Math.PI) / 180;
+/** Где, когда и каким боком дракон сядет (path — весь остаток полёта). samples: [{t, x, y, z, yaw}] последние места, target — низ центра клетки над стойкой. */
+export function predictLanding(samples, target, max = 400) {
+  if (samples.length < 3) return null;
+  const wrap = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+  const [a, b, c] = samples.slice(-3);
+  const n1 = b.t - a.t;
+  const n2 = c.t - b.t;
+  if (n1 < 1 || n2 < 1 || n1 > 8 || n2 > 8) return null;
+  // от старшего места подбираем скорость и поворот так, чтобы пройти через два следующих
+  let s0 = { x: a.x, y: a.y, z: a.z, rot: rotOf(a.yaw), turn: (10 * wrap(rotOf(b.yaw) - rotOf(a.yaw))) / n1, vx: (b.x - a.x) / n1, vy: (b.y - a.y) / n1, vz: (b.z - a.z) / n1 };
+  const run = (s, n) => {
+    for (let i = 0; i < n; i += 1) s = glideStep(s, target);
+    return s;
+  };
+  for (let i = 0; i < 6; i += 1) {
+    const e = run(s0, n1);
+    const g = run(e, n2);
+    s0 = {
+      ...s0,
+      vx: s0.vx + (0.6 * (b.x - e.x)) / n1 + (0.3 * (c.x - g.x)) / (n1 + n2),
+      vy: s0.vy + (0.6 * (b.y - e.y)) / n1 + (0.3 * (c.y - g.y)) / (n1 + n2),
+      vz: s0.vz + (0.6 * (b.z - e.z)) / n1 + (0.3 * (c.z - g.z)) / (n1 + n2),
+      turn: s0.turn + 5 * (wrap(rotOf(c.yaw) - g.rot) / (n1 + n2)),
+    };
+  }
+  let s = run(s0, n1 + n2);
+  s = { ...s, x: c.x, y: c.y, z: c.z, rot: rotOf(c.yaw) };
+  const path = [];
+  for (let t = 0; t < max; t += 1) {
+    const at = { t: c.t + t, pos: new Vec3(s.x, s.y, s.z), yaw: yawOf(s.rot), neck: -s.turn * 0.01 };
+    if ((s.x - target.x) ** 2 + (s.y - target.y) ** 2 + (s.z - target.z) ** 2 < 1) return { ...at, path };
+    path.push(at);
+    s = glideStep(s, target);
+  }
+  return null;
 }

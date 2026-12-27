@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vec3 from "vec3";
 const { Vec3 } = vec3;
-import { contactZones, distToBox, dragonForward, dragonParts, heightAt, inCloud, overlap, playerBox, rayBox, solvePitch, staresAt, dirOf, anglesTo } from "../src/dragon/math.js";
+import { contactZones, distToBox, dragonForward, dragonParts, heightAt, inCloud, overlap, playerBox, rayBox, solvePitch, staresAt, dirOf, anglesTo, predictLanding } from "../src/dragon/math.js";
 
 test("углы: взгляд на точку попадает в точку", () => {
   const eye = new Vec3(3, 70, -8);
@@ -57,4 +57,14 @@ test("луч в коробку", () => {
   const r = rayBox(new Vec3(0, 0, 0), new Vec3(1, 0, 0), { x0: 2, x1: 3, y0: -1, y1: 1, z0: -1, z1: 1 });
   assert.equal(r.t, 2);
   assert.equal(rayBox(new Vec3(0, 0, 0), new Vec3(0, 1, 0), { x0: 2, x1: 3, y0: -1, y1: 1, z0: -1, z1: 1 }), null);
+});
+
+test("посадка дракона предсказана за сто тактов: место, угол и время", () => {
+  // записано на живом сервере, сид 1001
+  const samples = [{"t": -106, "x": 5.4906, "y": 81.4231, "z": -1.4833, "yaw": 4.5897}, {"t": -102, "x": 5.7726, "y": 80.9231, "z": -2.0365, "yaw": 5.4978}, {"t": -100, "x": 5.6527, "y": 80.4231, "z": -2.026, "yaw": 5.7187}];
+  const p = predictLanding(samples, { x: 0.5, y: 66, z: 0.5 });
+  const off = Math.atan2(Math.sin(p.yaw - 2.2089), Math.cos(p.yaw - 2.2089));
+  assert.ok(Math.abs(off) < 0.2, `угол мимо на ${off}`);
+  assert.ok(Math.abs(p.t) < 6, `время мимо на ${p.t}`);
+  assert.ok(p.pos.distanceTo(new Vec3(0.8744, 65.8103, 0.9484)) < 1.5);
 });
