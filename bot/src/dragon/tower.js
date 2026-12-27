@@ -112,6 +112,11 @@ export class Climber {
     const { b } = this;
     const y = b.startCell().y;
     if (!(await this.f.rise())) return;
+    // спускаться назад можно, только когда внизу чисто: облако живёт полминуты и растёт
+    let t = 0;
+    for (; t < 700 && this.cloudBelow() && !b.cloudHere(0.1); t += 1) await b.tick();
+    this.f.dbg(`над облаком ещё ${t}, рядом ${b.clouds().map((c) => `${c.x.toFixed(0)},${c.y.toFixed(1)},${c.z.toFixed(0)} r=${c.r.toFixed(1)}`).join("; ") || "чисто"}, я в ${b.pos}`);
+    if (b.cloudHere(0.1)) return;
     for (let k = 0; k < 4 && b.startCell().y > y; k += 1) {
       const c = b.startCell();
       if (!(await b.dig(c.x, c.y - 1, c.z, { any: true }))) return;
