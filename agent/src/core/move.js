@@ -709,7 +709,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
       try {
         bot.pathfinder.setGoal(null);
       } catch {
-       
+
       }
       finish(() => resolve({ ok: false, reason: "pathfinder_timeout", message: "pathfinder timeout" }));
     }, finiteNumber(timeoutMs, 45000, 1000, 180000));
@@ -822,7 +822,7 @@ export async function goto(bot, goal, timeoutMs, netherExploreGuard = null) {
         try {
           bot.pathfinder.setGoal(null);
         } catch {
-         
+
         }
         finish(() => reject(new Error("hazard abort")));
         return;
