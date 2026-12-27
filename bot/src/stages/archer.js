@@ -63,7 +63,9 @@ export default {
       return true;
     }
     if (c.inv.has(RAW) && meat(c) >= NEED.food) { try { await cook(c, { keep: 1 }); } catch (e) { if (e.reason !== "no_fuel") throw e; return tree(c); } return true; }
-    if (iron(c)) {
+    // hurt and nothing to eat: no more caves, meat comes first
+    const weak = c.bot.health < 15 && c.bot.food < 18 && !c.inv.food({ safe: true });
+    if (iron(c) && !weak) {
       const have = c.inv.count("iron_ingot") + c.inv.count(ORE);
       // seen ore first, else a gallery at the best level: the bot comes from down there anyway
       if (have < iron(c)) { await c.mine.ore("iron", iron(c) - c.inv.count("iron_ingot")); return true; }
@@ -74,10 +76,12 @@ export default {
     }
     const flints = need.batches - c.inv.count("flint");
     // flint can be made anywhere, best inside the rock where nobody disturbs
-    if (flints > 0 && c.inv.has("gravel")) { await knap(c, need.batches); return true; }
+    if (flints > 0 && !weak && c.inv.has("gravel")) { await knap(c, need.batches); return true; }
 
     if (!(await ascend(c))) throw new Fail("no_way_up");
     if (isNight(c)) { await c.inv.wear(); await nightCamp(c, { each: need.string ? async () => lack(c).string && ((await spiderWell(c)) || (await stalk(c))) : null }); return true; }
+    const prey = weak && nearest(c);
+    if (prey) { await kill(c, prey); return true; }
     const item = onGround(c);
     if (item) { await c.act.collect(item.position, { radius: 3, names: LOOT, timeout: 160 }); (c.lootSeen ??= new Set()).add(item.id); return true; }
     if (logs(c) + c.inv.count("stick") / 8 < sticks / 8 + 1) return tree(c);

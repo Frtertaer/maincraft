@@ -271,6 +271,8 @@ export class Survive {
     let ok = false;
     // whoever stands in the cell of a wall is hit back, and the wall goes up while he staggers
     for (let i = 0; i < 12 && !ok && c.inv.countBlocks() >= 2; i++) {
+      // one that is already at the throat hits all through the building: a blow first buys the second that the walls need
+      if (c.inv.weapon() && this.hostiles(5).some((x) => !x.k.blast && this.gap(x.e) <= 2.9 && this.canSee(x.e))) await this.blow();
       ok = await c.nav.bunker(at);
       if (!ok && !(await this.blow())) { if (i >= 5) break; await c.tick(2); }
     }
