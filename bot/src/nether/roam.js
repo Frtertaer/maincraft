@@ -271,6 +271,8 @@ async function backIn(c) {
   const rock = (x, y, z) => !(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA | F.REPL));
   const inside = (x, y, z) => {
     if (!nav.isTunnel(x, y, z) || !(C.at(x, y - 1, z) & F.STAND) || !rock(x, y + 2, z)) return false;
+    // a floor one block thick over a cave is netherrack that the ball blows away: one waited there behind its plugs and fell eighty blocks
+    if (!rock(x, y - 2, z)) return false;
     let own = 0;
     for (const [dx, dz] of SIDES) {
       if (rock(x + dx, y, z + dz) && rock(x + dx, y + 1, z + dz) && rock(x + 2 * dx, y, z + 2 * dz) && rock(x + 2 * dx, y + 1, z + 2 * dz)) continue;
