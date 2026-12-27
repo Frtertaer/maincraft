@@ -650,7 +650,37 @@ export class Farm {
       this.stats.wide = (this.stats.wide ?? 0) + 1;
       if (this.f.stats.hits > h0) return true;
     }
-    return false;
+    return this.roof();
+  }
+  /**
+   * The ones that sit on the railing and on the roof see nobody and leave of their own will never, and the spawner counts them.
+   * The lid off for two seconds: the sword reaches them from below before the first of them has glowed long enough to shoot.
+   */
+  async roof() {
+    const c = this.c, { bot } = c, { x, y, z, shut, win } = this.L, k = `${x},${y + 1},${z}`;
+    const shoulder = [...shut, ...win].some((q) => this.solid(q.x, y + 1, q.z));
+    if (!shoulder || !this.solid(x, y + 1, z) || c.ticks - Math.max(this.blowAt ?? 0, this.roofAt ?? -1e9) < 260 || this.crowded() < 5) return false;
+    const g = this.f.bare;
+    g.plates = new Map([[k, [2, 2, 2, 2, 2, 2]]]); // as if it were open already
+    const over = (e) => Math.abs(e.position.x - x - 0.5) < 0.55 && Math.abs(e.position.z - z - 0.5) < 0.55 && e.position.y > y + 1.5 && e.position.y < y + 3.5;
+    const list = this.f.mobs(/^blaze$/, 5);
+    if (list.some(over) || !list.some((e) => e.position.y > y + 0.9 && hitPoint(g, bot, e))) return false;
+    if (list.some((e) => Number(e.metadata?.[16] ?? 0) & 1)) return false;
+    this.roofAt = c.ticks;
+    const h0 = this.f.stats.hits, k0 = this.f.stats.kills, hp = bot.health, was = this.phase;
+    if (!(await c.act.dig(V(x, y + 1, z)))) return false;
+    this.phase = "roof";
+    for (let t = 0, idle = 0; t < 64 && idle < 14 && bot.health > 12.5 && !this.f.volley(); t++) {
+      idle = this.f.target() ? 0 : idle + 1;
+      if (!this.f.douse()) this.f.step();
+      await c.tick();
+    }
+    this.f.lower();
+    for (let q = 0; q < 30 && !this.solid(x, y + 1, z); q++) { if (this.taken(x, y + 1, z)) { this.f.step(); await c.tick(2); } else if (!(await c.act.place(V(x, y + 1, z), { tries: 1 }))) await c.tick(2); }
+    this.phase = was;
+    this.stats.roofs = (this.stats.roofs ?? 0) + 1;
+    c.journal.log("cell", { what: "roof", hits: this.f.stats.hits - h0, kills: this.f.stats.kills - k0, lost: +(hp - bot.health).toFixed(1), shut: this.solid(x, y + 1, z), ticks: c.ticks - this.roofAt, box: this.crowded() });
+    return this.f.stats.hits > h0;
   }
 
   /** Blazes the spawner counts: with six of them within four blocks it makes no more. */
