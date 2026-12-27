@@ -443,10 +443,11 @@ function detectHeadSha() {
 
 export function resolvePlannerMode(env = process.env) {
   const raw = env.CLEAR_PLANNER;
-  if (raw === undefined || raw === "") {
-    if (env.LEGIT_RUN === "1") throw new Error("LEGIT_RUN=1 requires CLEAR_PLANNER=utility");
-    return "legacy";
+  if (env.LEGIT_RUN === "1") {
+    if (raw === "utility") return "utility";
+    throw new Error(`LEGIT_RUN=1 requires CLEAR_PLANNER=utility (got ${JSON.stringify(raw)})`);
   }
+  if (raw === undefined || raw === "") return "legacy";
   if (raw === "legacy" || raw === "utility") return raw;
   throw new Error(`invalid CLEAR_PLANNER=${JSON.stringify(raw)}`);
 }
@@ -455,7 +456,7 @@ export function assertLegitRunConfig(env = process.env, state = null) {
   if (env.LEGIT_RUN !== "1") return;
   resolvePlannerMode(env);
   if (env.RUN_NO_CHECKPOINT === "1") throw new Error("LEGIT_RUN=1 forbids RUN_NO_CHECKPOINT=1");
-  if (String(env.MC_SERVER_START ?? "").trim() !== "") throw new Error("LEGIT_RUN=1 forbids MC_SERVER_START override");
+  if (Object.prototype.hasOwnProperty.call(env, "MC_SERVER_START") && env.MC_SERVER_START !== undefined) throw new Error("LEGIT_RUN=1 forbids MC_SERVER_START override");
   if (state?.boss?.allowStickTp) throw new Error("LEGIT_RUN=1 forbids state.boss.allowStickTp=true");
 }
 
@@ -938,7 +939,7 @@ async function main() {
     /* no death file */
   }
 
-  log(`[gov] ledger deaths=${(seeded.deaths || []).length}`);
+  log(`[gov] ledger deaths=${(seeded?.deaths || []).length}`);
 
   // Wounded rejoin: wall, raid the known chests, cook, heal. The staircase
   // from the previous session is not the first step.
@@ -1557,6 +1558,7 @@ async function main() {
         }),
       ]);
     } catch (err) {
+      if (err?.plannerFailFast) throw err;
       if (String(err?.message || err).includes("step budget")) {
         state._skyFails = 2;
         // The cancelled collect never incremented woodZeroGain, so the next

@@ -71,7 +71,7 @@ const MILESTONES = [
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 const LEGIT_CONSOLE_CMDS = new Set(["save-off", "save-all flush", "save-on"]);
 export function isAllowedLegitConsoleCmd(cmd) {
-  return LEGIT_CONSOLE_CMDS.has(String(cmd ?? "").trim());
+  return typeof cmd === "string" && !/[\r\n]/.test(cmd) && LEGIT_CONSOLE_CMDS.has(cmd.trim());
 }
 export function fmtClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -1287,9 +1287,9 @@ export class RunHarness {
   _consoleCmd(cmd) {
     const legit = this.legitRun === true || process.env.LEGIT_RUN === "1";
     if (legit && !isAllowedLegitConsoleCmd(cmd)) {
-      throw new Error(`LEGIT_RUN=1: console command rejected: ${JSON.stringify(String(cmd))}`);
+      throw new Error(`LEGIT_RUN=1: console command rejected: ${typeof cmd === "string" ? JSON.stringify(cmd) : Object.prototype.toString.call(cmd)}`);
     }
-    const payload = legit ? String(cmd).trim() : cmd;
+    const payload = legit ? cmd.trim() : cmd;
     try {
       const fn = this.state?.serverConsole || globalThis.__mcConsole;
       if (typeof fn === "function") {
@@ -1679,7 +1679,7 @@ export class RunHarness {
     // time breakdown rows
     const rows = [...this.actTimes.entries()]
       .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => `| ${k} | ${(v / 1000).toFixed(1)} | ${((v / wall) * 100).toFixed(1)}% |`);
+      .map(([k, v]) => `| ${k} | ${(v / 1000).toFixed(1)} | ${(wallMs > 0 ? ((v / wallMs) * 100).toFixed(1) : "0.0")}% |`);
 
     const splitRows = MILESTONES.map(([name]) => {
       const t = this.milestones.get(name);
@@ -1698,7 +1698,7 @@ export class RunHarness {
     const autoAnalysis = [
       `- Stop reason: **${stopReason}** (${this._whyText(stopReason)})`,
       top.length
-        ? `- Biggest time sinks: ${top.map(([k, v]) => `\`${k}\` ${(v / 1000).toFixed(0)}s (${((v / wall) * 100).toFixed(0)}% wall)`).join(", ")}`
+        ? `- Biggest time sinks: ${top.map(([k, v]) => `\`${k}\` ${(v / 1000).toFixed(0)}s (${(wallMs > 0 ? ((v / wallMs) * 100).toFixed(0) : "0.0")}% wall)`).join(", ")}`
         : "- No time attribution collected.",
       `- SWE root cause (engineer notes): _to be filled in after review_`,
     ];

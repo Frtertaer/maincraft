@@ -2207,11 +2207,17 @@ export class UtilityGoalPlanner {
     return !!phase && !LEGIT_LEGACY_PHASES.has(phase);
   }
 
+  _failFast(message) {
+    const err = new Error(message);
+    err.plannerFailFast = true;
+    return err;
+  }
+
   _moduleRunnable(module, ctx) {
     try {
       return module.isDone(ctx) !== true && module.canRun(ctx) === true;
     } catch (err) {
-      if (this._strictModuleErrors(module, ctx)) throw new Error(`planner ${module?.id || "?"} canRun failed: ${err?.message || err}`);
+      if (this._strictModuleErrors(module, ctx)) throw this._failFast(`planner ${module?.id || "?"} canRun failed: ${err?.message || err}`);
       return false;
     }
   }
@@ -2221,7 +2227,7 @@ export class UtilityGoalPlanner {
       if (typeof module.estimate === "function") return normalizeEstimate(module.estimate(ctx.snapshot, ctx));
       if (typeof module.utility === "function") return normalizeEstimate(module.utility(ctx.snapshot, ctx));
     } catch (err) {
-      if (this._strictModuleErrors(module, ctx)) throw new Error(`planner ${module?.id || "?"} estimate failed: ${err?.message || err}`);
+      if (this._strictModuleErrors(module, ctx)) throw this._failFast(`planner ${module?.id || "?"} estimate failed: ${err?.message || err}`);
       return { deficit: 0, cost: 1, utility: 0, goal: null, error: err?.message || String(err) };
     }
     return { deficit: 1, cost: 1, utility: 1, goal: null };
@@ -2281,14 +2287,15 @@ export class UtilityGoalPlanner {
     const phase = this._phase(bot, state);
     const legitPhase = LEGIT_LEGACY_PHASES.has(phase);
     const strict = this.strictUtility === true || this.legitRun === true || process.env.LEGIT_RUN === "1" || process.env.CLEAR_PLANNER === "utility";
-    if (!this.legacyAdapter) {
-      if (strict && !legitPhase) throw new Error(`strict planner: no legacy adapter in migrated phase ${phase}`);
+    const adapter = this.legacyAdapter;
+    if (typeof adapter?.step !== "function") {
+      if (strict) throw this._failFast(`strict planner: no legacy adapter in phase ${phase}`);
       return { ok: false, phase, message: "no legacy adapter" };
     }
-    if (strict && !legitPhase) throw new Error(`strict planner: legacy fallback refused in migrated phase ${phase}`);
+    if (strict && !legitPhase) throw this._failFast(`strict planner: legacy fallback refused in migrated phase ${phase}`);
     this.legacyFallbacks += 1;
     this.log?.(`[planner] legacy_fallback count=${this.legacyFallbacks} phase=${phase} reason=${legitPhase ? "unmigrated-phase" : "migrated-phase"}`);
-    return await this.legacyAdapter.step(bot, mcData, state, log);
+    return await adapter.step(bot, mcData, state, log);
   }
 
   async step(bot = this.bot, mcData = this.mcData, state = this.state, log = this.log) {
