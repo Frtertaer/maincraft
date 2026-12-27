@@ -91,7 +91,7 @@ export class Survive {
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
     // in a tunnel water over the head is an accident: back to the air while it is still close
     if (!muted("drown") && (b.oxygenLevel ?? 20) < (c.nav.mode === "mole" ? 16 : 9) && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
-    if ((c.ticks & 1) === 0 && !muted("mob")) {
+    if (!muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
