@@ -60,8 +60,34 @@ function applyNetherCosts(movements) {
   if ("maxDropDown" in movements) movements.maxDropDown = 2;
 }
 
+// m2s1c: pathfinder digs via bestHarvestTool — a soft block (basalt,
+// netherrack, stone) must never burn iron_pickaxe durability. Blocks that
+// genuinely require an iron pick keep the original answer.
+const IRON_TIER_BLOCKS = new Set(["gold_ore", "deepslate_gold_ore", "diamond_ore", "deepslate_diamond_ore", "emerald_ore", "deepslate_emerald_ore", "redstone_ore", "deepslate_redstone_ore", "obsidian", "crying_obsidian", "ancient_debris", "raw_gold_block"]);
+const IRON_TOOL_RE = /^(iron|diamond|netherite)_/;
+const itemName = (item) => String(item?.name || "").toLowerCase().replace(/^minecraft:/, "");
+const stonePickLeft = (item) => (Number(item?.maxDurability || 0) || 131) - Number(item?.durabilityUsed ?? item?.used ?? 0);
+export function mostWornStonePickaxe(bot) {
+  let best = null, bestLeft = Infinity;
+  for (const item of bot?.inventory?.items?.() || []) {
+    if (itemName(item) !== "stone_pickaxe") continue;
+    const left = stonePickLeft(item);
+    if (left > 0 && left < bestLeft) { best = item; bestLeft = left; }
+  }
+  return best;
+}
+export function guardNetherHarvestTool(bot) {
+  const pf = bot?.pathfinder;
+  if (!pf || typeof pf.bestHarvestTool !== "function" || pf._m2s1cIronGuard) return false;
+  const orig = pf.bestHarvestTool.bind(pf);
+  pf.bestHarvestTool = (block) => { const tool = orig(block); if (!IRON_TOOL_RE.test(itemName(tool)) || IRON_TIER_BLOCKS.has(itemName(block))) return tool; return mostWornStonePickaxe(bot) || null; };
+  pf._m2s1cIronGuard = true;
+  return true;
+}
+
 export function tuneNetherMovements(bot) {
   if (!isNetherDimension(bot)) return false;
+  guardNetherHarvestTool(bot);
   const movements = bot?.pathfinder?.movements;
   if (movements) {
     applyNetherCosts(movements);

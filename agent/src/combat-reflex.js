@@ -201,7 +201,7 @@ const MAGMA_TACTIC_Y = 0;
 const MAGMA_WALL = ["cobbled_deepslate", "basalt", "blackstone"];
 const NETHER_MELEE_THREATS = new Set(["piglin", "piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube", "skeleton"]);
 const PACK_MELEE_SKIP = new Set(["creeper", "charged_creeper", "phantom", "ghast", "blaze", "skeleton", "stray", "bogged", "witch", "pillager", "evoker", "vex", "shulker", "guardian", "elder_guardian", "enderman"]);
-const NETHER_SHIELD_MELEE = new Set(["piglin_brute", "wither_skeleton", "hoglin", "zoglin"]);
+const NETHER_SHIELD_MELEE = new Set(["piglin_brute", "wither_skeleton", "hoglin", "zoglin", "magma_cube"]);
 const NON_BLAZE_CONTACT_MELEE = new Set(["wither_skeleton", "piglin_brute", "hoglin", "zoglin", "magma_cube"]);
 const ATTACK_BAN_CONTACT_MELEE = new Set([
   "piglin",
@@ -646,14 +646,20 @@ export class CombatReflex {
   // Approach-chase goal — skipped while a phase action owns the pathfinder
   // (_phaseMove), so reflex chasing can't stomp staircases/collects. Melee
   // hits, creeper kiting and low-hp flees still run: they don't chase.
+  _restoreChaseMovements() {
+    const pf = this.bot?.pathfinder, base = pf?._m2s1cBaseMovements; if (!base) return false;
+    pf.movements = base; pf._m2s1cBaseMovements = null; pf._m2s1cCombatMovements = null; return true;
+  }
+
   _chaseGoal(goal) {
     if (!this._preparedMutationValid()) return;
-    if (this.bot._phaseMove) return;
-    try {
-      this.bot.pathfinder.setGoal(goal, true);
-    } catch {
-      /* pathfinder not ready */
-    }
+    const bot = this.bot, pf = bot.pathfinder;
+    if (!goal) { this._restoreChaseMovements(); this._chaseAt = 0; if (!bot._phaseMove) try { pf.setGoal(null, true); } catch { /* pathfinder not ready */ } return; }
+    if (bot._phaseMove) { this._restoreChaseMovements(); return; }
+    this._chaseAt = Date.now();
+    const mv = pf?.movements;
+    if (mv && !pf._m2s1cBaseMovements && typeof mv === "object") try { const clone = Object.assign(Object.create(Object.getPrototypeOf(mv) || Object.prototype), mv); clone.canDig = false; pf._m2s1cBaseMovements = mv; pf._m2s1cCombatMovements = clone; pf.movements = clone; } catch {}
+    try { pf.setGoal(goal, true); } catch { /* pathfinder not ready */ }
   }
 
   getStats() {
@@ -1582,7 +1588,8 @@ export class CombatReflex {
 
   _stopBlock() {
     if (!this._blocking) return;
-    deactivateShieldUse(this.bot);
+    if (!this._eatLockActive()) deactivateShieldUse(this.bot);
+    else try { this.bot._shieldUseActive = false; this.bot.usingHeldItem = false; } catch {}
     this._blocking = false;
     this._resetShieldReadiness("stopBlock");
     this._lastShieldStopAt = Date.now();
@@ -2111,7 +2118,7 @@ export class CombatReflex {
     // m3a-aggro: a diving phantom is a shield block, not a footrace (#18S).
     if (name === "phantom" && dist <= PHANTOM_DIVE_DIST && this._phantomDiveWindow(target)) return true;
     if (name === "enderman" && dist <= 6.0 && this._endermanAggro(target, dist)) return true;
-    if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < 6) return true;
+    if (this._inNether() && NETHER_SHIELD_MELEE.has(name) && dist < (name === "magma_cube" ? 3.15 : 6)) return true;
     if (EXPLODER.has(name) && dist < 4) return true;
     if (this._incomingProjectile(24)) return true;
     if (this._incomingTrident(TRIDENT_REACT_RANGE)) return true;
@@ -2556,7 +2563,8 @@ export class CombatReflex {
       this._lastYawOwner = ownerName || "pos";
     } catch {}
     try {
-      const looked = bot.look?.(yaw, 0, true);
+      const pitch = Math.atan2((Number(pos.y) || 0) - (Number(me.y) + 1.62), Math.hypot(Number(pos.x) - Number(me.x), Number(pos.z) - Number(me.z)) || 1);
+      const looked = bot.look?.(yaw, Number.isFinite(pitch) ? pitch : 0, true);
       if (looked?.catch) looked.catch(() => {});
     } catch {}
     return yaw;
@@ -2821,15 +2829,21 @@ export class CombatReflex {
   // a 2-block MAGMA_WALL wall — then the tick hands back to normal
   // pathing behind the plug (_cubeCoverUntil keeps the tactic from
   // re-stepping every 40ms while it wears).
+  _mostWornStonePick() {
+    let best = null, bestLeft = Infinity;
+    for (const i of this.bot?.inventory?.items?.() || []) { const left = i?.name === "stone_pickaxe" ? (Number(i.maxDurability || 0) || 131) - Number(i.durabilityUsed ?? i.used ?? 0) : 0; if (left > 0 && left < bestLeft) { best = i; bestLeft = left; } }
+    return best;
+  }
+
   async _takeCorridor(cell, threatPos) {
     const bot = this.bot;
     this._chaseGoal(null);
     try {
       if (cell.dig) {
-        const pick = (bot.inventory?.items?.() || []).find((i) => /_pickaxe$/.test(i.name));
-        if (pick && bot.heldItem?.name !== pick.name) {
-          await Promise.resolve(bot.equip(pick, "hand")).catch(() => {});
-        }
+        const pick = this._mostWornStonePick();
+        if (!pick) return;
+        if (bot.heldItem !== pick) await Promise.resolve(bot.equip(pick, "hand")).catch(() => {});
+        if (bot.heldItem?.name !== "stone_pickaxe" || !((Number(bot.heldItem?.maxDurability || 0) || 131) - Number(bot.heldItem?.durabilityUsed ?? bot.heldItem?.used ?? 0) > 0)) return;
         for (const dy of [0, 1]) {
           const b = bot.blockAt(new Vec3(cell.x, cell.y + dy, cell.z));
           if (!b || b.boundingBox !== "block") continue;
@@ -3067,7 +3081,7 @@ export class CombatReflex {
       void this._tryEat(true, pork);
     }
     void this._startBlock(); // raises the off-hand shield (activateItem(true))
-    if (dist > this.cfg.meleeDistance + 0.4 || now - this._lastHitAt < this.cfg.cooldownMs) return;
+    if (dist > this.cfg.meleeDistance + 0.4 || now - this._lastHitAt < this.cfg.cooldownMs || !this._shieldReady()) return;
     if (this._eatLockActive() || !this._cubeHopGap(target)) return; // a swing mid-bite cancels the eat
     const hpNow = Number(bot?.health ?? hp ?? 20);
     const name = this._mobName(target);
@@ -3089,11 +3103,7 @@ export class CombatReflex {
       }
       if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
       if (this._blocking) {
-        try {
-          bot.deactivateItem();
-        } catch {
-          /* ignore */
-        }
+        if (!this._eatLockActive()) try { bot.deactivateItem(); } catch { /* ignore */ }
         this._blocking = false;
       }
       if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
@@ -3116,7 +3126,7 @@ export class CombatReflex {
     if (!Number.isFinite(dist) || dist > 3.8 || !this._isArmed()) return false;
     this._faceThreat(target.position);
     await this._startBlock();
-    if (this._eatLockActive(now) || dist > this.cfg.meleeDistance + 0.35 || !this._cubeHopGap(target)) return false;
+    if (this._eatLockActive(now) || dist > this.cfg.meleeDistance + 0.35 || !this._cubeHopGap(target) || !this._shieldReady()) return false;
     const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
     if (now - this._lastHitAt < chargeMs) return false;
     const hitsBefore = this._stats.hits;
@@ -3124,6 +3134,33 @@ export class CombatReflex {
     this._faceThreat(target.position);
     await this._startBlock();
     return this._stats.hits > hitsBefore;
+  }
+
+  _nearbyMagmaCount() {
+    const me = this.bot?.entity?.position; if (!me) return 0;
+    let n = 0; for (const e of Object.values(this.bot?.entities || {})) if (e?.position && e !== this.bot.entity && e.isValid !== false && e.dead !== true && this._mobName(e) === "magma_cube" && e.position.distanceTo(me) <= 8) n += 1;
+    return n;
+  }
+
+  _magmaBackoffCell(target, minDistance = 5.5) {
+    const bot = this.bot, me = bot?.entity?.position, tp = target?.position; if (!me || !tp || typeof bot?.blockAt !== "function") return null;
+    const p = me.floored(), at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    const bad = (b) => /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal)$/.test(String(b?.name || "")), solid = (b) => !!b && b.boundingBox === "block";
+    let best = null, bestD = Infinity;
+    for (const [dx, dz] of this._retreatDirs(tp)) for (let step = 2; step <= 6; step++) {
+      const x = p.x + dx * step, z = p.z + dz * step, cd = Math.hypot(x + 0.5 - tp.x, z + 0.5 - tp.z), floor = at(x, p.y - 1, z), feet = at(x, p.y, z), head = at(x, p.y + 1, z);
+      if (cd < minDistance || cd >= bestD || !solid(floor) || bad(floor) || bad(feet) || bad(head) || bad(at(x, p.y - 2, z))) continue;
+      if ((feet && solid(feet)) || (head && solid(head))) continue;
+      let hazard = false; for (const [ax, az] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const ay of [0, 1]) if (bad(at(x + ax, p.y + ay, z + az))) hazard = true;
+      if (!hazard) { best = { x, y: p.y, z }; bestD = cd; break; }
+    }
+    return best;
+  }
+
+  _magmaCubeBackOff(target) {
+    const bot = this.bot, cell = this._magmaBackoffCell(target); if (!cell || bot._phaseMove) return false;
+    this._faceThreat(target.position, "magma_cube"); this._chaseGoal(new goals.GoalNear(cell.x, cell.y, cell.z, 1));
+    this._engagedUntil = Math.max(this._engagedUntil, Date.now() + 1200); void this._startBlock(); return true;
   }
 
   // Magma-cube tactic picker at nether y>=MAGMA_TACTIC_Y: corridor cover
@@ -3731,6 +3768,8 @@ export class CombatReflex {
     const bot = this.bot;
     const now = Date.now();
     const name = this._mobName(target);
+    if (this._eatLockActive(now)) { await this._startBlock(); return false; }
+    if (this._blocking && !this._shieldReady(now)) { await this._startBlock(); return false; }
     if (this._blazeSwarmPinActive()) {
       await this._startBlock();
       return false;
@@ -3885,6 +3924,7 @@ export class CombatReflex {
     if (this._bossState?._tickBusy) return;
 
     const now = Date.now();
+    if (bot._phaseMove || (this._chaseAt && Date.now() - this._chaseAt > 1000)) this._restoreChaseMovements();
     const inWater = this._isInWater(bot);
     if (!inWater && this._waterSwim) { this._waterSwim = this._waterForward = false; try { for (const k of ["jump", "forward", "back", "left", "right"]) bot.setControlState(k, false); } catch {} }
     this._reconcileBrokenShield();
@@ -4108,13 +4148,14 @@ export class CombatReflex {
       }
       if (coverFoe && !coverAggroEnderman) {
         this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
+        const coverName = this._mobName(coverFoe);
+        if (coverName === "magma_cube" && this._magmaCubeBackOff(coverFoe)) return;
         this._chaseGoal(null);
         // a lava/drop-vetoed step into cover; a rim with no safe cell
         // holds ground behind sneak+shield+wall instead. A phase move may
         // own the pathfinder, but it must not suspend the low-hp magma
         // wall — the fatal cube fight happens exactly inside those moves.
         const coverState = await this._lowHpCover(coverFoe, now);
-        const coverName = this._mobName(coverFoe);
         const freshCubeHit =
           coverName === "magma_cube" &&
           ((bot?._lastMobHurt?.id === coverFoe.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000) ||
@@ -4369,6 +4410,13 @@ export class CombatReflex {
         this._sneakGuard();
       }
       void this._startBlock();
+      return;
+    }
+
+    if (tName === "magma_cube" && this._inNether() && (hp <= 16 || dist > 3.15 || this._nearbyMagmaCount() > 1)) { // m2s1c: shield-hold + 5-6m dry backoff, never GoalFollow(2.2) into the cube
+      this._faceThreat(target.position, tName); await this._startBlock();
+      if (!this._magmaCubeBackOff(target) && !bot._phaseMove && !this._netherRetreatAway(target)) this._kiteAway(target);
+      if (dist <= this.cfg.meleeDistance && this._shieldReady(now) && !this._eatLockActive(now)) await this._meleeHit(target, { plain: true });
       return;
     }
 

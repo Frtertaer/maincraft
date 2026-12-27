@@ -189,12 +189,44 @@ function scoutCliffColumn(bot, x, y, z) {
   const at = (xx, yy, zz) => blockAt(bot, xx, yy, zz), solid = (b) => b && b.boundingBox === "block", hot = (b) => SCOUT_CLIFF_HOT_RE.test(normalizeName(b?.name));
   if (hot(at(x, y, z)) || hot(at(x, y + 1, z))) return true;
   for (const oy of [1, 2]) { const b = at(x, y - oy, z); if (hot(b)) return true; if (solid(b)) return false; }
+  const up2 = at(x, y + 2, z);
+  if (hot(up2)) return true;
+  if (solid(at(x, y, z)) && !solid(at(x, y + 1, z)) && !solid(up2)) return false;
   let open = 0; for (let yy = y - 1; yy >= y - 7; yy--) { const b = at(x, yy, z); if (hot(b)) return true; if (solid(b)) return open >= 3; open++; }
   return open >= 3; }
 function scoutRayUnsafe(bot, ux, uz, p = posOf(bot?.entity?.position)) {
   if (!p) return false;
   const y = Math.floor(p.y), atLead = (lead) => scoutCliffColumn(bot, Math.floor(p.x + ux * lead), y, Math.floor(p.z + uz * lead));
   return atLead(2.0) || atLead(0.8) || atLead(1.2); }
+function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
+  const sx = Math.floor(me.x), sy = Math.floor(me.y), sz = Math.floor(me.z), gx = Math.floor(target.x), gy = Math.floor(target.y), gz = Math.floor(target.z);
+  const solidSafe = (b) => !!b && b.boundingBox === "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name));
+  const openSafe = (b) => !(b && b.boundingBox === "block") && !(b && SCOUT_HAZARD_RE.test(normalizeName(b.name)));
+  const stand = (x, y, z) => solidSafe(blockAt(bot, x, y - 1, z)) && openSafe(blockAt(bot, x, y, z)) && openSafe(blockAt(bot, x, y + 1, z));
+  const seen = new Set([`${sx},${sy},${sz}`]), queue = [{ x: sx, y: sy, z: sz }], cells = [];
+  let qi = 0, reached = false;
+  while (qi < queue.length && cells.length < maxNodes) {
+    const c = queue[qi++]; cells.push(c);
+    if (c.x === gx && c.y === gy && c.z === gz) { reached = true; break; }
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of (ledgeLock ? [0, -1] : [0, -1, 1])) {
+      const nx = c.x + dx, ny = c.y + dy, nz = c.z + dz, key = `${nx},${ny},${nz}`;
+      if (seen.has(key) || !stand(nx, ny, nz)) continue;
+      seen.add(key); queue.push({ x: nx, y: ny, z: nz });
+    }
+  }
+  return { reached, exhausted: !reached && qi >= queue.length, cells };
+}
+function scoutBfsAlt(cells, bot, me, slot, ledgeLock) {
+  let best = null, bestD = -Infinity;
+  for (const c of cells) {
+    const cx = c.x + 0.5, cz = c.z + 0.5, dx = cx - me.x, dz = cz - me.z, d = Math.hypot(dx, dz);
+    if (d < 2.5 || (ledgeLock && d > 5)) continue;
+    if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
+    if (scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
+    if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; }
+  }
+  return best;
+}
 function scoutLedgeTrapped(bot, me) {
   const x = Math.floor(me.x), y = Math.floor(me.y), z = Math.floor(me.z); let footing = false;
   for (let dx = -1; dx <= 1 && !footing; dx++) for (let dz = -1; dz <= 1 && !footing; dz++) { const b = blockAt(bot, x + dx, y - 1, z + dz); footing = !!(b && b.boundingBox === "block" && !SCOUT_CLIFF_HOT_RE.test(normalizeName(b.name))); }
@@ -235,8 +267,25 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   }
   target = target || standableFallback || fallback;
   if (!target) { if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; } return blocked(`${label} scout has no dry sector`, { reason: `${label}-scout` }); }
-  const chosenSlot = (Math.round(Math.atan2(target.z - me.z, target.x - me.x) * 4 / Math.PI) + 8) % 8;
   const gb = ctx.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), cap = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2, budgetOk = !gb || spent < cap, ledgeLock = inNether && scoutLedgeTrapped(bot, me), stepTimeout = Math.min(timeoutMs, 3000);
+  const slotOf = () => (Math.round(Math.atan2(target.z - me.z, target.x - me.x) * 4 / Math.PI) + 8) % 8;
+  let chosenSlot = slotOf();
+  if (inNether) {
+    const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock), alt = !bfs.reached ? scoutBfsAlt(bfs.cells, bot, me, chosenSlot, ledgeLock) : null;
+    if (alt) { target = alt; chosenSlot = slotOf(); }
+    else if (!bfs.reached && bfs.exhausted) {
+      const dx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), dz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
+      const fx = Math.floor(me.x) + dx, fz = Math.floor(me.z) + dz, front = (dx || dz) ? [blockAt(bot, fx, Math.floor(me.y), fz), blockAt(bot, fx, Math.floor(me.y) + 1, fz)] : [];
+      if (front.some((b) => SCOUT_CARVE_RE.test(normalizeName(b?.name)))) {
+        const carved = await carveScoutWall(bot, me, target);
+        if (carved > 0) {
+          course.slot = chosenSlot; advanceCourse(course);
+          if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
+          return acted(`scouting for ${label}: carved ${carved} block(s) bearing ${course.slot}`, { phase: label });
+        }
+      }
+    }
+  }
   if (inNether) {
     const p = bot.entity?.position, ly = Number(p?.y ?? me.y) + 1.62, tx = Math.floor(target.x) + 0.5, tz = Math.floor(target.z) + 0.5, dx = tx - Number(p?.x ?? me.x), dz = tz - Number(p?.z ?? me.z);
     if (typeof bot.lookAt === "function") try { await bot.lookAt(new Vec3(tx, ly, tz), true); } catch { /* look best-effort */ }
