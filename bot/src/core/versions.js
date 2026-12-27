@@ -13,6 +13,13 @@ export function fixData(mcData, version) {
     const i = pc?.findIndex?.((f) => f.name === "customName") ?? -1;
     if (i >= 0) pc.splice(i, 1);
   }
+  // ores and obsidian carry a tag of their drops ("incorrect_for_wooden_tool") in place of the tool that speeds them up:
+  // every digging time came out six times too long with an iron pickaxe
+  for (const b of d.blocksArray) {
+    if (!/^incorrect_for_/.test(b.material ?? "") || !b.harvestTools) continue;
+    const kind = ["pickaxe", "shovel", "axe"].find((k) => Object.keys(b.harvestTools).some((id) => d.items[id]?.name.endsWith(`_${k}`)));
+    if (kind && d.materials[`mineable/${kind}`]) b.material = `mineable/${kind}`;
+  }
   // some data sets ship without the shield recipe
   const { shield, iron_ingot: iron } = d.itemsByName;
   if (shield && iron && !d.recipes[shield.id]?.length) {

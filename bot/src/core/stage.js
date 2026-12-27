@@ -78,6 +78,7 @@ export class Runner {
     for (;;) {
       try {
         c.deadline = deadline;
+        if (c.inv?.freeSlots?.() < 4) await c.inv.tidy();
         return { more: (await s.run(c)) === true };
       } catch (e) {
         c.nav.halt();
@@ -86,6 +87,8 @@ export class Runner {
           // the same trouble again and again: the step itself leads into it, let the stage choose another way
           if ((seen[e.threat.kind] = (seen[e.threat.kind] ?? 0) + 1) > 15) return { fail: `alarms_${e.threat.kind}`, detail: `${seen[e.threat.kind]} times` };
           try { await c.survive.handle(e.threat); } catch (x) { if (x instanceof Dead) return { dead: true }; if (!(x instanceof Fail)) throw x; }
+          // the fight may have cost something an earlier stage has to bring back first
+          if (this.stages.find((x) => !x.done(c)) !== s) return { more: true };
           continue;
         }
         if (e instanceof Dead) return { dead: true };

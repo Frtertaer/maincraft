@@ -7,6 +7,7 @@ import { goal } from "./nav.js";
 import { F } from "./cells.js";
 import { oreLevels, oreBlocks, oreDrop } from "./versions.js";
 const { Vec3 } = vec3;
+const SIX = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const HEAD = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
 export class Mine {
@@ -42,14 +43,20 @@ export class Mine {
   next(kinds, radius = 40) {
     const c = this.ctx;
     const names = kinds.flatMap(oreBlocks);
-    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks })[0] ?? null;
+    const bare = c.survive.bare();
+    return c.sight.known(names, { radius, limit: 1, filter: (p) => (this.bad.get(k(p)) ?? -1) < c.ticks && !c.survive.unsafe(p) && !(bare && this.inCave(p)) })[0] ?? null;
+  }
+  /** Ore in the wall of a cave: seen by everything that lives there. Without iron on it is left alone. */
+  inCave(p) {
+    const { cells: C, nav } = this.ctx;
+    return SIX.some(([x, y, z]) => C.at(p.x + x, p.y + y, p.z + z) & F.PASS && !nav.isTunnel(p.x + x, p.y + y, p.z + z));
   }
 
   async take(o) {
     const c = this.ctx;
     const p = new Vec3(o.x, o.y, o.z);
     try {
-      await c.nav.go(goal.reach(p), { mode: "mole", timeout: 1500, stall: 500 });
+      await c.nav.go(goal.reach(p, c), { mode: "mole", timeout: 1500, stall: 500 });
       if (!(await c.act.dig(p, { mustHarvest: true }))) throw new Fail("ore_dig");
     } catch (e) {
       // ore that drowns or burns the miner is not worth a second trip
@@ -60,6 +67,7 @@ export class Mine {
     }
     c.sight.scan();
     await c.act.collect(p.offset(0.5, 0.5, 0.5), { radius: 3, mode: "mole", timeout: 100 });
+    if (c.survive.bare()) await c.nav.tight([p]);
     return true;
   }
 
@@ -76,7 +84,7 @@ export class Mine {
     for (let turn = 0; turn < 4; turn++) {
       const [dx, dz] = HEAD[this.dir];
       const to = { x: f.x + dx * legs, z: f.z + dz * legs };
-      const ok = await c.nav.go({ done: (x, y, z) => x === to.x && z === to.z, h: (x, y, z) => (Math.abs(x - to.x) + Math.abs(z - to.z)) * 3.6 }, { mode: "mole", timeout: 900, stall: 500, soft: true, until: found, plan: { minY: level - 2, maxY: level + 2, maxNodes: 6000 } });
+      const ok = await c.nav.go({ done: (x, y, z) => x === to.x && z === to.z, h: (x, y, z) => (Math.abs(x - to.x) + Math.abs(z - to.z)) * 3.6 }, { mode: "mole", timeout: 900, stall: 500, soft: true, strict: true, until: found, plan: { minY: level - 2, maxY: level + 2, maxNodes: 6000 } });
       if (ok) {
         this.far += legs;
         await this.closeBehind(dx, dz);

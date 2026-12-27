@@ -103,6 +103,7 @@ function botCommand(agentDir, dir, port, serverDir) {
   return { cmd: process.execPath, argv: [`--max-old-space-size=${opt.botHeap}`, entry], env, cwd: agentDir };
 }
 
+const stops = new Set();
 async function oneRun(seed, idx) {
   const id = `${opt.stage}-${seed}`;
   const dir = path.join(opt.out, id);
@@ -116,6 +117,7 @@ async function oneRun(seed, idx) {
   const at = () => Math.round(((Date.now() - t0) / 1000) * (opt.rate / 20)); // секунды игры
   let finish;
   const finished = new Promise((r) => (finish = r));
+  stops.add(finish);
   const mark = (id2, src) => {
     if (!live || res.milestones[id2] != null) return;
     res.milestones[id2] = at();
@@ -172,6 +174,7 @@ async function oneRun(seed, idx) {
     child.on("exit", (code) => finish(`BOT_EXIT ${code}`));
     const timer = setTimeout(() => finish("TIME"), (opt.minutes * 60000 * 20) / opt.rate);
     let n = 0;
+    let netherSince = null;
     const poll = (async () => {
       while (live) {
         const t = await paper.truth({ inventory: n % 4 === 0 }).catch(() => null);
@@ -180,6 +183,8 @@ async function oneRun(seed, idx) {
           last = t;
           trace.write(`${JSON.stringify({ t: at(), ...t })}\n`);
           if (t.dim === "the_nether" && !["nether", "fortress", "pearls"].includes(opt.stage)) mark("nether", "измерение");
+          netherSince = t.dim === "the_nether" && t.hp > 0 ? netherSince ?? at() : null;
+          if (netherSince != null && at() - netherSince >= 60) mark("nether60", "измерение");
           if (t.gamemode != null && t.gamemode !== 0 && !(opt.hardcore && res.deaths.length)) res.cheats.push(`gamemode ${t.gamemode} на ${at()} с`);
           if (t.items) {
             res.last = { t: at(), pos: t.pos, dim: t.dim, hp: t.hp, food: t.food, items: Object.fromEntries(Object.entries(t.items.reduce((m, i) => ((m[i.id] = (m[i.id] || 0) + i.count), m), {}))) };
@@ -221,13 +226,29 @@ async function oneRun(seed, idx) {
   fs.rmSync(path.join(dir, "bot", "agent"), { recursive: true, force: true });
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify(res, null, 1));
   const best = [...LADDER].reverse().find((l) => res.milestones[l.id] != null);
-  say(`${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`);
+  const line = `${id} ${res.pass ? "ПРОШЁЛ" : "не прошёл"} (${res.stop}), дошёл: ${best?.title || "—"}, смертей ${res.deaths.length}, ${Math.round((res.seconds || 0) / 60)} мин`;
+  say(line);
+  // в Actions итог и хвост журнала видны через API проверок, без скачивания архива
+  if (process.env.GITHUB_ACTIONS) {
+    // заметка в API обрезается на 4 КБ, поэтому журнал идёт частями, последняя часть — самый конец
+    let tail = [];
+    try { tail = fs.readFileSync(path.join(dir, "bot.log"), "utf8").split("\n").filter((l) => /^(\[|RESULT|Error|\s+at )/.test(l) && !/ stall /.test(l)).map((l) => l.slice(0, 220)); } catch { /* журнала нет */ }
+    const parts = [""];
+    for (const l of tail.slice(res.pass ? -14 : -60)) { if (parts.at(-1).length + l.length > 3300) parts.push(""); parts[parts.length - 1] += `${l}\n`; }
+    const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+    parts.slice(-4).forEach((t, n) => console.log(`::notice title=${esc(line).replace(/[:,]/g, " ")}::${esc(`${line} [${n + 1}]\n${t}`)}`));
+  }
   return res;
 }
 
 fs.mkdirSync(opt.out, { recursive: true });
 say(`стенд: этап ${opt.stage} (${stageSpec.note}), цель ${goal}, ${opt.mode}, бот ${opt.cmd || opt.entry || opt.bot}, сидов ${opt.seeds.length}, полос ${opt.lanes}, до ${opt.minutes} мин`);
 const queue = opt.seeds.map((s, i) => [s, i]);
+// остановка стенда гасит и ботов, и серверы, а сводка пишется по тому, что успели
+for (const sig of ["SIGTERM", "SIGINT"]) process.once(sig, () => {
+  queue.length = 0;
+  for (const f of stops) f("STOPPED");
+});
 const results = [];
 await Promise.all(
   Array.from({ length: Math.min(opt.lanes, queue.length) }, async (_, lane) => {

@@ -3,6 +3,9 @@ import vec3 from "vec3";
 import { Fail } from "./errors.js";
 import { goal } from "./nav.js";
 import { F } from "./cells.js";
+import { ascend, land, openSky } from "./camp.js";
+import { leg } from "./outlook.js";
+import { getSpeed } from "./warp.js";
 import { craftOnServer, openWindow, Clicks } from "./craft.js";
 
 const { Vec3 } = vec3;
@@ -24,6 +27,18 @@ export class Act {
     return this.ctx.quietly("equip", async () => { await this.bot.equip(item, "hand"); return this.bot.heldItem?.name === item.name; });
   }
   async holdBlock() { const it = this.ctx.inv.fill(); return it ? this.hold(it) : false; }
+
+  /** The block the bot stands on with a deep hole or lava below it: digging it out is a fall. */
+  support(pos) {
+    const p = this.bot.entity.position;
+    if (pos.y !== Math.floor(p.y - 0.01) || Math.abs(p.x - pos.x - 0.5) > 0.8 || Math.abs(p.z - pos.z - 0.5) > 0.8 || this.bot.entity.isInWater) return false;
+    const C = this.ctx.cells;
+    let d = 1;
+    const hangs = (f) => f & F.FALL && !(f & F.STAND); // a stalactite is no floor, it comes down too
+    while (d <= 3 && (C.at(pos.x, pos.y - d, pos.z) & F.PASS || hangs(C.at(pos.x, pos.y - d, pos.z))) && !(C.at(pos.x, pos.y - d, pos.z) & F.WATER)) d++;
+    const under = C.at(pos.x, pos.y - d, pos.z);
+    return !!(under & F.LAVA) || (d > 3 && !(under & F.WATER));
+  }
 
   /** The face of the block that the eyes can see, or null. Digging and placing go through a visible face, as for a player. */
   visibleFace(pos) {
@@ -72,6 +87,7 @@ export class Act {
       if (f & F.LAVA) return false;
       if (f & F.PASS && (!mustHarvest || round > 0 || /air$|^water$/.test(C.name(pos.x, pos.y, pos.z)))) return true;
       if (!(f & F.DIG) && !mustHarvest) return false;
+      if (this.support(pos)) return false;
       if (this.eye().distanceTo(new Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)) > REACH + 0.9) return false;
       const it = tool ?? ctx.inv.toolFor(s, { mustHarvest });
       if (it === undefined) throw new Fail("no_tool", C.name(pos.x, pos.y, pos.z));
@@ -86,14 +102,18 @@ export class Act {
         const eye = this.eye();
         if (C.at(Math.floor(eye.x), Math.floor(eye.y), Math.floor(eye.z)) & F.WATER) ticks *= 5;
       }
+      if (this.wallClock) ticks = Math.ceil(ticks * getSpeed());
       const dir = dirOf(face.face);
       const seq = () => bot._nextSequence();
       bot._client.write("block_dig", { status: 0, location: pos, face: dir, sequence: seq() });
       bot.swingArm();
       if (ticks > 0) {
+        const hp = bot.health;
         try {
           for (const t0 = ctx.ticks; ctx.ticks - t0 < ticks; ) {
             await ctx.tick();
+            // a long dig behind the wall while somebody bites from the back: let go and turn round
+            if (bot.health < hp - 1 && ctx.survive.step === "retreat" && ticks - (ctx.ticks - t0) > 8) { bot._client.write("block_dig", { status: 1, location: pos, face: 0, sequence: 0 }); return false; }
             if ((ctx.ticks - t0) % 6 === 5) bot.swingArm();
           }
         } catch (e) {
@@ -103,14 +123,24 @@ export class Act {
         bot._client.write("block_dig", { status: 2, location: pos, face: dir, sequence: seq() });
       }
       let gone = false;
-      for (let t = 0; t < 14 + ticks * 0.6; t++) { // a server that is a little behind finishes the block on its own
+      // a lagging server gets our "done" too early, keeps the swing going and breaks the block later on its own:
+      // wait that out, or it would break whatever stands in this cell by then
+      for (let t = 0; t < 14 + ticks; t++) {
         await ctx.tick();
         C.refresh();
         const now = C.state(pos.x, pos.y, pos.z);
         if (now !== s && now >= 0 && C.at(pos.x, pos.y, pos.z) & (F.PASS | F.LAVA)) { gone = true; break; }
       }
-      if (!gone) { if (round >= 3) return false; continue; }
+      if (gone) this.late = 0;
+      if (!gone) {
+        // An accelerated Paper without bench/fast-paper.py times digging by the clock on the wall, 20 per second: found out by blocks that do not break
+        if (getSpeed() > 1.2 && process.env.DIG_CLOCK !== "ticks" && (this.late = (this.late ?? 0) + 1) >= 2) this.wallClock = true;
+        ctx.journal.log("dig.miss", { block: C.name(pos.x, pos.y, pos.z), at: [pos.x, pos.y, pos.z], ticks, held: bot.heldItem?.name ?? null, water: !!bot.entity.isInWater, ground: !!bot.entity.onGround });
+        if (round >= 3) return false;
+        continue;
+      }
       ctx.stats.dug++;
+      ctx.track(`dig ${pos.x},${pos.y},${pos.z}`);
       ctx.nav.markTunnel(pos.x, pos.y, pos.z);
       // sand and gravel come down after 2+ ticks
       C.refresh();
@@ -127,17 +157,46 @@ export class Act {
     this.bot.swingArm();
   }
 
+  /** Put a block on top of the one below `pos`, which is above the eyes: clicked at the top of a jump, as a player does. */
+  async placeInJump(pos, { item = null } = {}) {
+    const { ctx, bot } = this;
+    const C = ctx.cells.refresh();
+    const below = pos.offset(0, -1, 0);
+    if (!(C.at(pos.x, pos.y, pos.z) & F.REPL) || C.at(below.x, below.y, below.z) & (F.PASS | F.LAVA | F.REPL)) return false;
+    const it = item ? ctx.inv.find(item) : ctx.inv.fill();
+    if (!it || !(await this.hold(it))) return false;
+    const top = new Vec3(pos.x + 0.5, pos.y, pos.z + 0.5);
+    for (let k = 0; k < 3; k++) {
+      for (let t = 0; t < 10 && !bot.entity.onGround; t++) await ctx.tick();
+      try {
+        bot.setControlState("jump", true);
+        for (let t = 0; t < 12 && this.eye().y < pos.y + 0.25; t++) await ctx.tick();
+        bot.setControlState("jump", false);
+        if (this.eye().y > pos.y) { await bot.lookAt(top, true); this.clickFace(below, new Vec3(0, 1, 0)); }
+        for (let t = 0; t < 12; t++) { await ctx.tick(); if (!(C.refresh().at(pos.x, pos.y, pos.z) & F.REPL)) { ctx.stats.placed++; return true; } }
+      } finally { bot.setControlState("jump", false); }
+    }
+    return false;
+  }
+
   /** Put a block (filler by default) into a cell. */
   place(pos, opt) { return this.ctx.spend("place", () => this._place(pos, opt)); }
   async _place(pos, { item = null, sneak = false, tries = 3 } = {}) {
     const { ctx, bot } = this;
     const C = ctx.cells;
+    // a body leaning over the edge of its cell keeps the server from putting a block there
+    const me = bot.entity.position;
+    const beside = Math.floor(me.x) !== pos.x || Math.floor(me.z) !== pos.z;
+    if (beside && bot.entity.onGround && Math.abs(me.x - pos.x - 0.5) < 0.81 && Math.abs(me.z - pos.z - 0.5) < 0.81 && me.y < pos.y + 1 && me.y + 1.8 > pos.y) await ctx.nav.center();
     for (let k = 0; k < tries; k++) {
       C.refresh();
       const f = C.at(pos.x, pos.y, pos.z);
       if (!(f & (F.REPL | F.LAVA))) { if (f & F.PASS) { if (!(await this.dig(pos, { mustHarvest: true }))) return false; continue; } return true; }
       const it = item ? ctx.inv.find(item) : ctx.inv.fill();
       if (!it) return false;
+      // the server puts no block into a body: asking for it with a zombie in the cell costs two seconds of standing still
+      for (let t = 0; t < (k ? 0 : 3) && this.occupied(pos); t++) await ctx.tick();
+      if (this.occupied(pos)) { this.why = "occupied"; return false; }
       if (!(await this.hold(it))) { await ctx.tick(2); continue; }
       const e = this.eye();
       let ref = null;
@@ -170,6 +229,16 @@ export class Act {
     return false;
   }
 
+  /** Somebody (a mob, a boat, not a dropped thing) stands in this cell. */
+  occupied(pos) {
+    const { bot } = this;
+    return Object.values(bot.entities).some((e) => {
+      if (e === bot.entity || !e.isValid || /^(item|experience_orb|arrow|spectral_arrow|snowball|egg|ender_pearl|fireball|small_fireball|text_display|item_display|block_display|interaction|marker|area_effect_cloud|item_frame|glow_item_frame|painting|lightning_bolt|falling_block)$/.test(e.name ?? "")) return false;
+      const w = (e.width ?? 0.6) / 2, p = e.position;
+      return Math.abs(p.x - pos.x - 0.5) < 0.5 + w && Math.abs(p.z - pos.z - 0.5) < 0.5 + w && p.y < pos.y + 1 && p.y + (e.height ?? 1.8) > pos.y;
+    });
+  }
+
   /** Right click a block (furnace, bed, frame, lever). */
   async useOn(pos, { item = null, face = null } = {}) {
     if (item && !(await this.hold(this.ctx.inv.find(item)))) return false;
@@ -200,6 +269,8 @@ export class Act {
       try {
         await ctx.nav.go(goal.near(p, 1), { mode, timeout: 160, stall: 100, plan: { maxNodes: 4000 }, soft: true, until: () => !bot.entities[d.id] });
         await ctx.tick(6);
+        // from beside the hands do not reach what lies a step lower: right onto it
+        if (bot.entities[d.id]) { const q = bot.entities[d.id].position; await ctx.nav.go(goal.at(new Vec3(Math.floor(q.x), Math.floor(q.y + 0.1), Math.floor(q.z))), { mode, timeout: 100, stall: 60, plan: { maxNodes: 3000 }, soft: true, until: () => !bot.entities[d.id] }); await ctx.tick(4); }
       } catch (e) { if (!(e instanceof Fail)) throw e; }
       if (bot.entities[d.id]) seen.add(d.id);
     }
@@ -218,6 +289,17 @@ export class Act {
       // standing in a river or on a ledge: find a proper place first
       await this.ctx.nav.go(goal.workplace(this.ctx), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
       spot = await this._station(name, busy);
+      // no such place around: this is a sea or a swamp
+      if (!spot && this.ctx.survive.enabled && (await land(this.ctx))) spot = await this._station(name, busy);
+      // a pit in wet sand, a crack between two lakes: somewhere else altogether
+      for (let k = 1; k <= 3 && !spot && this.ctx.survive.enabled; k++) {
+        const c = this.ctx, f = c.nav.feet();
+        if (!openSky(c) && f.y > 50) await ascend(c);
+        else if (openSky(c)) await leg(c, "land", 20 * k, { timeout: 900 });
+        else await c.nav.go(goal.near(f.offset(k % 2 ? 10 : 0, 0, k % 2 ? 0 : 10), 2), { mode: "mole", timeout: 900, soft: true });
+        await c.nav.go(goal.workplace(c), { timeout: 800, stall: 400, soft: true, plan: { maxNodes: 8000 } });
+        spot = await this._station(name, busy);
+      }
     }
     if (!spot) this.why = `no_place:${name}`;
     return spot;
@@ -234,6 +316,8 @@ export class Act {
     const spots = [];
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const dy of [0, 1]) spots.push(new Vec3(f.x + dx, f.y + dy, f.z + dz));
     C.refresh();
+    // never dig out a neighbour station: a second furnace in its niche would throw the first one's load on the floor
+    spots.splice(0, spots.length, ...spots.filter((s) => !busy.some((b) => b.x === s.x && b.y === s.y && b.z === s.z) && !/^(crafting_table|furnace|chest|.*_furnace)$/.test(C.name(s.x, s.y, s.z) ?? "")));
     // free cell with something to lean on, else a niche in the wall
     for (const s of spots) if (C.at(s.x, s.y, s.z) & F.REPL && !(C.at(s.x, s.y, s.z) & (F.WATER | F.LAVA)) && C.at(s.x, s.y - 1, s.z) & F.STAND && (await this.place(s, { item: name }))) return s;
     for (const s of spots) {
@@ -293,6 +377,7 @@ export class Act {
   async _craft(name, want = 1, { keepTable = false } = {}) {
     const { ctx } = this;
     if (ctx.inv.count(name) >= want) return true;
+    if (ctx.inv.freeSlots() < 3) await ctx.inv.tidy({ keepFree: 4 }); // the result and the table need a place
     let table = null;
     let r = this.recipe(name, null);
     if (!r) {
@@ -341,16 +426,14 @@ export class Act {
     const fuelItem = ctx.inv.find(fuel);
     if (!fuelItem || !jobs.length) return false;
     const per = /coal$/.test(fuelItem.name) ? 8 : /planks|_log|_wood|_stem/.test(fuelItem.name) ? 1.5 : 0.5;
-    // the longest job is halved while there is a furnace left for it
-    const parts = jobs.map(([name, n]) => ({ name, n: Math.min(n, 64) }));
-    while (parts.length < furnaces) {
-      const big = parts.reduce((x, y) => (y.n > x.n ? y : x));
-      if (big.n < 4) break;
-      const half = big.n >> 1;
-      big.n -= half;
-      parts.push({ name: big.name, n: half });
+    // one furnace per kind, the spare ones go to the kind that would take the longest; loads of one kind are even
+    const kinds = jobs.map(([name, n]) => ({ name, n, k: 1 })).sort((x, y) => y.n - x.n).slice(0, furnaces);
+    for (let left = furnaces - kinds.length; left > 0; left--) {
+      const big = kinds.reduce((x, y) => (y.n / y.k > x.n / x.k ? y : x));
+      if (big.n / big.k < 3) break;
+      big.k++;
     }
-    parts.sort((x, y) => y.n - x.n).splice(furnaces);
+    const parts = kinds.flatMap(({ name, n, k }) => Array.from({ length: k }, (_, i) => ({ name, n: Math.min(64, Math.floor((n + i) / k)) }))).sort((x, y) => y.n - x.n);
     const load = [];
     try {
       for (const { name, n } of parts) {
