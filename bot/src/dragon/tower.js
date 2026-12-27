@@ -217,7 +217,7 @@ export class Climber {
       await b.tick(8);
     }
     // бортик на уровне ног: крыло сбрасывает именно с верхушки
-    for (const [fx, fz] of [[t.dx, t.dz], [t.dz, t.dx], [-t.dz, -t.dx]]) if (w.open(sx + fx, t.feet, sz + fz)) await this.held(() => b.put(sx + fx, t.feet, sz + fz));
+    for (const [fx, fz] of [[t.dx, t.dz], [t.dz, t.dx], [-t.dz, -t.dx]]) if ((sx + fx !== t.x || sz + fz !== t.z) && w.open(sx + fx, t.feet, sz + fz)) await this.held(() => b.put(sx + fx, t.feet, sz + fz));
     const [x, z] = at(2);
     if (t.caged) for (const y of [t.feet + 2, t.feet + 1, t.feet]) if (!w.open(x, y, z) && !(await this.held(() => b.dig(x, y, z)))) return "решётка не ломается";
     for (const y of [t.feet, t.feet + 1]) for (let k = 0; k < 3 && w.open(x, y, z); k += 1) await this.held(() => b.put(x, y, z));

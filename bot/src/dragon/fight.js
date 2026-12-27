@@ -337,6 +337,11 @@ export class EndFight {
   }
   async gatherBlocks(n) {
     const { b, w } = this;
+    // из своей трубы ничего не накопать: сперва выйти на ровное место
+    if (this.boxed()) {
+      const p = b.pos.clone();
+      await b.go((x, y, z) => Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) > 3 && w.surface(x, z) === y - 1 && w.name(x, y - 1, z) === "end_stone", () => 0, { maxTicks: 300, limit: 8000 });
+    }
     const c = b.startCell();
     for (let r = 1; r <= 3 && b.blocks() < n; r += 1) {
       for (let dx = -r; dx <= r; dx += 1)
