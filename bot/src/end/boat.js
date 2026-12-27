@@ -202,17 +202,20 @@ async function leave(c, boat) {
   // the guard sleeps while the boat is taken in: at the first blow the boat is forgotten and the guard woken
   let hp = bot.health;
   const bitten = () => { if (bot.health < hp - 0.5) return true; hp = bot.health; return false; };
-  for (let k = 0; k < 6 && bot.vehicle; k++) {
+  // the server does not always let him out at once (the chunk under the boat may still be asleep): two bots gave up after two seconds and were eaten in the seat
+  let k = 0;
+  for (; k < 400 && bot.vehicle && !c.dead; k++) {
     bot._client.write("entity_action", { entityId: bot.entity.id, actionId: 0, jumpBoost: 0 });
     bot._client.write("steer_vehicle", { sideways: 0, forward: 0, jump: 2 });
     for (let t = 0; t < 8 && bot.vehicle; t++) await nap(50);
     bot._client.write("entity_action", { entityId: bot.entity.id, actionId: 1, jumpBoost: 0 });
+    if (k >= 4 && k % 2 === 0 && bot.vehicle) bot.attack(boat); // a broken boat holds nobody
   }
   if (c.dead) throw new Dead();
   // drowned and zombies wait at the shore: the boat can stay where it is, there is wood for another one
   const foes = Object.values(bot.entities).filter((e) => e.isValid && /^(drowned|zombie|husk|zombie_villager|skeleton|stray|creeper|spider)$/.test(e.name ?? "") && e.position.distanceTo(bot.entity.position) < 12).length;
-  c.journal.log("boat", { what: "left", seated: !!bot.vehicle, foes, hp: +bot.health.toFixed(1), pos: c.where() });
-  if (foes || bitten()) return;
+  c.journal.log("boat", { what: "left", seated: !!bot.vehicle, tries: k, foes, hp: +bot.health.toFixed(1), pos: c.where() });
+  if (foes || bot.vehicle || bitten()) return;
   await nap(300);
   // break it and take the item: the next bay needs it again
   const w = c.inv.weapon();
