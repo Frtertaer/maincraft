@@ -17,6 +17,7 @@ export const NOTABLE = [
   "coal_ore", "deepslate_coal_ore", "iron_ore", "deepslate_iron_ore", "gold_ore", "deepslate_gold_ore", "nether_gold_ore", "diamond_ore", "deepslate_diamond_ore",
   "obsidian", "crying_obsidian", "lava", "gravel", "spawner", "chest", "hay_block", "bell", "nether_bricks", "nether_brick_fence", "end_portal_frame",
   "polished_blackstone_bricks", "gilded_blackstone", "warped_nylium", "warped_stem", "crimson_nylium", "stone_bricks", "nether_portal", "end_portal", "ancient_debris",
+  "cobweb", // string for the bow
 ];
 const key = (x, y, z) => `${x},${y},${z}`;
 

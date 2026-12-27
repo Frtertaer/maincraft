@@ -44,14 +44,19 @@ export async function throwEye(c) {
 
 /** Four eyes of five drop back: worth a short walk. */
 export async function pickEye(c, ray) {
-  await c.tick(12);
   const at = new Vec3(ray.last.x, ray.last.y, ray.last.z);
-  const drop = Object.values(c.bot.entities).find((e) => e.name === "item" && Math.hypot(e.position.x - at.x, e.position.z - at.z) < 8 && c.act.dropName(e) === "ender_eye");
-  if (!drop) return false;
-  const p = drop.position.floored();
-  await c.nav.go(goal.xz(p, 1.5), { timeout: 300, stall: 160, soft: true, plan: { maxNodes: 6000 }, until: () => !c.bot.entities[drop.id] });
-  await c.tick(4);
-  return true;
+  const find = () => Object.values(c.bot.entities).find((e) => e.name === "item" && Math.hypot(e.position.x - at.x, e.position.z - at.z) < 10 && c.act.dropName(e) === "ender_eye");
+  let drop = null;
+  for (let t = 0; t < 40 && !(drop = find()); t += 4) await c.tick(4);
+  const n = c.inv.count("ender_eye");
+  if (drop) {
+    // it falls from a height of a dozen blocks, into a tree or a pond
+    for (let t = 0, y = Infinity; t < 40 && drop.isValid && drop.position.y < y - 0.01; t += 4) { y = drop.position.y; await c.tick(4); }
+    for (let k = 0; k < 2 && c.bot.entities[drop.id]; k++) await c.act.collect(drop.position.clone(), { radius: 6, names: "ender_eye", timeout: 400 });
+  }
+  const got = c.inv.count("ender_eye") > n;
+  c.journal.log("end", { what: "eye", dropped: !!drop, got, left: c.inv.count("ender_eye") });
+  return got;
 }
 
 /** Since 1.19 the eye leads to the chunk corner, before that to the middle of the chunk. */

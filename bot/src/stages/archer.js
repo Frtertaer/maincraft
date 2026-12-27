@@ -20,7 +20,7 @@ import wood from "./wood.js";
 import { locate } from "./stronghold.js";
 import { leg } from "../core/outlook.js";
 import { fuelFor } from "./fuel.js";
-import { spiderWell } from "../end/well.js";
+import { spiderWell, stalk } from "../end/well.js";
 const { Vec3 } = vec3;
 
 export const NEED = { arrows: 32, food: 18, blocks: 100 }; // six meals are for the way
@@ -43,8 +43,9 @@ export default {
   name: "archer",
   budget: 24000,
   attempts: 12,
+  // string is not waited for: a stronghold has a library full of cobwebs (stronghold.js), spiders come after that.
   // once complete is enough: a steak eaten on the way is no reason to climb out of the stronghold again
-  done: (c) => c.dimension === "end" || (!!c.memory.armed && bow(c)) || (bow(c) && !iron(c) && c.inv.count("arrow") >= NEED.arrows && meat(c) >= NEED.food && !c.inv.has(RAW)),
+  done: (c) => c.dimension === "end" || (!!c.memory.armed && (bow(c) || !c.memory.websDone)) || ((bow(c) || c.inv.count("string") >= 3 || !c.memory.websDone) && !iron(c) && c.inv.count("arrow") >= NEED.arrows && meat(c) >= NEED.food && !c.inv.has(RAW)),
   ready: (c) => (c.dimension !== "overworld" ? "not_overworld" : true),
 
   async run(c) {
@@ -74,12 +75,12 @@ export default {
     if (flints > 0 && c.inv.has("gravel")) { await knap(c, need.batches); return true; }
 
     if (!(await ascend(c))) throw new Fail("no_way_up");
-    if (isNight(c)) { await c.inv.wear(); await nightCamp(c, { each: need.string ? () => (lack(c).string ? spiderWell(c) : null) : null }); return true; }
+    if (isNight(c)) { await c.inv.wear(); await nightCamp(c, { each: need.string ? async () => lack(c).string && ((await spiderWell(c)) || (await stalk(c))) : null }); return true; }
     const item = onGround(c);
     if (item) { await c.act.collect(item.position, { radius: 3, names: LOOT, timeout: 160 }); (c.lootSeen ??= new Set()).add(item.id); return true; }
     if (logs(c) + c.inv.count("stick") / 8 < sticks / 8 + 1) return tree(c);
     if (flints > 0) {
-      const g = c.sight.known(["gravel"], { radius: 40, limit: 1, filter: (p) => !c.badGravel?.has(`${p.x},${p.y},${p.z}`) })[0];
+      const g = c.sight.known(["gravel"], { radius: 40, limit: 1, filter: (p) => !c.badGravel?.has(`${p.x},${p.y},${p.z}`) && !sunk(c, p) })[0];
       if (g) { await quarry(c, g); return true; }
     }
     const web = need.string ? c.sight.known(["cobweb"], { radius: 24, limit: 1 })[0] : null;
@@ -129,11 +130,13 @@ function outside(c, p) {
   return true;
 }
 
+/** Under two blocks of water: every blow takes five times as long there and the current plays with the drops. */
+const sunk = (c, p) => { const C = c.cells; return !!(C.at(p.x, p.y + 1, p.z) & F.WATER && C.at(p.x, p.y + 2, p.z) & F.WATER); };
 /** A few blocks of gravel to work with. */
 async function quarry(c, g) {
   try {
-    for (let n = 0; n < 6 && c.inv.count("gravel") < 6; n++) {
-      const p = n ? c.cells.refresh().find(["gravel"], { from: g, radius: 3, limit: 1 })[0] : g;
+    for (let n = 0; n < 12 && c.inv.count("gravel") < 10; n++) {
+      const p = n ? c.cells.refresh().find(["gravel"], { from: g, radius: 4, limit: 12 }).find((q) => !sunk(c, q)) : g;
       if (!p) break;
       await c.nav.go(goal.reach(p), { timeout: 900, stall: 400 });
       if (!(await c.act.dig(new Vec3(p.x, p.y, p.z), { mustHarvest: true }))) throw new Fail("gravel_out_of_reach");

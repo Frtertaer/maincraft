@@ -128,28 +128,69 @@ function bay(c, target) {
 const explorers = new WeakMap();
 const explorer = (c) => { let x = explorers.get(c); if (!x) explorers.set(c, (x = new Explorer(c, { home: MASONRY }))); return x; };
 
+/** One step into what was not seen yet; false when there is nothing left to go to. */
+async function advance(c, x, k, watch, found) {
+  x.look();
+  c.sight.scan();
+  if (found()) return true;
+  await ensurePick(c);
+  const t = x.next(c.nav.feet());
+  if (k % 25 === 24) c.journal.log("end", { what: "explore", step: k + 1, air: x.air.size, pos: c.where(), to: t && [t.x, t.y, t.z], d: t?.d });
+  if (!t) return false;
+  if (!t.far) { if (t.d > 0) await follow(c, t.way(), watch); }
+  // a part of the building with no seen way to it: dig or climb there; not reached twice is given up
+  else if (!(await c.nav.go(goal.near(t, 0), { timeout: 1500, stall: 400, soft: true, until: watch, plan: { maxNodes: 40000 } }))) x.spent(t, 1);
+  x.look();
+  c.sight.scan();
+  if (found()) return true;
+  if (t.door) await openDoor(c, t.door);
+  x.spent(t, t.door ? 0 : 1);
+  return true;
+}
+
+/**
+ * The library: its cobwebs are string for the bow, a dozen of them where spiders give one a night. In: the stronghold, the
+ * portal was seen. Out: a bow, or c.memory.websDone when the whole building has no web; then archer.js goes after spiders.
+ */
+export const library = {
+  name: "library",
+  budget: 36000,
+  attempts: 4,
+  done: (c) => c.dimension === "end" || c.inv.has("bow") || !!c.memory.websDone,
+  ready: (c) => (c.dimension !== "overworld" ? "not_overworld" : !c.memory.endPortal ? "no_portal_known" : true),
+  async run(c) {
+    const x = explorer(c), lost = new Set();
+    const web = () => c.sight.known(["cobweb"], { radius: 40, limit: 1, filter: (p) => !lost.has(`${p.x},${p.y},${p.z}`) })[0];
+    const watch = () => { if (c.ticks - x.lastLook >= 8) x.look(); return c.ticks % 10 === 0 && !!web(); };
+    for (let k = 0; k < 400; k++) {
+      if (c.inv.count("string") >= 3) {
+        if (!(await c.act.make("stick", 3)) || !(await c.act.make("bow"))) throw new Fail(c.act.why ?? "craft", "bow");
+        c.journal.log("end", { what: "bow", pos: c.where() });
+        return;
+      }
+      const w = web();
+      if (w) {
+        const at = new Vec3(w.x, w.y, w.z), n = c.inv.count("string");
+        if (!(await c.nav.go(goal.reach(w), { timeout: 900, stall: 300, soft: true })) || !(await c.act.dig(at, { mustHarvest: true }))) lost.add(`${w.x},${w.y},${w.z}`);
+        await c.act.collect(at, { radius: 4, names: "string", timeout: 80 });
+        c.journal.log("end", { what: "web", at: [w.x, w.y, w.z], got: c.inv.count("string") - n, string: c.inv.count("string") });
+        continue;
+      }
+      if (!(await advance(c, x, k, watch, () => !!web()))) break;
+    }
+    c.journal.log("end", { what: "no_webs", rooms: x.rooms(), air: x.air.size, pos: c.where() });
+    c.remember({ websDone: true });
+  },
+};
+
 async function search(c, est) {
   const x = explorer(c);
   if (c.nav.feet().y < 50) x.look();
   if (x.rooms() < 6) await digIn(c, x, est);
   const watch = () => { if (c.ticks - x.lastLook >= 8) x.look(); return !!ring(c); };
   for (let k = 0; k < 400; k++) {
-    x.look();
-    c.sight.scan();
-    if (saw(c)) return;
-    await ensurePick(c);
-    const f = c.nav.feet();
-    const t = x.next(f);
-    if (k % 25 === 24) c.journal.log("end", { what: "explore", step: k + 1, air: x.air.size, pos: c.where(), to: t && [t.x, t.y, t.z], d: t?.d });
-    if (!t) break;
-    if (!t.far) { if (t.d > 0) await follow(c, t.way(), watch); }
-    // a part of the building with no seen way to it: dig or climb there; not reached twice is given up
-    else if (!(await c.nav.go(goal.near(t, 0), { timeout: 1500, stall: 400, soft: true, until: watch, plan: { maxNodes: 40000 } }))) x.spent(t, 1);
-    x.look();
-    c.sight.scan();
-    if (saw(c)) return;
-    if (t.door) await openDoor(c, t.door);
-    x.spent(t, t.door ? 0 : 1);
+    if (!(await advance(c, x, k, watch, () => saw(c)))) break;
+    if (c.memory.endPortal) return;
   }
   c.journal.log("end", { what: "explored", air: x.air.size, rooms: x.rooms(), pos: c.where() });
   if (await probe(c, x)) return true; // a hole opened something: the next attempt goes on from there

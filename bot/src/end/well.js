@@ -27,6 +27,11 @@ function danger(c) {
 
 /** One look out of the closed hole; opens it when there is a spider worth it. Call it all night long. */
 export async function spiderWell(c) {
+  if (c.ticks - (c.wellSaid ?? -1e9) > 1000) {
+    c.wellSaid = c.ticks;
+    const p = c.bot.entity.position;
+    c.journal.log("well", { why: "watch", sealed: c.nav.sealed(), danger: danger(c), near: Object.values(c.bot.entities).filter((e) => e.isValid && /spider|creeper|skeleton|zombie|witch|enderman/.test(e.name ?? "") && flat(e.position, p) < 64 && Math.abs(e.position.y - p.y) < 14).map((e) => `${e.name}@${Math.round(flat(e.position, p))}/${Math.round(e.position.y - p.y)}`).join(" ") });
+  }
   if (!c.nav.sealed() || c.bot.health < 14 || c.ticks < (c.wellAfter ?? 0)) return false;
   // a player hears them walk about over his head
   if (!around(c, /^spider$/, 15).length || danger(c)) return false;
@@ -82,6 +87,30 @@ export async function spiderWell(c) {
   c.wellAfter = c.ticks + (kills ? 40 : 300);
   await fetch(c, f);
   return kills > 0;
+}
+
+/**
+ * No spider near enough to notice us: a tunnel under the nearest one. Three blocks of ground stay overhead, so nobody up
+ * there knows; where it ends there is ground above for the next well.
+ */
+export async function stalk(c) {
+  if (!c.nav.sealed() || c.ticks < (c.stalkAfter ?? 0) || c.bot.health < 14) return false;
+  const p = c.bot.entity.position;
+  const mobs = Object.values(c.bot.entities).filter((e) => e.isValid);
+  const list = mobs.filter((e) => e.name === "spider" && flat(e.position, p) < 56 && Math.abs(e.position.y - p.y) < 14)
+    .map((e) => ({ e, s: flat(e.position, p) + mobs.filter((q) => /^(creeper|skeleton|witch|stray)$/.test(q.name ?? "") && flat(q.position, e.position) < 10).length * 15 })).sort((a, b) => a.s - b.s);
+  const prey = list[0]?.e;
+  if (!prey) return false;
+  const C = c.cells.refresh(), q = prey.position.clone(), t0 = c.ticks;
+  const solid = (x, y, z) => !!(C.at(x, y, z) & F.STAND) && !(C.at(x, y, z) & F.FALL);
+  const fits = (x, y, z) => solid(x, y + 2, z) && !!(C.at(x, y + 2, z) & F.DIG) && [3, 4, 5].every((h) => C.at(x, y + h, z) & F.PASS && !(C.at(x, y + h, z) & F.WATER)) && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([a, b]) => solid(x + a, y + 2, z + b));
+  const g = { h: (x, y, z) => Math.max(0, Math.hypot(x - q.x, z - q.z) - 7) * 5, done: (x, y, z) => Math.hypot(x - q.x, z - q.z) <= 8 && fits(x, y, z) };
+  const ok = await c.nav.go(g, { mode: "mole", timeout: 1500, stall: 400, soft: true, until: () => !prey.isValid || flat(prey.position, q) > 14, plan: { cave: 200, openAir: Infinity, maxDrop: 2, weight: 2, maxNodes: 40000 } });
+  if (!c.nav.sealed()) await c.nav.bunker();
+  c.journal.log("well", { why: "stalk", ok, d: Math.round(prey.isValid ? flat(prey.position, c.bot.entity.position) : -1), ticks: c.ticks - t0, sealed: c.nav.sealed(), pos: c.where() });
+  c.stalkAfter = c.ticks + (ok ? 60 : 200);
+  c.wellAfter = 0;
+  return ok;
 }
 
 /** String that fell out of reach: a quick trip while nobody is about. */

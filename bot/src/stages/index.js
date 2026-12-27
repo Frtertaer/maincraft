@@ -11,7 +11,7 @@ import rods from "./rods.js";
 import pearls from "./pearls.js";
 import eyes from "./eyes.js";
 import leaveNether from "./leave_nether.js";
-import stronghold from "./stronghold.js";
+import stronghold, { library } from "./stronghold.js";
 import endPortal from "./end_portal.js";
 import dragon from "./dragon.js";
 import archer from "./archer.js";
@@ -29,7 +29,7 @@ export const ROUTE = until("dragonDead", [
   ...until("kit", [wood, hunt, stone, iron]), mark("kit", "kit"),
   meals, ...TO_NETHER,
   ...until("netherDone", [supper, fortress, rods, pearls, eyes]), mark("eyes_made", "netherDone"),
-  leaveNether, archer, { ...mark("armed", "armed"), done: (c) => !!c.memory.armed || c.dimension !== "overworld" }, stronghold, endPortal, dragon,
+  leaveNether, archer, { ...mark("armed", "armed"), done: (c) => !!c.memory.armed || c.dimension !== "overworld" }, stronghold, library, endPortal, dragon,
 ]);
 
 /** The stand starts in the middle of the game: LIVE_STAGE -> the first stage that matters there. */
