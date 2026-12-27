@@ -96,8 +96,10 @@ export class Survive {
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
-    const bite = (b.food <= 14 || (b.food <= 17 && b.health <= 14)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
-    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
+    // in the Nether every heart counts: two runs went about with fourteen and a half and seventeen in the stomach for thousands of ticks, food in the bag, and died of the next two blows
+    const low = c.dimension === "nether" ? 18 : 14;
+    const bite = (b.food <= 14 || (b.food <= 17 && b.health <= low)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
+    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= low)) return { kind: "eat" };
     // nothing left to eat: whatever is being done now, food comes first (stages/meals.js)
     if (c.ticks % 40 === 0 && !muted("hungry") && c.memory.kit && !c.memory.netherDone && c.dimension === "overworld" && b.food < 18 && b.entity.onGround && c.inv.foodBank() < 6) return { kind: "hungry" };
     // the last pickaxe is about to break: with bare hands a block of stone takes seven seconds, and there is no way out of a tunnel

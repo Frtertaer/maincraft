@@ -26,6 +26,7 @@ import { lavaLevel } from "../core/versions.js";
 import { ascend, openSky } from "../core/camp.js";
 import { daylight } from "./hunt.js";
 import stone from "./stone.js";
+import wood, { logs } from "./wood.js";
 import { leg } from "../core/outlook.js";
 const { Vec3 } = vec3;
 
@@ -384,13 +385,16 @@ const QUARRY = 200;
 const stones = (c) => c.inv.count(STONES);
 export const quarry = {
   name: "quarry",
-  budget: 6000,
+  budget: 12000,
   attempts: 4,
   done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 150,
   async run(c) {
     // back from the Nether with bare hands: from the wooden pickaxe up once more
     if (digsLeft(c) < 60) {
-      if (!canMakePick(c)) await stone.run(c);
+      if (!canMakePick(c)) {
+        for (let k = 0; k < 12 && logs(c) < 4; k++) await wood.run(c); // no handles: trees first
+        await stone.run(c);
+      }
       await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
     }
     const f = c.nav.feet(), n0 = stones(c), t0 = c.ticks;

@@ -15,8 +15,8 @@ export default {
   done: (c) => c.inv.has(PICK) && c.inv.has(/^(stone|iron|diamond|netherite)_sword$/) && c.inv.has("furnace") && c.inv.countBlocks() >= 40 && !raw(c),
 
   async run(c) {
-    if (!c.inv.has(/_pickaxe$/) && !(await c.act.make("wooden_pickaxe"))) throw new Fail(c.act.why ?? "craft");
-    const need = async (n) => { for (let k = 0; c.inv.count(COBBLE) < n; k++) { if (k > 6) throw new Fail("no_stone"); await dig(c, n); } };
+    await pick(c);
+    const need = async (n) => { for (let k = 0; c.inv.count(COBBLE) < n; k++) { if (k > 6) throw new Fail("no_stone"); await pick(c); await dig(c, n); } };
     if (!c.inv.has(PICK)) {
       await need(3);
       if (!(await c.act.make("stone_pickaxe"))) throw new Fail(c.act.why ?? "craft", "stone pickaxe");
@@ -27,6 +27,9 @@ export default {
     if (raw(c)) await cook(c);
   },
 };
+
+/** Stone broken by hand gives nothing: one dug so for twenty thousand ticks after the last pickaxe had gone. */
+async function pick(c) { if (!c.inv.has(/_pickaxe$/) && !(await c.act.make("wooden_pickaxe"))) throw new Fail(c.act.why ?? "craft"); }
 
 /** Go down through rock until enough cobblestone was picked up. */
 async function dig(c, n) {
