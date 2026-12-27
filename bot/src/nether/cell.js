@@ -653,6 +653,11 @@ export class Farm {
     return false;
   }
 
+  /** Blazes the spawner counts: with six of them within four blocks it makes no more. */
+  crowded() {
+    const { S } = this.L;
+    return this.f.mobs(/^blaze$/, 12).filter((e) => Math.abs(e.position.x - S.x - 0.5) < 4.8 && Math.abs(e.position.z - S.z - 0.5) < 4.8 && e.position.y - S.y > -5.8 && e.position.y - S.y < 5).length;
+  }
   /** Blazes that hang close to the outer side of the masonry: out of every window's sight, and yet counted by the spawner. */
   hangers() {
     const { S } = this.L;
@@ -669,7 +674,7 @@ export class Farm {
     const h0 = this.f.stats.hits, k0 = this.f.stats.kills, hp = c.bot.health;
     let slits = 0;
     for (let n = 0; n < 5 && c.bot.health > 13; n++) {
-      const q = this.hangers().filter((w) => (w.e.poked ?? 0) < 2).sort((a, b) => Math.hypot(a.dx, a.dz) - Math.hypot(b.dx, b.dz))[0];
+      const q = this.hangers().filter((w) => (w.e.poked ?? 0) < 5).sort((a, b) => Math.hypot(a.dx, a.dz) - Math.hypot(b.dx, b.dz))[0];
       if (!q) break;
       q.e.poked = (q.e.poked ?? 0) + 1;
       const alongX = Math.abs(q.dx) >= Math.abs(q.dz), one = (v) => Math.max(-1, Math.min(1, Math.round(v)));
@@ -692,7 +697,7 @@ export class Farm {
       for (const r of rows) for (let k = 0; k < 4 && !this.solid(wx, r, wz); k++) if (!(await c.act.place(V(wx, r, wz)))) { this.f.step(); await c.tick(4); }
     }
     this.leaky = true;
-    c.journal.log("cell", { what: "poke", slits, hits: this.f.stats.hits - h0, kills: this.f.stats.kills - k0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1) });
+    c.journal.log("cell", { what: "poke", slits, hits: this.f.stats.hits - h0, kills: this.f.stats.kills - k0, lost: +(hp - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), box: this.crowded() });
     return this.f.stats.hits - h0;
   }
 
@@ -802,6 +807,9 @@ export class Farm {
         this.widerAt = c.ticks;
         if (await this.wider()) { lastHit = this.blowAt = c.ticks; continue; }
       }
+      // the hollow under the platform fills up with those who see nobody: they stay there for good, and one run waited for them twenty
+      // thousand ticks. A blow through a slit throws them out of the count
+      if (safe && !drops.length && bot.health >= 16 && c.ticks - Math.max(lastHit, this.blowAt, t0) > 240 && c.ticks - (this.jamAt ?? -1e9) > 700 && this.crowded() >= 6 && this.hangers().length) { this.jamAt = c.ticks; return "jam"; }
       // they look at the bot from where the sword does not reach and shoot now and then: out of sight for a while, they move
       if (c.ticks - Math.max(lastHit, t0) > 420 && safe && quiet < 100) return "hide";
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
@@ -898,7 +906,14 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
     else if (why === "pit") { await this.pit(); inside = false; if (this.drops().length) await this.collect(); }
-    else if (why === "stale" && this.naps < 3 && (await this.shutter())) {
+    else if (why === "jam") {
+      const h = await this.poke();
+      inside = false;
+      this.leaky = true;
+      if (h) this.blowAt = c.ticks;
+      this.jamAt = c.ticks;
+    }
+    else if (why === "stale" && this.naps < 3 && this.crowded() < 6 && (await this.shutter())) {
       // nobody in reach and nobody new: behind shut windows for a while, they lose interest, drift about and make room for others
       this.naps++;
       c.journal.log("cell", { what: "nap", n: this.naps, zone: this.zone(5.5).length });

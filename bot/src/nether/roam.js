@@ -352,7 +352,9 @@ export async function balcony(c, look) {
     const cell = (k) => new Vec3(f.x + s.dx * k, f.y, f.z + s.dz * k);
     let ok = true;
     for (let k = 1; ok && k <= s.n; k++) ok = (await act.dig(cell(k).offset(0, 1, 0))) && (await act.dig(cell(k)));
-    if (!ok || !(C.refresh().at(f.x + s.dx * s.n, f.y - 1, f.z + s.dz * s.n) & F.STAND)) continue;
+    // a floor under every step of the way out, not only at the edge: a hole behind the thin wall was the end of one run
+    for (let k = 1; ok && k <= s.n; k++) ok = !!(C.refresh().at(f.x + s.dx * k, f.y - 1, f.z + s.dz * k) & F.STAND) || (await act.place(cell(k).offset(0, -1, 0), { tries: 1 }));
+    if (!ok) continue;
     // lean out over the edge: sneaking does not let the body fall
     const { bot } = c;
     let saw = false;
@@ -370,9 +372,9 @@ export async function balcony(c, look) {
       }
     } finally { bot.setControlState("forward", false); }
     await bot.look(Math.atan2(s.dx, s.dz), 0, true);
-    for (let t = 0; t < 40; t++) {
+    for (let t = 0; t < 30 + 20 * s.n; t++) {
       const p = bot.entity.position;
-      if ((p.x - f.x - 0.5) * s.dx + (p.z - f.z - 0.5) * s.dz <= s.n - 0.2) break;
+      if ((p.x - f.x - 0.5) * s.dx + (p.z - f.z - 0.5) * s.dz <= 0.15) break; // back over solid ground before the sneaking ends
       bot.setControlState("forward", true);
       await c.tick();
     }

@@ -1,3 +1,3 @@
 { "branch": "claude/bot-rods", "jobs": [
-  { "name": "rods-hc", "from": 5201, "to": 5228, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r8: home for tools without a pickaxe, stone taken at the portal, no blind step by a drop, room in the bag for rods" }
+  { "name": "rods-hc", "from": 5301, "to": 5328, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r9: the shell built from under the floor, slits against the jam under the platform, under the ceiling to a far cage, tools from home" }
 ] }

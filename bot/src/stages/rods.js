@@ -79,7 +79,7 @@ function under(c, S) {
     there: () => { const f = c.nav.feet(); return flat(f.x, f.z) <= 28 && f.y <= low + 1; },
     goal: { h: (x, y, z) => (Math.max(0, flat(x, z) - 24) + Math.max(0, y - low + 1) * 1.5) * 3.6, done: (x, y, z) => flat(x, z) <= 26 && y <= low - 1 && y >= low - 14 },
     plan: {
-      cave: 20, openAir: 25, weight: 2, maxNodes: 200000, maxMs: 2000 * c.speed(),
+      cave: 40, openAir: 80, weight: 1.6, maxNodes: 240000, maxMs: 3000 * c.speed(), // twenty blocks of bridge in front of the cage cost 8 to 14 hearts' halves, the way round through the rock only time
       extra: (x, y, z, g) => {
         const d = flat(x, z), p = base(x, y, z, g);
         if (d >= 22 || y <= low + 1) return p;

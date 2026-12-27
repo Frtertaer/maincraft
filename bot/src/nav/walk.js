@@ -36,6 +36,8 @@ export function startCell(bot, grid = new Grid(bot)) {
   // на краю блока центр висит над пустотой: берём клетку, на которой держится хитбокс
   if (p.y - y > 0.55 && !grid.standable(x, y, z) && grid.standable(x, y + 1, z)) y += 1;
   if (grid.standable(x, y, z) || grid.f(x, y, z) & F.WATER) return { x, y, z };
+  // sunk into soul sand, on gravel that holds for now: whatever carries the body, its own floor is never the cell of the feet
+  if (bot.entity.onGround && p.y - y > 0.55 && grid.f(x, y, z) & F.STAND && grid.f(x, y + 1, z) & F.PASS) return { x, y: y + 1, z };
   if (bot.entity.onGround) {
     const near = [];
     for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) for (const dy of [0, 1, -1]) {
