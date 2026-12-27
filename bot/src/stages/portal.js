@@ -423,7 +423,8 @@ export const foothold = {
     const C = c.cells.refresh();
     // a stand next to the frame, not in it: nothing may push the bot back through. Over lava the navigator lays the floor.
     const g = { done: (x, y, z) => !(C.at(x, y, z) & F.HURT) && !nearPortal(c, x, y, z) && !C.grid.lavaNear(x, y, z) && Math.hypot(x - home.x, z - home.z) >= 1.9 && Math.hypot(x - home.x, z - home.z) <= 6, h: (x, y, z) => Math.max(0, 2 - Math.hypot(x - home.x, z - home.z)) * 3.6 };
-    await c.nav.go(g, { timeout: 1200, plan: { maxDrop: 2 } });
+    // a frame between two walls of rock: through the rock then
+    if (!(await c.nav.go(g, { timeout: 1200, soft: true, plan: { maxDrop: 2 } }))) await c.nav.go(g, { mode: "mole", timeout: 1500, plan: { maxDrop: 2, cave: 0, openAir: 0 } });
     const closed = await c.nav.bunker();
     const t0 = c.ticks;
     while (c.ticks - t0 < 1200 && (c.ticks - t0 < 100 || c.bot.health < 18)) {
