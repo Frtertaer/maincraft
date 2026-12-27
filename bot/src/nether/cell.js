@@ -283,6 +283,12 @@ export class Farm {
           break;
         }
       }
+      if (!hole) { // the floor of the platform over the gallery: a window without it cannot be shut
+        for (let dx = -1; dx <= 1 && !hole; dx++) for (let dz = -1; dz <= 1 && !hole; dz++) {
+          const h = V(S.x + dx, low + 2, S.z + dz);
+          if ((dx || dz) && (h.x !== this.L.x || h.z !== this.L.z) && open(h.x, h.y, h.z) && !this.skipHoles?.has(`${h}`)) hole = { h, x: h.x, z: h.z };
+        }
+      }
       if (!hole) return closed;
       const there = await this.walk(hole.x, hole.z, { timeout: 200, soft: true });
       if (there && (await this.c.act.place(hole.h))) closed++;
@@ -529,10 +535,13 @@ export class Farm {
     let clicks = 0, busy = 0, t = 0;
     for (; t < 60 && open().length; t++) {
       const w = open().find((q) => !this.taken(q.x, y, q.z));
-      if (!w) { busy++; this.f.step(); } else if (this.click(w.x, y, w.z, [0, -1, 0])) clicks++;
+      // the floor under a window can be gone: then the block is put against the cage itself, which stands beside every window
+      const under = w && this.solid(w.x, y - 1, w.z) ? [0, -1, 0] : w && [this.L.S.x - w.x, 0, this.L.S.z - w.z];
+      if (!w) { busy++; this.f.step(); } else if (this.click(w.x, y, w.z, under)) clicks++;
       await c.tick();
     }
     const left = open();
+    if (win.some((w) => !this.solid(w.x, y - 1, w.z))) this.leaky = true;
     if (left.length || t > 20) c.journal.log("cell", { what: "shutter", ok: !left.length, ticks: t, clicks, busy, held: c.bot.heldItem?.name ?? "", block: this.ready()?.name ?? "", left: left.map((w) => `${w.dx ?? w.x - this.L.x},${w.dz ?? w.z - this.L.z}:${c.cells.name(w.x, y, w.z)}/${c.cells.name(w.x, y - 1, w.z)}`).join(" ") });
     return !left.length;
   }

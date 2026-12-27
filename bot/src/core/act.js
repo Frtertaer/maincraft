@@ -77,6 +77,7 @@ export class Act {
   /** Dig one block (and whatever falls into its place). True when the cell is passable afterwards. */
   dig(pos, opt) { return this.ctx.spend("dig", () => this._dig(pos, opt)); }
   async _dig(pos, { mustHarvest = false, tool } = {}) {
+    if (this.ctx.dimension === "nether") await this.douse(); // one dug down with bare hands for ten seconds and stood in the fire all the while
     const { ctx, bot } = this;
     const C = ctx.cells;
     for (let round = 0; round < 16; round++) {
