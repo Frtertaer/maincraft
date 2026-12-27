@@ -164,7 +164,14 @@ export class EndFight {
     // без лука кристаллы бьём руками, и пока они лечат дракона, посадки пропускаем
     if (!bow && (left.length || this.needScan())) return left.length ? { name: "лезу к кристаллам", run: () => (this.climber ||= new Climber(this)).smash(left) } : { name: "ищу кристаллы", run: () => this.scan() };
     if (d?.sitting && d.pos.distanceTo(b.pos) < 60) return { name: "бью голову", run: () => this.perchFight() };
-    if ((left.length || this.needScan()) && bow) return left.length ? { name: "сбиваю кристаллы", run: () => this.shootCrystals(left) } : { name: "ищу кристаллы", run: () => this.scan() };
+    // стрелу между прутьями решётки не провести: такие кристаллы бьём со столба, когда открытые кончились
+    if (bow && (left.length || this.needScan())) {
+      const climb = b.usesPick() > 60;
+      const shoot = climb ? left.filter((c) => !this.caged(c)) : left;
+      if (shoot.length) return { name: "сбиваю кристаллы", run: () => this.shootCrystals(shoot) };
+      if (this.needScan()) return { name: "ищу кристаллы", run: () => this.scan() };
+      return { name: "лезу к клеткам", run: () => (this.climber ||= new Climber(this)).smash(left) };
+    }
     return { name: "жду посадку", run: () => this.waitPerch() };
   }
   // ---------- невидимость ----------
@@ -320,10 +327,12 @@ export class EndFight {
   }
   onIsland() {
     const p = this.b.pos;
-    const c = this.b.cell;
     if (Math.hypot(p.x, p.z) > 92) return false;
-    const s = this.w.surface(c.x, c.z);
-    return s != null && s <= c.y; // над головой чисто
+    // на границе клеток опора может быть у соседней: по одной клетке бот вечно «шёл к острову», стоя на нём
+    return [this.b.cell, this.b.startCell()].some((c) => {
+      const s = this.w.surface(c.x, c.z);
+      return s != null && s <= c.y; // над головой чисто
+    });
   }
   async arrive() {
     const { b, w } = this;
@@ -593,7 +602,7 @@ export class EndFight {
           const off = Math.acos(Math.min(1, ((p.x - pos.x) * parts.f.x + (p.z - pos.z) * parts.f.z) / Math.max(0.1, Math.hypot(p.x - pos.x, p.z - pos.z)))) * 57.3;
           const tight = grow(me, 0.6);
           const risky = z.bite.some((q) => overlap(q, tight)) || z.push.some((q) => overlap(q, tight));
-          const score = (burn ? 40 : 0) + (risky ? 2.5 : 0) + (blind ? 0 : Math.max(0, off - 8) * 0.6) + cost[lift] + d + far * 0.15 + (b.ents(/^enderman$/).some((e) => e.position.distanceTo(p) < 2.5) ? 8 : 0);
+          const score = (burn ? 40 : 0) + (risky ? 14 : 0) + (blind ? 0 : Math.max(0, off - 8) * 0.6) + cost[lift] + d + far * 0.15 + (b.ents(/^enderman$/).some((e) => e.position.distanceTo(p) < 2.5) ? 8 : 0);
           if (!best || score < best.score) best = { x, y, z: zz, lift, base: s, burn, score, p };
         }
       }
@@ -636,6 +645,7 @@ export class EndFight {
     let bornAt = b.ticks;
     let idle = 0;
     let seen = -1;
+    const hp0 = this.bot.health;
     for (;;) {
       // ни один виток не проходит без такта: иначе цикл запирает процесс, а сервер бьёт стоячего
       if (seen === b.ticks) await b.tick();
@@ -649,6 +659,12 @@ export class EndFight {
       const left = b.sees === false && d.phase === PHASE.SCAN ? 100 - (b.ticks - b.phaseAt) : 999;
       const back = this.dug?.ready ? 14 + 4 * Math.hypot(this.dug.a.x + 0.5 - b.pos.x, this.dug.a.z + 0.5 - b.pos.z) : 9;
       if (left <= back || (b.satAt != null && b.ticks - b.satAt < 10)) break;
+      // укусил один раз, укусит и второй: место посчитано с ошибкой, эту посадку пропускаем
+      if (this.bot.health < hp0 - 3) {
+        await this.clearLane(d, parts);
+        await b.tick();
+        continue;
+      }
       const inReach = distToBox(parts.head, eye) <= REACH;
       const zones = contactZones(parts);
       const me = grow(playerBox(b.pos), 0.05);

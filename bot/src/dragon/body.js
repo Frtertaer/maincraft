@@ -561,6 +561,7 @@ export class Body {
 
   async follow(path, { until = null, sprint = true, budget = 400 } = {}) {
     let i = 0;
+    const pulls0 = this.pulls || 0;
     let stuck = 0;
     let lastP = this.pos.clone();
     const t0 = this.ticks;
@@ -607,6 +608,7 @@ export class Body {
       if (stuck > 14) {
         // упёрлись: прыжок в сторону цели, потом новый путь
         if (process.env.END_DEBUG) this.log(`· застрял в ${this.pos.x.toFixed(2)},${this.pos.y.toFixed(2)},${this.pos.z.toFixed(2)} по пути в ${t.x},${t.y},${t.z} ${t.kind || ""}; возвратов сервера ${this.pulls || 0}, скорость ${this.bot.entity.velocity}, на земле ${this.bot.entity.onGround}; там ${[0, 1, 2].map((k) => this.w.name(t.x, t.y + k, t.z)).join("/")}, нажато ${Object.entries(this.bot.controlState).filter(([, v]) => v).map(([k]) => k).join("+")}, взгляд ${this.bot.entity.yaw.toFixed(2)}/${this.bot.entity.pitch.toFixed(2)}`);
+        if ((this.pulls || 0) - pulls0 > 8) await this.resync(t);
         this.bot.setControlState("jump", true);
         await this.tick(4);
         this.stop();
@@ -638,6 +640,29 @@ export class Body {
       await this.tick();
     }
     return junk.length;
+  }
+  /**
+   * Сервер тянет назад, а у нас там пусто: наша карта разошлась с его. На щелчок по блоку он всегда отвечает
+   * настоящим состоянием этого блока и соседнего, поэтому прощёлкиваем мечом клетки вокруг.
+   */
+  async resync(t) {
+    const w = this.weapon();
+    if (w) await this.hold(new RegExp(`^${w.name}$`));
+    if (FILL.test(this.bot.heldItem?.name || "")) return;
+    const c = this.cell;
+    const cells = new Map();
+    for (const q of [c, t]) for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) for (const dy of [0, 2]) cells.set(`${q.x + dx},${q.y + dy},${q.z + dz}`, new Vec3(q.x + dx, q.y + dy, q.z + dz));
+    let n = 0;
+    for (const location of cells.values()) {
+      if (location.distanceTo(this.pos) > 4) continue;
+      this.bot._client.write("block_place", { location, direction: 1, hand: 0, heldItem: undefined, cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, sequence: this.bot._nextSequence?.() ?? 0, worldBorderHit: false });
+      if ((n += 1) % 6 === 0) await this.tick();
+    }
+    await this.tick(6);
+    if (process.env.END_DEBUG) this.log(`· сверил блоки с сервером: ${n}`);
+  }
+  usesPick() {
+    return this.items().filter((i) => /_pickaxe$/.test(i.name)).reduce((s, i) => s + this.usesLeft(i), 0);
   }
   usesLeft(i) {
     const max = this.bot.registry.itemsByName[i.name]?.maxDurability;

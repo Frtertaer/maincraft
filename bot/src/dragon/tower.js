@@ -67,7 +67,7 @@ export class Climber {
       while (g > w.minY && w.open(x, g, z)) g -= 1;
       if (g <= w.minY + 1 || feet - g > 60) continue;
       const cost = feet - g + Math.hypot(x - b.pos.x, z - b.pos.z) * 0.6 - ((dx * cx + dz * cz) / -out) * 14;
-      if (!best || cost < best.cost) best = { cost, cx, cz, dx, dz, r, x, z, ground: g + 1, feet, caged, need: (feet - g) * 3 + 8 };
+      if (!best || cost < best.cost) best = { cost, cx, cz, dx, dz, r, x, z, ground: g + 1, feet, caged, need: (feet - g) * 4 + 8 };
     }
     return best;
   }
@@ -108,6 +108,9 @@ export class Climber {
   async cover() {
     const { b } = this;
     const hp = this.bot.health;
+    // крыло подбрасывает вверх, и из трубы вылетаешь на тридцать блоков: на спуске закрываемся крышкой
+    const q = b.startCell();
+    if (this.down && this.w.open(q.x, q.y + 2, q.z)) await b.put(q.x, q.y + 2, q.z);
     if (b.hasShield()) this.bot.activateItem(true);
     try {
       for (let i = 0; i < 60; i += 1) {
@@ -177,11 +180,16 @@ export class Climber {
     this.f.log(`${f.at()}с башня ${t.cx},${t.cz} верх ${t.feet}${t.caged ? " в клетке" : ""}: ${why || "кристалл разбит"}, тактов ${b.ticks - from}, hp ${this.bot.health.toFixed(1)}`);
     if (why) c.failed = (c.failed || 0) + 1;
     f.trackCrystals();
-    await this.descend(t);
+    this.down = true;
+    try {
+      await this.descend(t);
+    } finally {
+      this.down = false;
+    }
   }
   /**
-   * Стенки вокруг столба на уровне головы, пока ноги ещё внизу: снаружи сплошная, с боков через уровень. Крыло толкает
-   * только туда, где пусто, а без прямого взгляда дракон не плюётся. С четвёртой стороны стоит сама башня.
+   * Стенки вокруг столба на уровне головы, пока ноги ещё внизу: с трёх сторон, с четвёртой стоит сама башня. Крыло толкает
+   * только туда, где пусто, а без прямого взгляда дракон не плюётся.
    */
   async wall(t, y) {
     const { b, w } = this;
@@ -190,7 +198,7 @@ export class Climber {
     const want = [];
     if (y <= t.ground + 1) want.push([out[0], y, out[1]]);
     want.push([out[0], y + 1, out[1]]);
-    if ((y - t.ground) % 2 === 0) want.push([t.x + t.dz, y + 1, t.z + t.dx], [t.x - t.dz, y + 1, t.z - t.dx]);
+    want.push([t.x + t.dz, y + 1, t.z + t.dx], [t.x - t.dz, y + 1, t.z - t.dx]);
     for (const q of want) if (w.open(...q)) await this.held(() => b.put(...q));
   }
   async climb(c, t) {
@@ -198,7 +206,8 @@ export class Climber {
     let fails = 0;
     while (b.startCell().y < t.feet) {
       const y = b.startCell().y;
-      await this.wall(t, y);
+      // шар лопнул рядом: облако ляжет к ногам, и блок вверх важнее стенок
+      if (!this.cloudAt()) await this.wall(t, y);
       // прерванный прыжок мог уже поставить блок: второй раз на тот же уровень не лезем
       await this.held(() => b.pillar(1, { sturdy: false, until: () => b.startCell().y > y }));
       if (b.startCell().y <= y) fails += 1;
@@ -269,6 +278,11 @@ export class Climber {
       }
     return null;
   }
+  cloudAt() {
+    const { b } = this;
+    const p = b.pos;
+    return !!b.cloudHere(0.3) || b.hotSpots().some((h) => Math.hypot(h.x - p.x, h.z - p.z) < h.r + 1.5 && Math.abs(h.y - p.y) < 5);
+  }
   /** Облако висит полминуты, а сквозь него падать три блока: дешевле постоять над ним в своей трубе. */
   cloudBelow() {
     const p = this.b.pos;
@@ -295,8 +309,8 @@ export class Climber {
     let bad = 0;
     while (here().y > t.ground + 2 && bad < 6) {
       const c = here();
-      if (this.cloudBelow()) {
-        if (b.cloudHere(0.2)) await b.pillar(1, { sturdy: false });
+      if (this.cloudBelow() || this.cloudAt()) {
+        if (this.cloudAt()) await b.pillar(1, { sturdy: false });
         await b.tick(5);
         continue;
       }
