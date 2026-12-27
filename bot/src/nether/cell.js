@@ -19,6 +19,7 @@ import { Fail } from "../core/errors.js";
 import { Fighter } from "./fighter.js";
 import { hitPoint, seesMe } from "./rays.js";
 import { Hatch, room } from "./hatch.js";
+import { faces, hull } from "./tube.js";
 import { enoughHearts, starving } from "../stages/supper.js";
 const { Vec3 } = vec3;
 
@@ -835,6 +836,7 @@ export class Farm {
       for (const e of drops) e.seenAt ??= c.ticks;
       for (const e of Object.values(bot.entities)) if (e.name === "item" && !e.told && c.act.dropName(e) === "blaze_rod") { // where they come down says what the farm loses
         e.told = true;
+        e.bornAt ??= c.ticks;
         const { S } = this.L, q = e.position;
         c.journal.log("cell", { what: "rod", at: [q.x - S.x - 0.5, q.y - S.y, q.z - S.z - 0.5].map((v) => +v.toFixed(1)).join("/"), v: e.velocity ? [e.velocity.x, e.velocity.y, e.velocity.z].map((v) => +v.toFixed(2)).join("/") : "", kills: this.f.stats.kills });
       }
@@ -924,6 +926,60 @@ export class Farm {
     c.journal.log("cell", { what: "collect", got, rods: inv.count("blaze_rod"), left: this.drops().length });
     return got;
   }
+
+  /** Rods that came down beside the platform or on a floor below it: four of nine in a world where the platform has no walls. */
+  strays() {
+    const { S } = this.L, c = this.c, inside = new Set(this.drops());
+    return Object.values(c.bot.entities).filter((e) => e.name === "item" && !e.lost && !inside.has(e) && c.act.dropName(e) === "blaze_rod" && c.ticks - (e.bornAt ??= c.ticks) < 5400
+      && Math.max(Math.abs(e.position.x - S.x - 0.5), Math.abs(e.position.z - S.z - 0.5)) < 8.5 && e.position.y > S.y - 9 && e.position.y < S.y + 0.9);
+  }
+  /** Worth a trip now? Two at once, or all that is missing, or one that will not lie there much longer. */
+  due() { const l = this.strays(); return l.length > 0 && this.c.bot.health >= 17 && (l.length >= Math.min(2, this.need()) || l.some((e) => this.c.ticks - e.bornAt > 2500)); }
+  /**
+   * A stray rod lies on a block. Through the rock to the place right under it, with walls where the rock ends, that block out,
+   * and the rod falls into the pocket: nobody has seen who did it.
+   */
+  async foray() {
+    const c = this.c, { act, nav, inv, bot } = c, { S, x, z, low } = this.L;
+    if (!(await this.duck())) return 0;
+    const n00 = inv.count("blaze_rod"), hp = bot.health, t0 = c.ticks, tube = c.tube, total = this.strays().length;
+    if (inv.freeSlots() < 1) await room(c, 2);
+    this.phase = "foray";
+    c.tube = true;
+    this.leaky = true;
+    const plan = { cave: 20, openAir: 45, weight: 1.6, maxNodes: 20000 }, weak = () => bot.health < 12.5;
+    try {
+      for (let k = 0; k < 6 && bot.health >= 15 && c.ticks - t0 < 2400; k++) {
+        const me = bot.entity.position, e = this.strays().sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
+        if (!e) break;
+        const n0 = inv.count("blaze_rod"), at = `${(e.position.x - S.x - 0.5).toFixed(1)}/${(e.position.y - S.y).toFixed(1)}/${(e.position.z - S.z - 0.5).toFixed(1)}`;
+        const cx = Math.floor(e.position.x), cz = Math.floor(e.position.z), fy = Math.floor(e.position.y - 0.02);
+        await this.calm();
+        const there = await nav.go(goal.at(V(cx, fy - 2, cz)), { mode: "mole", timeout: 700, stall: 260, soft: true, tries: 1, until: () => weak() || !bot.entities[e.id], plan: { ...plan, maxY: Math.max(low, fy - 2) } });
+        const opened = [];
+        if (there && !weak()) {
+          if (faces(c).length) await hull(c);
+          await nav.center();
+          const out = async (a, b) => { if (this.solid(a, fy, b) && (await act.dig(V(a, fy, b)))) opened.push([a, b]); };
+          await out(cx, cz);
+          for (let w = 0; w < 30 && inv.count("blaze_rod") === n0; w++) {
+            await c.tick();
+            if (w !== 10 || !bot.entities[e.id] || e.position.y < fy + 0.7) continue;
+            for (const [dx, dz] of [[0.13, 0], [-0.13, 0], [0, 0.13], [0, -0.13]]) await out(Math.floor(e.position.x + dx), Math.floor(e.position.z + dz));
+          }
+          for (const [a, b] of opened) for (let w = 0; w < 4 && !this.solid(a, fy, b); w++) if (!(await act.place(V(a, fy, b)))) await c.tick(3);
+        }
+        const got = inv.count("blaze_rod") > n0;
+        if (!got) e.lost = true;
+        c.journal.log("cell", { what: "stray", at, got, there: !!there, hp: +bot.health.toFixed(1) });
+        if (weak()) break;
+      }
+      const home = await nav.go(goal.at(V(x, low, z)), { mode: "mole", timeout: 900, stall: 300, soft: true, plan: { ...plan, maxY: low } });
+      c.journal.log("cell", { what: "foray", got: inv.count("blaze_rod") - n00, of: total, rods: inv.count("blaze_rod"), lost: +(hp - bot.health).toFixed(1), ticks: c.ticks - t0, home: !!home });
+      if (!home) throw new Fail("foray_lost");
+    } finally { c.tube = tube; }
+    return inv.count("blaze_rod") - n00;
+  }
 }
 
 /**
@@ -943,6 +999,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
       if (c.bot.health < 16) { await this.heal(); if (c.bot.health < 12 && ++lost > 6) throw new Fail("farm_weak"); }
       // five or six at the hole and no walls yet: that killed one run and cost the others twenty hearts' halves. They go when nobody is near
       if (!BLIND && this.zone().length >= 5 && this.y <= this.L.low && this.missing().length && (c.crowds = (c.crowds ?? 0) + 1) <= 3) { await this.seal(); c.journal.log("cell", { what: "crowd", n: c.crowds, zone: this.zone().length }); return "crowd"; }
+      if (this.due()) { await this.foray(); continue; }
       inside = await this.enter();
       if (!inside) { await this.heal(); if (++lost > 8) throw new Fail("farm_shell"); continue; }
       lost = 0;
@@ -950,6 +1007,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
     else if (why === "pit") { await this.pit(); inside = false; if (this.drops().length) await this.collect(); }
+    else if (why === "jam" && this.strays().length && c.bot.health >= 17) { await this.foray(); inside = false; this.jamAt = c.ticks; }
     else if (why === "jam") {
       const h = await this.poke();
       inside = false;

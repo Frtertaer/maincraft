@@ -30,7 +30,18 @@ export class Fighter {
     this.track = new Map(); // projectile id -> {d, t}
     this.stats = { hits: 0, kills: 0, seen: 0, ticks: 0, hurt: 0 };
     this.hp = c.bot.health;
-    this.onGone = (e) => { if (this.score.has(e.id) && e.position.distanceTo(c.bot.entity.position) < 8) this.stats.kills++; this.score.delete(e.id); this.track.delete(e.id); this.glow?.delete(e.id); };
+    this.onDead = (e) => { e.died = c.ticks; };
+    c.bot.on("entityDead", this.onDead);
+    this.rods = new Set();
+    this.onRod = (e) => { if (this.rods.has(e.id) || c.act.dropName(e) !== "blaze_rod") return; this.rods.add(e.id); c.journal.log("loot", { id: e.id, at: this.from(e.position) }); };
+    c.bot.on("itemDrop", this.onRod);
+    this.onGone = (e) => {
+      const q = this.score.get(e.id);
+      if (this.rods.delete(e.id)) c.journal.log("loot", { id: e.id, gone: this.from(e.position) });
+      if (q) c.journal.log("kill", { name: e.name, died: e.died ? c.ticks - e.died : null, blows: q.n, dealt: +q.dealt.toFixed(1), ago: c.ticks - q.t, at: this.from(e.position), hp: e.metadata?.[9] ?? null });
+      if (q && e.position.distanceTo(c.bot.entity.position) < 8) this.stats.kills++; this.score.delete(e.id); this.track.delete(e.id); this.glow?.delete(e.id);
+    };
+    this.from = (q) => { const p = c.bot.entity.position; return `${(q.x - p.x).toFixed(1)}/${(q.y - p.y).toFixed(1)}/${(q.z - p.z).toFixed(1)}`; };
     this.onHp = () => { const h = c.bot.health; if (h < this.hp - 0.01) {
       this.stats.hurt += this.hp - h;
       if (this.phase) {
@@ -45,7 +56,7 @@ export class Fighter {
     c.bot.on("entityGone", this.onGone);
     c.bot.on("health", this.onHp);
   }
-  close() { this.c.bot.removeListener("entityGone", this.onGone); this.c.bot.removeListener("health", this.onHp); this.lower(); }
+  close() { this.c.bot.removeListener("entityDead", this.onDead); this.c.bot.removeListener("itemDrop", this.onRod); this.c.bot.removeListener("entityGone", this.onGone); this.c.bot.removeListener("health", this.onHp); this.lower(); }
 
   /** Something needs an answer every tick. */
   get busy() { return this.up || (this.hurtAt && this.c.ticks - this.hurtAt < 60) || !!this.incoming(); }
