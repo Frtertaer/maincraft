@@ -36,6 +36,7 @@ export default {
     // the eyes are followed over the surface: from a cave it would be a tunnel of two thousand blocks
     const est0 = c.memory.stronghold;
     if ((!est0 || flat(c.nav.feet(), est0) > 130) && !openSky(c) && !(await ascend(c))) throw new Fail("no_way_up");
+    if ((!est0 || flat(c.nav.feet(), est0) > 130) && campTime(c)) await nightCamp(c); // no throws and no boats in the dark
     // the way may cross a sea: the boat and the shovel are made while there is firm ground for the table
     await outfit(c);
     if (!c.memory.stronghold) await locate(c);

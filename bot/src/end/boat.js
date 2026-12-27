@@ -139,12 +139,14 @@ async function sail(c, goal, until) {
   let yaw = null, vx = 0, vz = 0, turn = 0, path = [], k = 0, planned = -1e9, still = 0, why = "end";
   const t0 = performance.now();
   let next = t0;
+  const hp = bot.health;
   for (let tick = 0; tick < 20000 && bot.vehicle; tick++) {
     next += 50;
     await nap(Math.max(0, next - performance.now()));
     if (c.dead) throw new Dead();
     if (c.gone) throw new Error(c.gone);
     if (until && tick % 20 === 0 && until()) { why = "until"; break; }
+    if (bot.health < hp - 1) { why = "hurt"; break; } // sitting in a boat nobody can fight
     if (path.length - k < 14 && tick - planned > 25) {
       const r = waterRoute(c, { x: Math.floor(pos.x), y: wy, z: Math.floor(pos.z) }, goal);
       planned = tick;
@@ -195,6 +197,9 @@ function hits(C, x, wy, z) {
 
 async function leave(c, boat) {
   const { bot } = c;
+  // the guard sleeps while the boat is taken in: at the first blow the boat is forgotten and the guard woken
+  let hp = bot.health;
+  const bitten = () => { if (bot.health < hp - 0.5) return true; hp = bot.health; return false; };
   for (let k = 0; k < 6 && bot.vehicle; k++) {
     bot._client.write("entity_action", { entityId: bot.entity.id, actionId: 0, jumpBoost: 0 });
     bot._client.write("steer_vehicle", { sideways: 0, forward: 0, jump: 2 });
@@ -205,12 +210,12 @@ async function leave(c, boat) {
   // break it and take the item: the next bay needs it again
   const w = c.inv.weapon();
   if (w) await c.act.hold(w);
-  for (let k = 0; k < 8 && bot.entities[boat.id]; k++) {
+  for (let k = 0; k < 8 && bot.entities[boat.id] && !bitten(); k++) {
     await bot.lookAt(boat.position.offset(0, 0.3, 0), true);
     bot.attack(boat);
     await c.tick(13);
   }
-  for (let t = 0; t < 60 && !c.inv.has(BOAT); t++) {
+  for (let t = 0; t < 60 && !c.inv.has(BOAT) && !bitten(); t++) {
     const d = Object.values(bot.entities).find((q) => q.name === "item" && BOAT.test(c.act.dropName(q)) && q.position.distanceTo(bot.entity.position) < 10);
     if (d) { await bot.lookAt(d.position, true); bot.setControlState("forward", true); bot.setControlState("jump", !!bot.entity.isInWater); }
     await c.tick();
