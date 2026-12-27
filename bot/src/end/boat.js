@@ -111,6 +111,9 @@ export async function boatTrip(c, goal, { until = null } = {}) {
   const was = survive.enabled;
   survive.enabled = false;
   let sailed = 0;
+  // the library misses the packet that says "nobody sits here any more" and holds on to the seat for another two seconds
+  const seats = (q) => { if (q.entityId === boat.id && !q.passengers.includes(bot.entity.id) && bot.vehicle?.id === boat.id) bot.vehicle = null; };
+  bot._client.on("set_passengers", seats);
   try {
     for (let k = 0; k < 5 && !bot.vehicle; k++) {
       await bot.lookAt(boat.position.offset(0, 0.3, 0), true);
@@ -122,8 +125,7 @@ export async function boatTrip(c, goal, { until = null } = {}) {
     sailed = r.dist;
     c.journal.log("boat", { what: r.why, blocks: Math.round(r.dist), sec: r.sec });
   } finally {
-    await leave(c, boat);
-    survive.enabled = was;
+    try { await leave(c, boat); } finally { bot._client.removeListener("set_passengers", seats); survive.enabled = was; }
   }
   return sailed;
 }
@@ -206,6 +208,11 @@ async function leave(c, boat) {
     for (let t = 0; t < 8 && bot.vehicle; t++) await nap(50);
     bot._client.write("entity_action", { entityId: bot.entity.id, actionId: 1, jumpBoost: 0 });
   }
+  if (c.dead) throw new Dead();
+  // drowned and zombies wait at the shore: the boat can stay where it is, there is wood for another one
+  const foes = Object.values(bot.entities).filter((e) => e.isValid && /^(drowned|zombie|husk|zombie_villager|skeleton|stray|creeper|spider)$/.test(e.name ?? "") && e.position.distanceTo(bot.entity.position) < 12).length;
+  c.journal.log("boat", { what: "left", seated: !!bot.vehicle, foes, hp: +bot.health.toFixed(1), pos: c.where() });
+  if (foes || bitten()) return;
   await nap(300);
   // break it and take the item: the next bay needs it again
   const w = c.inv.weapon();
