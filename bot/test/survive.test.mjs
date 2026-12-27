@@ -59,3 +59,10 @@ test("darkness is the cry of a shrieker, any other effect is not", () => {
   c.bot.entity = { ...me, effects: { 32: { id: 32 } } };
   assert.equal(s.dark(), true);
 });
+
+test("a wolf is a threat only while the pack is angry", () => {
+  const r = { entitiesByName: { ...registry.entitiesByName, wolf: { metadataKeys: ["flags", "remaining_anger_time"] } } };
+  const c = ctxOf([mob("wolf", 3, 64, 0, { metadata: [0, 0] }), mob("wolf", 4, 64, 0, { metadata: [0, 400] })]);
+  c.bot.registry = r;
+  assert.deepEqual(new Survive(c).hostiles(16).map((x) => x.e.position.x), [4]);
+});

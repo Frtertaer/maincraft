@@ -13,7 +13,7 @@ const { Vec3 } = vec3;
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 24, tall: true }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, wolf: { near: 9, wild: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 24, tall: true }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
 
 /** Metadata "creepy" flag of an enderman: the angry face. Found by name, the index differs between versions. */
@@ -22,6 +22,12 @@ export function screams(c, e) {
   const i = keys ? keys.findIndex((k) => /creepy/.test(k)) : -1;
   const v = e.metadata?.[i < 0 ? 17 : i];
   return v === true || v === 1;
+}
+
+/** A wolf is a dog until somebody hits one of the pack: then all of them come, six hearts' halves a bite, and two runs never noticed. */
+export function raging(c, e) {
+  const i = c.bot.registry.entitiesByName[e.name]?.metadataKeys?.findIndex((k) => /anger/.test(k)) ?? -1;
+  return Number(e.metadata?.[i < 0 ? 21 : i] ?? 0) > 0;
 }
 
 export class Survive {
@@ -40,7 +46,7 @@ export class Survive {
     const out = [];
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
-      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension === "end" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
+      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension === "end" || !screams(this.ctx, e))) || (k.wild && !raging(this.ctx, e))) continue; // an enderman nobody has stared at is a neighbour
       if (/^(magma_cube|slime)$/.test(e.name)) e.width = e.height = 0.52 * Math.max(1, Number(e.metadata?.[16] ?? 1)); // the data know only the smallest one
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
