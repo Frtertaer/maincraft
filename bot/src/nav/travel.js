@@ -108,7 +108,11 @@ export class Traveller {
         fails += 1;
         if (fails > 12) return { ok: false, reason: "stuck" };
         if (fails % 4 === 3) await this.unstick();
-      }
+      } else if (!this.handle && /^(alarm|dead|gone|air|budget)$/.test(r.reason)) {
+        // the word of the guard is final. Asked again one tick later it could answer "nothing": mobs are looked for on every other tick,
+        // and so a bot with a zombie at its throat took one step back and forth for a hundred ticks and never drew the sword
+        return { ok: false, reason: r.reason };
+      } else await tick(bot); // a hook said no: without a tick the loop would freeze the whole program
     }
     return { ok: false, reason: "timeout" };
   }
@@ -124,6 +128,14 @@ export class Traveller {
     // never towards a drop or lava: a blind jump is how a life ends in the Nether
     const q = bot.entity.position;
     let yaw = null;
+    // a wall ahead is no safety either: the body slides along it to the edge beside. With a drop anywhere near only a jump on the spot
+    const near = Array.from({ length: 16 }, (_, k) => (k * Math.PI) / 8).some((a) => [0.8, 1.6, 2.4].some((r) => this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r))));
+    if (near) {
+      // leaning over an edge even a jump on the spot is a fall: creep back over the cell that carries the body
+      await this.walker.center(c.x, c.z, 0.12, 12);
+      await tick(bot, 2);
+      return;
+    }
     for (let n = 0; n < 12 && yaw === null; n += 1) {
       const a = Math.random() * Math.PI * 2;
       const safe = [0.8, 1.6, 2.4].every((r) => !this.walker._danger(g, Math.floor(q.x - Math.sin(a) * r), c.y, Math.floor(q.z - Math.cos(a) * r)));

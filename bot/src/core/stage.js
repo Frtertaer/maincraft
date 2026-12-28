@@ -61,6 +61,7 @@ export class Runner {
         await this.breathe();
       } else if (res.more && !s.done(c)) {
         streak.n = 0;
+        if (c.ticks === t0) await this.breathe(); // an attempt that took no time at all must not spin for ever
       } else if (!s.done(c)) {
         // run() came back without its result: a silent failure is still a failure
         r.fails.no_result = (r.fails.no_result ?? 0) + 1;
@@ -85,7 +86,7 @@ export class Runner {
         if (e instanceof Alarm) {
           c.journal.log("alarm", { ...e.threat, stage: s.name, hp: c.bot.health });
           // the same trouble again and again: the step itself leads into it, let the stage choose another way
-          if ((seen[e.threat.kind] = (seen[e.threat.kind] ?? 0) + 1) > 15) return { fail: `alarms_${e.threat.kind}`, detail: `${seen[e.threat.kind]} times` };
+          if (e.threat.kind !== "fire" && (seen[e.threat.kind] = (seen[e.threat.kind] ?? 0) + 1) > 15) return { fail: `alarms_${e.threat.kind}`, detail: `${seen[e.threat.kind]} times` };
           try { await c.survive.handle(e.threat); } catch (x) { if (x instanceof Dead) return { dead: true }; if (!(x instanceof Fail)) throw x; }
           // the fight may have cost something an earlier stage has to bring back first
           if (this.stages.find((x) => !x.done(c)) !== s) return { more: true };

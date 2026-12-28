@@ -13,7 +13,7 @@ const { Vec3 } = vec3;
 export const MOBS = {
   zombie: { near: 6 }, husk: { near: 6 }, zombie_villager: { near: 6 }, drowned: { near: 7 }, spider: { near: 6 }, cave_spider: { near: 7 }, silverfish: { near: 4 }, endermite: { near: 4 }, slime: { near: 4 }, magma_cube: { near: 5 },
   skeleton: { near: 14, shoots: true }, stray: { near: 14, shoots: true }, bogged: { near: 14, shoots: true }, pillager: { near: 16, shoots: true }, witch: { near: 9, shoots: true }, blaze: { near: 14, shoots: true },
-  creeper: { near: 6, blast: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 24, tall: true }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
+  creeper: { near: 6, blast: true }, wolf: { near: 9, wild: true }, vindicator: { near: 10 }, ravager: { near: 14, flee: true }, warden: { near: 30, flee: true }, wither_skeleton: { near: 6 }, hoglin: { near: 9 }, zoglin: { near: 9 }, piglin_brute: { near: 12 }, phantom: { near: 8 }, enderman: { near: 24, tall: true }, polar_bear: { near: 9, flee: true }, vex: { near: 6 }, breeze: { near: 10, flee: true },
 };
 
 /** Metadata "creepy" flag of an enderman: the angry face. Found by name, the index differs between versions. */
@@ -22,6 +22,12 @@ export function screams(c, e) {
   const i = keys ? keys.findIndex((k) => /creepy/.test(k)) : -1;
   const v = e.metadata?.[i < 0 ? 17 : i];
   return v === true || v === 1;
+}
+
+/** A wolf is a dog until somebody hits one of the pack: then all of them come, six hearts' halves a bite, and two runs never noticed. */
+export function raging(c, e) {
+  const i = c.bot.registry.entitiesByName[e.name]?.metadataKeys?.findIndex((k) => /anger/.test(k)) ?? -1;
+  return Number(e.metadata?.[i < 0 ? 21 : i] ?? 0) > 0;
 }
 
 export class Survive {
@@ -40,7 +46,8 @@ export class Survive {
     const out = [];
     for (const e of Object.values(bot.entities)) {
       const k = MOBS[e.name];
-      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension !== "overworld" || !screams(this.ctx, e)))) continue; // an enderman nobody has stared at is a neighbour
+      if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension === "end" || !screams(this.ctx, e))) || (k.wild && !raging(this.ctx, e))) continue; // an enderman nobody has stared at is a neighbour
+      if (/^(magma_cube|slime)$/.test(e.name)) e.width = e.height = 0.52 * Math.max(1, Number(e.metadata?.[16] ?? 1)); // the data know only the smallest one
       const d = e.position.distanceTo(me);
       if (d <= Math.min(range, k.near)) out.push({ e, d, k });
     }
@@ -82,19 +89,25 @@ export class Survive {
     const C = c.cells;
     C.refresh();
     if (!muted("lava") && (C.at(f.x, f.y, f.z) & F.LAVA || C.at(f.x, f.y + 1, f.z) & F.LAVA)) return { kind: "lava" };
+    // everything went dark: a shrieker has heard the bot, and at the fourth cry the warden comes. Three of seventy runs ended so without a single alarm
+    if (c.dimension === "overworld" && !muted("dark") && this.dark()) return { kind: "dark" };
+    // one stood in the flames for twenty seconds and went on building
+    if (c.ticks - this.hurtAt < 25 && !muted("fire") && c.act.flames().length) return { kind: "fire" };
     // magma under the feet; at the bottom of a flooded cave it also pulls down harder than anyone can swim
     if (c.dimension !== "nether" && c.ticks - this.hurtAt < 25 && !muted("magma") && C.name(f.x, f.y - 1, f.z) === "magma_block") return { kind: "magma" };
     // sand or gravel came down on the head (or a wall was put there): out of it before anything else
     if (c.ticks - this.hurtAt < 25 && !muted("buried") && this.buried(f)) return { kind: "buried" };
     // in a tunnel water over the head is an accident: back to the air while it is still close
     if (!muted("drown") && (b.oxygenLevel ?? 20) < (c.nav.mode === "mole" ? 16 : 9) && (C.at(f.x, f.y, f.z) | C.at(f.x, f.y + 1, f.z)) & F.WATER) return { kind: "drown" };
-    if ((c.ticks & 1) === 0 && !muted("mob")) {
+    if (!muted("mob")) {
       const t = this.hostiles().find((x) => this.matters(x) && this.canSee(x.e));
       if (t) return { kind: "mob", name: t.e.name, id: t.e.id, d: +t.d.toFixed(1) };
     }
     // a cooked steak at 14 wastes nothing and keeps the health coming back; raw meat waits for real hunger
-    const bite = (b.food <= 14 || (b.food <= 17 && b.health <= 14)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
-    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= 14)) return { kind: "eat" };
+    // in the Nether every heart counts: two runs went about with fourteen and a half and seventeen in the stomach for thousands of ticks, food in the bag, and died of the next two blows
+    const low = c.dimension === "nether" ? 18 : 14;
+    const bite = (b.food <= 14 || (b.food <= 17 && b.health <= low)) && !muted("eat") ? c.inv.food({ safe: b.food > 2 }) : null;
+    if (bite && (b.food <= 6 || c.inv.foodPoints(bite) >= 5 || b.health <= low)) return { kind: "eat" };
     // nothing left to eat: whatever is being done now, food comes first (stages/meals.js)
     if (c.ticks % 40 === 0 && !muted("hungry") && c.memory.kit && !c.memory.netherDone && c.dimension === "overworld" && b.food < 18 && b.entity.onGround && c.inv.foodBank() < 6) return { kind: "hungry" };
     // the last pickaxe is about to break: with bare hands a block of stone takes seven seconds, and there is no way out of a tunnel
@@ -103,6 +116,23 @@ export class Survive {
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
     if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
     return null;
+  }
+
+  dark() {
+    const id = (this.darkId ??= this.ctx.bot.registry.effectsByName?.Darkness?.id ?? -1);
+    return id >= 0 && !!this.ctx.bot.entity.effects?.[id];
+  }
+  /** Away from the sculk for good: the lake and the frame site there are given up, fifty blocks on through the rock the work starts anew. */
+  async hush() {
+    this.step = "hush";
+    const c = this.ctx, p = c.nav.feet();
+    this.mute("dark", 700);
+    this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 40, cost: 60, until: c.ticks + 48000 }];
+    for (const dx of [-24, 0, 24]) for (const dz of [-24, 0, 24]) (c.badLakes ??= []).push([p.x + dx, p.y, p.z + dz]);
+    if (!c.memory.netherPortal) c.remember({ lake: null, site: null });
+    c.mine.dir = (c.mine.dir + 2) % 4;
+    const ok = await c.nav.go(goal.away([{ x: p.x, z: p.z }], 50), { mode: "mole", timeout: 2500, stall: 600, soft: true, plan: { maxNodes: 60000, waterCell: 40 } });
+    c.journal.log("survive", { what: "hush", ok, from: [p.x, p.y, p.z], at: c.where(), hp: +c.bot.health.toFixed(1) });
   }
 
   buried(f) { const h = this.ctx.cells.at(f.x, f.y + 1, f.z); return !!(h & F.DIG) && !(h & (F.PASS | F.LOW | F.WATER | F.LAVA)); }
@@ -121,6 +151,9 @@ export class Survive {
     try {
       if (threat.kind === "eat") { if (!(await c.act.eat({ safe: c.bot.food > 2 }))) this.mute("eat", 400); return; }
       if (threat.kind === "lava") return await this.outOfLava();
+      if (threat.kind === "dark") return await this.hush();
+      if (threat.kind !== "drown") await c.act.douse();
+      if (threat.kind === "fire") return this.mute("fire", 6);
       if (threat.kind === "magma") { const f = c.nav.feet(); if (!(await c.act.dig(f.offset(0, -1, 0)))) { this.mute("magma", 60); await c.nav.go({ done: (x, y, z) => c.cells.name(x, y - 1, z) !== "magma_block" && Math.abs(x - f.x) + Math.abs(z - f.z) > 0, h: () => 0 }, { timeout: 200, soft: true, plan: { maxNodes: 3000 } }); } return; }
       if (threat.kind === "buried") { for (let i = 0; i < 6 && this.buried(c.nav.feet()); i++) if (!(await c.act.dig(c.nav.feet().offset(0, 1, 0)))) { this.mute("buried", 40); break; } return; }
       if (threat.kind === "drown") return await this.surface();
@@ -173,6 +206,7 @@ export class Survive {
     const f = this.ctx.nav.feet();
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (let q = 1; q <= 2; q++) {
       const x = f.x + dx * q, z = f.z + dz * q;
+      if (C.at(x, f.y, z) & F.LAVA) return true;
       if (!(C.at(x, f.y, z) & F.PASS)) break;
       let d = 1;
       while (d <= 4 && C.at(x, f.y - d, z) & F.PASS && !(C.at(x, f.y - d, z) & F.WATER)) d++;
@@ -380,10 +414,15 @@ export class Survive {
     const c = this.ctx;
     if (!c.nav.sealed() && c.inv.countBlocks() >= 4) await c.nav.bunker();
     const t0 = c.ticks;
+    let hp = c.bot.health;
     while (c.ticks - t0 < max) {
+      await c.act.douse();
+      // hit through a hole in the wall: shut it, sitting still under fire was the end of two runs
+      if (c.bot.health < hp - 1.5 && !c.nav.sealed() && c.inv.countBlocks() >= 2) await c.nav.bunker();
+      hp = c.bot.health;
       if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
       if (c.ticks - t0 >= min && c.bot.health >= to) break;
-      if (c.bot.food < 17 && !c.inv.food()) break;
+      if (c.bot.food < 18 && !c.inv.food()) break; // hearts come back from eighteen up: at seventeen one waited fifteen minutes behind every wall
       if ((c.bot.oxygenLevel ?? 20) < 12) break;
       const near = this.hostiles(3).find((x) => this.canSee(x.e));
       if (near) break;
@@ -394,6 +433,9 @@ export class Survive {
 
   /** Out of the water: straight up when the sky is there, else the shortest way to a pocket of air, digging if needed. */
   async surface() {
+    if (await this.up()) await this.dryOut();
+  }
+  async up() {
     this.step = "surface";
     const c = this.ctx, { bot } = c;
     // a flooded cave under the ground: another way round next time
@@ -405,14 +447,42 @@ export class Survive {
       const y = bot.entity.position.y;
       if (y > best + 0.1) { best = y; at = t; }
       if (t - at > 15 && this.headWet()) break;
+      // in the middle of the column: a head 0.2 off it hangs under the edge of the next one
+      const f = c.nav.feet(), p = bot.entity.position, dx = f.x + 0.5 - p.x, dz = f.z + 0.5 - p.z, off = Math.hypot(dx, dz) > 0.1;
+      if (off) await bot.look(Math.atan2(-dx, -dz), 0, true);
+      bot.setControlState("forward", off);
       bot.setControlState("jump", true);
       await c.tick();
     }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0 } }); // every tick counts now, not the danger of diving
+    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0, breath: 110 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
-    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health });
+    c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health, at: c.where() });
+    return ok();
+  }
+  /**
+   * Air, and straight back down to the same flooded hole: sixteen times in a row, until the stage gave up or the bot drowned (seven
+   * of forty runs). The third time at one place it is left: over to dry ground, and the work goes on from there.
+   */
+  async dryOut() {
+    const c = this.ctx, p = c.bot.entity.position, now = c.ticks;
+    this.soaked = [...(this.soaked ?? []).filter((q) => now - q.t < 2400 && Math.hypot(q.x - p.x, q.z - p.z) < 18), { x: p.x, z: p.z, t: now }];
+    if (this.soaked.length < 3) return;
+    this.soaked = [];
+    this.spots = [...(this.spots ?? []), { x: p.x, y: p.y, z: p.z, r: 16, cost: 90, until: now + 9000 }];
+    const C = c.cells.refresh(), x0 = p.x, z0 = p.z;
+    const dry = (x, y, z) => { for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const dy of [-1, 0, 1]) if (C.at(x + dx, y + dy, z + dz) & F.WATER) return false; return !!(C.at(x, y - 1, z) & F.STAND); };
+    const far = (x, z) => Math.hypot(x + 0.5 - x0, z + 0.5 - z0);
+    const target = { done: (x, y, z) => far(x, z) >= 17 && dry(x, y, z), h: (x, y, z) => Math.max(0, 17 - far(x, z)) * 4 };
+    // the alarms are off in here, and "surface" tells the guard that somebody looks after the air: nobody did, and one drowned on the way to dry land
+    let went = false;
+    for (let k = 0; k < 5 && !went; k++) {
+      this.step = "dry";
+      went = await c.nav.go(target, k % 2 ? { mode: "mole", timeout: 1500, stall: 400, soft: true, plan: { maxNodes: 40000 } } : { timeout: 900, stall: 300, soft: true, plan: { maxNodes: 30000, swim: 8, dive: 60 } });
+      if ((c.bot.oxygenLevel ?? 20) < 14 && this.headWet() && !(await this.up())) break;
+    }
+    c.journal.log("survive", { what: "dry", ok: !!went, from: [Math.round(x0), Math.round(z0)], at: c.where() });
   }
   async outOfLava() {
     const c = this.ctx;

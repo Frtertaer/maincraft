@@ -12,8 +12,17 @@ const here = new URL(".", import.meta.url).pathname;
 const rows = [];
 const run = (seed, lane) => new Promise((res) => {
   const p = spawn(`${here}try.sh`, [String(seed), String(Number(a.port ?? 25650) + lane), until, minutes, a.rate ?? "100"], { stdio: "ignore", detached: true, env: { ...process.env, ...(a.hardcore ? { HARDCORE: "1" } : {}) } });
+  // a bot whose clock stands still for five minutes hangs: end the run and say so, a machine is not to wait two hours for it
+  let last = "", since = Date.now(), frozen = false;
+  const watch = setInterval(() => {
+    let now = last;
+    try { const L = readFileSync(`${root}/${until}-${seed}/journal.jsonl`, "utf8"); now = L.slice(-4000).match(/"tick":(\d+)/g)?.at(-1) ?? last; } catch { /* not started yet */ }
+    if (now !== last) { last = now; since = Date.now(); }
+    else if (Date.now() - since > 300000 && !frozen) { frozen = true; try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ } }
+  }, 30000);
   p.on("exit", () => {
-    let r = {}, deaths = [], close = [];
+    clearInterval(watch);
+    let r = {}, deaths = [], close = [], nether;
     try {
       const log = readFileSync(`${root}/${until}-${seed}/journal.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
       r = log.findLast((e) => e.type === "run.end") ?? {};
@@ -21,12 +30,23 @@ const run = (seed, lane) => new Promise((res) => {
       // near misses tell where the next death will be
       let stage = "";
       for (const e of log) { stage = e.stage ?? stage; if (/^(alarm|survive)$/.test(e.type) && e.hp <= 7) { const w = `${stage}: ${e.kind ?? e.what} ${e.name ?? e.mob ?? e.mobs ?? ""}`.trim(); if (!close.some((q) => q.startsWith(w))) close.push(`${w} hp ${e.hp}@${e.tick}`); } }
+      // how the fortress was searched and what the farm cost
+      const F = log.filter((e) => e.type === "fortress"), W = log.filter((e) => e.type === "cell");
+      if (F.length) nether = { seen: F.find((e) => e.what === "seen")?.tick, cage: F.filter((e) => e.what === "spawner").map((e) => e.tick), looks: F.filter((e) => e.what === "look").reduce((o, e) => { const k = `${e.how}${e.cage ? "!" : ""}`; o[k] = (o[k] ?? 0) + 1; return o; }, {}), bastions: F.filter((e) => e.what === "bastion").length, empty: F.filter((e) => e.what === "empty").length, cell: W.filter((e) => !/^(fight|sealed|shell)$/.test(e.what)).slice(-12).map((e) => `${e.what}@${e.tick}`).join(" ") };
     } catch (e) { r = { reason: `no_log ${e.message.slice(0, 60)}` }; }
+    if (frozen) r = { ...r, ok: false, reason: `frozen ${last}`, ticks: Number(last.replace(/\D/g, "")) || 0 };
     const at = Object.entries(r.stages ?? {}).map(([k, v]) => `${k} ${v.doneAt ?? "-"}`).join(", ");
     const fails = Object.entries(r.stages ?? {}).flatMap(([k, v]) => Object.entries(v.fails).map(([f, n]) => `${k}:${f}x${n}`)).join(" ");
-    const row = { seed, ok: !!r.ok, stage: r.stage, reason: r.reason ?? "", minutes: +((r.ticks ?? 0) / 1200).toFixed(1), at, deaths, fails, close: close.slice(0, 8), error: r.error?.slice(0, 200) };
+    const row = { seed, ok: !!r.ok, stage: r.stage, reason: r.reason ?? "", minutes: +((r.ticks ?? 0) / 1200).toFixed(1), at, deaths, fails, close: close.slice(0, 8), nether, error: r.error?.slice(0, 200) };
     rows.push(row);
     console.log(JSON.stringify(row));
+    if (process.env.GITHUB_ACTIONS) {
+      // a note on the check page: the result and the last events can be read through the API without the archive
+      let tail = "";
+      try { const L = readFileSync(`${root}/${until}-${seed}/bot.log`, "utf8").split("\n").filter((l) => /^\[ *\d+\] (?!stall|lib|chat)/.test(l)).map((l) => l.slice(0, 210)); const d = L.findIndex((l) => l.includes("] death ")); tail = L.slice(Math.max(0, (d < 0 ? L.length : d + 1) - (row.ok ? 12 : 45)), d < 0 ? undefined : d + 1).join("\n"); } catch { /* no log */ }
+      const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+      console.log(`::notice title=${until} ${seed} ${row.ok ? "ok" : "no"} ${String(row.reason).replace(/[:,]/g, " ")}::${esc(`${JSON.stringify(row)}\n${tail}`)}`);
+    }
     res();
   });
 });

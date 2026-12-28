@@ -78,9 +78,17 @@ export async function ascend(c) {
     if (!roof.has(k)) { let y = 200; while (y > 40 && C.at(x, y, z) & (F.PASS | F.VOID) && !(C.at(x, y, z) & F.WATER)) y--; roof.set(k, y); }
     return roof.get(k);
   };
-  await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y, z) => Math.max(0, top(x, z) + 1 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, plan: { cave: 8, openAir: 2 } });
+  await c.nav.go({ done: (x, y, z) => y > top(x, z) && !(C.at(x, y - 1, z) & F.WATER), h: (x, y, z) => Math.max(0, top(x, z) + 1 - y) * 6 }, { mode: "mole", timeout: 6000, stall: 1500, soft: true, plan: { cave: 8, openAir: 2 } }) || (await inland(c));
   await c.tick(10);
   return out() || c.nav.feet().y >= 56;
+}
+
+/** Under a wide water there is no way up: a stretch of tunnel towards the place where the world was entered, that one is dry. */
+async function inland(c) {
+  const f = c.nav.feet(), home = c.bot.spawnPoint ?? { x: 0, z: 0 }, d = Math.hypot(home.x - f.x, home.z - f.z) || 1;
+  const step = Math.min(56, d);
+  c.journal.note(`no way up here (water above?), ${Math.round(step)} blocks towards the first camp`);
+  return c.nav.go(goal.xz({ x: Math.round(f.x + ((home.x - f.x) / d) * step), z: Math.round(f.z + ((home.z - f.z) / d) * step) }, 3), { mode: "mole", timeout: 3000, stall: 900, soft: true });
 }
 
 /** Out of a sea, a river or a swamp to a dry place where a table can stand. Returns true when the bot stands on one. */

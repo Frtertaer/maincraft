@@ -5,6 +5,7 @@ import stone from "./stone.js";
 import iron from "./iron.js";
 import meals from "./meals.js";
 import { TO_NETHER } from "./portal.js";
+import supper from "./supper.js";
 import fortress from "./fortress.js";
 import rods from "./rods.js";
 import pearls from "./pearls.js";
@@ -27,7 +28,7 @@ const until = (fact, list) => list.map((s) => ({ ...s, done: (c) => !!c.memory[f
 export const ROUTE = until("dragonDead", [
   ...until("kit", [wood, hunt, stone, iron]), mark("kit", "kit"),
   meals, ...TO_NETHER,
-  ...until("netherDone", [fortress, rods, pearls, eyes]), mark("eyes_made", "netherDone"),
+  ...until("netherDone", [supper, fortress, rods, pearls, eyes]), mark("eyes_made", "netherDone"),
   leaveNether, archer, stronghold, endPortal, dragon,
 ]);
 
