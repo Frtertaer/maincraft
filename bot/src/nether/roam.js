@@ -150,7 +150,8 @@ export function install(c) {
     hp = c.bot.health;
     if (!s.enabled || c.dimension !== "nether" || !c.bot.entity) return t;
     if (touched(c)) return { kind: "lava" }; // before everything else: the feet can be on dry stone while the body burns
-    if (t) return t;
+    // a steak can wait, a volley cannot: one sat down to eat on a bridge between the first ball and the second
+    if (t && !(/^(eat|rest|tool)$/.test(t.kind) && lost >= 2.2)) return t;
     if ((s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c))) return { kind: "lava", what: "flow" };
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
     // a burning body loses one a second, a ball takes three or four: one stood on its balcony and planned while three hit it, "it only burns"
@@ -159,7 +160,7 @@ export function install(c) {
       const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < (q.name === "ghast" ? 75 : q.name === "blaze" ? 52 : 40) && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
       if (e) return { kind: "mob", name: e.name, id: e.id, d: +e.position.distanceTo(me).toFixed(1), shot: true };
     }
-    return null;
+    return t;
   };
   const matters = s.matters.bind(s);
   s.matters = (x) => (c.dimension === "nether" ? x.k.shoots || x.k.flee || archer(x.e) || Math.abs(x.e.position.y - c.bot.entity.position.y) < 4 : matters(x));

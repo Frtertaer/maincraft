@@ -353,11 +353,18 @@ export class Act {
     // never dig out a neighbour station: a second furnace in its niche would throw the first one's load on the floor
     spots.splice(0, spots.length, ...spots.filter((s) => !busy.some((b) => b.x === s.x && b.y === s.y && b.z === s.z) && !/^(crafting_table|furnace|chest|.*_furnace)$/.test(C.name(s.x, s.y, s.z) ?? "")));
     // free cell with something to lean on, else a niche in the wall
-    for (const s of spots) if (C.at(s.x, s.y, s.z) & F.REPL && !(C.at(s.x, s.y, s.z) & (F.WATER | F.LAVA)) && C.at(s.x, s.y - 1, s.z) & F.STAND && (await this.place(s, { item: name }))) return s;
+    const free = (s) => C.at(s.x, s.y, s.z) & F.REPL && !(C.at(s.x, s.y, s.z) & (F.WATER | F.LAVA)) && C.at(s.x, s.y - 1, s.z) & F.STAND;
+    // what is taken back there hops off the edge and is gone: such a place comes last
+    const rim = (s) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => { const x = s.x + dx, z = s.z + dz; if (x === f.x && z === f.z) return false; for (let d = 0; d <= 2; d++) if (!(C.at(x, s.y - d, z) & F.PASS)) return !!(C.at(x, s.y - d, z) & F.LAVA); return true; });
+    for (const s of spots) if (free(s) && !rim(s) && (await this.place(s, { item: name }))) return s;
     for (const s of spots) {
       if (!(C.at(s.x, s.y, s.z) & F.DIG) || SIDES.some((d) => C.at(s.x + d.x, s.y + d.y, s.z + d.z) & (F.WATER | F.LAVA))) continue;
+      if (rim(s)) continue;
       if ((await this.dig(s)) && (await this.place(s, { item: name }))) return s;
     }
+    C.refresh();
+    for (const s of spots) if (free(s) && (await this.place(s, { item: name }))) return s;
+    for (const s of spots) if (C.at(s.x, s.y, s.z) & F.DIG && !SIDES.some((d) => C.at(s.x + d.x, s.y + d.y, s.z + d.z) & (F.WATER | F.LAVA)) && (await this.dig(s)) && (await this.place(s, { item: name }))) return s;
     return null;
   }
   async takeBack(pos) {

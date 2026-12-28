@@ -222,6 +222,8 @@ export class Farm {
     this.c.journal.log("cell", { what: "guest", mob: first.name, phase: this.phase, at: `${(first.position.x - this.L.S.x - 0.5).toFixed(1)}/${(first.position.y - this.L.S.y).toFixed(1)}/${(first.position.z - this.L.S.z - 0.5).toFixed(1)}`, lost: +(hp - this.c.bot.health).toFixed(1), holes: this.holes().join(" ") });
     return true;
   }
+  /** Whoever bites in a tunnel is answered before anything else. True when there was somebody. */
+  async shake() { const a = await this.column(), b = await this.repel(); return a || b; }
   /** Where the gallery lost its walls: passable cells of the outer ring at the level of the gallery, relative to the spawner. */
   holes() {
     const { S, low } = this.L;
@@ -957,7 +959,8 @@ export class Farm {
         const n0 = inv.count("blaze_rod"), at = `${(e.position.x - S.x - 0.5).toFixed(1)}/${(e.position.y - S.y).toFixed(1)}/${(e.position.z - S.z - 0.5).toFixed(1)}`;
         const cx = Math.floor(e.position.x), cz = Math.floor(e.position.z), fy = Math.floor(e.position.y - 0.02);
         await this.calm();
-        const there = await nav.go(goal.at(V(cx, fy - 2, cz)), { mode: "mole", timeout: 700, stall: 260, soft: true, tries: 1, until: () => weak() || !bot.entities[e.id], plan: { ...plan, maxY: Math.max(low, fy - 2) } });
+        const there = await nav.go(goal.at(V(cx, fy - 2, cz)), { mode: "mole", timeout: 700, stall: 260, soft: true, tries: 1, until: () => weak() || !bot.entities[e.id] || !!this.intruder(), plan: { ...plan, maxY: Math.max(low, fy - 2) } });
+        if (await this.shake()) continue; // somebody came in after the bot: first him, then the rod
         const opened = [];
         if (there && !weak()) {
           if (faces(c).length) await hull(c);
@@ -976,7 +979,15 @@ export class Farm {
         c.journal.log("cell", { what: "stray", at, got, there: !!there, hp: +bot.health.toFixed(1) });
         if (weak()) break;
       }
-      const home = await nav.go(goal.at(V(x, low, z)), { mode: "mole", timeout: 900, stall: 300, soft: true, plan: { ...plan, maxY: low } });
+      let home = false;
+      const back = () => { const f = nav.feet(); return f.x === x && f.y === low && f.z === z; };
+      // one went home digging, with a blaze in his own tunnel at his back: twenty hearts' halves in four seconds and not a blow
+      for (let k = 0; k < 6 && !home; k++) {
+        await this.shake();
+        const ok = await nav.go(goal.at(V(x, low, z)), { mode: "mole", timeout: 900, stall: 300, soft: true, until: () => !!this.intruder(), plan: { ...plan, maxY: low } });
+        home = back();
+        if (!ok && !home) break;
+      }
       c.journal.log("cell", { what: "foray", got: inv.count("blaze_rod") - n00, of: total, rods: inv.count("blaze_rod"), lost: +(hp - bot.health).toFixed(1), ticks: c.ticks - t0, home: !!home });
       if (!home) throw new Fail("foray_lost");
     } finally { c.tube = tube; }
