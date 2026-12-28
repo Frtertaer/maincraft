@@ -159,7 +159,7 @@ export function install(c) {
     async before(path, i) {
       if (c.dimension === "nether" && c.ticks % 7 === 0 && digsLeft(c) < 6 && canMakePick(c)) return "no-pickaxe";
       // the floor and the rails of a bridge are of stone while there is enough of it: netherrack goes with the first ball of a ghast
-      c.hard = c.dimension === "nether" && path[i].t === M.BRIDGE && (c.inv.has(HARD, 8) || c.inv.count(TOOLSTONE) > 100); // the rest is for pickaxes: three stones are five hundred ticks of tunnel
+      c.hard = c.dimension === "nether" && path[i].t === M.BRIDGE && (c.inv.has(HARD, 8) || c.inv.count(TOOLSTONE) > 160); // the rest is for pickaxes: three stones are five hundred ticks of tunnel
       if (!c.tube || c.dimension !== "nether") return null;
       const b = path[i];
       const C = c.cells.refresh();

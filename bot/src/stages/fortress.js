@@ -6,7 +6,7 @@ import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
-import { balcony, digsLeft, gather, heed, install, ledge, leg, peek, picks, windows, roof } from "../nether/roam.js";
+import { balcony, digsLeft, emptied, gather, heed, install, ledge, leg, peek, picks, windows, roof } from "../nether/roam.js";
 import { faces, hull } from "../nether/tube.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
@@ -33,9 +33,9 @@ export default {
     if (!m.netherHome) c.remember({ netherHome: { x: here.x, y: here.y, z: here.z } });
     // six hundred starts in a row without a step, until the time was up: whatever the reason, elsewhere it looks different.
     // Counted by the place and by what is known, not by the clock: a way that is not found takes a while to be not found
-    const w = c.fortRun, know = `${here.x},${here.z} ${m.fort?.from?.length ?? "-"} ${m.stops?.length ?? 0} ${m.emptyForts?.length ?? 0}`;
-    const n = w?.know === know ? w.n + 1 : 0;
-    c.fortRun = { know, n };
+    const w = c.fortRun, q = m.fort, know = `${here.x},${here.z} ${q ? [q.from?.length, q.high, Object.values(q.rails ?? {}).join("+"), (q.blazes ?? []).filter((b) => b.done).length].join("/") : "-"} ${m.stops?.length ?? 0} ${m.emptyForts?.length ?? 0}`;
+    const n = w?.know === know ? w.n + ((c.heat ?? -1e9) > w.t ? 0 : 1) : 0; // whoever was called away by a mob has not stood idle
+    c.fortRun = { know, n, t: c.ticks };
     if (n >= 3) {
       c.journal.log("fortress", { what: "idle", n, fort: m.fort ? [m.fort.x, m.fort.y, m.fort.z] : null, hint: !!m.fortHint, blocks: c.inv.countBlocks(), digs: digsLeft(c), hp: +c.bot.health.toFixed(1), food: c.bot.food, looks: m.fort?.from?.length ?? 0, stops: m.stops?.length ?? 0, why: c.nav.last ?? null });
       if (n >= 9) {
@@ -60,7 +60,8 @@ export default {
       if (Math.hypot(here.x - m.fort.x, here.z - m.fort.z) > 34) return leg(c, goal.near(new Vec3(m.fort.x, y, m.fort.z), 24), { timeout: 2500 });
       return inspect(c, [{ x: m.fort.x, y, z: m.fort.z }, ...bricks]);
     }
-    if (m.fortHint && !(m.emptyForts ?? []).some((f) => Math.hypot(f.x - m.fortHint.x, f.z - m.fortHint.z) < 130)) return inspect(c, [m.fortHint, ...bricks]);
+    if (m.fortHint && emptied(m, m.fortHint)) c.remember({ fortHint: null });
+    if (m.fortHint) return inspect(c, [m.fortHint, ...bricks]);
     return explore(c);
   },
 };
@@ -78,7 +79,7 @@ function look(c) {
   // blazes and wither skeletons live nowhere else
   if (c.memory.fort || c.memory.fortHint) return;
   const e = Object.values(c.bot.entities).find((q) => /^(blaze|wither_skeleton)$/.test(q.name ?? "") && c.survive.canSee(q));
-  if (e) c.remember({ fortHint: { x: Math.floor(e.position.x), y: Math.floor(e.position.y), z: Math.floor(e.position.z) } });
+  if (e && !emptied(c.memory, e.position)) c.remember({ fortHint: { x: Math.floor(e.position.x), y: Math.floor(e.position.y), z: Math.floor(e.position.z) } });
 }
 
 function spawner(c) {
@@ -104,7 +105,8 @@ async function inspect(c, bricks) {
   if (!m.fort) { c.remember({ fort: { x: bricks[0].x, y: bricks[0].y, z: bricks[0].z, from: [] } }); c.journal.log("fortress", { what: "seen", at: [bricks[0].x, bricks[0].y, bricks[0].z], from: c.where() }); }
   const from = m.fort.from;
   const me = c.nav.feet();
-  from.push({ x: me.x, y: me.y, z: me.z });
+  // every alarm starts this anew: sixteen alarms at one place were sixteen looks, and a fortress was given up after ten real ones
+  if (!from.some((q) => !q.seen && dist(q, me) < 3)) from.push({ x: me.x, y: me.y, z: me.z });
   c.remember({ fort: m.fort });
   const fresh = (p) => Math.min(...from.map((q) => Math.hypot(p.x - q.x, (p.y - q.y) * 0.4, p.z - q.z))); // the piers go down to the sea: a look at each height of the same place is a waste
   // several places at once: the nearest by the look of it may hang over an abyss
@@ -149,10 +151,15 @@ async function inspect(c, bricks) {
     const next = ring.filter((p) => from.every((q) => Math.hypot(p.x - q.x, p.z - q.z) > 18)).sort((a, b) => a.r - b.r || Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0];
     if (next) goals.push(next);
   }
-  if (!goals.length || from.filter((q) => !q.seen).length > 45) {
+  if (!goals.length || from.filter((q) => !q.seen).length > 60) {
     c.journal.log("fortress", { what: "empty", looks: from.filter((q) => !q.seen).length });
     c.remember({ emptyForts: [...(m.emptyForts ?? []), { x: m.fort.x, z: m.fort.z }], fort: null, fortHint: null });
     return true;
+  }
+  // the same place four times over and an alarm each time: somebody guards that way, the rest of the fortress is looked at first
+  if (how !== "blaze") {
+    const a = goals[0], key = `${how} ${Math.round(a.x / 8)},${Math.round(a.z / 8)}`, tried = (m.fort.tried ??= {});
+    if ((tried[key] = (tried[key] ?? 0) + 1) > 4) { from.push({ x: a.x, y: a.y, z: a.z }); c.remember({ fort: m.fort }); return true; }
   }
   let lastLook = 0;
   const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };

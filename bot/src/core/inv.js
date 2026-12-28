@@ -31,7 +31,7 @@ export class Inv {
   /** bot.reserve: so many blocks of tool stone are not for building (a stage sets it where no new stone is to be had). */
   fill() {
     // against a ghast only stone counts: its ball blows netherrack away, wall and floor alike
-    if (this.ctx.hard) { const h = this.find(HARD) ?? (this.count(TOOLSTONE) > 9 ? this.find(TOOLSTONE) : null); if (h) return h; }
+    if (this.ctx.hard) { const h = this.find(HARD) ?? (this.count(TOOLSTONE) > 40 ? this.find(TOOLSTONE) : null); if (h) return h; }
     const keep = this.ctx.bot.reserve ?? 0;
     const list = !keep ? FILL : [...FILL.filter((n) => !TOOLSTONE.includes(n)), ...(this.pressed() || this.count(TOOLSTONE) > keep ? TOOLSTONE : [])];
     for (const n of list) { const it = this.find(n); if (it) return it; }
@@ -101,12 +101,21 @@ export class Inv {
       return s + (it ? P[it.name.split("_")[0]]?.[i] ?? 0 : 0);
     }, 0);
   }
+  /**
+   * Which rubble goes first: earth, then what there is too much of. Stone for tools and a stack and a half of rock that a ghast does not
+   * blow away stay: the old order threw out the granite and kept ten stacks of netherrack, and bridges of it fell from under two bots.
+   */
+  rubble(must = false) {
+    const rock = this.count(HARD), tool = this.count(TOOLSTONE), soft = this.count("netherrack");
+    const worth = (n) => (HARD.includes(n) ? (rock > 96 ? 4 : 1) : TOOLSTONE.includes(n) ? (tool > 320 ? 2 : 0) : n === "netherrack" ? (soft > 128 ? 5 : 1) : 6);
+    const list = this.items.filter((i) => FILL.includes(i.name)).sort((a, b) => worth(b.name) - worth(a.name) || a.count - b.count);
+    return list[0] && (must || worth(list[0].name) > 1 || this.countBlocks() > 160) ? list[0] : null;
+  }
   /** Throw away what the run does not need, so that ore always has a slot. */
   async tidy({ keepFree = 6 } = {}) {
     const { bot } = this.ctx;
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
-      const fill = this.items.filter((i) => FILL.includes(i.name));
-      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? fill.sort((a, b) => FILL.indexOf(b.name) - FILL.indexOf(a.name) || a.count - b.count)[0] : null);
+      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? this.rubble() : null);
       if (!junk) return false;
       await this.ctx.quietly("toss", () => bot.tossStack(junk), 40);
       await this.ctx.tick(2);
@@ -120,7 +129,7 @@ export class Inv {
   async room(n = 1) {
     if (this.freeSlots() >= n || (await this.tidy({ keepFree: n }))) return true;
     for (let guard = 0; guard < 6 && this.freeSlots() < n; guard++) {
-      const least = this.items.filter((i) => FILL.includes(i.name)).sort((a, b) => TOOLSTONE.includes(a.name) - TOOLSTONE.includes(b.name) || a.count - b.count)[0];
+      const least = this.rubble(true);
       if (!least) return false;
       await this.ctx.quietly("toss", () => this.ctx.bot.tossStack(least), 40);
       await this.ctx.tick(2);

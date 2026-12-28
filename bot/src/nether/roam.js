@@ -18,7 +18,7 @@ const { Vec3 } = vec3;
 
 const USUAL = {}; // how near they matter outside the Nether
 const HOT = 700; // ticks underground after a threat
-const RESERVE = 36; // stone for a dozen pickaxes: without one netherrack gives no blocks, and every metre takes four times as long
+const RESERVE = 96; // stone for thirty pickaxes (with a dozen, one in ten went home with twelve logs in the bag and not a stone): without one netherrack gives no blocks, and every metre takes four times as long
 
 /** Threats of the Nether on top of the common table; called once per connection. */
 export function install(c) {
@@ -29,7 +29,7 @@ export function install(c) {
   Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" ? RESERVE : 0), configurable: true });
   c.heat = -1e9;
   // the game itself says so when a player steps into a fortress
-  c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
+  c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort && !emptied(c.memory, c.nav.feet())) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
   Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 68, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 42, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
@@ -178,11 +178,13 @@ export function install(c) {
   };
 }
 /** Blazes live only by their cage: every place where one was seen or heard is worth a look. */
+/** A fortress that was searched to the end: its blazes are no news. One stood for eighty thousand ticks and went nowhere, "there is a fortress here". */
+export const emptied = (m, p) => (m.emptyForts ?? []).some((f) => Math.hypot(f.x - p.x, f.z - p.z) < 130);
 export function heed(c, p, heard = false) {
   const at = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), heard };
   const m = c.memory;
   if (m.spawner) return;
-  if (!m.fort) { if (!m.fortHint) c.remember({ fortHint: at }); return; }
+  if (!m.fort) { if (!m.fortHint && !emptied(m, at)) c.remember({ fortHint: at }); return; }
   const list = (m.fort.blazes ??= []);
   if (list.some((q) => Math.hypot(q.x - at.x, q.y - at.y, q.z - at.z) < 7)) return;
   list.push(at);
@@ -294,20 +296,24 @@ async function backIn(c) {
   const { nav } = c;
   const C = c.cells.refresh();
   const rock = (x, y, z) => !(C.at(x, y, z) & (F.PASS | F.LOW | F.LAVA | F.REPL));
+  const mine = (x, y, z) => nav.isTunnel(x, y, z);
   const inside = (x, y, z) => {
-    if (!nav.isTunnel(x, y, z) || !(C.at(x, y - 1, z) & F.STAND) || !rock(x, y + 2, z)) return false;
+    // one step up on a pillar in the own shaft has its floor from the pillar
+    if (!mine(x, y, z) || !(C.at(x, y - 1, z) & F.STAND || mine(x, y - 1, z))) return false;
+    // the foot of a shaft is as good as a tunnel: two came down one, laid two blocks of a bridge, saw a ghast and "had no way back"
+    if (!rock(x, y + 2, z) && !mine(x, y + 2, z) && !mine(x, y + 1, z)) return false;
     // a floor one block thick over a cave is netherrack that the ball blows away: one waited there behind its plugs and fell eighty blocks
     if (!rock(x, y - 2, z)) return false;
-    let own = 0;
+    let own = 0, thin = 0;
     for (const [dx, dz] of SIDES) {
-      if (rock(x + dx, y, z + dz) && rock(x + dx, y + 1, z + dz) && rock(x + 2 * dx, y, z + 2 * dz) && rock(x + 2 * dx, y + 1, z + 2 * dz)) continue;
-      if (!nav.isTunnel(x + dx, y, z + dz) && !nav.isTunnel(x + dx, y + 1, z + dz)) return false;
+      if (rock(x + dx, y, z + dz) && rock(x + dx, y + 1, z + dz)) { if (!rock(x + 2 * dx, y, z + 2 * dz) || !rock(x + 2 * dx, y + 1, z + 2 * dz)) thin++; continue; }
+      if (!mine(x + dx, y, z + dz) && !mine(x + dx, y + 1, z + dz)) return false;
       own++;
     }
-    return own <= 2;
+    return own <= 3 && thin <= 1;
   };
   const f = nav.feet();
-  if (!inside(f.x, f.y, f.z) && !(await nav.go({ h: () => 0, done: inside }, { mode: "walk", timeout: 140, stall: 100, soft: true, tries: 0, plan: { maxNodes: 1500, canDig: false, canPlace: false, extra: (x, y, z) => (Math.abs(x - f.x) + Math.abs(z - f.z) > 14 ? 500 : 0) } }))) return false;
+  if (!inside(f.x, f.y, f.z) && !(await nav.go({ h: () => 0, done: inside }, { mode: "walk", timeout: 140, stall: 100, soft: true, tries: 0, plan: { maxNodes: 1500, canDig: false, extra: (x, y, z) => (Math.abs(x - f.x) + Math.abs(z - f.z) > 14 ? 500 : 0) } }))) return false;
   return nav.bunker();
 }
 

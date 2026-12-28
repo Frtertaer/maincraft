@@ -354,7 +354,7 @@ export const portal = {
 
 export const nether = {
   name: "nether",
-  budget: 6000,
+  budget: 16000,
   done: past,
   attempts: 10,
   ready: (c) => lit(c) || "no_portal",
@@ -366,7 +366,12 @@ export const nether = {
       await c.tick(20);
     }
     // brushing the portal on the way is enough to be carried: the rest of this walk belongs to the other world
-    await c.nav.go(goal.near(p, 1), { timeout: 2400, until: () => inNether(c), plan: { maxDrop: 2 } });
+    const f0 = c.nav.feet(), far = f0.distanceTo(p) > 40;
+    // from the other side of the hills, a second time in this world: as long as the way gets shorter nothing has failed
+    if (!(await c.nav.go(goal.near(p, 1), { timeout: far ? 6000 : 2400, soft: far, until: () => inNether(c), plan: { maxDrop: 2 } })) && !inNether(c)) {
+      if (c.nav.feet().distanceTo(p) < f0.distanceTo(p) - 12) return;
+      throw new Fail(`nav_${c.nav.last}`, `at ${c.nav.feet()}`);
+    }
     c.survive.mute("mob", 200);
     try {
       if (!inNether(c)) await stepTo(c, p);
@@ -381,13 +386,13 @@ export const nether = {
 };
 
 /** Stone for the pickaxes of a long search: down there is none to be had, and the frame stands in the middle of deepslate. */
-const QUARRY = 200;
+const QUARRY = 260;
 const stones = (c) => c.inv.count(STONES);
 export const quarry = {
   name: "quarry",
   budget: 12000,
   attempts: 4,
-  done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 150,
+  done: (c) => past(c) || !lit(c) || !!c.memory.quarried || stones(c) >= 200,
   async run(c) {
     // back from the Nether with bare hands: from the wooden pickaxe up once more
     if (digsLeft(c) < 60) {
@@ -397,7 +402,10 @@ export const quarry = {
       }
       await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
     }
-    const f = c.nav.feet(), n0 = stones(c), t0 = c.ticks;
+    const n0 = stones(c), t0 = c.ticks;
+    // back from the Nether the bot stands on the grass: sixty metres of earth and sand gave nine stones
+    if (c.nav.feet().y > 45) await c.nav.go({ h: (x, y, z) => Math.max(0, y - 40) * 4, done: (x, y, z) => y <= 40 }, { mode: "mole", timeout: 2500, stall: 700, soft: true, plan: { cave: 40, openAir: 60, weight: 1.5, maxDrop: 3 } });
+    const f = c.nav.feet();
     if (c.inv.freeSlots() < 4) await c.inv.tidy({ keepFree: 5 });
     c.quarryDir = (c.quarryDir ?? -1) + 1;
     // through solid rock only: a walk along a cave gives nothing and its bridges eat what there was
@@ -407,7 +415,7 @@ export const quarry = {
       await c.nav.go(goal.away([{ x: p.x, z: p.z }], 16), { mode: "mole", timeout: 900, stall: 400, soft: true, until: () => stones(c) >= QUARRY || digsLeft(c) < 20, plan: { cave: 60, openAir: 80, weight: 1.5, maxDrop: 2, minY: f.y - 2, maxY: f.y + 6, maxNodes: 40000, extra: open } });
     }
     c.journal.note(`stone for pickaxes: ${n0} to ${stones(c)} in ${c.ticks - t0} ticks`);
-    if (c.quarryDir >= 2 || stones(c) >= 150) c.remember({ quarried: true });
+    if (c.quarryDir >= 2 || stones(c) >= 200) c.remember({ quarried: true });
   },
 };
 

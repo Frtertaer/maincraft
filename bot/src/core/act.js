@@ -366,31 +366,36 @@ export class Act {
     const pile = () => { const me = this.bot.entity.position; return Object.values(this.bot.entities).filter((e) => e.name === "item" && Math.abs(e.position.y - me.y) < 2 && Math.hypot(e.position.x - me.x, e.position.z - me.z) < 1.8).length; };
     if (this.ctx.inv.freeSlots() < 1) await this.ctx.inv.room(1);
     const had = this.ctx.inv.count(name);
-    const dug = await this.dig(pos, { mustHarvest: false });
-    const got = () => this.ctx.inv.count(name) > had;
-    for (let t = 0; dug && t < 14 && !got(); t++) await this.ctx.tick();
-    for (let k = 0; k < 3 && dug && !got() && this.ctx.inv.freeSlots() < 1; k++) {
-      await this.ctx.inv.room(Math.min(9, pile() + 1));
-      for (let t = 0; t < 8 && !got(); t++) await this.ctx.tick();
-    }
-    if (dug && !got()) {
-      // out of a niche one block high it does not come by itself, and nobody can walk in: lean against its edge, that is half a block nearer
-      try {
-        await this.bot.lookAt(pos.offset(0.5, 0.2, 0.5), true);
-        this.bot.setControlState("sneak", true);
-        this.bot.setControlState("forward", true);
-        // not farther than the rim of the own cell: behind the place of the table there may be a drop
-        const f = this.ctx.nav.feet(), X = f.x + 0.5, Z = f.z + 0.5;
-        for (let t = 0; t < 26 && !got(); t++) { const q = this.bot.entity.position; if (Math.max(Math.abs(q.x - X), Math.abs(q.z - Z)) > 0.55) this.bot.setControlState("forward", false); await this.ctx.tick(); }
-      } finally { this.bot.setControlState("forward", false); this.bot.setControlState("sneak", false); }
-    }
-    if (dug && this.ctx.inv.count(name) <= had) await this.collect(pos, { radius: 3, names: name, timeout: 80 });
-    const ok = this.ctx.inv.count(name) > had;
-    if (!ok) {
-      const p = this.bot.entity.position, drop = Object.values(this.bot.entities).filter((e) => e.name === "item" && e.position.distanceTo(p) < 5).map((e) => `${e.position.minus(p).toArray().map((v) => v.toFixed(1)).join("/")}`);
-      this.ctx.journal.log("lost", { name, dug, at: [pos.x, pos.y, pos.z], from: [p.x, p.y, p.z].map((v) => +v.toFixed(2)), was: this.ctx.cells.nameAt(pos), free: this.ctx.inv.freeSlots(), had, pile: pile(), drop: drop.join(" "), bag: this.ctx.inv.items.map((i) => `${i.name}*${i.count}`).join(" ") });
-    }
-    return ok;
+    const seen = [], t0 = this.ctx.ticks, far = (e) => `${this.ctx.ticks - t0}:${e.position.minus(this.bot.entity.position).toArray().map((v) => v.toFixed(1)).join("/")}`;
+    const born = (e) => { if (e.name === "item" && seen.length < 12) seen.push(`+${far(e)}`); }, taken = (who, e) => { if (seen.length < 12) seen.push(`${who === this.bot.entity ? "me" : who?.name}${far(e)}`); }, gone = (e) => { if (e.name === "item" && seen.length < 12) seen.push(`-${far(e)}`); };
+    this.bot.on("entitySpawn", born); this.bot.on("playerCollect", taken); this.bot.on("entityGone", gone);
+    try {
+      const dug = await this.dig(pos, { mustHarvest: false });
+      const got = () => this.ctx.inv.count(name) > had;
+      for (let t = 0; dug && t < 14 && !got(); t++) await this.ctx.tick();
+      for (let k = 0; k < 3 && dug && !got() && this.ctx.inv.freeSlots() < 1; k++) {
+        await this.ctx.inv.room(Math.min(9, pile() + 1));
+        for (let t = 0; t < 8 && !got(); t++) await this.ctx.tick();
+      }
+      if (dug && !got()) {
+        // out of a niche one block high it does not come by itself, and nobody can walk in: lean against its edge, that is half a block nearer
+        try {
+          await this.bot.lookAt(pos.offset(0.5, 0.2, 0.5), true);
+          this.bot.setControlState("sneak", true);
+          this.bot.setControlState("forward", true);
+          // not farther than the rim of the own cell: behind the place of the table there may be a drop
+          const f = this.ctx.nav.feet(), X = f.x + 0.5, Z = f.z + 0.5;
+          for (let t = 0; t < 26 && !got(); t++) { const q = this.bot.entity.position; if (Math.max(Math.abs(q.x - X), Math.abs(q.z - Z)) > 0.55) this.bot.setControlState("forward", false); await this.ctx.tick(); }
+        } finally { this.bot.setControlState("forward", false); this.bot.setControlState("sneak", false); }
+      }
+      if (dug && this.ctx.inv.count(name) <= had) await this.collect(pos, { radius: 3, names: name, timeout: 80 });
+      const ok = this.ctx.inv.count(name) > had;
+      if (!ok) {
+        const p = this.bot.entity.position, drop = Object.values(this.bot.entities).filter((e) => e.name === "item" && e.position.distanceTo(p) < 5).map((e) => `${e.position.minus(p).toArray().map((v) => v.toFixed(1)).join("/")}`);
+        this.ctx.journal.log("lost", { name, dug, at: [pos.x, pos.y, pos.z], from: [p.x, p.y, p.z].map((v) => +v.toFixed(2)), was: this.ctx.cells.nameAt(pos), free: this.ctx.inv.freeSlots(), had, pile: pile(), drop: drop.join(" "), seen: seen.join(" "), bag: this.ctx.inv.items.map((i) => `${i.name}*${i.count}`).join(" ") });
+      }
+      return ok;
+    } finally { this.bot.removeListener("entitySpawn", born); this.bot.removeListener("playerCollect", taken); this.bot.removeListener("entityGone", gone); }
   }
 
   recipe(name, table) {

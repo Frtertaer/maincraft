@@ -48,6 +48,8 @@ const run = (seed, lane) => new Promise((res) => {
       const note = (part, text) => console.log(`::notice title=${until} ${seed} ${row.ok ? "ok" : "no"} ${String(row.reason).replace(/[:,]/g, " ")}${part}::${esc(text)}`);
       let L = [];
       try { L = readFileSync(`${root}/${until}-${seed}/bot.log`, "utf8").split("\n").filter((l) => /^\[ *\d+\] (?!stall|lib|chat)/.test(l)); } catch { /* no log */ }
+      const say = (l) => l?.replace(/^\[ *\d+\] /, "");
+      L = L.filter((l, i) => say(l) !== say(L[i - 1])); // the same word two hundred times
       const d = L.findIndex((l) => l.includes("] death "));
       if (d >= 0) L = L.slice(0, d + 1);
       const head = JSON.stringify(row), room = 3900 - Buffer.byteLength(head);

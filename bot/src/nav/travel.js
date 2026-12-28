@@ -68,7 +68,14 @@ export class Traveller {
       this.stats.planMs += p.ms;
       if (!p.path.length || p.path.length < 2) {
         fails += 1;
-        this.log(`[nav] нет пути от ${s.x},${s.y},${s.z} (${p.reason}, узлов ${p.nodes})`);
+        let round = "";
+        if (p.nodes <= 3 && this.walled !== `${s.x},${s.y},${s.z}`) {
+          // not a single step is allowed here: what stands around says why
+          this.walled = `${s.x},${s.y},${s.z}`;
+          const g = new Grid(bot), b = bot.entity.position;
+          round = ` тело ${b.x.toFixed(2)},${b.y.toFixed(2)},${b.z.toFixed(2)} вокруг ${[-1, 0, 1, 2].map((dy) => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => g.name(s.x + dx, s.y + dy, s.z + dz) ?? "нет").join(" ")).join(" / ")}, в сумке ${bot.inventory.items().filter((i) => /pickaxe/.test(i.name)).length} кирок`;
+        }
+        this.log(`[nav] нет пути от ${s.x},${s.y},${s.z} (${p.reason}, узлов ${p.nodes})${round}`);
         if (fails > maxFails) return { ok: false, reason: "no-path" };
         await this.unstick();
         continue;
