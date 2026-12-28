@@ -31,10 +31,14 @@ export default {
   },
 };
 
+/** Somebody within r of this animal who takes a stray blow badly. */
+const TOUCHY = /^(wolf|bee|llama|trader_llama|polar_bear|panda|iron_golem|enderman|zombified_piglin)$/;
+const touchy = (c, prey, r) => Object.values(c.bot.entities).some((e) => TOUCHY.test(e.name ?? "") && e.isValid && e.position.distanceTo(prey.position) < r);
+
 export function nearest(c) {
   const me = c.bot.entity.position;
   return Object.values(c.bot.entities)
-    .filter((e) => PREY[e.name] && e.isValid && !(c.badPrey?.has(e.id)) && !c.survive.unsafe(e.position) && Math.abs(e.position.y - me.y) < 24)
+    .filter((e) => PREY[e.name] && e.isValid && !(c.badPrey?.has(e.id)) && !c.survive.unsafe(e.position) && Math.abs(e.position.y - me.y) < 24 && !(!c.inv.has(/_(axe|pickaxe|shovel)$/) && touchy(c, e, 4)))
     .map((e) => ({ e, s: e.position.distanceTo(me) / (e.name === "chicken" && c.inv.count("feather") < 6 ? 2.5 : PREY[e.name]) })) // feathers make the arrows for the dragon
     .sort((a, b) => a.s - b.s)[0]?.e ?? null;
 }
@@ -51,13 +55,14 @@ export async function kill(c, prey) {
       if (!ok) { (c.badPrey ??= new Set()).add(prey.id); throw new Fail("prey_unreachable", prey.name); }
       continue;
     }
-    const w = c.inv.weapon();
+    // a charged sword sweeps over whoever stands beside the prey, and a wolf that was after the same sheep brings its whole pack
+    const calm = touchy(c, prey, 4), w = calm ? c.inv.items.find((i) => /_(axe|pickaxe|shovel)$/.test(i.name)) ?? c.inv.weapon() : c.inv.weapon();
     if (w) await c.act.hold(w);
     await c.bot.lookAt(prey.position.offset(0, (prey.height ?? 1) * 0.5, 0), true);
     await c.tick();
     c.bot.attack(prey);
     hits++;
-    await c.tick(/sword/.test(w?.name ?? "") ? 13 : 10);
+    await c.tick(c.survive.charge(w));
   }
   const where = prey.position.clone();
   if (alive()) { (c.badPrey ??= new Set()).add(prey.id); throw new Fail("prey_escaped", prey.name); }

@@ -356,6 +356,9 @@ export class Walker {
       case M.BRIDGE:
       case M.SWIM:
         ok = want(b.x, b.y + 1, b.z) && want(b.x, b.y, b.z);
+        if (ok && b.t === M.SWIM && !(g.f(a.x, a.y + 2, a.z) & F.PASS && g.f(b.x, b.y + 2, b.z) & F.PASS)) {
+          for (const q of [a, b]) if (ok && g.f(q.x, q.y, q.z) & F.LOW && !(g.f(q.x, q.y, q.z) & F.PASS) && g.top(q.x, q.y, q.z) > 0.2) ok = above(q.x, q.y, q.z);
+        }
         if (ok && b.t === M.WALK && !(g.f(b.x, b.y - 1, b.z) & F.STAND) && !(g.f(b.x, b.y, b.z) & (F.LOW | F.WATER))) ok = false;
         break;
       case M.DROP:

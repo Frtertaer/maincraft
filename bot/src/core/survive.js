@@ -200,7 +200,7 @@ export class Survive {
     // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
     if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
     if (await this.perch(e, k, pack)) return;
-    if (hide && !k.tall && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
+    if (hide && !k.tall && e.name !== "wolf" && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.siege(e)) return;
     }
@@ -352,7 +352,7 @@ export class Survive {
     if (!this.bare() || !openSky(c) || loose(c) < 3 || k.shoots || k.flee || k.tall || /spider/.test(e.name) || c.bot.entity.isInWater || !c.bot.entity.onGround) return false;
     if (pack <= 1 && /^(stone|iron|diamond|netherite)_(sword|axe)$/.test(c.inv.weapon()?.name ?? "") && c.bot.health >= 16 && !k.blast) return false;
     const near = this.hostiles(18).filter((x) => this.canSee(x.e));
-    if (near.some((x) => x.k.shoots || x.k.flee || /spider/.test(x.e.name)) || this.gap(e) < 1.6) return false;
+    if (near.some((x) => x.k.shoots || x.k.flee || /spider/.test(x.e.name)) || (this.gap(e) < 1.6 && e.name !== "wolf")) return false; // a pack of wolves outruns everybody: up at once, bitten or not
     this.step = "perch";
     const t0 = c.ticks, hp0 = c.bot.health;
     const { base, up } = await climb(c, 3, { move: 0 });

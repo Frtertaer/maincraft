@@ -5,8 +5,16 @@ const require = createRequire(import.meta.url);
 const registry = require("prismarine-registry")("1.21.1");
 const Item = require("prismarine-item")(registry);
 
+/** The id of the state of a block with these properties. */
+export function stateOf(name, props) {
+  const Block = require("prismarine-block")(registry), b = registry.blocksByName[name];
+  for (let s = b.minStateId; s <= b.maxStateId; s++) { const q = Block.fromStateId(s, 0).getProperties(); if (Object.entries(props).every(([k, v]) => String(q[k]) === String(v))) return s; }
+  throw new Error(`no such state of ${name}`);
+}
+
 export function fakeBot(block, { items = {}, at = [0, 0, 0] } = {}) {
-  const id = (x, y, z) => registry.blocksByName[block(x, y, z)].defaultState ?? registry.blocksByName[block(x, y, z)].minStateId;
+  // a number is the id of a state, for what the default state does not say (a plant that stands in water)
+  const id = (x, y, z) => { const b = block(x, y, z); return typeof b === "number" ? b : registry.blocksByName[b].defaultState ?? registry.blocksByName[b].minStateId; };
   const column = (cx, cz) => ({ sections: Array.from({ length: 24 }, (_, s) => ({ data: { get: (i) => id(cx * 16 + (i & 15), s * 16 - 64 + (i >> 8), cz * 16 + ((i >> 4) & 15)) } })) });
   const cols = new Map();
   return {

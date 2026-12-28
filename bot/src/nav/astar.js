@@ -291,7 +291,9 @@ export async function findPath(bot, start, goal, opts = {}) {
       const c = cl(nx, y, nz) + cl(nx, y + 1, nz);
       if (c < Infinity) {
         if (feet & F.WATER) {
-          add(nx, y, nz, SWIM + wade + c + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
+          // an amethyst bud on the bottom of a passage two blocks high: whoever stands on it has the head in the ceiling and drowns there
+          const buds = high + raised(nx, y, nz), tight = buds && !(roof && g.f(nx, y + 2, nz) & F.PASS) ? (canDig ? 25 * buds : Infinity) : 0;
+          add(nx, y, nz, SWIM + wade + c + tight + (g.f(nx, y + 1, nz) & F.WATER ? under : 0) + hazard(nx, y, nz), M.SWIM, i, 0);
         } else if ((belowF & F.STAND && !(belowF & F.HURT)) || feet & F.LOW) {
           if (!(high || raised(nx, y, nz)) || (roof && g.f(nx, y + 2, nz) & F.PASS)) add(nx, y, nz, (wet ? SWIM : RUN * slow) + c + hazard(nx, y, nz), M.WALK, i, 0);
         } else if (!(belowF & (F.LAVA | F.HURT | F.VOID)) && !(high && !(g.f(nx, y + 2, nz) & F.PASS))) {
