@@ -54,17 +54,34 @@ export function install(c) {
       // walls on every side but one hole towards it; where walls cannot be put up, the shield alone
       const ok = !(faces(c).length > 2 && imminent(c)) && c.inv.countBlocks() >= 4 && (await vent(c));
       c.journal.log("survive", { what: "vent", mob: "blaze", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
-      if (!ok) return parry(c);
+      if (!ok) await parry(c);
       if (c.bot.health < 14 && (await hull(c))) await s.rest({ min: 10, max: 1200, to: 18 }); // under fire with half the hearts nobody goes on
+      // the same one for the fourth time: it hangs before the hole and will not leave. Forty thousand ticks of shield and wall ended with
+      // five of them there. Shut the hole and dig on behind the rock, to come out somewhere else
+      const n = c.met.get(e.id);
+      if (n >= 4 && n % 2 === 0) {
+        const from = e.position.clone(), f = c.nav.feet();
+        if (await hull(c)) {
+          await retreat(c, from, 30);
+          c.nav.trip.scar(f.x, f.y, f.z, 5, 60, 180000);
+          c.journal.log("survive", { what: "leave", mob: "blaze", met: n, from: [f.x, f.y, f.z], at: c.where(), hp: +c.bot.health.toFixed(1) });
+        }
+      }
       return;
     }
     // an enderman that was looked in the eye takes six hearts in three seconds and needs five blows to die: it has no reach into a
     // closed cell, and in half a minute it forgets
     if (threat.name === "enderman") {
-      const ok = c.nav.sealed() || (c.inv.countBlocks() >= 4 && (await hull(c)));
+      // walls do not go up around somebody who stands in their place: one laid bricks for eighty ticks at arm's length and was dead.
+      // The shield towards its eyes first: stared at from so near it leaps away, and that is the moment for the walls
+      let ok = c.nav.sealed();
+      for (let k = 0; k < 5 && !ok && c.bot.entities[e.id]?.isValid && screams(c, e); k++) {
+        if (s.gap(e) < 4.5 && s.canSee(e)) await duel(c, 160, () => s.gap(e) > 6);
+        ok = c.inv.countBlocks() >= 4 && s.gap(e) > 3.4 && (await hull(c));
+        if (!ok) await c.tick(2);
+      }
       for (let t = 0; ok && t < 900 && c.bot.entities[e.id]?.isValid && screams(c, e) && s.gap(e) < 20; t++) { if (t % 40 === 0 && c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(); }
       c.journal.log("survive", { what: "walls", mob: "enderman", d: threat.d, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
-      if (!ok) await duel(c, 300);
       if (ok && c.bot.health < 14) await s.rest({ min: 10, max: 900, to: 17 });
       return;
     }
@@ -207,10 +224,12 @@ const pressed = (c) => c.survive.hostiles(6).some((x) => x.e.name !== "ghast" &&
  * Shield and axe against whatever comes near. "clear": nobody in sight; "far": they stay out of reach (archers);
  * "time": still at it.
  */
-async function duel(c, limit = 300) {
+async function duel(c, limit = 300, over = null) {
   const { bot } = c;
   c.nav.halt();
-  const FOES = /^(piglin|piglin_brute|hoglin|zoglin|wither_skeleton|skeleton|blaze|magma_cube)$/;
+  // an enderman only when it is after us: the others are neighbours
+  const wild = Object.values(bot.entities).some((e) => e.name === "enderman" && screams(c, e) && e.position.distanceTo(bot.entity.position) < 24);
+  const FOES = wild ? /^(piglin|piglin_brute|hoglin|zoglin|wither_skeleton|skeleton|blaze|magma_cube|enderman)$/ : /^(piglin|piglin_brute|hoglin|zoglin|wither_skeleton|skeleton|blaze|magma_cube)$/;
   const f = new Fighter(c, { targets: FOES, minor: null, shield: FOES });
   const t0 = c.ticks, hp = bot.health;
   let unseen = 0, far = 0, res = "time";
@@ -225,6 +244,7 @@ async function duel(c, limit = 300) {
       unseen = near.length ? 0 : unseen + 1;
       far = near.length && !near.some((x) => c.survive.gap(x.e) < 5) ? far + 1 : 0;
       if (touched(c)) { res = "lava"; break; }
+      if (over?.()) { res = "over"; break; }
       if (unseen > 25) { res = "clear"; break; }
       if (far > 50) { res = "far"; break; }
       const did = f.step();
@@ -287,9 +307,9 @@ async function backIn(c) {
 }
 
 /** From behind the plugs through solid rock, away from what waits outside. Best effort: where there is no rock the bot stays. */
-async function retreat(c, from) {
+async function retreat(c, from, far = 14) {
   const me = c.bot.entity.position, hp = c.bot.health;
-  if (me.distanceTo(from) > 14) return;
+  if (me.distanceTo(from) > far) return;
   // the alarms are off in here: not a step through open air, and back to them at the first blow
   const stop = () => c.bot.health < hp - 1.5 || Object.values(c.bot.entities).some((e) => MOBS[e.name] && e.name !== "ghast" && c.survive.gap(e) < 3 && c.survive.canSee(e));
   await c.nav.go(goal.away([{ x: from.x, z: from.z }], 14), { mode: "mole", timeout: 500, stall: 300, soft: true, until: stop, plan: { minY: Math.min(33, c.nav.feet().y), maxY: 118, cave: 200, openAir: Infinity, maxDrop: 2, weight: 1.5, maxNodes: 30000 } });

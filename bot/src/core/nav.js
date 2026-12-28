@@ -136,6 +136,7 @@ export class Nav {
     if (bare && !strict && !soft && lost()) r = await run({});
     this.mode = null;
     this.halt();
+    this.last = r.ok ? null : r.reason; // for the journal: a soft way ends without a word
     if (r.ok) return true;
     if (r.reason === "alarm" && this.threat) throw new Alarm(this.threat);
     if (r.reason === "dead" || c.dead) throw new Dead();

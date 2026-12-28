@@ -15,7 +15,7 @@ const SHOOTER = /^(blaze|skeleton|ghast|piglin|stray)$/;
 
 const DAMAGE = { sword: { wooden: 4, golden: 4, stone: 5, iron: 6, diamond: 7, netherite: 8 }, axe: { wooden: 7, golden: 7, stone: 9, iron: 9, diamond: 9, netherite: 10 } };
 const power = (n = "") => { const [t, k] = [n.split("_")[0], n.split("_").pop()]; return DAMAGE[k]?.[t] ?? 2; };
-const HP = { blaze: 20, piglin: 18, piglin_brute: 60, hoglin: 40, zoglin: 40, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20 };
+const HP = { blaze: 20, piglin: 18, piglin_brute: 60, hoglin: 40, zoglin: 40, wither_skeleton: 20, skeleton: 20, magma_cube: 16, zombified_piglin: 20, enderman: 40 };
 
 export class Fighter {
   constructor(c, { targets = /^blaze$/, minor = /^(wither_skeleton|skeleton|magma_cube|piglin|piglin_brute|hoglin)$/, shield = SHOOTER } = {}) {

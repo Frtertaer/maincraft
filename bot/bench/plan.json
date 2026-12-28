@@ -1,3 +1,3 @@
 { "branch": "claude/bot-rods", "jobs": [
-  { "name": "rods-hc", "from": 5601, "to": 5628, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r12: r11 and no freeze on the way home, a dam is not dug out again, digging afloat with the head in the air, away from a shrieker, angry wolves, the first step in the Nether waits for the chunks" }
+  { "name": "rods-hc", "from": 5701, "to": 5728, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r13: tables are not lost any more (wood for forty pickaxes a run), an enderman gets the shield before the walls, a blaze that will not leave is left, a standstill in the fortress stage is noticed by the place and not by the clock" }
 ] }

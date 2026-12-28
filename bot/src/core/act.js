@@ -362,11 +362,27 @@ export class Act {
   }
   async takeBack(pos) {
     const name = this.ctx.cells.nameAt(pos);
+    await this.ctx.inv.room(1);
     const had = this.ctx.inv.count(name);
-    if (!(await this.dig(pos, { mustHarvest: false }))) return false;
-    for (let t = 0; t < 20 && this.ctx.inv.count(name) <= had; t++) await this.ctx.tick();
-    if (this.ctx.inv.count(name) <= had) await this.collect(pos, { radius: 3, names: name, timeout: 80 });
-    return this.ctx.inv.count(name) > had;
+    const dug = await this.dig(pos, { mustHarvest: false });
+    const got = () => this.ctx.inv.count(name) > had;
+    for (let t = 0; dug && t < 14 && !got(); t++) await this.ctx.tick();
+    if (dug && !got()) {
+      // out of a niche one block high it does not come by itself, and nobody can walk in: lean against its edge, that is half a block nearer
+      try {
+        await this.bot.lookAt(pos.offset(0.5, 0.2, 0.5), true);
+        this.bot.setControlState("sneak", true);
+        this.bot.setControlState("forward", true);
+        for (let t = 0; t < 26 && !got(); t++) await this.ctx.tick();
+      } finally { this.bot.setControlState("forward", false); this.bot.setControlState("sneak", false); }
+    }
+    if (dug && this.ctx.inv.count(name) <= had) await this.collect(pos, { radius: 3, names: name, timeout: 80 });
+    const ok = this.ctx.inv.count(name) > had;
+    if (!ok) {
+      const p = this.bot.entity.position, drop = Object.values(this.bot.entities).filter((e) => e.name === "item" && e.position.distanceTo(p) < 5).map((e) => `${e.position.minus(p).toArray().map((v) => v.toFixed(1)).join("/")}`);
+      this.ctx.journal.log("lost", { name, dug, at: [pos.x, pos.y, pos.z], from: [p.x, p.y, p.z].map((v) => +v.toFixed(2)), was: this.ctx.cells.nameAt(pos), free: this.ctx.inv.freeSlots(), had, drop: drop.join(" ") });
+    }
+    return ok;
   }
 
   recipe(name, table) {
@@ -414,6 +430,7 @@ export class Act {
     let table = null;
     let r = this.recipe(name, null);
     if (!r) {
+      await ctx.inv.room(2); // the thing itself, and the table on its way back
       table = await this.station("crafting_table");
       if (!table) return false;
       r = this.recipe(name, table);

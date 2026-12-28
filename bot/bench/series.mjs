@@ -42,10 +42,23 @@ const run = (seed, lane) => new Promise((res) => {
     console.log(JSON.stringify(row));
     if (process.env.GITHUB_ACTIONS) {
       // a note on the check page: the result and the last events can be read through the API without the archive
-      let tail = "";
-      try { const L = readFileSync(`${root}/${until}-${seed}/bot.log`, "utf8").split("\n").filter((l) => /^\[ *\d+\] (?!stall|lib|chat)/.test(l)).map((l) => l.slice(0, 210)); const d = L.findIndex((l) => l.includes("] death ")); tail = L.slice(Math.max(0, (d < 0 ? L.length : d + 1) - (row.ok ? 12 : 45)), d < 0 ? undefined : d + 1).join("\n"); } catch { /* no log */ }
+      // a note holds four kilobytes and is cut at its end, where the cause is: cut the front instead, and give a lost world three notes
+      const short = (list, max) => { const out = []; let n = 0; for (const l of [...list].reverse()) { n += Buffer.byteLength(l) + 1; if (n > max) break; out.unshift(l); } return out.join("\n"); };
       const esc = (t) => t.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
-      console.log(`::notice title=${until} ${seed} ${row.ok ? "ok" : "no"} ${String(row.reason).replace(/[:,]/g, " ")}::${esc(`${JSON.stringify(row)}\n${tail}`)}`);
+      const note = (part, text) => console.log(`::notice title=${until} ${seed} ${row.ok ? "ok" : "no"} ${String(row.reason).replace(/[:,]/g, " ")}${part}::${esc(text)}`);
+      let L = [];
+      try { L = readFileSync(`${root}/${until}-${seed}/bot.log`, "utf8").split("\n").filter((l) => /^\[ *\d+\] (?!stall|lib|chat)/.test(l)); } catch { /* no log */ }
+      const d = L.findIndex((l) => l.includes("] death "));
+      if (d >= 0) L = L.slice(0, d + 1);
+      const head = JSON.stringify(row), room = 3900 - Buffer.byteLength(head);
+      const last = L.slice(row.ok ? -12 : -60).map((l) => l.slice(0, l.includes("] death ") ? 700 : 210)), tail = short(last, room);
+      note("", `${head}\n${tail}`);
+      if (!row.ok) {
+        const n = tail ? tail.split("\n").length : 0;
+        note(" before", `before ${seed}\n${short(L.slice(0, L.length - n).map((l) => l.slice(0, 170)), 3850)}`);
+        const signs = L.filter((l) => /\] (home|lost|death|stage\.fail)|\] note (?!inside|water|lava|frame|pickaxes|blocks|tree)|fortress what=(idle|seen|empty|spawner|bastion|rail|leg)/.test(l)).map((l) => l.slice(0, 190));
+        note(" signs", `signs ${seed}\n${short(signs, 3850)}`);
+      }
     }
     res();
   });

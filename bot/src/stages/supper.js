@@ -5,7 +5,7 @@
  */
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { canMakePick, digsLeft, install, leg, price, roof } from "../nether/roam.js";
+import { canMakePick, digsLeft, gather, install, leg, price, roof } from "../nether/roam.js";
 import { back } from "../nether/crumbs.js";
 import leaveNether from "./leave_nether.js";
 
@@ -34,6 +34,8 @@ export default {
     install(c);
     const p = c.memory.netherPortal, f = c.nav.feet();
     if (Math.hypot(f.x - p.x, f.y - p.y, f.z - p.z) > 6) {
+      // with an empty bag the first gap on the way is the end of it: twenty bridges refused in a row, and then a skeleton
+      if (c.inv.countBlocks() < 24 && c.ticks - (c.gathered ?? -1e9) > 3000) { c.gathered = c.ticks; await gather(c, 80); }
       if (!c.lostWay && (c.memory.crumbs?.length ?? 0) > 1) {
         const ok = await back(c), q = c.nav.feet();
         c.journal.log("home", { ok, left: c.memory.crumbs?.length ?? 0, from: [f.x, f.y, f.z], at: [q.x, q.y, q.z] });

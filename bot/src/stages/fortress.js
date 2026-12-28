@@ -30,17 +30,24 @@ export default {
     const m = c.memory;
     const here = c.nav.feet();
     if (!m.netherHome) c.remember({ netherHome: { x: here.x, y: here.y, z: here.z } });
-    // three hundred starts in a row without a step, until the hunger came: whatever the reason, elsewhere it looks different
-    const w = c.fortRun;
-    const n = w && w.x === here.x && w.z === here.z && c.ticks - w.t < 60 ? w.n + 1 : 0;
-    c.fortRun = { x: here.x, z: here.z, t: c.ticks, n };
-    if (n >= 4) {
-      c.journal.log("fortress", { what: "idle", n, fort: m.fort ? [m.fort.x, m.fort.y, m.fort.z] : null, hint: !!m.fortHint, blocks: c.inv.countBlocks(), digs: digsLeft(c), hp: +c.bot.health.toFixed(1), food: c.bot.food, looks: m.fort?.from?.length ?? 0, stops: m.stops?.length ?? 0 });
-      if (n >= 8) {
+    // six hundred starts in a row without a step, until the time was up: whatever the reason, elsewhere it looks different.
+    // Counted by the place and by what is known, not by the clock: a way that is not found takes a while to be not found
+    const w = c.fortRun, know = `${here.x},${here.z} ${m.fort?.from?.length ?? "-"} ${m.stops?.length ?? 0} ${m.emptyForts?.length ?? 0}`;
+    const n = w?.know === know ? w.n + 1 : 0;
+    c.fortRun = { know, n };
+    if (n >= 3) {
+      c.journal.log("fortress", { what: "idle", n, fort: m.fort ? [m.fort.x, m.fort.y, m.fort.z] : null, hint: !!m.fortHint, blocks: c.inv.countBlocks(), digs: digsLeft(c), hp: +c.bot.health.toFixed(1), food: c.bot.food, looks: m.fort?.from?.length ?? 0, stops: m.stops?.length ?? 0, why: c.nav.last ?? null });
+      if (n >= 9) {
         const to = next(c);
         c.remember({ ...(m.fort ? { emptyForts: [...(m.emptyForts ?? []), { x: m.fort.x, z: m.fort.z }], fort: null, fortHint: null } : {}), ...(to ? { stops: [...(m.stops ?? []), to.key] } : {}) });
       }
-      await gather(c, c.inv.countBlocks() + 30);
+      c.nav.trip.scars = []; // places marked as dear may have walled the bot in
+      if (!(await gather(c, c.inv.countBlocks() + 30))) {
+        // out of here by any way that there is, then up into the solid rock under the roof
+        await c.nav.go(goal.away([{ x: here.x, z: here.z }], 12), { mode: n % 2 ? "walk" : "mole", timeout: 900, stall: 400, soft: true, plan: { minY: Math.min(33, here.y), maxY: 118, maxDrop: 3, maxNodes: 60000 } });
+      }
+      const at = m.fort ?? next(c);
+      if (at) await leg(c, roof(goal.xz(at, 28)), { mode: "mole", timeout: 1500, rock: true, plan: { cave: 20, openAir: 45 } });
     }
     await picks(c);
     look(c);
@@ -150,6 +157,8 @@ async function inspect(c, bricks) {
   const found = () => { if (c.ticks - lastLook >= 15) { lastLook = c.ticks; look(c); } return c.sight.known("spawner").some((q) => bricksAround(c, q) >= 12); };
   // a cage in the open is seen from a ledge above it; one that is walled in by rock only through a hole beside it
   const target = how === "above" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y, p.z)))) : how === "high" ? vantage(c, goals, from, gap) : how === "walk" ? goal.any(goals.map((p) => goal.at(new Vec3(p.x, p.y + 1, p.z)))) : goal.any(goals.map((p) => goal.near(new Vec3(p.x, p.y, p.z), how === "blaze" ? 4 : how === "rail" ? 5 : 8)));
+  // counted before the way: an alarm on it ends this run, and one went to the same blaze twenty times
+  if (how === "blaze") { goals[0].tries = (goals[0].tries ?? 0) + 1; goals[0].done = goals[0].tries >= 4; c.remember({ fort: m.fort }); }
   const ok = await leg(c, target, how === "above" ? { timeout: 2200, until: found, rock: true, plan: { cave: 20, openAir: 45, weight: 1.6 } } : { timeout: 1500, until: found });
   if (how === "above" && ok && !found()) {
     for (let t = 0; t < 400 && c.sight.prepare(96); t++) await c.tick();
@@ -162,7 +171,7 @@ async function inspect(c, bricks) {
   const again = () => { lastLook = -99; return found(); };
   if (!found() && how === "high" && !(m.fort.blazes ?? []).length) await balcony(c, again); // not under fire
   if (!found() && how !== "above") await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: how === "walk" ? 5 : 3 }));
-  if (how === "blaze") { goals[0].tries = (goals[0].tries ?? 0) + 1; goals[0].done = ok || goals[0].tries >= 2; }
+  if (how === "blaze") goals[0].done = ok || goals[0].tries >= 2;
   c.journal.log("fortress", { what: "look", from: c.where(), how, ok, bricks: bricks.length, gap, cage: found() });
   if (!ok && c.nav.feet().distanceTo(me) < 5) for (const p of goals) from.push({ x: p.x, y: p.y, z: p.z }); // cannot get there: do not ask again
   return true;

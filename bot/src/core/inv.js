@@ -113,6 +113,20 @@ export class Inv {
     }
     return true;
   }
+  /**
+   * n free slots, whatever it costs in rubble. A table put down out of a full bag never came back: the new pickaxe took its slot.
+   * Ten tables a run were lost so, wood for forty pickaxes, and one world in three went home because the tools had run out.
+   */
+  async room(n = 1) {
+    if (this.freeSlots() >= n || (await this.tidy({ keepFree: n }))) return true;
+    for (let guard = 0; guard < 6 && this.freeSlots() < n; guard++) {
+      const least = this.items.filter((i) => FILL.includes(i.name)).sort((a, b) => TOOLSTONE.includes(a.name) - TOOLSTONE.includes(b.name) || a.count - b.count)[0];
+      if (!least) return false;
+      await this.ctx.quietly("toss", () => this.ctx.bot.tossStack(least), 40);
+      await this.ctx.tick(2);
+    }
+    return this.freeSlots() >= n;
+  }
   /** Worn stone pickaxes beyond three and stations beyond what is ever used at once. */
   spare() {
     const stone = this.items.filter((i) => i.name === "stone_pickaxe").sort((a, b) => this.usesLeft(a) - this.usesLeft(b));
