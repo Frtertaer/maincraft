@@ -6,7 +6,7 @@
 import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
-import { isNight, nightCamp, openSky, hole, morning } from "./camp.js";
+import { isNight, nightCamp, openSky, hole, morning, dusk } from "./camp.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -118,7 +118,7 @@ export class Survive {
     if (c.ticks % 20 === 7 && !muted("tool") && b.entity.onGround && !b.entity.isInWater && this.toolless()) return { kind: "tool" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
-    if (c.ticks % 20 === 0 && !muted("night") && isNight(c) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
+    if (c.ticks % 20 === 0 && !muted("night") && (isNight(c) || (dusk(c) && !c.inv.has(/_pickaxe$/) && c.inv.countBlocks() < 4)) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
     return null;
   }
 

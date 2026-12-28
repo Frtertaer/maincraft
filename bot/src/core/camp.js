@@ -9,6 +9,9 @@ const time = (c) => c.bot.time?.timeOfDay ?? 6000;
 export const isNight = (c) => c.dimension === "overworld" && time(c) > 12600 && time(c) < 23300;
 /** The dead burn from 23460 on; a while later the meadow is clear. Whoever opens his lid at first light opens it to a zombie. */
 export const morning = (c) => c.dimension !== "overworld" || time(c) < 12500 || time(c) >= 23950;
+/** With empty hands the shelter takes most of the evening: it is begun before the sun is down. */
+export const dusk = (c) => c.dimension === "overworld" && time(c) > 11700 && time(c) < 13000;
+const over = (c) => time(c) < 11600 || time(c) >= 23950;
 /** The sky is above the head: not in a tunnel, a cave or a hut. Light is a hint only, the server does not always send it. */
 export const openSky = (c) => {
   if (c.dimension !== "overworld") return false;
@@ -33,7 +36,8 @@ function site(c) {
       let gives = lid ? 1 : 0;
       for (let d = 1; d <= 3; d++) {
         const n = C.name(x, y - d, z) ?? "";
-        if (SOIL.test(n) && !(d === 1 && /sand$/.test(n) && !lid)) gives++;
+        // sand is no lid: it falls in after the bot
+        if (SOIL.test(n)) gives += /sand$/.test(n) ? 0 : 1;
         else if (!ROCK.test(n) || !pick) return false;
         else gives++;
       }
@@ -67,7 +71,7 @@ export async function nightCamp(c) {
     await leg(c, "land", 24, { timeout: 500, stall: 300 });
   }
   if (!closed && !found) return false;
-  while (!morning(c)) {
+  while (!over(c)) {
     if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
     // somebody found the way in: that is for the survival layer
     if (!closed && c.survive.hostiles(6).some((x) => c.survive.canSee(x.e))) return false;
@@ -100,7 +104,7 @@ export async function tower(c) {
     if (!(await c.nav.go(goal.reach(at), { timeout: 200, soft: true, plan: { maxNodes: 2000, canDig: false } })) || !(await act.dig(at, { mustHarvest: true }))) break;
     if (k % 4 === 3 || count() >= HIGH - 3) await act.collect(at, { radius: 5, names: LOOSE, timeout: 60 });
   }
-  if (count() < 6) return false;
+  if (count() < 15) return false; // from a low one skeletons shoot the bot down
   // on dry level ground under the open sky: in a pit beside the water the first block already does not hold
   const D = cells.refresh(), from = c.nav.feet();
   const firm = (x, y, z) => !!(D.at(x, y - 1, z) & F.STAND) && !(D.at(x, y - 1, z) & F.LOW) && !!(D.at(x, y, z) & F.REPL) && !wetBy(D, x, y - 1, z) && !(D.at(x, y, z) & F.WATER) && Array.from({ length: HIGH + 2 }, (_, i) => D.at(x, y + 1 + i, z)).every((w) => w & F.PASS);
@@ -123,9 +127,9 @@ export async function tower(c) {
       if (c.nav.feet().y > f.y) up++; else miss++;
     }
     c.journal.log("camp", { pos: c.where(), time: time(c), tower: up, blocks: count(), on: cells.nameAt(new Vec3(base.x, base.y - 1, base.z)), in: cells.nameAt(base), took: c.ticks - t0 });
-    if (up < 4) return false;
+    if (up < 10) return false;
     bot.setControlState("sneak", true);
-    while (!morning(c)) {
+    while (!over(c)) {
       if (bot.food < 18 && c.inv.food()) await act.eat();
       if (c.survive.hostiles(4).some((x) => c.survive.gap(x.e) < 2.9)) await c.survive.blow(); // a spider
       await c.tick(10);
