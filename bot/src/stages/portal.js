@@ -398,7 +398,8 @@ export const quarry = {
     if (digsLeft(c) < 60) {
       if (!canMakePick(c)) {
         for (let k = 0; k < 12 && logs(c) < 4; k++) await wood.run(c); // no handles: trees first
-        await stone.run(c);
+        // four planks of three kinds make no pickaxe
+        try { await stone.run(c); } catch (e) { if (!(e instanceof Fail) || !/^no_(wood|materials)$/.test(e.reason)) throw e; c.journal.note(`${e.reason}: up for a tree`); for (let k = 0, n = logs(c); k < 12 && logs(c) < n + 4; k++) await wood.run(c); }
       }
       await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 2);
     }

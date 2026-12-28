@@ -19,8 +19,10 @@ export const PACK = 104;
 /** Handles for some fifty pickaxes: a long search for the fortress wears out one every sixty metres, and there are few trees down there. */
 const TIMBER = 14;
 const timber = (c) => c.memory.packed || !c.memory.kit || logs(c) >= TIMBER;
-const low = (c) => (c.memory.packed ? LOW : PACK);
-const pack = (c) => { if (!c.memory.packed && c.memory.kit && supply(c) >= PACK && logs(c) >= TIMBER) { c.remember({ packed: true }); c.journal.note(`food for the Nether: ${supply(c)} points`); } };
+/** The second time the fortress is known and the days are counted: half a bag will do. */
+const full = (c) => (c.memory.trips ? 56 : PACK);
+const low = (c) => (c.memory.packed ? LOW : full(c));
+const pack = (c) => { if (!c.memory.packed && c.memory.kit && supply(c) >= full(c) && logs(c) >= TIMBER) { c.remember({ packed: true }); c.journal.note(`food for the Nether: ${supply(c)} points`); } };
 const fed = (c) => supply(c) >= (openSky(c) && daylight(c) ? Math.max(FULL, low(c)) : low(c));
 const RAW = { beef: 8, porkchop: 8, mutton: 6, chicken: 6, rabbit: 5 };
 const raw = (c) => Object.entries(RAW).reduce((s, [n, p]) => s + c.inv.count(n) * p, 0);
@@ -36,8 +38,8 @@ export default {
     || ((rest(c) || (fed(c) && timber(c))) && (!raw(c) || (c.rawUntil ?? -1) > c.ticks)),
 
   async run(c) {
-    const full = fed(c) || rest(c) || (supply(c) >= low(c) && !daylight(c));
-    if (full) {
+    const enough = fed(c) || rest(c) || (supply(c) >= low(c) && !daylight(c));
+    if (enough) {
       try { await cook(c, { keep: 1 }); } catch (e) { if (!(e instanceof Fail)) throw e; c.rawUntil = c.ticks + 6000; c.journal.note(`meals: ${e.reason}, eaten raw`); }
       if (!fed(c) || timber(c)) return true;
     }
@@ -45,7 +47,7 @@ export default {
       if (!c.nav.sealed()) await c.nav.bunker();
       while (!daylight(c)) await c.tick(20);
     }
-    if (full) return wood.run(c);
+    if (enough) return wood.run(c);
     if (!(await ascend(c))) throw new Fail("no_way_up");
     const prey = nearest(c);
     if (!prey) return search(c);

@@ -59,7 +59,7 @@ export function install(c) {
       // the same one for the fourth time: it hangs before the hole and will not leave. Forty thousand ticks of shield and wall ended with
       // five of them there. Shut the hole and dig on behind the rock, to come out somewhere else
       const n = c.met.get(e.id);
-      if (n >= 4 && n % 2 === 0) {
+      if (c.stage !== "rods" && n >= 4 && n % 2 === 0) {
         const from = e.position.clone(), f = c.nav.feet();
         if (await hull(c)) {
           await retreat(c, from, 30);
@@ -173,7 +173,8 @@ export function install(c) {
       if ((c.met?.get(x.e.id) ?? 0) > 3 && x.d > 3.4 && /^(piglin|hoglin|magma_cube|wither_skeleton)$/.test(n) && !archer(x.e)) return false;
       if (n === "piglin") return !gilded(c) && (x.d <= 9 || (archer(x.e) && x.d <= 13)); // gold on the feet or the head makes them friendly
       if (n === "ghast") return aims(c, x.e); // they float everywhere: only one that shoots at us is worth stopping for
-      if (n === "blaze") return x.d < 3.4 || burning(c, x.e) > 34;
+      // near the cage there are always some that burn: from afar they matter only to one who looks out from a height
+      if (n === "blaze") return x.d < 3.4 || (burning(c, x.e) > 34 && x.d <= (c.stage === "fortress" ? 42 : 30));
       return true;
     });
   };

@@ -8,6 +8,8 @@ import { goal } from "../core/nav.js";
 import { canMakePick, digsLeft, gather, install, leg, price, roof } from "../nether/roam.js";
 import { back } from "../nether/crumbs.js";
 import leaveNether from "./leave_nether.js";
+import { supply } from "./meals.js";
+import { logs } from "./wood.js";
 
 /** Nothing to eat and too few hearts to go on. `limit` is higher for those who mean to fight. */
 /** Hearts at which the farm is left for meat: with one rod to go, five hearts' halves of work, a second way through this world is the greater risk. */
@@ -24,7 +26,14 @@ export default {
   budget: 30000,
   attempts: 12,
   done(c) {
-    if (c.dimension === "overworld" && c.memory.supper) { c.lostWay = false; c.remember({ supper: false, packed: false, quarried: false, crumbs: [] }); }
+    // home for stone with ten steaks and twenty logs in the bag: then stone is all it takes, and that lies beside the portal. Five of
+    // twenty-four runs spent their last hundred thousand ticks on the way up to the cows and never came back
+    if (c.dimension === "overworld" && c.memory.supper) {
+      const rich = supply(c) >= 48 && logs(c) >= 5;
+      c.lostWay = false;
+      c.remember({ supper: false, packed: rich, quarried: false, crumbs: [], trips: (c.memory.trips ?? 0) + 1 });
+      c.journal.note(`home: food ${supply(c)}, logs ${logs(c)}, ${rich ? "only stone is missing" : "the bag is packed anew"}`);
+    }
     if (c.dimension !== "nether") return true;
     if (!c.memory.supper && toolless(c)) { c.remember({ supper: true }); c.journal.note(`no pickaxe, wood ${c.inv.count(/_(log|planks|stem)$/)}, stone ${c.inv.count(["cobblestone", "cobbled_deepslate", "blackstone"])}: home for tools`); }
     if (!c.memory.supper && starving(c)) { c.remember({ supper: true }); c.journal.note(`nothing to eat, hp ${c.bot.health.toFixed(1)}, food ${c.bot.food}: home for meat, portal ${JSON.stringify(c.memory.netherPortal)}`); }
