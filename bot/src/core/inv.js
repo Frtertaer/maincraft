@@ -1,13 +1,21 @@
 /** Inventory questions and choices: counts, best tool, weapon, armour, food. Names only, never numeric ids. */
 import { Clicks } from "./craft.js";
-const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt", "smooth_basalt", "soul_soil", "nether_bricks"];
+const CLAY = ["", "white_", "orange_", "magenta_", "light_blue_", "yellow_", "lime_", "pink_", "gray_", "light_gray_", "cyan_", "purple_", "blue_", "brown_", "green_", "red_", "black_"].map((p) => `${p}terracotta`);
+const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt", "smooth_basalt", "soul_soil", "nether_bricks", ...CLAY, "sandstone", "red_sandstone", "rooted_dirt", "mud", "packed_mud", "nether_wart_block", "warped_wart_block"];
 export const TOOLSTONE = ["blackstone", "cobbled_deepslate", "cobblestone"];
 /** Stands against a ghast's ball and makes no pickaxe. */
-export const HARD = ["basalt", "smooth_basalt", "nether_bricks", "andesite", "diorite", "granite", "tuff", "deepslate", "stone", "end_stone"];
+export const HARD = ["basalt", "smooth_basalt", "nether_bricks", "andesite", "diorite", "granite", "tuff", "deepslate", "stone", "end_stone", ...CLAY];
 const WOOD = /_(planks|log|wood)$/;
 const ARMOR = { head: ["netherite_helmet", "diamond_helmet", "iron_helmet", "turtle_helmet", "chainmail_helmet", "golden_helmet", "leather_helmet"], torso: ["netherite_chestplate", "diamond_chestplate", "iron_chestplate", "chainmail_chestplate", "golden_chestplate", "leather_chestplate"], legs: ["netherite_leggings", "diamond_leggings", "iron_leggings", "chainmail_leggings", "golden_leggings", "leather_leggings"], feet: ["netherite_boots", "diamond_boots", "iron_boots", "chainmail_boots", "golden_boots", "leather_boots"] };
 const WEAPONS = ["netherite_sword", "diamond_sword", "netherite_axe", "diamond_axe", "iron_sword", "iron_axe", "stone_sword", "stone_axe", "wooden_sword", "golden_sword", "wooden_axe", "iron_pickaxe", "stone_pickaxe"];
 const JUNK = /^(sand|red_sand|clay_ball|snowball|.*_sapling|.*_seeds|.*_dye|leather|bone|gunpowder|rotten_flesh|spider_eye|.*_leaves|pointed_dripstone|dripstone_block|lapis_lazuli|redstone|raw_copper|emerald|amethyst_shard|moss_.*|glow_.*|poppy|dandelion|.*_tulip|egg|ink_sac|wooden_.*|calcite|.*_wool|quartz|gold_nugget|flint_dup)$/;
+/**
+ * What the run can use at all. In the badlands six colours of clay filled the bag to the last slot, no stick could be made of ninety logs any
+ * more and the run ended with "no materials": what is neither here nor food nor a block to build with goes first, whatever it is called.
+ */
+const USEFUL = /^(iron|diamond|netherite|stone|golden|chainmail|leather)_(pickaxe|axe|sword|shovel|helmet|chestplate|leggings|boots)$|_(planks|log|wood|stem|hyphae|boat|raft|bed|bucket|arrow|potion|apple)$|^(bucket|stick|coal|charcoal|diamond|iron_ingot|gold_ingot|raw_iron|raw_gold|.*iron_ore|flint|flint_and_steel|fire_charge|obsidian|furnace|crafting_table|shield|blaze_.*|ender_.*|string|feather|arrow|bow|crossbow|torch|soul_torch|gravel|ladder|cobweb|hay_block|potion|glass_bottle|iron_bars|totem_of_undying|elytra)$/;
+/** When not even a handful of rubble is left to throw out: the things that will be missed least. */
+const LEAST = /^(gravel|glass_bottle|raw_gold|gold_ingot|golden_.*(sword|shovel|hoe|axe|helmet|chestplate|leggings|boots)|torch|soul_torch|cobweb|iron_bars|ladder|stone_sword|stone_shovel|string|charcoal)$/;
 const BAD_FOOD = new Set(["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken", "suspicious_stew", "chorus_fruit", "golden_apple", "enchanted_golden_apple"]);
 
 export class Inv {
@@ -131,7 +139,7 @@ export class Inv {
   async tidy({ keepFree = 6 } = {}) {
     const { bot } = this.ctx;
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
-      const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? this.rubble() : null);
+      const junk = this.items.find((i) => JUNK.test(i.name) || (!USEFUL.test(i.name) && !FILL.includes(i.name) && !this.foodPoints(i)) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? this.rubble() : null);
       if (!junk) return false;
       await this.toss(junk);
       await this.ctx.tick(2);
@@ -145,7 +153,7 @@ export class Inv {
   async room(n = 1) {
     if (this.freeSlots() >= n || (await this.tidy({ keepFree: n }))) return true;
     for (let guard = 0; guard < 6 && this.freeSlots() < n; guard++) {
-      const least = this.rubble(true);
+      const least = this.rubble(true) ?? this.items.filter((i) => LEAST.test(i.name)).sort((a, b) => a.count - b.count)[0];
       if (!least) return false;
       await this.toss(least);
       await this.ctx.tick(2);

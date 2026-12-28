@@ -58,7 +58,7 @@ const run = (seed, lane) => new Promise((res) => {
       if (!row.ok) {
         const n = tail ? tail.split("\n").length : 0;
         note(" before", `before ${seed}\n${short(L.slice(0, L.length - n).map((l) => l.slice(0, 170)), 3850)}`);
-        const signs = L.filter((l) => /\] (home|lost|death|stage\.fail)|\] note (?!inside|water|lava|frame|pickaxes|blocks|tree)|fortress what=(idle|seen|empty|spawner|bastion|rail|leg)/.test(l)).map((l) => l.slice(0, 190));
+        const signs = L.filter((l) => /\] (home|lost|uncrafted|death|stage\.fail)|\] note (?!inside|water|lava|frame|pickaxes|blocks|tree)|fortress what=(idle|seen|empty|spawner|bastion|rail|leg)/.test(l)).map((l) => l.slice(0, l.includes("] uncrafted") ? 700 : 190));
         note(" signs", `signs ${seed}\n${short(signs, 3850)}`);
       }
     }

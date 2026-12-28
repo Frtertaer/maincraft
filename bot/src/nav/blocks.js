@@ -192,7 +192,7 @@ export class Tools {
 }
 
 /** Чем строим: дешёвые твёрдые блоки, которые не осыпаются. */
-export const BUILD = /^(cobblestone|cobbled_deepslate|netherrack|dirt|stone|deepslate|andesite|diorite|granite|tuff|blackstone|basalt|smooth_basalt|end_stone|stone_bricks|nether_bricks|soul_soil|calcite|oak_planks|spruce_planks|birch_planks|jungle_planks|acacia_planks|dark_oak_planks|cherry_planks|mangrove_planks|crimson_planks|warped_planks)$/;
+export const BUILD = /^(cobblestone|cobbled_deepslate|netherrack|dirt|stone|deepslate|andesite|diorite|granite|tuff|blackstone|basalt|smooth_basalt|end_stone|stone_bricks|nether_bricks|soul_soil|calcite|(\w+_)?terracotta|sandstone|red_sandstone|rooted_dirt|mud|packed_mud|nether_wart_block|warped_wart_block|oak_planks|spruce_planks|birch_planks|jungle_planks|acacia_planks|dark_oak_planks|cherry_planks|mangrove_planks|crimson_planks|warped_planks)$/;
 
 /** bot.reserve: столько камня для кирок в стройку не идёт. */
 export function buildCount(bot) {

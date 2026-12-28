@@ -32,7 +32,7 @@ const USELESS = /_wool$|_carpet$|^(soul_sand|soul_soil|sandstone|red_sandstone|w
 export async function room(c, n = 3) {
   const { inv, bot } = c, t0 = c.ticks;
   for (let k = 0; k < 16 && inv.freeSlots() < n; k++) {
-    const blocks = inv.items.filter((i) => /^(netherrack|basalt|tuff|andesite|diorite|granite)$/.test(i.name)).sort((a, b) => a.count - b.count);
+    const blocks = inv.items.filter((i) => /^(netherrack|basalt|tuff|andesite|diorite|granite|(\w+_)?terracotta|dirt)$/.test(i.name)).sort((a, b) => a.count - b.count);
     const total = blocks.reduce((s, i) => s + i.count, 0);
     const it = inv.items.find((i) => USELESS.test(i.name)) ?? (blocks.length && total - blocks[0].count >= 128 ? blocks[0] : null);
     if (!it) break;

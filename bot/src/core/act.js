@@ -457,16 +457,20 @@ export class Act {
       table = await this.station("crafting_table");
       if (!table) return false;
       r = this.recipe(name, table);
-    }
+    } else if (ctx.inv.freeSlots() < 1) await ctx.inv.room(1); // a stick that finds no slot is not made either
     try {
-      for (let k = 0; k < 12 && ctx.inv.count(name) < want; k++) {
+      for (let k = 0, idle = 0; k < 12 && idle < 4 && ctx.inv.count(name) < want; k++) {
         r = this.recipe(name, table);
         if (!r) return false;
+        // what was thrown out for the slot is back in the bag after two seconds, and a full bag takes no stick: the server makes nothing and says nothing
+        if (idle && ctx.inv.freeSlots() < 1) await ctx.inv.room(1);
         const before = ctx.inv.count(name);
         const times = Math.max(1, Math.min(8, Math.ceil((want - before) / r.result.count)));
         await ctx.quietly(`craft ${name}`, () => craftOnServer(ctx, r, k < 3 ? times : 1, table), 300);
         for (let t = 0; t < 10 && ctx.inv.count(name) <= before; t++) await ctx.tick();
+        idle = ctx.inv.count(name) > before ? 0 : idle + 1;
       }
+      if (ctx.inv.count(name) < want) ctx.journal.log("uncrafted", { name, have: ctx.inv.count(name), want, free: ctx.inv.freeSlots(), bag: ctx.inv.items.map((i) => `${i.name}*${i.count}`).join(" ") });
     } finally { if (table && !keepTable && !ctx.dead) { if (this.bench) this.bench.pos = table; else await this.takeBack(table); } }
     return ctx.inv.count(name) >= want;
   }
