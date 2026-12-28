@@ -26,7 +26,7 @@ export function install(c) {
   c.netherReady = true;
   strew(c);
   tube(c);
-  Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" ? RESERVE : 0), configurable: true });
+  Object.defineProperty(c.bot, "reserve", { get: () => (c.dimension === "nether" && !((c.spend4life ?? -1) > c.ticks) ? RESERVE : 0), configurable: true });
   c.heat = -1e9;
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort && !emptied(c.memory, c.nav.feet())) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
@@ -391,6 +391,8 @@ export async function balcony(c, look) {
     for (let k = 1; ok && k <= s.n; k++) ok = (await act.dig(cell(k).offset(0, 1, 0))) && (await act.dig(cell(k)));
     // a floor under every step of the way out, not only at the edge: a hole behind the thin wall was the end of one run
     for (let k = 1; ok && k <= s.n; k++) ok = !!(C.refresh().at(f.x + s.dx * k, f.y - 1, f.z + s.dz * k) & F.STAND) || (await act.place(cell(k).offset(0, -1, 0), { tries: 1 }));
+    // what the client laid the server may still take back: a floor counts when it is there a moment later
+    if (ok && s.n) { await c.tick(4); C.refresh(); for (let k = 1; ok && k <= s.n; k++) ok = !!(C.at(f.x + s.dx * k, f.y - 1, f.z + s.dz * k) & F.STAND); }
     if (!ok) continue;
     // lean out over the edge: sneaking does not let the body fall
     const { bot } = c;
@@ -405,7 +407,16 @@ export async function balcony(c, look) {
         const p = bot.entity.position;
         const out = (p.x - f.x - 0.5) * s.dx + (p.z - f.z - 0.5) * s.dz;
         if (out >= s.n + 0.3 && t % 4 === 0) saw = look();
-        if (out >= s.n + 0.68) { await c.tick(2); saw = look(); break; }
+        // two more steps while waiting for the picture ended a hair's breadth off the edge, over a lava lake: stand first, then look
+        if (out >= s.n + 0.66) { bot.setControlState("forward", false); await c.tick(2); saw = look(); break; }
+      }
+      bot.setControlState("forward", false);
+      await bot.look(Math.atan2(s.dx, s.dz), 0, true);
+      for (let t = 0; t < 30 + 20 * s.n; t++) {
+        const p = bot.entity.position;
+        if ((p.x - f.x - 0.5) * s.dx + (p.z - f.z - 0.5) * s.dz <= 0.15) break; // back over solid ground before the sneaking ends
+        bot.setControlState("forward", true);
+        await c.tick();
       }
     } catch (e) {
       // called off while the body hangs out: whoever answers lets the sneaking go first of all, and that is a fall
@@ -414,13 +425,6 @@ export async function balcony(c, look) {
       if (bot.entity?.onGround) await nav.trip.walker.center(q.x, q.z, 0.2, 20);
       throw e;
     } finally { bot.setControlState("forward", false); }
-    await bot.look(Math.atan2(s.dx, s.dz), 0, true);
-    for (let t = 0; t < 30 + 20 * s.n; t++) {
-      const p = bot.entity.position;
-      if ((p.x - f.x - 0.5) * s.dx + (p.z - f.z - 0.5) * s.dz <= 0.15) break; // back over solid ground before the sneaking ends
-      bot.setControlState("forward", true);
-      await c.tick();
-    }
     nav.halt();
     if (saw) return true;
   }
@@ -506,7 +510,13 @@ export async function leg(c, target, { timeout = 1600, until = null, mode = null
   // with an empty bag there are neither walls nor bridges: one stood at eighty-eight blocks over the ground with none, and fell
   const spent = () => c.tube && c.inv.countBlocks() < 8;
   const dry = spent();
-  return c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until: () => (!dry && spent()) || !!until?.(), plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
+  const go = () => c.nav.go(target, { mode: m, timeout, stall: 700, soft: true, until: () => (!dry && spent()) || !!until?.(), plan: { ...lim, ...(m === "mole" ? { cave: poor ? 20 : 8, openAir: poor ? 40 : 10, weight: 5 } : { weight: 1.6, maxNodes: 90000 }), ...plan } });
+  const ok = await go();
+  // on an island of forty cells without a block to bridge with, and thirty pickaxes' stone in the bag: that is what the stone is for now
+  if (ok || !/^no-path/.test(c.nav.last ?? "") || c.inv.countBlocks() >= 8 || !c.inv.has(TOOLSTONE, 8) || (c.spend4life ?? -1) > c.ticks) return ok;
+  c.spend4life = c.ticks + 1500;
+  c.journal.note(`no way without blocks: ${c.inv.count(TOOLSTONE)} stones for bridges`);
+  return go();
 }
 /** Under the ceiling of the Nether there is nothing but rock: no ghasts, no bridges, nobody to knock the bot off one. */
 export const ROOF = 112;

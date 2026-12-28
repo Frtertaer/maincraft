@@ -47,6 +47,8 @@ export function faces(c, f = c.nav.feet(), keep = []) {
 /** Close them, the side of the nearest enemy first. True when nothing is left open. */
 export async function hull(c, keep = [], at = null) {
   const { act, nav, bot, survive } = c;
+  // the stone kept for tools is of no use to a dead bot: one stood in the open with a stack of it, shot at from afar, and had "no blocks" for a wall
+  if (!c.inv.countBlocks() && c.dimension === "nether") c.spend4life = c.ticks + 200;
   if (!c.inv.countBlocks()) return faces(c, nav.feet(), keep).length === 0;
   const was = survive.enabled;
   survive.enabled = false; // a half built wall is worse than a late answer
