@@ -22,14 +22,14 @@ export function burning(c, e) {
 const blazes = (c, r) => Object.values(c.bot.entities).filter((e) => e.name === "blaze" && e.isValid && e.position.distanceTo(c.bot.entity.position) < r);
 /** Somebody is about to shoot at us, or a shot is already in the air. */
 export function volley(c) {
-  if (blazes(c, 40).some((e) => burning(c, e) > 20 && c.survive.canSee(e))) return true;
+  if (blazes(c, 48).some((e) => burning(c, e) > 20 && c.survive.canSee(e))) return true;
   const me = c.bot.entity.position;
   return Object.values(c.bot.entities).some((e) => /fireball$/.test(e.name ?? "") && e.position.distanceTo(me) < 22 && (!e.velocity || (me.x - e.position.x) * e.velocity.x + (me.y - e.position.y) * e.velocity.y + (me.z - e.position.z) * e.velocity.z >= 0));
 }
 
 /** The first ball of a volley leaves in half a second, or is already on its way. */
 export function imminent(c) {
-  if (blazes(c, 34).some((e) => burning(c, e) > 46 && c.survive.canSee(e))) return true;
+  if (blazes(c, 48).some((e) => burning(c, e) > 46 && c.survive.canSee(e))) return true;
   const me = c.bot.entity.position;
   return Object.values(c.bot.entities).some((e) => e.name === "small_fireball" && e.position.distanceTo(me) < 14 && (!e.velocity || (me.x - e.position.x) * e.velocity.x + (me.y - e.position.y) * e.velocity.y + (me.z - e.position.z) * e.velocity.z > 0));
 }
@@ -116,7 +116,7 @@ async function rails(c, b, keep) {
 }
 /** Blazes that see us now or did a moment ago. */
 export function watched(c) {
-  if (blazes(c, 34).some((e) => c.survive.canSee(e))) c.watchedAt = c.ticks;
+  if (blazes(c, 48).some((e) => c.survive.canSee(e))) c.watchedAt = c.ticks;
   return c.ticks - (c.watchedAt ?? -1e9) < 160;
 }
 
@@ -124,7 +124,7 @@ export function watched(c) {
 export async function shut(c, max = 170) {
   const ok = await hull(c);
   if (!ok) return false;
-  for (let t = 0, calm = 0; t < max && calm < 8; t++) { calm = blazes(c, 40).some((e) => burning(c, e) > 0) ? 0 : calm + 1; await c.tick(); }
+  for (let t = 0, calm = 0; t < max && calm < 8; t++) { calm = blazes(c, 48).some((e) => burning(c, e) > 0) ? 0 : calm + 1; await c.tick(); }
   return true;
 }
 
@@ -135,7 +135,7 @@ export async function shut(c, max = 170) {
  */
 export async function vent(c) {
   const me = c.bot.entity.position;
-  const e = blazes(c, 34).filter((q) => burning(c, q) > 0).map((q) => ({ q, d: q.position.distanceTo(me), seen: c.survive.canSee(q) })).sort((a, b) => b.seen - a.seen || a.d - b.d)[0]?.q;
+  const e = blazes(c, 48).filter((q) => burning(c, q) > 0).map((q) => ({ q, d: q.position.distanceTo(me), seen: c.survive.canSee(q) })).sort((a, b) => b.seen - a.seen || a.d - b.d)[0]?.q;
   if (!e) return shut(c, 60);
   const f = c.nav.feet(), dx = e.position.x - f.x - 0.5, dz = e.position.z - f.z - 0.5;
   const steep = Math.abs(e.position.y - f.y) > Math.hypot(dx, dz) * 1.4;

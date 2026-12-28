@@ -75,7 +75,7 @@ export async function craftOnServer(c, recipe, times, tablePos) {
       while (need > 0) {
         let src = -1;
         for (let s = from; s < to; s++) if (stock[s]?.id === id && stock[s].n > 0 && (src < 0 || stock[s].n > stock[src].n)) src = s;
-        if (src < 0) throw new Error("missing ingredient");
+        if (src < 0) throw new Error(`missing ingredient ${bot.registry.items[id]?.name} x${need}, has ${bot.inventory.items().filter((i) => i.type === id).map((i) => `${i.count}@${i.slot}`).join(" ")}, window ${win.slots.map((q, n) => (q?.type === id ? `${q.count}@${n}` : "")).filter(Boolean).join(" ")}, cursor ${win.selectedItem?.name}`);
         const take = Math.min(need, stock[src].n);
         k.left(src);
         for (let j = 0; j < take; j++, i++) k.right(cells[i % cells.length].slot);

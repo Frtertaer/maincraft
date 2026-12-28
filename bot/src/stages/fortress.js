@@ -7,6 +7,7 @@ import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
 import { balcony, digsLeft, gather, heed, install, ledge, leg, peek, picks, windows, roof } from "../nether/roam.js";
+import { faces, hull } from "../nether/tube.js";
 import { rodsLike, RODS } from "./rods.js";
 const { Vec3 } = vec3;
 
@@ -168,6 +169,8 @@ async function inspect(c, bricks) {
     for (const p of bricks) if (fresh(p) >= 16 && Math.hypot(p.x - eye.x, p.z - eye.z) < 60 && clear(c.cells, eye, p)) from.push({ x: p.x, y: p.y, z: p.z, seen: true });
     c.remember({ fort: m.fort });
   }
+  // the next way is thought over behind walls: up here every blaze within fifty blocks has a clear view
+  if (how === "above" && faces(c).length && c.inv.countBlocks() >= 6 && Object.values(c.bot.entities).some((e) => /^(blaze|ghast)$/.test(e.name ?? "") && e.isValid && e.position.distanceTo(c.bot.entity.position) < 64 && c.survive.canSee(e))) await hull(c);
   const again = () => { lastLook = -99; return found(); };
   if (!found() && how === "high" && !(m.fort.blazes ?? []).length) await balcony(c, again); // not under fire
   if (!found() && how !== "above") await peek(c, again, windows(c, how === "high" ? {} : { rock: 4, min: how === "walk" ? 5 : 3 }));

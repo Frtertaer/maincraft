@@ -31,7 +31,7 @@ export function install(c) {
   // the game itself says so when a player steps into a fortress
   c.bot.on("messagestr", (t) => { if (t.startsWith(c.bot.username) && t.includes("[A Terrible Fortress]") && !c.memory.fort) { const p = c.nav.feet(); c.remember({ fortHint: { x: p.x, y: p.y, z: p.z } }); } });
   for (const n of ["skeleton", "wither_skeleton", "hoglin", "piglin_brute", "blaze"]) USUAL[n] ??= MOBS[n]?.near;
-  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 68, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 30, shoots: true } });
+  Object.assign(MOBS, { piglin: { near: 22 }, hoglin: { near: 9, flee: true }, wither_skeleton: { near: 8 }, skeleton: { near: 15, shoots: true }, piglin_brute: { near: 14, flee: true }, ghast: { near: 68, shoots: true }, magma_cube: { near: 4.5 }, blaze: { near: 42, shoots: true } });
   c.journal.on((ev) => { if (ev.type === "alarm" && ev.kind === "mob") c.heat = c.ticks; });
   const s = c.survive;
   // breathing of blazes carries 16 blocks and through rock, a player hears where it comes from
@@ -124,7 +124,10 @@ export function install(c) {
     }
     const at = e.position.clone();
     const shooter = threat.name === "ghast" || !!MOBS[threat.name]?.shoots || archer(e);
-    let ok = await cover(c, shooter || brute);
+    // netherrack is no wall for a ghast: its ball blows the cell open and the next one comes in
+    c.hard = threat.name === "ghast";
+    let ok;
+    try { ok = await cover(c, shooter || brute); } finally { c.hard = false; }
     c.journal.log("survive", { what: "cover", mob: threat.name, d: threat.d, crowd: visible.length, ok, hp: +c.bot.health.toFixed(1), at: c.where() });
     if (ok !== true) {
       // a ghast at 40 blocks is not worth a duel, but where there is no rock its fireball goes back to it
@@ -133,7 +136,8 @@ export function install(c) {
       ok = await cover(c);
       if (ok !== true) return;
     }
-    await s.rest({ min: 10, max: 900, to: 16 });
+    c.hard = threat.name === "ghast";
+    try { await s.rest({ min: 10, max: 900, to: 16 }); } finally { c.hard = false; }
     s.mute("mob", 30);
     if (threat.name !== "ghast") await retreat(c, c.bot.entities[threat.id]?.position ?? at);
   };
@@ -149,9 +153,10 @@ export function install(c) {
     if (t) return t;
     if ((s.cool.get("lava") ?? -1) <= c.ticks && (flow(c).length || magma(c))) return { kind: "lava", what: "flow" };
     // a blow from someone who is not on the list of near ones: an archer or a blaze from afar
-    if (lost >= 1.8 && !(Number(c.bot.entity.metadata?.[0] ?? 0) & 1)) {
+    // a burning body loses one a second, a ball takes three or four: one stood on its balcony and planned while three hit it, "it only burns"
+    if (lost >= (Number(c.bot.entity.metadata?.[0] ?? 0) & 1 ? 2.2 : 1.8)) {
       const me = c.bot.entity.position;
-      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < (q.name === "ghast" ? 75 : 40) && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
+      const e = Object.values(c.bot.entities).filter((q) => MOBS[q.name] && q.isValid && q.position.distanceTo(me) < (q.name === "ghast" ? 75 : q.name === "blaze" ? 52 : 40) && (s.canSee(q) || s.gap(q) < 1.7)).sort((p, q) => p.position.distanceTo(me) - q.position.distanceTo(me))[0];
       if (e) return { kind: "mob", name: e.name, id: e.id, d: +e.position.distanceTo(me).toFixed(1), shot: true };
     }
     return null;
@@ -202,7 +207,7 @@ export async function parry(c) {
   let calm = 0;
   try {
     while (c.ticks - t0 < 110 && calm < 6) {
-      const near = c.survive.hostiles(30).filter((x) => x.e.name === "blaze" && c.survive.canSee(x.e)), shot = f.incoming();
+      const near = c.survive.hostiles(48).filter((x) => x.e.name === "blaze" && c.survive.canSee(x.e)), shot = f.incoming();
       // the shield counts only after five ticks without a break: step() lowered it whenever nobody's eyes were in line. It faces the ball, not the nearest one
       if (f.target()) f.step();
       else if (near.length || shot) { f.face(shot && shot.eta < 12 ? shot.e.position : near[0]?.e.position.offset(0, 1, 0) ?? shot.e.position); f.raise(); }
@@ -394,6 +399,12 @@ export async function balcony(c, look) {
         if (out >= s.n + 0.3 && t % 4 === 0) saw = look();
         if (out >= s.n + 0.68) { await c.tick(2); saw = look(); break; }
       }
+    } catch (e) {
+      // called off while the body hangs out: whoever answers lets the sneaking go first of all, and that is a fall
+      const q = cell(s.n);
+      bot.setControlState("forward", false);
+      if (bot.entity?.onGround) await nav.trip.walker.center(q.x, q.z, 0.2, 20);
+      throw e;
     } finally { bot.setControlState("forward", false); }
     await bot.look(Math.atan2(s.dx, s.dz), 0, true);
     for (let t = 0; t < 30 + 20 * s.n; t++) {

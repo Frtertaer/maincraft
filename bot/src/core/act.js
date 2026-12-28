@@ -379,7 +379,9 @@ export class Act {
         await this.bot.lookAt(pos.offset(0.5, 0.2, 0.5), true);
         this.bot.setControlState("sneak", true);
         this.bot.setControlState("forward", true);
-        for (let t = 0; t < 26 && !got(); t++) await this.ctx.tick();
+        // not farther than the rim of the own cell: behind the place of the table there may be a drop
+        const f = this.ctx.nav.feet(), X = f.x + 0.5, Z = f.z + 0.5;
+        for (let t = 0; t < 26 && !got(); t++) { const q = this.bot.entity.position; if (Math.max(Math.abs(q.x - X), Math.abs(q.z - Z)) > 0.55) this.bot.setControlState("forward", false); await this.ctx.tick(); }
       } finally { this.bot.setControlState("forward", false); this.bot.setControlState("sneak", false); }
     }
     if (dug && this.ctx.inv.count(name) <= had) await this.collect(pos, { radius: 3, names: name, timeout: 80 });
