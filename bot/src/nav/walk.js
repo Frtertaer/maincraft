@@ -412,7 +412,20 @@ export class Walker {
   }
 
   // Мост: крадёмся к краю, видим боковую грань опоры и ставим к ней блок, как это делает игрок.
+  // Whoever is called off in the middle hangs over the edge with a hand's breadth of support, held by sneaking alone: let go, he slides on and falls.
   async _bridge(a, b, dx, dz, guard) {
+    const back = async () => {
+      if (!this.bot.entity || this.bot.entity.position.y < Math.min(a.y, b.y) - 0.6) return;
+      const p = this.bot.entity.position, g = new Grid(this.bot);
+      const on = g.f(b.x, b.y - 1, b.z) & F.STAND && Math.hypot(b.x + 0.5 - p.x, b.z + 0.5 - p.z) < 0.62 ? b : a;
+      await this.center(on.x, on.z, 0.3, 14);
+    };
+    let r;
+    try { r = await this._cross(a, b, dx, dz, guard); } catch (e) { await back(); throw e; }
+    if (!r.ok && r.reason !== "fell") await back();
+    return r;
+  }
+  async _cross(a, b, dx, dz, guard) {
     const bot = this.bot;
     if (!buildCount(bot)) return { ok: false, reason: "no-blocks" };
     const over = () => {
