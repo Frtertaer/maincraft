@@ -493,6 +493,11 @@ export class Walker {
     const g = new Grid(bot);
     const sides = g.f(a.x + 1, a.y - 1, a.z) | g.f(a.x - 1, a.y - 1, a.z) | g.f(a.x, a.y - 1, a.z + 1) | g.f(a.x, a.y - 1, a.z - 1) | g.f(a.x, a.y - 2, a.z);
     if (sides & F.LAVA) return { ok: false, reason: "lava" };
+    // what lies under the floor now, not when the way was planned: four fell to their death through a thin or a hanging one
+    const holds = (y) => { const f = g.f(a.x, y, a.z); return f & (F.STAND | F.WATER) && !(f & F.FALL && g.f(a.x, y - 1, a.z) & F.PASS); };
+    let deep = 2;
+    while (deep <= 5 && !holds(a.y - deep)) deep += 1;
+    if (deep > Math.max(4, a.y - b.y + 1)) return { ok: false, reason: "hollow" };
     if (!(g.f(a.x, a.y - 1, a.z) & (F.PASS)) && !(await this.hands.dig(a.x, a.y - 1, a.z))) return { ok: false, reason: "dig" };
     for (let t = 0; t < 40; t += 1) {
       const why = guard?.();
