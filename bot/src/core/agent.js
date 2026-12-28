@@ -129,6 +129,7 @@ export class Agent {
     for (let i = 0; i < n; i++) {
       if (this.gone) throw new Error(this.gone);
       if (this.dead) throw new Dead();
+      if (this.stop) { const why = this.stop(); if (why) { this.stop = null; throw new Fail(why); } } // work that hears no alarms leaves its place at this one
       await new Promise((res, rej) => {
         const t = wall.setTimeout(() => rej(new Error("server frozen for 120 s")), 120_000);
         this.waiters.push(() => { clearTimeout(t); res(); });

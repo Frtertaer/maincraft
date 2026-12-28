@@ -8,6 +8,7 @@ import { goal } from "../core/nav.js";
 import { hatches, room } from "../nether/hatch.js";
 import { Farm } from "../nether/cell.js";
 import { F } from "../core/cells.js";
+import { touched } from "../nether/lava.js";
 import { canMakePick, install, leg, picks, price, roof } from "../nether/roam.js";
 import { enoughHearts, starving, toolless } from "./supper.js";
 const { Vec3 } = vec3;
@@ -56,9 +57,11 @@ export default {
       }
       c.survive.enabled = false;
       c.tube = false;
+      c.stop = () => (touched(c) ? "cell_lava" : null); // the farm fought on in running lava for eighty ticks, and burned for fifteen seconds after
       end = await farm.work();
       c.journal.log("cell", { what: end, ...farm.f.stats, ...farm.stats });
     } finally {
+      c.stop = null;
       farm.close();
       c.survive.enabled = true;
     }

@@ -462,7 +462,9 @@ export class Farm {
         // still under the plug: up only when nobody is loaded and no walker stands by, the rest takes a second and a half
         if (this.solid(x, y, z)) {
           await this.calm();
-          for (let w = 0; w < 600 && this.walkers(2.6).length; w++) await c.tick();
+          // two wither skeletons stood over the plug for half a minute, then it was opened all the same: they fell in, three blows and the end
+          for (let w = 0; w < 2400 && this.walkers(2.6).length; w++) await c.tick();
+          if (this.walkers(2.6).length) { c.journal.log("cell", { what: "guarded", mobs: this.walkers(2.6).map((e) => e.name).join(" ") }); return false; }
         }
         if (!(await this.rise())) throw new Fail("cell_rise");
         risen = true;
