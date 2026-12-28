@@ -7,6 +7,8 @@ const { Vec3 } = vec3;
 
 const time = (c) => c.bot.time?.timeOfDay ?? 6000;
 export const isNight = (c) => c.dimension === "overworld" && time(c) > 12600 && time(c) < 23300;
+/** The dead burn from 23460 on; a while later the meadow is clear. Whoever opens his lid at first light opens it to a zombie. */
+export const morning = (c) => c.dimension !== "overworld" || time(c) < 12500 || time(c) >= 23950;
 /** The sky is above the head: not in a tunnel, a cave or a hut. Light is a hint only, the server does not always send it. */
 export const openSky = (c) => {
   if (c.dimension !== "overworld") return false;
@@ -45,21 +47,86 @@ function site(c) {
   };
 }
 
-export async function nightCamp(c) {
-  const t0 = c.ticks;
+/** A hole three deep with a lid, close by. True when the bot sits in it behind closed walls. */
+export async function hole(c) {
   const found = await c.nav.go(site(c), { timeout: 700, stall: 300, soft: true, plan: { maxNodes: 12000 } });
   const f = c.nav.feet();
   if (found) await c.nav.go(goal.at(new Vec3(f.x, f.y - 3, f.z)), { timeout: 700, soft: true, plan: { maxNodes: 3000 } });
   if (!c.nav.sealed()) await c.nav.bunker();
-  const closed = c.nav.sealed();
+  return { found: !!found, closed: c.nav.sealed() };
+}
+
+export async function nightCamp(c) {
+  const t0 = c.ticks;
+  const { found, closed } = await hole(c);
   c.journal.log("camp", { pos: c.where(), time: time(c), found, closed, took: c.ticks - t0 });
+  if (!closed && (await tower(c))) return true;
   if (!closed && !found) return false;
-  while (isNight(c)) {
+  while (!morning(c)) {
     if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
     // somebody found the way in: that is for the survival layer
     if (!closed && c.survive.hostiles(6).some((x) => c.survive.canSee(x.e))) return false;
     await c.tick(20);
   }
+  return true;
+}
+
+const LOOSE = ["sand", "red_sand", "dirt", "gravel", "coarse_dirt", "clay", "snow_block", "cobblestone"];
+const HIGH = 18; // skeletons, spiders and creepers notice nobody farther than sixteen blocks away
+/**
+ * In a desert a hole gets no lid: sand falls in. So up instead of down, on a pillar of what lies around. Nobody climbs or shoots
+ * that high, and in the morning the pillar is taken down from the top. Bare hands are enough.
+ */
+export async function tower(c) {
+  const { act, bot, cells } = c;
+  const t0 = c.ticks, count = () => c.inv.count(LOOSE);
+  if (bot.entity.isInWater) return false;
+  const hurt = () => c.survive.hostiles(16).some((x) => (x.d < 5 || x.k.shoots) && c.survive.canSee(x.e));
+  // the top layer around, never the ground under the feet
+  for (let k = 0; k < 40 && count() < HIGH + 1 && !hurt(); k++) {
+    const f = c.nav.feet(), C = cells.refresh();
+    const p = C.find(["sand", "red_sand", "dirt", "grass_block", "gravel", "coarse_dirt"], { from: f, radius: 5, limit: 200 })
+      .filter((q) => !(q.x === f.x && q.z === f.z) && C.at(q.x, q.y + 1, q.z) & F.PASS && !(C.at(q.x, q.y + 1, q.z) & F.WATER) && Math.abs(q.y - f.y) <= 2)
+      .sort((a, b) => b.y - a.y || Math.hypot(a.x - f.x, a.z - f.z) - Math.hypot(b.x - f.x, b.z - f.z))[0];
+    if (!p) break;
+    const at = new Vec3(p.x, p.y, p.z);
+    if (!(await c.nav.go(goal.reach(at), { timeout: 200, soft: true, plan: { maxNodes: 2000, canDig: false } })) || !(await act.dig(at, { mustHarvest: true }))) break;
+    if (k % 4 === 3 || count() >= HIGH - 3) await act.collect(at, { radius: 5, names: LOOSE, timeout: 60 });
+  }
+  if (count() < 6) return false;
+  await c.nav.settle();
+  await c.nav.center();
+  const base = c.nav.feet();
+  let up = 0;
+  try {
+    for (let miss = 0; up < HIGH && miss < 4 && count() > 0; ) {
+      const f = c.nav.feet();
+      if (cells.refresh().at(f.x, f.y + 2, f.z) & (F.STAND | F.DIG)) break; // a roof
+      if (!(await act.hold(c.inv.find(LOOSE)))) break;
+      await bot.look(bot.entity.yaw, -Math.PI / 2 + 0.01, true);
+      bot.setControlState("jump", true);
+      for (let t = 0; t < 10 && bot.entity.position.y < f.y + 1.02; t++) await c.tick();
+      bot.setControlState("jump", false);
+      if (bot.entity.position.y >= f.y + 1) act.clickFace(new Vec3(f.x, f.y - 1, f.z), new Vec3(0, 1, 0));
+      for (let t = 0; t < 14 && !(bot.entity.onGround && t > 2); t++) await c.tick();
+      if (c.nav.feet().y > f.y) up++; else miss++;
+    }
+    c.journal.log("camp", { pos: c.where(), time: time(c), tower: up, took: c.ticks - t0 });
+    if (up < 4) return false;
+    bot.setControlState("sneak", true);
+    while (!morning(c)) {
+      if (bot.food < 18 && c.inv.food()) await act.eat();
+      if (c.survive.hostiles(4).some((x) => c.survive.gap(x.e) < 2.9)) await c.survive.blow(); // a spider
+      await c.tick(10);
+    }
+  } finally { for (const k of ["jump", "sneak"]) bot.setControlState(k, false); }
+  // down the same way: the block under the feet, one by one
+  for (let k = 0; k < HIGH + 6 && c.nav.feet().y > base.y; k++) {
+    const f = c.nav.feet();
+    if (!(await act.dig(new Vec3(f.x, f.y - 1, f.z)))) break;
+    for (let t = 0; t < 12 && !(bot.entity.onGround && t > 2); t++) await c.tick();
+  }
+  c.journal.log("camp", { pos: c.where(), time: time(c), down: true, hp: +bot.health.toFixed(1) });
   return true;
 }
 
@@ -70,7 +137,7 @@ export async function ascend(c) {
   const out = () => openSky(c) || (c.nav.feet().y >= 60 && light() > 0);
   if (out()) return true;
   // coming up into the night without iron only means digging in again next to the exit
-  if (isNight(c) && c.inv.armorPoints() < 10) { if (!c.nav.sealed()) await c.nav.bunker(); while (isNight(c)) await c.tick(20); }
+  if (isNight(c) && c.inv.armorPoints() < 10) { if (!c.nav.sealed()) await c.nav.bunker(); while (!morning(c)) await c.tick(20); }
   const C = c.cells.refresh();
   const roof = new Map();
   const top = (x, z) => {

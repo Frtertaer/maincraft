@@ -222,6 +222,8 @@ export async function findPath(bot, start, goal, opts = {}) {
   let found = -1;
   let n = 0;
   let slice = performance.now();
+  // sand or gravel over a hole is no floor: it comes down with the first block dug beside it, and the bot after it
+  const ground = (x, y, z) => { const f = g.f(x, y, z); return f & F.FALL && f & F.STAND && g.f(x, y - 1, z) & F.PASS ? f & ~F.STAND : f; };
   let reason = "exhausted";
   while (open.size) {
     const i = open.pop();
@@ -284,7 +286,7 @@ export async function findPath(bot, start, goal, opts = {}) {
       const nz = z + dz;
       const feet = g.f(nx, y, nz);
       if (feet & F.VOID) continue;
-      const belowF = g.f(nx, y - 1, nz);
+      const belowF = ground(nx, y - 1, nz);
       // --- тот же уровень и ниже
       const c = cl(nx, y, nz) + cl(nx, y + 1, nz);
       if (c < Infinity) {
@@ -308,7 +310,7 @@ export async function findPath(bot, start, goal, opts = {}) {
               break;
             }
             if (!(f & F.PASS)) break; // не бывает: опора проверена ниже
-            if (g.f(nx, y - d - 1, nz) & F.STAND) {
+            if (ground(nx, y - d - 1, nz) & F.STAND) {
               landed = d <= maxDrop;
               break;
             }
@@ -396,7 +398,7 @@ export async function findPath(bot, start, goal, opts = {}) {
           let d = 1;
           let landed = false;
           for (; d <= maxDrop; d += 1) {
-            const f = g.f(x, y - d - 1, z);
+            const f = ground(x, y - d - 1, z);
             if (f & (F.LAVA | F.HURT | F.VOID | F.WEB)) break;
             if (f & F.STAND) {
               landed = true;

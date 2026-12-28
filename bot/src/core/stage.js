@@ -74,7 +74,7 @@ export class Runner {
 
   async attempt(s) {
     const c = this.ctx;
-    const deadline = c.ticks + (s.budget ?? 24000);
+    let deadline = c.ticks + (s.budget ?? 24000);
     const seen = {};
     for (;;) {
       try {
@@ -87,7 +87,9 @@ export class Runner {
           c.journal.log("alarm", { ...e.threat, stage: s.name, hp: c.bot.health });
           // the same trouble again and again: the step itself leads into it, let the stage choose another way
           if (e.threat.kind !== "fire" && (seen[e.threat.kind] = (seen[e.threat.kind] ?? 0) + 1) > 15) return { fail: `alarms_${e.threat.kind}`, detail: `${seen[e.threat.kind]} times` };
+          const t0 = c.ticks;
           try { await c.survive.handle(e.threat); } catch (x) { if (x instanceof Dead) return { dead: true }; if (!(x instanceof Fail)) throw x; }
+          if (e.threat.kind === "night") deadline += c.ticks - t0; // sitting out the night is not work
           // the fight may have cost something an earlier stage has to bring back first
           if (this.stages.find((x) => !x.done(c)) !== s) return { more: true };
           continue;

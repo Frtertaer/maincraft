@@ -8,7 +8,7 @@ const PREY = { cow: 3, mooshroom: 3, pig: 3, sheep: 2, chicken: 1, rabbit: 1 };
 const MEAT = ["beef", "porkchop", "mutton", "chicken", "rabbit", "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_chicken", "cooked_rabbit", "bread", "cooked_cod", "cooked_salmon", "baked_potato"];
 export const meat = (c) => c.inv.count(MEAT);
 /** Enough light and time left for work outside. */
-export const daylight = (c) => { const t = c.bot.time?.timeOfDay ?? 0; return t < 11000 || t > 23500; };
+export const daylight = (c) => { const t = c.bot.time?.timeOfDay ?? 0; return t < 11000 || t > 23900; };
 const outside = (c) => { const p = c.nav.feet(); return (c.bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) >= 10; };
 
 const FULL = 12, LOW = 3;
@@ -69,7 +69,7 @@ export async function kill(c, prey) {
 /** Nothing around: walk 50 blocks at a time in one direction. */
 export async function search(c) {
   const legs = (c.memory.preyLegs = (c.memory.preyLegs ?? 0) + 1);
-  if (legs > 10) { c.memory.noPreyUntil = c.ticks + 24000; c.memory.preyLegs = 0; throw new Fail("no_prey"); }
+  if (legs > 10) { c.memory.noPreyUntil = c.ticks + (c.bot.food < 10 ? 3000 : 24000); c.memory.preyLegs = 0; throw new Fail("no_prey"); }
   await leg(c, "prey", 50, { timeout: 900, stall: 400, until: () => !!nearest(c) });
   return true;
 }

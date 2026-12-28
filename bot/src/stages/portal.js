@@ -332,7 +332,8 @@ export const portal = {
       const lake = lakeNow(c);
       if (!lake) throw new Fail("lake_lost");
       // from the shore the rock around is known and the walk for the next bucket is short
-      await c.nav.go(scoopGoal(c, lake), { timeout: 4000 });
+      // a lake seen across a sea of lava may have no shore on this side: another one then
+      if (!(await c.nav.go(scoopGoal(c, lake), { timeout: 4000, soft: true })) && !(await c.nav.go(scoopGoal(c, lake), { mode: "mole", timeout: 4000, soft: true }))) { giveUp(c, lake); throw new Fail("no_way_to_lake"); }
       await fill(c, lake, null);
       const s = pickSite(c, c.nav.feet(), lake);
       if (!s) throw new Fail("no_rock_for_frame");
@@ -343,7 +344,18 @@ export const portal = {
     const left = missing(c, fr);
     try {
       if (left.length) {
-        await enter(c, fr);
+        // the lake is in sight now and will not be from inside the frame: remember it, and take the lava along at once
+        const lake = lakeNow(c);
+        if (lake) {
+          c.remember({ lake: [lake[0].x, lake[0].y, lake[0].z] });
+          if (!inside(c, fr) && c.inv.has("bucket") && c.inv.count("lava_bucket") < Math.min(left.length, 2) && (c.inv.has("water_bucket") || waterInside(c, fr))) await fill(c, lake, fr, left.length);
+        }
+        try { await enter(c, fr); } catch (e) {
+          // no way to the door from here, three times over: a new place is cheaper, unless the frame is nearly done
+          if (e instanceof Fail && /^nav_/.test(e.reason) && (c._noDoor = (c._noDoor ?? 0) + 1) % 3 === 0 && left.length > 5) c.remember({ site: null });
+          throw e;
+        }
+        c._noDoor = 0;
         await carve(c, fr);
         for (const n of left) await cast1(c, fr, n);
       }

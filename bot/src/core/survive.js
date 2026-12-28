@@ -6,7 +6,7 @@
 import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
-import { isNight, nightCamp, openSky } from "./camp.js";
+import { isNight, nightCamp, openSky, hole, morning } from "./camp.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -29,6 +29,9 @@ export function raging(c, e) {
   const i = c.bot.registry.entitiesByName[e.name]?.metadataKeys?.findIndex((k) => /anger/.test(k)) ?? -1;
   return Number(e.metadata?.[i < 0 ? 21 : i] ?? 0) > 0;
 }
+
+/** Near the surface: whoever waits outside in the dark will meet the sun in the morning. */
+const openAbove = (c) => c.dimension === "overworld" && c.nav.feet().y >= 58;
 
 export class Survive {
   constructor(ctx) {
@@ -84,6 +87,7 @@ export class Survive {
       c.journal.log("hurt", { from: +this.lastHp.toFixed(1), to: +b.health.toFixed(1), air: b.oxygenLevel ?? 20, food: b.food, pos: c.where(), near: this.hostiles().slice(0, 3).map((x) => `${x.e.name}@${x.d.toFixed(1)}`) });
     }
     this.lastHp = b.health;
+    if ((c.ticks & 3) === 0 && (b.oxygenLevel ?? 20) >= 20 && !this.headWet()) { const p = c.nav.feet(); this.dryAt = { x: p.x, y: p.y, z: p.z }; }
     const muted = (kind) => (this.cool.get(kind) ?? -1) > c.ticks;
     const f = c.nav.feet();
     const C = c.cells;
@@ -254,6 +258,12 @@ export class Survive {
     for (let k = 1; k <= 4; k++) {
       if (!(await this.fort(e))) return k > 1;
       await this.rest({ min: 60 * k, max: 900 });
+      // with bare hands or a wooden stick a night on the surface is not fought through: the sun does that
+      if (openAbove(c) && !morning(c) && !/^(stone|iron|diamond|netherite)_(sword|axe)$/.test(c.inv.weapon()?.name ?? "") && c.nav.sealed()) {
+        c.journal.log("survive", { what: "wait", mob: e.name, hp: +c.bot.health.toFixed(1), at: c.where() });
+        for (let hp = c.bot.health; !morning(c) && c.nav.sealed() && c.bot.health >= hp - 2; hp = Math.max(hp, c.bot.health)) { if (c.bot.food < 18 && c.inv.food()) await c.act.eat(); await c.tick(20); }
+        this.mute("mob", 20);
+      }
       if (this.toolless() && (this.cool.get("tool") ?? -1) <= c.ticks) await this.tool();
       await this.retreat(e);
       const x = this.hostiles(16).find((q) => this.matters(q) && this.canSee(q.e));
@@ -413,6 +423,8 @@ export class Survive {
     this.step = "rest";
     const c = this.ctx;
     if (!c.nav.sealed() && c.inv.countBlocks() >= 4) await c.nav.bunker();
+    // nothing to build with yet: a hole in the ground gives its own lid; asleep in the open one was found by a zombie
+    if (!c.nav.sealed() && c.inv.countBlocks() < 4 && c.bot.entity.onGround && openSky(c) && !this.hostiles(12).some((x) => this.canSee(x.e))) await hole(c);
     const t0 = c.ticks;
     let hp = c.bot.health;
     while (c.ticks - t0 < max) {
@@ -424,7 +436,7 @@ export class Survive {
       if (c.ticks - t0 >= min && c.bot.health >= to) break;
       if (c.bot.food < 18 && !c.inv.food()) break; // hearts come back from eighteen up: at seventeen one waited fifteen minutes behind every wall
       if ((c.bot.oxygenLevel ?? 20) < 12) break;
-      const near = this.hostiles(3).find((x) => this.canSee(x.e));
+      const near = this.hostiles(c.nav.sealed() ? 3 : 9).find((x) => this.canSee(x.e));
       if (near) break;
       await c.tick(10);
     }
@@ -455,7 +467,10 @@ export class Survive {
       await c.tick();
     }
     c.nav.halt();
-    if (!ok()) await c.nav.go(goal.air(c), { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0, breath: 110 } }); // every tick counts now, not the danger of diving
+    // the way in is known to be open, a pocket somewhere below is a guess that has drowned three
+    const air = goal.air(c), d0 = this.dryAt, f0 = c.nav.feet();
+    if (d0 && Math.hypot(d0.x - f0.x, d0.y - f0.y, d0.z - f0.z) < 40) air.h = (x, y, z) => 3 * Math.hypot(d0.x - x, d0.y - y, d0.z - z);
+    if (!ok()) await c.nav.go(air, { timeout: 400, stall: 200, soft: true, plan: { maxNodes: 12000, swim: 6, dive: 0, breath: 110 } }); // every tick counts now, not the danger of diving
     for (let t = 0; t < 60 && !ok(); t++) { bot.setControlState("jump", !!bot.entity.isInWater); await c.tick(); }
     c.nav.halt();
     c.journal.log("survive", { what: "air", ok: ok(), hp: bot.health, at: c.where() });

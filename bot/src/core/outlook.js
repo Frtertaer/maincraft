@@ -48,9 +48,20 @@ export function survey(c, want) {
   });
 }
 
+/** How much of the ground that way has been walked over already: circles in a desert were the end of five runs. */
+function worn(c, a) {
+  const p = c.act.eye();
+  let n = 0;
+  for (const [d, w] of [[50, 4], [100, 2]]) {
+    const x = p.x + Math.cos(a) * d, z = p.z + Math.sin(a) * d;
+    n += w * Math.min(3, (c.been ?? []).filter((q) => Math.hypot(q.x - x, q.z - z) < 44).length);
+  }
+  return n;
+}
+
 export function course(c, want) {
   const old = c.memory.course ?? Math.random() * 2 * Math.PI;
-  const best = survey(c, want).map((q) => ({ ...q, s: q.score + 5 * Math.cos(q.a - old) })).sort((p, q) => q.s - p.s)[0];
+  const best = survey(c, want).map((q) => ({ ...q, s: q.score + 5 * Math.cos(q.a - old) - worn(c, q.a) })).sort((p, q) => q.s - p.s)[0];
   c.memory.course = best.a;
   return best.a;
 }
@@ -58,6 +69,7 @@ export function course(c, want) {
 export async function leg(c, want, far = 56, { timeout = 1200, stall = 500, until = null } = {}) {
   const f = c.nav.feet();
   const a = course(c, want);
+  if (!(c.been ??= []).some((q) => Math.hypot(q.x - f.x, q.z - f.z) < 20)) { c.been.push({ x: f.x, z: f.z }); if (c.been.length > 150) c.been.shift(); }
   const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * far), z: Math.round(f.z + Math.sin(a) * far) }, 8), { timeout, stall, soft: true, until });
   if (!ok) c.memory.course = a + 2 + Math.random() * 2; // a wall, a cliff or a sea: somewhere else
   return ok;

@@ -8,6 +8,7 @@ import { goal } from "../core/nav.js";
 import { ascend } from "../core/camp.js";
 import { F } from "../core/cells.js";
 import { leg } from "../core/outlook.js";
+import { daylight, kill, nearest } from "./hunt.js";
 const { Vec3 } = vec3;
 
 const LOG = /_log$|^(crimson|warped)_stem$/;
@@ -23,7 +24,8 @@ export default {
   // after the first full bag the tools eat into it: come back only when it runs low before stone tools exist
   done: (c) => {
     if (c.memory.short) { if (logs(c) < 12) return false; c.remember({ short: false }); }
-    if (logs(c) >= NEED) c.memory.wood = true;
+    // no more trees for a long way: tools and a shield need nine, the rest is found on the way
+    if (logs(c) >= NEED || (logs(c) >= 9 && (c._woodLegs ?? 0) >= 8)) c.memory.wood = true;
     if (logs(c) < 5) c.memory.wood = false; // everything was lost: the full bag again
     return logs(c) >= (c.memory.wood ? 5 : NEED) || c.inv.has(/^(stone|iron|diamond|netherite)_pickaxe$/);
   },
@@ -33,7 +35,13 @@ export default {
     const names = logBlocks(c);
     const me = c.nav.feet();
     const tree = seenTree(c, names);
+    // a long search eats too: whatever walks by is taken along
+    if (c.bot.food <= 14 && !c.inv.food() && daylight(c)) {
+      const prey = nearest(c);
+      if (prey && prey.position.distanceTo(c.bot.entity.position) < 48) { try { await kill(c, prey); } catch (e) { if (!(e instanceof Fail) || e.reason === "budget") throw e; } return true; }
+    }
     if (!tree) {
+      c._woodLegs = (c._woodLegs ?? 0) + 1;
       // nothing in sight: walk on along one direction and look again
       await leg(c, "wood", 56, { until: () => c.ticks % 40 === 0 && !!seenTree(c, names) });
       return true;
@@ -51,7 +59,16 @@ export default {
       if (c.badTrees.size > 40) throw e;
       return true; // there are other trees
     }
-    await fell(c, base, names);
+    if (!(await fell(c, base, names))) {
+      // trees of a kind the arm does not get at: other trees, and after three of them another wood
+      c.journal.note(`${c.cells.nameAt(base)} at ${base} out of reach`);
+      if ((c._noReach = (c._noReach ?? 0) + 1) % 3 === 0) {
+        c.survive.spots = [...(c.survive.spots ?? []), { x: base.x, y: base.y, z: base.z, r: 30, cost: 2, until: c.ticks + 12000 }];
+        await leg(c, "wood", 56);
+      }
+      return true;
+    }
+    c._woodLegs = c._noReach = 0;
     await c.act.collect(new Vec3(base.x, base.y, base.z), { radius: 6, names: LOG, timeout: 160 });
     return true;
   },
@@ -110,5 +127,5 @@ async function fell(c, base, names) {
     if (await c.nav.go(goal.at(base), { timeout: 200, stall: 120, soft: true, plan: { maxNodes: 3000 } })) n += await sweep();
   }
   skip(c, base);
-  if (!n) throw new Fail("log_out_of_reach");
+  return n;
 }
