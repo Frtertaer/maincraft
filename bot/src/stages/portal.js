@@ -118,6 +118,7 @@ export const picks = {
   done: (c) => past(c) || lit(c) || digsLeft(c) >= 70 || !canMakePick(c),
   async run(c) {
     if (c.inv.freeSlots() < 3) await c.inv.tidy();
+    if (!c.inv.freeSlots()) c.journal.note(`bag full: ${Object.keys(c.inv.summary()).join(" ")}`);
     if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) throw new Fail(c.act.why ?? "craft", "pickaxe");
   },
 };
