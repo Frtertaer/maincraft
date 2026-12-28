@@ -60,7 +60,12 @@ export async function nightCamp(c) {
   const t0 = c.ticks;
   const { found, closed } = await hole(c);
   c.journal.log("camp", { pos: c.where(), time: time(c), found, closed, took: c.ticks - t0 });
-  if (!closed && (await tower(c))) return true;
+  // the first place may be too small or too wet: inland a little and again, walking on in the dark is worse
+  for (let k = 0; !closed && k < 3; k++) {
+    if (await tower(c)) return true;
+    if (c.survive.hostiles(16).some((x) => c.survive.canSee(x.e))) break;
+    await leg(c, "land", 24, { timeout: 500, stall: 300 });
+  }
   if (!closed && !found) return false;
   while (!morning(c)) {
     if (c.bot.food < 18 && c.inv.food()) await c.act.eat();
@@ -71,6 +76,8 @@ export async function nightCamp(c) {
   return true;
 }
 
+/** Water in a cell or right beside it. */
+const wetBy = (C, x, y, z) => [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some(([a, b, d]) => C.at(x + a, y + b, z + d) & F.WATER);
 const LOOSE = ["sand", "red_sand", "dirt", "gravel", "coarse_dirt", "clay", "snow_block", "cobblestone"];
 const HIGH = 18; // skeletons, spiders and creepers notice nobody farther than sixteen blocks away
 /**
@@ -86,7 +93,7 @@ export async function tower(c) {
   for (let k = 0; k < 40 && count() < HIGH + 1 && !hurt(); k++) {
     const f = c.nav.feet(), C = cells.refresh();
     const p = C.find(["sand", "red_sand", "dirt", "grass_block", "gravel", "coarse_dirt"], { from: f, radius: 5, limit: 200 })
-      .filter((q) => !(q.x === f.x && q.z === f.z) && C.at(q.x, q.y + 1, q.z) & F.PASS && !(C.at(q.x, q.y + 1, q.z) & F.WATER) && Math.abs(q.y - f.y) <= 2)
+      .filter((q) => !(q.x === f.x && q.z === f.z) && !wetBy(C, q.x, q.y, q.z) && C.at(q.x, q.y + 1, q.z) & F.PASS && !(C.at(q.x, q.y + 1, q.z) & F.WATER) && Math.abs(q.y - f.y) <= 2)
       .sort((a, b) => b.y - a.y || Math.hypot(a.x - f.x, a.z - f.z) - Math.hypot(b.x - f.x, b.z - f.z))[0];
     if (!p) break;
     const at = new Vec3(p.x, p.y, p.z);
@@ -94,6 +101,10 @@ export async function tower(c) {
     if (k % 4 === 3 || count() >= HIGH - 3) await act.collect(at, { radius: 5, names: LOOSE, timeout: 60 });
   }
   if (count() < 6) return false;
+  // on dry level ground under the open sky: in a pit beside the water the first block already does not hold
+  const D = cells.refresh(), from = c.nav.feet();
+  const firm = (x, y, z) => !!(D.at(x, y - 1, z) & F.STAND) && !(D.at(x, y - 1, z) & F.LOW) && !!(D.at(x, y, z) & F.REPL) && !wetBy(D, x, y - 1, z) && !(D.at(x, y, z) & F.WATER) && Array.from({ length: HIGH + 2 }, (_, i) => D.at(x, y + 1 + i, z)).every((w) => w & F.PASS);
+  await c.nav.go({ h: () => 0, done: (x, y, z) => y >= from.y && firm(x, y, z) }, { timeout: 300, stall: 200, soft: true, tries: 1, plan: { maxNodes: 6000, canDig: false } });
   await c.nav.settle();
   await c.nav.center();
   const base = c.nav.feet();
@@ -111,7 +122,7 @@ export async function tower(c) {
       for (let t = 0; t < 14 && !(bot.entity.onGround && t > 2); t++) await c.tick();
       if (c.nav.feet().y > f.y) up++; else miss++;
     }
-    c.journal.log("camp", { pos: c.where(), time: time(c), tower: up, took: c.ticks - t0 });
+    c.journal.log("camp", { pos: c.where(), time: time(c), tower: up, blocks: count(), on: cells.nameAt(new Vec3(base.x, base.y - 1, base.z)), in: cells.nameAt(base), took: c.ticks - t0 });
     if (up < 4) return false;
     bot.setControlState("sneak", true);
     while (!morning(c)) {
