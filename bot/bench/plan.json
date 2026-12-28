@@ -1,3 +1,3 @@
 { "branch": "claude/bot-rods", "jobs": [
-  { "name": "rods-hc", "from": 5901, "to": 5928, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r15: a fortress searched to the end is not found again and again, stone kept for thirty pickaxes, no slipping off a bridge when called away, no blind jumps in the Nether, a shot is noticed by a burning bot too, back into the own shaft from a ghast" }
+  { "name": "rods-hc", "from": 6001, "to": 6028, "perMachine": 2, "lanes": 2, "until": "rods", "minutes": 240, "hardcore": true, "note": "r16: a full bag no longer keeps the bot from making pickaxes, clay of all colours is building stone, home for stone alone keeps the food and wood, after a rod only when no blaze hangs over it, the lid waits under a crowd, no bridge over lava from soul sand" }
 ] }
