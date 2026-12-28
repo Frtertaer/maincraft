@@ -70,7 +70,9 @@ export async function leg(c, want, far = 56, { timeout = 1200, stall = 500, unti
   const f = c.nav.feet();
   const a = course(c, want);
   if (!(c.been ??= []).some((q) => Math.hypot(q.x - f.x, q.z - f.z) < 20)) { c.been.push({ x: f.x, z: f.z }); if (c.been.length > 150) c.been.shift(); }
-  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * far), z: Math.round(f.z + Math.sin(a) * far) }, 8), { timeout, stall, soft: true, until });
+  // forty metres at a run cost a point of hunger, at a walk nothing: with an empty bag the search is walked
+  const sprint = c.bot.food > 13 || c.inv.foodBank() >= 10;
+  const ok = await c.nav.go(goal.xz({ x: Math.round(f.x + Math.cos(a) * far), z: Math.round(f.z + Math.sin(a) * far) }, 8), { timeout, stall, soft: true, until, sprint });
   if (!ok) c.memory.course = a + 2 + Math.random() * 2; // a wall, a cliff or a sea: somewhere else
   return ok;
 }
