@@ -9,6 +9,7 @@ import {
 } from "./equipment.js";
 import { barterComplete, barterStep } from "./barter.js";
 import { knownFortressTarget, retreatToShelter, scoutStep, travelStep } from "./travel.js";
+import { ensureNetherStonePickStep, netherGoldApproachBlocked, recordNetherGoldStep } from "./nether-survival.js";
 import { blazeStep } from "./blazes.js";
 
 function countAny(snapshot, names) {
@@ -119,11 +120,24 @@ export function createNetherExpeditionStage() {
         return await retreatToShelter(bot, ctx, "critical-hp");
       }
 
+      const pickRes = await ensureNetherStonePickStep(bot, ctx);
+      if (pickRes) return pickRes;
+
       const initialDeficits = equipmentDeficits(snapshot);
       const overworldGoldPrep = !inNether && goldHelmetPrepAvailable(snapshot);
       const overworldSupply = !inNether && initialDeficits.coreReady && !portalSupplyDeficits(bot, snapshot, { state: ctx.state }).ready;
+      if (inNether && netherGoldApproachBlocked(bot, ctx)) {
+        state._forceTunnelRelocate = true;
+        if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = true;
+        return await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500, forcedRelocate: true, snapshot });
+      }
       if (overworldSupply || (!initialDeficits.ready && (!initialDeficits.coreReady || inNether || overworldGoldPrep))) {
         const equipment = await equipmentStep(bot, ctx);
+        if (recordNetherGoldStep(bot, ctx, equipment)) {
+          state._forceTunnelRelocate = true;
+          if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = true;
+          return await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500, forcedRelocate: true, snapshot });
+        }
         if (equipment.status === "blocked" && inNether) {
           // Nether-local gold scarcity is not an overworld kit failure. Shop
           // the nearby netherrack shelves first; only a real core deficit

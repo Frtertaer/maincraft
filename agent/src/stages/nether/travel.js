@@ -260,10 +260,12 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const forced = forcedRelocate === true || (label === "gold" && (state._forceTunnelRelocate === true || state.memory?._forceTunnelRelocate === true));
   const course = state[key] && typeof state[key] === "object" ? state[key] : (state[key] = { slot: 0, ring: 0 });
   let angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
-  const portal = label === "gold" ? knownPortalTarget(bot, state, snapshot || ctx.snapshot) : null;
+  const portalKnown = knownPortalTarget(bot, state, snapshot || ctx.snapshot);
+  if (portalKnown) course.portalPos = { x: portalKnown.x, y: portalKnown.y, z: portalKnown.z };
+  const portal = label === "gold" ? portalKnown : null;
   if (label === "gold" && portal && Math.hypot(me.x - portal.x, me.z - portal.z) < 24 && (forced || Number(course.stuck) >= 1)) angle = Math.atan2(me.z - portal.z, me.x - portal.x) + ((course.slot % 3) - 1) * (Math.PI / 6);
   let target = null, fallback = null, standableFallback = null;
-  const tOrigin = course.tunnelOrigin, tDist = tOrigin ? Math.hypot(me.x - tOrigin.x, me.z - tOrigin.z) : 0;
+  const tOrigin = course.tunnelOrigin || (course.everTunneled === true ? (course.macroEscapeOrigin || course.portalPos || null) : null), tDist = tOrigin ? Math.hypot(me.x - tOrigin.x, me.z - tOrigin.z) : 0;
   const backTrack = (p) => tDist >= 22 && !!p && Math.hypot(Number(p.x) - tOrigin.x, Number(p.z) - tOrigin.z) <= tDist;
   for (let spin = 0; spin < 8 && !target; spin += 1) {
     const r = radius + (course.ring % 3) * 8, raw = { x: Math.round(me.x + Math.cos(angle) * r), y: Math.round(me.y), z: Math.round(me.z + Math.sin(angle) * r) }, cand = nearestSafePassableCell(bot, raw, 3) || raw;
@@ -297,7 +299,10 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     const stuckNow = Number(course.stuck) || 0;
     const tunnelBfs = bfs.reached ? scoutBfsReachable(bot, me, { x: Math.floor(me.x) + 1000, y: Math.floor(me.y), z: Math.floor(me.z) + 1000 }, 256, ledgeLock) : bfs;
     netherBfs = tunnelBfs;
-    if (!tunnelBfs.exhausted && course.tunnelActive === true) { course.tunnelActive = false; course.tunnelOrigin = null; course.tunnelDir = null; }
+    if (!tunnelBfs.exhausted) {
+      if (course.tunnelActive === true) { course.tunnelActive = false; course.tunnelOrigin = null; course.tunnelDir = null; }
+      if (course.macroEscapeOrigin || course.everTunneled) { course.macroEscapeOrigin = null; course.everTunneled = false; }
+    }
     let frontCarve = false;
     if (!alt && !bfs.reached && bfs.exhausted && !hasAlt) {
       const gdx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), gdz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
@@ -305,7 +310,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
       frontCarve = !!(gdx || gdz) && [blockAt(bot, gfx, Math.floor(me.y), gfz), blockAt(bot, gfx, Math.floor(me.y) + 1, gfz)].some((b) => SCOUT_CARVE_RE.test(normalizeName(b?.name)));
     }
     if (tunnelBfs.exhausted && (course.tunnelActive === true || (!frontCarve && (forced || stuckNow >= 2 || !alt)))) {
-      const tunneled = await tunnelEscapeStep(bot, ctx, { me, bfs: tunnelBfs, course, forcedRelocate: forced, scoutGoto, timeoutMs });
+      const tunneled = await tunnelEscapeStep(bot, ctx, { me, bfs: tunnelBfs, course, forcedRelocate: forced, scoutGoto, timeoutMs, bannedGoldKeys: ctx?.state?._netherGoldStall?.bannedKeys });
       if (tunneled) {
         if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
         return tunneled;
@@ -337,7 +342,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   course.slot = chosenSlot; advanceCourse(course);
   course.stuck = failed || !moved || zeroMove ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; if (forced || state._forceTunnelRelocate === true) { state._forceTunnelRelocate = false; if (state.memory && typeof state.memory === "object") state.memory._forceTunnelRelocate = false; }
   if (zeroMove && inNether && netherBfs && netherBfs.exhausted) {
-    const tunneled = await tunnelEscapeStep(bot, ctx, { me: end, bfs: netherBfs, course, forcedRelocate: true, scoutGoto, timeoutMs });
+    const tunneled = await tunnelEscapeStep(bot, ctx, { me: end, bfs: netherBfs, course, forcedRelocate: true, scoutGoto, timeoutMs, bannedGoldKeys: ctx?.state?._netherGoldStall?.bannedKeys });
     if (tunneled) return tunneled;
   }
   if ((failed || zeroMove) && label === "gold" && inNether) {

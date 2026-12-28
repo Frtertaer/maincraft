@@ -2,7 +2,7 @@ import { Vec3 } from "vec3";
 import { acted, blocked } from "../../planner/stage.js";
 import { isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { mostWornStonePickaxe, toolRemainingUses } from "../../core/equip.js";
-
+import { macroEscapeAdjust, suppressGoldBonus, updateMacroOrigin } from "./nether-survival.js";
 // Directed safe tunnel escape from an exhausted Nether pocket. Leaf module:
 // it never imports travel.js; travel.js calls these pure steps with its own
 // scoutGoto and the current BFS slice.
@@ -133,7 +133,7 @@ function scoreCandidate(bot, me, cand, course, origin, originD, gold) {
   const dir = course?.tunnelDir;
   let score = 0;
   if (dir && Number(dir.dx) === cand.dx && Number(dir.dz) === cand.dz) score += PERSIST_BONUS;
-  if (dir && Number(dir.dy) === cand.dy) score += 1;
+  if (dir && Number(dir.dy) === cand.dy) score += 1; score += macroEscapeAdjust(cand, { me, course, origin });
   const ax = cand.anchor.x + 0.5, az = cand.anchor.z + 0.5, tx = cand.nx + 0.5, tz = cand.nz + 0.5;
   const localDist = Math.hypot(ax - me.x, az - me.z), anchorDist = Math.hypot(ax - origin.x, az - origin.z), nextDist = Math.hypot(tx - origin.x, tz - origin.z);
   score += FWD_WEIGHT * clamp((ax - me.x) * cand.dx + (az - me.z) * cand.dz, -4, 2);
@@ -151,12 +151,12 @@ function scoreCandidate(bot, me, cand, course, origin, originD, gold) {
 }
 
 /** Choose the best frontier vector, holding course.tunnelDir when possible. */
-export function chooseTunnelVector(bot, me, bfsCells, course, now = Date.now()) {
+export function chooseTunnelVector(bot, me, bfsCells, course, now = Date.now(), bannedGoldKeys = null) {
   const origin = posOf(course?.tunnelOrigin) || me;
   const cands = findTunnelFrontier(bot, me, bfsCells, { course, now });
   if (!cands.length) return null;
   const originD = Math.hypot(me.x - origin.x, me.z - origin.z);
-  const gold = nearestGold(bot, me);
+  const rawGold = nearestGold(bot, me), gold = rawGold && !suppressGoldBonus(rawGold, me, course, bannedGoldKeys) ? rawGold : null;
   let best = null, bestScore = -Infinity, bestTie = Infinity;
   for (const cand of cands) {
     const score = scoreCandidate(bot, me, cand, course, origin, originD, gold);
@@ -253,7 +253,7 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
   if (!me || !bfs || !Array.isArray(bfs.cells)) return null;
   const now = Date.now();
   const wasActive = course.tunnelActive === true, reset = () => { if (course.tunnelActive === true) { course.tunnelActive = false; course.tunnelOrigin = null; course.tunnelDir = null; } return null; };
-  if (!isNetherDimension(bot) || bfs.exhausted !== true) return reset();
+  if (!isNetherDimension(bot) || bfs.exhausted !== true) { if (bfs.exhausted !== true && (course.everTunneled === true || course.macroEscapeOrigin)) { course.macroEscapeOrigin = null; course.everTunneled = false; } return reset(); }
   if (wasActive) {
     if (escapedPocket(bot, me, bfs, course.tunnelOrigin)) return reset();
   } else {
@@ -261,9 +261,9 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
     const active = env.forcedRelocate === true || stuck >= 2 || !hasUnbannedAltTarget(bfs.cells, me, course, now);
     if (!active) return null;
   }
-  const chosen = chooseTunnelVector(bot, me, bfs.cells, course, now);
+  const chosen = chooseTunnelVector(bot, me, bfs.cells, course, now, env.bannedGoldKeys || null);
   if (!chosen) return reset();
-  if (!wasActive) course.tunnelOrigin = { x: me.x, y: me.y, z: me.z };
+  if (!wasActive) course.tunnelOrigin = { x: me.x, y: me.y, z: me.z }; updateMacroOrigin(course, course.tunnelOrigin || me);
   course.tunnelActive = true;
   course.tunnelDir = { dx: chosen.dx, dz: chosen.dz, dy: chosen.dy };
   const timeoutMs = finiteNum(env.timeoutMs, 7000);
