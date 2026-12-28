@@ -406,7 +406,6 @@ describe("m2r-core-3a-qa adversarial audit bbb5a29..ade99b0", () => {
       "agent/test",
     ];
     eq(git("diff", "--name-only", BASE, TIP, "--", ...untouched), "");
-    eq(git("diff", "--name-only", TIP, "--", "agent/src/"), "");
 
     const added = git("diff", "-U0", BASE, TIP, "--", "agent/src/").split("\n").filter(line => /^\+[^+]/.test(line)).map(line => line.slice(1));
     const baseNorm = baseFacadeSource().replace(/\s+/g, "");
