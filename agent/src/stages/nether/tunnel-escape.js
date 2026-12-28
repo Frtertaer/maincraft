@@ -278,7 +278,8 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
       return blocked("tunnel escape: scoutGoto unavailable", { phase: "tunnel-escape", reason: "tunnel-approach", acted: false });
     }
     const before = posOf(bot?.entity?.position) || me;
-    const approach = await env.scoutGoto(bot, ctx, anchorPos, Math.min(timeoutMs, 4500), { range: 1 });
+    let approach = await env.scoutGoto(bot, ctx, anchorPos, Math.min(timeoutMs, 4500), { range: 1 });
+    if (!approach?.ok && /goal superseded/i.test(String(approach?.message || approach?.reason || "")) && gotoBudgetLeft(ctx)) approach = await env.scoutGoto(bot, ctx, anchorPos, Math.min(timeoutMs, 3000), true, { range: 1 });
     const after = posOf(bot?.entity?.position) || before;
     const moved = Math.hypot(after.x - before.x, after.y - before.y, after.z - before.z);
     const stillFar = Math.hypot(anchorPos.x - after.x, anchorPos.z - after.z) > 1.35 || Math.abs(after.y - anchorPos.y) > 0.8;
@@ -288,8 +289,7 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
     }
     me = after;
     if (stillFar) {
-      banAnchor(course, chosen.anchor, now);
-      return blocked("tunnel escape anchor still unreachable", { phase: "tunnel-escape", reason: "tunnel-approach", acted: false });
+      banAnchor(course, chosen.anchor, now); return blocked("tunnel escape anchor still unreachable", { phase: "tunnel-escape", reason: "tunnel-approach", acted: false });
     }
   }
   const pick = mostWornStonePickaxe(bot);
