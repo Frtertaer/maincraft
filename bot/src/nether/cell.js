@@ -231,10 +231,12 @@ export class Farm {
     for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (const y of [low, low + 1, low + 2]) if (!this.solid(S.x + dx, y, S.z + dz)) out.push(`${dx},${y - S.y},${dz}`);
     return out;
   }
-  /** Somebody waits in the gallery: the way down through the floor would be under his bites. */
+  /** Is the way down open for a rod that has lain there for so long? One guest in the gallery is a duel, three were the end of a run with six rods in the bag: a rod lies five minutes, they drift about. */
+  clear(age) { const n = this.below(), hp = this.c.bot.health; return n === 0 || (n === 1 ? age > 160 && hp >= 14 : age > 3000 && hp >= 18); }
+  /** How many wait in the gallery: the way down through the floor would be under their bites. */
   below() {
     const { S, low } = this.L;
-    return this.f.mobs(GUEST, 6).some((e) => Math.max(Math.abs(e.position.x - S.x - 0.5), Math.abs(e.position.z - S.z - 0.5)) < 2.2 && e.position.y > low - 0.6 && e.position.y < low + 1.9);
+    return this.f.mobs(GUEST, 6).filter((e) => Math.max(Math.abs(e.position.x - S.x - 0.5), Math.abs(e.position.z - S.z - 0.5)) < 2.2 && e.position.y > low - 0.6 && e.position.y < low + 1.9).length;
   }
   /** Blazes that are close enough to the current column to lean over it the moment the floor opens. */
   zone(r = 3.6) {
@@ -527,6 +529,12 @@ export class Farm {
     if (this.y <= this.L.low) await this.repel();
     if (this.y <= this.L.low && this.solid(this.L.x, this.L.y - 1, this.L.z)) return true;
     const { x, y, z, low } = this.L;
+    // several guests under the floor: the way down leads into their arms. Behind shut windows they forget the bot and drift out again
+    if (this.y >= y - 1 && this.below() >= 2 && !this.missing().length && (await this.shutter())) {
+      const t0 = this.c.ticks, n = this.below();
+      for (; this.c.ticks - t0 < 1600 && this.below() >= 2; ) { if (this.c.bot.food < 18 && this.c.inv.food()) await this.c.act.eat(); if (await this.column()) break; await this.c.tick(5); }
+      this.c.journal.log("cell", { what: "cellar", n, left: this.below(), ticks: this.c.ticks - t0, hp: +this.c.bot.health.toFixed(1) });
+    }
     this.phase = "duck";
     this.stats.ducks++;
     this.c.bot.setControlState("jump", false);
@@ -854,7 +862,8 @@ export class Farm {
         c.journal.log("cell", { what: "rod", at: [q.x - S.x - 0.5, q.y - S.y, q.z - S.z - 0.5].map((v) => +v.toFixed(1)).join("/"), v: e.velocity ? [e.velocity.x, e.velocity.y, e.velocity.z].map((v) => +v.toFixed(2)).join("/") : "", kills: this.f.stats.kills });
       }
       // the last ones wanted lie there: nothing else counts any more. One run fought on for a thousand ticks beside its seventh rod, and died hungry on the way home
-      if (drops.length >= missing && bot.health >= 8 && !this.f.underFire() && c.ticks - Math.max(...drops.map((e) => e.seenAt)) > (this.below() ? 160 : 12)) return "collect";
+      const age = drops.length ? c.ticks - Math.max(...drops.map((e) => e.seenAt)) : 0;
+      if (drops.length >= missing && bot.health >= 8 && !this.f.underFire() && age > 12 && this.clear(age)) return "collect";
       if (bot.health < 12.5) return "weak"; // one hit and the fire after it take eight
       if (starving(c, enoughHearts(c))) return "weak"; // hearts do not come back any more, and the way home takes some
       const did = this.f.douse() ? "wait" : this.f.step();
@@ -863,7 +872,7 @@ export class Farm {
       if (did === "hit") { lastHit = c.ticks; this.naps = 0; }
       // six blazes that see nobody hang about behind the walls, and the spawner makes no more of them
       const safe = !this.f.underFire() && !this.f.target();
-      if (c.ticks - this.blowAt > STALE && safe) return drops.length && bot.health >= 17 ? "collect" : "stale";
+      if (c.ticks - this.blowAt > STALE && safe) return drops.length && bot.health >= 17 && this.clear(age) ? "collect" : "stale";
       if (safe && !drops.length && bot.health >= 17 && c.ticks - Math.max(lastHit, t0) > 80 && c.ticks - (this.widerAt ?? -1e9) > 160) {
         this.widerAt = c.ticks;
         if (await this.wider()) { lastHit = this.blowAt = c.ticks; continue; }
@@ -876,7 +885,7 @@ export class Farm {
       if (did === "idle" || did === "shield") this.lean(); else c.nav.halt();
       if (c.ticks - Math.max(lastHit, t0) > 600 && did !== "hit" && bot.health >= 17 && this.crowd().length >= (c.ticks - (this.pitAt ?? -1e9) > 2500 ? 1 : 2) && !this.below()) { this.pitAt = c.ticks; return "pit"; }
       // a rod on the floor burns in the first fire that a ball leaves there
-      if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500))) && bot.health >= 17 && (!this.below() || drops.some((e) => c.ticks - e.seenAt > 1100))) return "collect";
+      if (drops.length && did !== "hit" && (drops.length >= Math.min(missing, 3) || (safe && drops.some((e) => c.ticks - e.seenAt > 500))) && bot.health >= 17 && (!this.below() || (this.clear(age) && drops.some((e) => c.ticks - e.seenAt > 1100)))) return "collect";
       if (quiet > 12 && bot.food < 18 && !this.spot && c.inv.food()) { await c.act.eat(); quiet = 0; }
       if ((c.ticks - t0) % 400 === 0) c.journal.log("cell", { what: "fight", rods: `${c.inv.count("blaze_rod")}+${drops.length}`, hits: this.f.stats.hits, kills: this.f.stats.kills, seen: this.f.stats.seen, hurt: +this.f.stats.hurt.toFixed(1), hp: +bot.health.toFixed(1), mobs: this.f.mobs(/^(blaze|wither_skeleton|skeleton|magma_cube)$/, 16).map((e) => `${e.name[0]}${(e.position.x - S0(this).x).toFixed(1)}/${(e.position.y - S0(this).y).toFixed(1)}/${(e.position.z - S0(this).z).toFixed(1)}`).join(" ") });
       await c.tick();
