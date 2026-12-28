@@ -49,7 +49,7 @@ function site(c) {
 
 /** A hole three deep with a lid, close by. True when the bot sits in it behind closed walls. */
 export async function hole(c) {
-  const found = await c.nav.go(site(c), { timeout: 700, stall: 300, soft: true, plan: { maxNodes: 12000 } });
+  const found = await c.nav.go(site(c), { timeout: 700, stall: 300, soft: true, tries: 1, plan: { maxNodes: 12000 } });
   const f = c.nav.feet();
   if (found) await c.nav.go(goal.at(new Vec3(f.x, f.y - 3, f.z)), { timeout: 700, soft: true, plan: { maxNodes: 3000 } });
   if (!c.nav.sealed()) await c.nav.bunker();
