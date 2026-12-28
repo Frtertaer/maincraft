@@ -15,7 +15,7 @@
  * Local coordinates of the frame: u along the frame (0..3), v up (-1..3), w towards the entrance (+1).
  */
 import vec3 from "vec3";
-import { install } from "../nether/roam.js";
+import { clearBag, install } from "../nether/roam.js";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
 import { F } from "../core/cells.js";
@@ -117,7 +117,7 @@ export const picks = {
   budget: 3000,
   done: (c) => past(c) || lit(c) || digsLeft(c) >= 70 || !canMakePick(c),
   async run(c) {
-    if (c.inv.freeSlots() < 3) await c.inv.tidy();
+    await clearBag(c, 4);
     if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) throw new Fail(c.act.why ?? "craft", "pickaxe");
   },
 };

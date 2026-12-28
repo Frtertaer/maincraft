@@ -362,11 +362,17 @@ export class Act {
   }
   async takeBack(pos) {
     const name = this.ctx.cells.nameAt(pos);
-    await this.ctx.inv.room(1);
+    // out of a full bag the table went and the new thing took its slot: room for it, and for all that lies in reach, which comes first
+    const pile = () => { const me = this.bot.entity.position; return Object.values(this.bot.entities).filter((e) => e.name === "item" && Math.abs(e.position.y - me.y) < 2 && Math.hypot(e.position.x - me.x, e.position.z - me.z) < 1.8).length; };
+    if (this.ctx.inv.freeSlots() < 1) await this.ctx.inv.room(1);
     const had = this.ctx.inv.count(name);
     const dug = await this.dig(pos, { mustHarvest: false });
     const got = () => this.ctx.inv.count(name) > had;
     for (let t = 0; dug && t < 14 && !got(); t++) await this.ctx.tick();
+    for (let k = 0; k < 3 && dug && !got() && this.ctx.inv.freeSlots() < 1; k++) {
+      await this.ctx.inv.room(Math.min(9, pile() + 1));
+      for (let t = 0; t < 8 && !got(); t++) await this.ctx.tick();
+    }
     if (dug && !got()) {
       // out of a niche one block high it does not come by itself, and nobody can walk in: lean against its edge, that is half a block nearer
       try {
@@ -380,7 +386,7 @@ export class Act {
     const ok = this.ctx.inv.count(name) > had;
     if (!ok) {
       const p = this.bot.entity.position, drop = Object.values(this.bot.entities).filter((e) => e.name === "item" && e.position.distanceTo(p) < 5).map((e) => `${e.position.minus(p).toArray().map((v) => v.toFixed(1)).join("/")}`);
-      this.ctx.journal.log("lost", { name, dug, at: [pos.x, pos.y, pos.z], from: [p.x, p.y, p.z].map((v) => +v.toFixed(2)), was: this.ctx.cells.nameAt(pos), free: this.ctx.inv.freeSlots(), had, drop: drop.join(" ") });
+      this.ctx.journal.log("lost", { name, dug, at: [pos.x, pos.y, pos.z], from: [p.x, p.y, p.z].map((v) => +v.toFixed(2)), was: this.ctx.cells.nameAt(pos), free: this.ctx.inv.freeSlots(), had, pile: pile(), drop: drop.join(" "), bag: this.ctx.inv.items.map((i) => `${i.name}*${i.count}`).join(" ") });
     }
     return ok;
   }

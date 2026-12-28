@@ -534,7 +534,10 @@ export const digsLeft = (c) => c.inv.items.filter((i) => /_pickaxe$/.test(i.name
 /** Two sticks, or the wood for them: a single plank left in the bag passed for wood, and four runs dug with bare hands to the end. */
 const handles = (c) => c.inv.has("stick", 2) || c.inv.has(/_planks$/, 2) || c.inv.has(/_log$|^(crimson|warped)_stem$/);
 export const canMakePick = (c) => TOOLSTONE.some((n) => c.inv.has(n, 3)) && handles(c) && (c.inv.has("crafting_table") || c.inv.has(/_planks$/, 6) || c.inv.has(/_log$|^(crimson|warped)_stem$/, 2));
-/** Stone pickaxes ahead of the work: every metre of tunnel costs two uses. */
+/**
+ * Stone pickaxes ahead of the work: every metre of tunnel costs two uses. Several at a time and seldom: each turn at the table is a
+ * chance to lose the table, and one pickaxe after every sixty metres made forty of them.
+ */
 export async function picks(c, uses = 360) {
   // three blows instead of four, and no sweep that would anger a zombified piglin
   const { inv, act } = c, sticks = () => handles(c);
@@ -552,12 +555,21 @@ export async function picks(c, uses = 360) {
     c.journal.log("note", { text: `iron pickaxe from what was left: ${!!ok}` });
   }
   const axe = c.inv.items.some((i) => /^(stone|iron|diamond|netherite)_axe$/.test(i.name) && c.inv.usesLeft(i) > 20);
-  if (digsLeft(c) >= uses && axe) return;
+  if (digsLeft(c) >= Math.min(uses, 160) && axe) return;
   if (!canMakePick(c)) return;
+  await clearBag(c, 6);
   if (!c.nav.sealed()) await c.nav.bunker();
-  if (c.inv.freeSlots() < 3) await c.inv.tidy({ keepFree: 4 });
-  for (let k = 0; k < 4 && digsLeft(c) < uses && canMakePick(c); k++) if (!(await c.act.make("stone_pickaxe", c.inv.count("stone_pickaxe") + 1))) break;
-  if (!axe && c.inv.count(TOOLSTONE) >= 9) await c.act.make("stone_axe", c.inv.count("stone_axe") + 1);
-  c.journal.log("note", { text: `pickaxes for ${digsLeft(c)} blocks, stone ${c.inv.count(TOOLSTONE)}` });
+  await act.atBench(async () => {
+    for (let k = 0; k < 5 && digsLeft(c) < uses + 100 && (k ? handles(c) && TOOLSTONE.some((n) => inv.has(n, 3)) : canMakePick(c)); k++) if (!(await act.make("stone_pickaxe", inv.count("stone_pickaxe") + 1))) break;
+    if (!axe && inv.count(TOOLSTONE) >= 9) await act.make("stone_axe", inv.count("stone_axe") + 1);
+  });
+  c.journal.log("note", { text: `pickaxes for ${digsLeft(c)} blocks, stone ${c.inv.count(TOOLSTONE)}, planks ${inv.count(/_planks$/) + 4 * inv.count(/_log$|_stem$/)}, sticks ${inv.count("stick")}, tables ${inv.count("crafting_table")}, slots ${inv.freeSlots()}${digsLeft(c) < uses ? `, ${act.why}` : ""}` });
+}
+/** n free slots, and away from what was thrown out: two seconds later it jumps back into the bag, and the new things have no room again. */
+export async function clearBag(c, n) {
+  if (c.inv.freeSlots() >= n - 1) return;
+  if (!(await c.inv.tidy({ keepFree: n }))) await c.inv.room(n);
+  const p = c.nav.feet();
+  await c.nav.go(goal.away([{ x: p.x, z: p.z }], 5), { mode: "mole", timeout: 320, stall: 200, soft: true, plan: { minY: Math.min(33, p.y), maxY: 118, cave: 30, openAir: 60, maxDrop: 2, weight: 1.5, maxNodes: 20000 } });
 }
 export { hitPoint, Vec3 };

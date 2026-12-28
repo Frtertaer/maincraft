@@ -130,7 +130,7 @@ export class Inv {
   /** Worn stone pickaxes beyond three and stations beyond what is ever used at once. */
   spare() {
     const stone = this.items.filter((i) => i.name === "stone_pickaxe").sort((a, b) => this.usesLeft(a) - this.usesLeft(b));
-    if (stone.length > 3) return stone[0];
+    if (stone.length > 5 || (stone.length > 3 && this.usesLeft(stone[0]) < 40)) return stone[0];
     const tables = this.items.filter((i) => i.name === "crafting_table");
     return tables.length > 1 ? tables[0] : null;
   }
