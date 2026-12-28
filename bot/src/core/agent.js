@@ -25,11 +25,13 @@ import { Sight } from "./sight.js";
 import { Survive } from "./survive.js";
 import { Mine } from "./mine.js";
 import { fixData } from "./versions.js";
+import { fixPhysics } from "./physics.js";
 
 const require = createRequire(import.meta.url);
 
 export async function connect({ host = "127.0.0.1", port = 25565, username = "Mole", version = false, journal = new Journal(), memoryFile = null, fair = true, hardcore = false } = {}) {
   if (version) fixData(require("minecraft-data"), version);
+  fixPhysics();
   const bot = mineflayer.createBot({ host, port, username, version, auth: "offline", hideErrors: true, checkTimeoutInterval: 3_600_000, viewDistance: 12, maxCatchupTicks: 2 });
   followServer(bot._client);
   const c = new Agent(bot, { journal, memoryFile, fair, hardcore });
