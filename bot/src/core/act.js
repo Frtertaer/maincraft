@@ -377,6 +377,7 @@ export class Act {
         await this.ctx.inv.room(Math.min(9, pile() + 1));
         for (let t = 0; t < 8 && !got(); t++) await this.ctx.tick();
       }
+      if (dug && !got()) await this.ctx.inv.sync();
       if (dug && !got()) {
         // out of a niche one block high it does not come by itself, and nobody can walk in: lean against its edge, that is half a block nearer
         try {

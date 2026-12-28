@@ -24,6 +24,7 @@ import { Inv } from "./inv.js";
 import { Sight } from "./sight.js";
 import { Survive } from "./survive.js";
 import { Mine } from "./mine.js";
+import { pulse } from "./craft.js";
 import { fixData } from "./versions.js";
 
 const require = createRequire(import.meta.url);
@@ -80,6 +81,7 @@ export class Agent {
       this.watchBlows();
       if (this.ticks % 1200 === 0) this.journal.log("status", { stage: this.stage, pos: this.where(), hp: bot.health, food: bot.food, time: bot.time?.timeOfDay, spent: this.spent, bag: this.inv.summary() });
       if (this.sight.fair && this.survive.enabled && this.ticks - this.sight.lastScan >= 20) this.sight.scan();
+      if (this.ticks % 300 === 0 && bot.health > 0) pulse(this);
       const w = this.waiters;
       this.waiters = [];
       for (const f of w) f();
@@ -151,13 +153,14 @@ export class Agent {
   async quietly(what, fn, ticks = 100) {
     const ms = ticks * 50;
     let timer;
+    this.calls = (this.calls ?? 0) + 1;
     try {
       return await Promise.race([Promise.resolve().then(fn).then((v) => v ?? true), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout")), ms); })]);
     } catch (e) {
       if (e instanceof Alarm || e instanceof Dead) throw e;
       this.journal.log("lib", { what, error: String(e.message).slice(0, 160) });
       return null;
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); this.calls--; }
   }
 
   /** After a join or a change of world: wait until chunks stop arriving. */

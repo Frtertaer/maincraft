@@ -36,7 +36,7 @@ export async function room(c, n = 3) {
     const total = blocks.reduce((s, i) => s + i.count, 0);
     const it = inv.items.find((i) => USELESS.test(i.name)) ?? (blocks.length && total - blocks[0].count >= 128 ? blocks[0] : null);
     if (!it) break;
-    await c.quietly("toss", () => bot.tossStack(it), 40);
+    await inv.toss(it);
     await c.tick(2);
   }
   if (inv.freeSlots() < n) await inv.tidy({ keepFree: n });

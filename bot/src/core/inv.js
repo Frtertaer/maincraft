@@ -1,4 +1,5 @@
 /** Inventory questions and choices: counts, best tool, weapon, armour, food. Names only, never numeric ids. */
+import { Clicks } from "./craft.js";
 const FILL = ["cobblestone", "cobbled_deepslate", "netherrack", "dirt", "stone", "deepslate", "andesite", "diorite", "granite", "tuff", "blackstone", "basalt", "end_stone", "calcite", "coarse_dirt", "smooth_basalt", "soul_soil", "nether_bricks"];
 export const TOOLSTONE = ["blackstone", "cobbled_deepslate", "cobblestone"];
 /** Stands against a ghast's ball and makes no pickaxe. */
@@ -102,6 +103,21 @@ export class Inv {
     }, 0);
   }
   /**
+   * One stack on the ground. The library guesses what a click does, and a table picked up between two of its guesses was in the bag and
+   * nobody knew: here the server says after the click what the bag holds.
+   */
+  async toss(it) {
+    const c = this.ctx, { bot } = c;
+    if (!bot.supportFeature("stateIdUsed") || bot.currentWindow) return c.quietly("toss", () => bot.tossStack(it), 40);
+    return c.quietly("toss", async () => { const k = new Clicks(c, bot.inventory); try { k.click(it.slot, 1, 4); await k.settle(); } finally { k.end(); } }, 80);
+  }
+  /** Ask the server for the whole bag. */
+  async sync() {
+    const c = this.ctx, { bot } = c;
+    if (!bot.supportFeature("stateIdUsed") || bot.currentWindow) return;
+    await c.quietly("sync", async () => { const k = new Clicks(c, bot.inventory); try { await k.settle(); } finally { k.end(); } }, 80);
+  }
+  /**
    * Which rubble goes first: earth, then what there is too much of. Stone for tools and a stack and a half of rock that a ghast does not
    * blow away stay: the old order threw out the granite and kept ten stacks of netherrack, and bridges of it fell from under two bots.
    */
@@ -117,7 +133,7 @@ export class Inv {
     for (let guard = 0; guard < 20 && this.freeSlots() < keepFree; guard++) {
       const junk = this.items.find((i) => JUNK.test(i.name) || (i.name === "gravel" && this.count("gravel") - i.count >= 8)) ?? this.spare() ?? (this.countBlocks() > 160 ? this.rubble() : null);
       if (!junk) return false;
-      await this.ctx.quietly("toss", () => bot.tossStack(junk), 40);
+      await this.toss(junk);
       await this.ctx.tick(2);
     }
     return true;
@@ -131,7 +147,7 @@ export class Inv {
     for (let guard = 0; guard < 6 && this.freeSlots() < n; guard++) {
       const least = this.rubble(true);
       if (!least) return false;
-      await this.ctx.quietly("toss", () => this.ctx.bot.tossStack(least), 40);
+      await this.toss(least);
       await this.ctx.tick(2);
     }
     return this.freeSlots() >= n;

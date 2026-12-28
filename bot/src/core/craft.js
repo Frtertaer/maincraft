@@ -33,6 +33,22 @@ export class Clicks {
   end() { this.c.bot.removeListener(`setWindowItems:${this.win.id}`, this.on); }
 }
 
+/**
+ * What is really in the bag: now and then the server is asked for all of it. Whatever was picked up between two guesses of the
+ * library lies in the bag unseen, tables as well as rods. Says in the journal what had been missing.
+ */
+export function pulse(c) {
+  const { bot } = c;
+  if (c.calls || bot.currentWindow || bot.inventory.selectedItem || !bot.supportFeature("stateIdUsed")) return;
+  const count = () => { const m = {}; for (const i of bot.inventory.items()) m[i.name] = (m[i.name] ?? 0) + i.count; return m; };
+  const was = count();
+  bot.once("setWindowItems:0", () => {
+    const now = count(), diff = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((n) => (was[n] ?? 0) !== (now[n] ?? 0));
+    if (diff.length) c.journal.log("bag", { fixed: diff.map((n) => `${n} ${was[n] ?? 0}>${now[n] ?? 0}`).join(", ") });
+  });
+  bot._client.write("window_click", { windowId: 0, stateId: -1, slot: -999, mouseButton: 2, mode: 5, changedSlots: [], cursorItem: prismarineItem(bot.registry).toNotch(null) });
+}
+
 /** Open a block with a window; null when nothing opens. */
 export async function openWindow(c, pos) {
   let win = null;
