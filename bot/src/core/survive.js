@@ -6,7 +6,7 @@
 import vec3 from "vec3";
 import { F } from "./cells.js";
 import { goal } from "./nav.js";
-import { isNight, nightCamp, openSky, hole, morning, dusk } from "./camp.js";
+import { isNight, nightCamp, openSky, hole, morning, dusk, climb, descend, loose } from "./camp.js";
 const { Vec3 } = vec3;
 
 /** reach: how close it must be to matter; blast: never melee next to it; shoots: needs cover. */
@@ -118,7 +118,7 @@ export class Survive {
     if (c.ticks % 20 === 7 && !muted("tool") && b.entity.onGround && !b.entity.isInWater && this.toolless()) return { kind: "tool" };
     if (b.health <= 8 && b.food >= 17 && !muted("rest") && !b.entity.isInWater) return { kind: "rest" };
     // without iron the surface at night is where hardcore runs end: under the ground until the morning
-    if (c.ticks % 20 === 0 && !muted("night") && (isNight(c) || (dusk(c) && !c.inv.has(/_pickaxe$/) && c.inv.countBlocks() < 4)) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
+    if (c.ticks % 20 === 0 && !muted("night") && (isNight(c) || (dusk(c) && !c.inv.has(/_pickaxe$/) && c.inv.countBlocks() < 16)) && b.entity.onGround && !b.entity.isInWater && c.inv.armorPoints() < 10 && openSky(c)) return { kind: "night" };
     return null;
   }
 
@@ -195,6 +195,7 @@ export class Survive {
     const hide = this.ledge() || k.flee || (k.tall && !iron) || pack > brave || bows > (c.bot.health >= 15 ? 2 : 1) || (k.blast && !iron) || (k.shoots && !iron && (this.gap(e) > 4 || !brave));
     // afloat there is nothing to lean a wall on, and standing still means sinking: hit back with the head up, then swim on
     if (this.afloat()) { if ((await this.fight(e, k)) === "unreached") this.ignore.set(e.id, c.ticks + 100); return; }
+    if (await this.perch(e, k, pack)) return;
     if (hide && !k.tall && c.bot.food > 6 && (openSky(c) ? !isNight(c) : c.inv.countBlocks() < 4) && (await this.flee(e, k))) return;
     if (hide && c.inv.countBlocks() >= 4 && !this.headWet()) {
       if (await this.siege(e)) return;
@@ -334,6 +335,33 @@ export class Survive {
       await c.tick();
     }
     return false;
+  }
+  /**
+   * Three blocks up under the open sky: a zombie or a husk reaches up one and a half, the arm reaches down three. On hard one
+   * bare fight with a zombie costs half of all hearts, this one costs none. Not under fire: up there everybody can shoot.
+   */
+  async perch(e, k, pack) {
+    const c = this.ctx;
+    if (!this.bare() || !openSky(c) || loose(c) < 3 || k.shoots || k.flee || k.tall || /spider/.test(e.name) || c.bot.entity.isInWater || !c.bot.entity.onGround) return false;
+    if (pack <= 1 && /^(stone|iron|diamond|netherite)_(sword|axe)$/.test(c.inv.weapon()?.name ?? "") && c.bot.health >= 16 && !k.blast) return false;
+    const near = this.hostiles(18).filter((x) => this.canSee(x.e));
+    if (near.some((x) => x.k.shoots || x.k.flee || /spider/.test(x.e.name)) || this.gap(e) < 1.6) return false;
+    this.step = "perch";
+    const t0 = c.ticks, hp0 = c.bot.health;
+    const { base, up } = await climb(c, 3, { move: 0 });
+    const high = up >= (near.some((x) => x.k.blast) ? 3 : 2); // three blocks away a creeper does not light
+    if (high) {
+      try {
+        c.bot.setControlState("sneak", true);
+        // they come to the foot of the pillar by themselves
+        for (let t = 0; t < 160 && this.hostiles(9).length && !this.hostiles(9).some((x) => this.gap(x.e) <= 2.9); t += 4) await c.tick(4);
+        await this.above();
+        if (c.bot.health < 14 && c.bot.food >= 18) for (let t = 0; t < 600 && c.bot.health < 18 && !this.hostiles(16).some((x) => x.k.shoots && this.canSee(x.e)); t += 10) await c.tick(10);
+      } finally { c.bot.setControlState("sneak", false); }
+      await descend(c, base);
+    }
+    c.journal.log("survive", { what: "perch", mob: e.name, up, ticks: c.ticks - t0, lost: +(hp0 - c.bot.health).toFixed(1), hp: +c.bot.health.toFixed(1), left: this.hostiles(9).length });
+    return high;
   }
   /** On top of a pillar: whoever stands at its foot is hit from above until nobody is left within reach. */
   async above(limit = 5000) {

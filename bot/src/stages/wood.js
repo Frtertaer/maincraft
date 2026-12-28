@@ -5,7 +5,7 @@
 import vec3 from "vec3";
 import { Fail } from "../core/errors.js";
 import { goal } from "../core/nav.js";
-import { ascend } from "../core/camp.js";
+import { ascend, gather, loose } from "../core/camp.js";
 import { F } from "../core/cells.js";
 import { leg } from "../core/outlook.js";
 import { daylight, kill, nearest } from "./hunt.js";
@@ -32,6 +32,8 @@ export default {
 
   async run(c) {
     if (!(await ascend(c))) throw new Fail("no_way_up");
+    // four blocks in the bag from the first minute: a lid for the night, and a step up from a zombie
+    if (loose(c) < 4 && c.inv.countBlocks() < 4 && !c._noSoil) { if (!(await gather(c, 4)) && c.bot.entity.onGround && !c.bot.entity.isInWater) c._noSoil = true; }
     const names = logBlocks(c);
     const me = c.nav.feet();
     const tree = seenTree(c, names);

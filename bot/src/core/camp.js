@@ -84,37 +84,39 @@ export async function nightCamp(c) {
 const wetBy = (C, x, y, z) => [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some(([a, b, d]) => C.at(x + a, y + b, z + d) & F.WATER);
 const LOOSE = ["sand", "red_sand", "dirt", "gravel", "coarse_dirt", "clay", "snow_block", "cobblestone"];
 const HIGH = 18; // skeletons, spiders and creepers notice nobody farther than sixteen blocks away
-/**
- * In a desert a hole gets no lid: sand falls in. So up instead of down, on a pillar of what lies around. Nobody climbs or shoots
- * that high, and in the morning the pillar is taken down from the top. Bare hands are enough.
- */
-export async function tower(c) {
-  const { act, bot, cells } = c;
-  const t0 = c.ticks, count = () => c.inv.count(LOOSE);
-  if (bot.entity.isInWater) return false;
-  const hurt = () => c.survive.hostiles(16).some((x) => (x.d < 5 || x.k.shoots) && c.survive.canSee(x.e));
-  // the top layer around, never the ground under the feet
-  for (let k = 0; k < 40 && count() < HIGH + 1 && !hurt(); k++) {
+/** Loose ground dug around until the bag holds n blocks a wall or a pillar can be made of. Bare hands are enough. */
+export const loose = (c) => c.inv.count(LOOSE);
+export async function gather(c, n) {
+  const { act, cells } = c;
+  const seen = () => c.survive.hostiles(16).some((x) => (x.d < 5 || x.k.shoots) && c.survive.canSee(x.e));
+  if (c.bot.entity.isInWater) return false;
+  for (let k = 0; k < 2 * n + 4 && loose(c) < n && !seen(); k++) {
     const f = c.nav.feet(), C = cells.refresh();
+    // the top layer around, never the ground under the feet
     const p = C.find(["sand", "red_sand", "dirt", "grass_block", "gravel", "coarse_dirt"], { from: f, radius: 5, limit: 200 })
       .filter((q) => !(q.x === f.x && q.z === f.z) && !wetBy(C, q.x, q.y, q.z) && C.at(q.x, q.y + 1, q.z) & F.PASS && !(C.at(q.x, q.y + 1, q.z) & F.WATER) && Math.abs(q.y - f.y) <= 2)
       .sort((a, b) => b.y - a.y || Math.hypot(a.x - f.x, a.z - f.z) - Math.hypot(b.x - f.x, b.z - f.z))[0];
     if (!p) break;
     const at = new Vec3(p.x, p.y, p.z);
     if (!(await c.nav.go(goal.reach(at), { timeout: 200, soft: true, plan: { maxNodes: 2000, canDig: false } })) || !(await act.dig(at, { mustHarvest: true }))) break;
-    if (k % 4 === 3 || count() >= HIGH - 3) await act.collect(at, { radius: 5, names: LOOSE, timeout: 60 });
+    if (k % 4 === 3 || k >= n - 4) await act.collect(at, { radius: 5, names: LOOSE, timeout: 60 });
   }
-  if (count() < 15) return false; // from a low one skeletons shoot the bot down
-  // on dry level ground under the open sky: in a pit beside the water the first block already does not hold
+  return loose(c) >= n;
+}
+
+/** A pillar under the own feet, n high, on dry level ground under the open sky. Returns { base, up }. */
+export async function climb(c, n, { move = 6000 } = {}) {
+  const { act, bot, cells } = c;
   const D = cells.refresh(), from = c.nav.feet();
-  const firm = (x, y, z) => !!(D.at(x, y - 1, z) & F.STAND) && !(D.at(x, y - 1, z) & F.LOW) && !!(D.at(x, y, z) & F.REPL) && !wetBy(D, x, y - 1, z) && !(D.at(x, y, z) & F.WATER) && Array.from({ length: HIGH + 2 }, (_, i) => D.at(x, y + 1 + i, z)).every((w) => w & F.PASS);
-  await c.nav.go({ h: () => 0, done: (x, y, z) => y >= from.y && firm(x, y, z) }, { timeout: 300, stall: 200, soft: true, tries: 1, plan: { maxNodes: 6000, canDig: false } });
+  const firm = (x, y, z) => !!(D.at(x, y - 1, z) & F.STAND) && !!(D.at(x, y, z) & F.REPL) && !wetBy(D, x, y - 1, z) && !(D.at(x, y, z) & F.WATER) && Array.from({ length: n + 2 }, (_, i) => D.at(x, y + 1 + i, z)).every((w) => w & F.PASS);
+  // in a pit beside the water the first block already does not hold
+  if (!firm(from.x, from.y, from.z)) { if (!move) return { base: from, up: 0 }; await c.nav.go({ h: () => 0, done: (x, y, z) => y >= from.y && firm(x, y, z) }, { timeout: 300, stall: 200, soft: true, tries: 1, plan: { maxNodes: move, canDig: false } }); }
   await c.nav.settle();
   await c.nav.center();
   const base = c.nav.feet();
   let up = 0;
   try {
-    for (let miss = 0; up < HIGH && miss < 4 && count() > 0; ) {
+    for (let miss = 0; up < n && miss < 4 && loose(c) > 0; ) {
       const f = c.nav.feet();
       if (cells.refresh().at(f.x, f.y + 2, f.z) & (F.STAND | F.DIG)) break; // a roof
       if (!(await act.hold(c.inv.find(LOOSE)))) break;
@@ -126,27 +128,48 @@ export async function tower(c) {
       for (let t = 0; t < 14 && !(bot.entity.onGround && t > 2); t++) await c.tick();
       if (c.nav.feet().y > f.y) up++; else miss++;
     }
-    c.journal.log("camp", { pos: c.where(), time: time(c), tower: up, blocks: count(), on: cells.nameAt(new Vec3(base.x, base.y - 1, base.z)), in: cells.nameAt(base), took: c.ticks - t0 });
-    if (up < 10) return false;
+  } finally { bot.setControlState("jump", false); }
+  return { base, up };
+}
+
+/** Down the same way: the block under the feet, one by one. */
+export async function descend(c, base) {
+  const { act, bot } = c;
+  try {
+    for (let k = 0; k < HIGH + 6 && c.nav.feet().y > base.y; k++) {
+      const p = bot.entity.position;
+      // leaning over the edge the body misses the next block and falls all the way
+      if (Math.hypot(p.x - base.x - 0.5, p.z - base.z - 0.5) > 0.2) { bot.setControlState("sneak", true); await c.nav.center(); }
+      const f = c.nav.feet();
+      // the sun does nothing to a husk or a creeper: from here the arm reaches them and they do not reach the bot
+      if (f.y - base.y <= 3) await c.survive.above();
+      if (f.x !== base.x || f.z !== base.z || !(await act.dig(new Vec3(f.x, f.y - 1, f.z)))) break;
+      for (let t = 0; t < 12 && !(bot.entity.onGround && t > 2); t++) await c.tick();
+    }
+  } finally { bot.setControlState("sneak", false); }
+}
+
+/**
+ * In a desert a hole gets no lid: sand falls in. So up instead of down, on a pillar of what lies around. Nobody climbs or shoots
+ * that high, and in the morning the pillar is taken down from the top.
+ */
+export async function tower(c) {
+  const { act, bot, cells } = c;
+  const t0 = c.ticks;
+  await gather(c, HIGH + 1);
+  if (loose(c) < 15) return false; // from a low one skeletons shoot the bot down
+  const { base, up } = await climb(c, HIGH);
+  c.journal.log("camp", { pos: c.where(), time: time(c), tower: up, blocks: loose(c), on: cells.nameAt(new Vec3(base.x, base.y - 1, base.z)), took: c.ticks - t0 });
+  if (up < 10) return false;
+  try {
     bot.setControlState("sneak", true);
     while (!over(c)) {
       if (bot.food < 18 && c.inv.food()) await act.eat();
       if (c.survive.hostiles(4).some((x) => c.survive.gap(x.e) < 2.9)) await c.survive.blow(); // a spider
       await c.tick(10);
     }
-  } finally { for (const k of ["jump", "sneak"]) bot.setControlState(k, false); }
-  // down the same way: the block under the feet, one by one
-  for (let k = 0; k < HIGH + 6 && c.nav.feet().y > base.y; k++) {
-    const p = bot.entity.position;
-    // leaning over the edge the body misses the next block and falls all the way
-    if (Math.hypot(p.x - base.x - 0.5, p.z - base.z - 0.5) > 0.2) { bot.setControlState("sneak", true); await c.nav.center(); }
-    const f = c.nav.feet();
-    // the sun does nothing to a husk or a creeper: from here the arm reaches them and they do not reach the bot
-    if (f.y - base.y <= 3) await c.survive.above();
-    if (f.x !== base.x || f.z !== base.z || !(await act.dig(new Vec3(f.x, f.y - 1, f.z)))) break;
-    for (let t = 0; t < 12 && !(bot.entity.onGround && t > 2); t++) await c.tick();
-  }
-  bot.setControlState("sneak", false);
+  } finally { bot.setControlState("sneak", false); }
+  await descend(c, base);
   c.journal.log("camp", { pos: c.where(), time: time(c), down: true, hp: +bot.health.toFixed(1) });
   return true;
 }
