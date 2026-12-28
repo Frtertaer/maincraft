@@ -424,7 +424,7 @@ export class Farm {
     await this.center(0.08);
     if (!this.solid(x, y - 1, z) && this.y < y - 2) { /* the lid is already open */ } else if (this.y < y - 2 && !(await c.act.dig(V(x, y - 1, z)))) throw new Fail("cell_floor");
     if (this.y < y - 2 && !(await this.rise())) throw new Fail("cell_rise");
-    const t0 = c.ticks;
+    let t0 = c.ticks;
     // a wall in the entrance keeps the walkers out, but it takes ten seconds in full view of the blazes: only when they are away
     this.gating = GATE && !this.f.mobs(/^blaze$/, 12).length;
     let jumping = 0, risen = this.y >= y - 1;
@@ -457,7 +457,16 @@ export class Farm {
         bot.setControlState("jump", false);
         if ([...win, ...this.L.shut].some((q) => !this.solid(q.x, y, q.z)) || !bot.entity.onGround) { this.f.step(); await c.tick(); continue; }
         // the walls stand, the lid is still to come, and over it the near ones reach the bot: let them drift away first
-        if (this.f.mobs(/^blaze$/, 8).some((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < 2.7 && e.position.y > y - 1 && e.position.y < y + 3) && (this.lidWait = (this.lidWait ?? 0) + 1) < 260) { this.f.step(); await c.tick(); continue; }
+        const lean = this.f.mobs(/^blaze$/, 8).filter((e) => Math.hypot(e.position.x - x - 0.5, e.position.z - z - 0.5) < 2.7 && e.position.y > y - 1 && e.position.y < y + 3).length;
+        // one or two are a risk worth ten seconds, a crowd is death: four of them had twenty hearts' halves out of the open lid in three seconds.
+        // Down here nobody sees the bot, and it has time
+        if (lean && (this.lidWait = (this.lidWait ?? 0) + 1) < [0, 260, 600][lean] || (lean > 2 && this.lidWait < 1600)) { t0++; this.f.step(); await c.tick(); continue; }
+        if (lean > 2 && this.crowd().length && (c.lidPits = (c.lidPits ?? 0) + 1) <= 5) {
+          c.journal.log("cell", { what: "lid", lean, waited: this.lidWait });
+          this.lidWait = 0;
+          await this.pit({ limit: 500 }); // they will not go: from the corner behind the cage the sword thins them out
+          return false;
+        }
         this.lidWait = 0;
         // still under the plug: up only when nobody is loaded and no walker stands by, the rest takes a second and a half
         if (this.solid(x, y, z)) {
@@ -939,8 +948,13 @@ export class Farm {
     return Object.values(c.bot.entities).filter((e) => e.name === "item" && !e.lost && !inside.has(e) && c.act.dropName(e) === "blaze_rod" && c.ticks - (e.bornAt ??= c.ticks) < 5400
       && Math.max(Math.abs(e.position.x - S.x - 0.5), Math.abs(e.position.z - S.z - 0.5)) < 8.5 && e.position.y > S.y - 9 && e.position.y < S.y + 0.9);
   }
+  /**
+   * Nobody hangs over the rod who would come down the hole after it. One went for his third rod with three blazes two blocks away: they were
+   * in his tunnel before he had closed it, and twenty hearts' halves were gone in five seconds. The rod lies there for five minutes.
+   */
+  quiet(e) { const q = e.position; return !this.f.mobs(GUEST, 14).some((m) => Math.hypot(m.position.x - q.x, m.position.z - q.z) < 3 && m.position.y > q.y - 2.5 && m.position.y < q.y + 4.5); }
   /** Worth a trip now? Two at once, or all that is missing, or one that will not lie there much longer. */
-  due() { const l = this.strays(); return l.length > 0 && this.c.bot.health >= 17 && (l.length >= Math.min(2, this.need()) || l.some((e) => this.c.ticks - e.bornAt > 2500)); }
+  due() { const l = this.strays().filter((e) => this.quiet(e)); return l.length > 0 && this.c.bot.health >= 17 && (l.length >= Math.min(2, this.need()) || l.some((e) => this.c.ticks - e.bornAt > 2500)); }
   /**
    * A stray rod lies on a block. Through the rock to the place right under it, with walls where the rock ends, that block out,
    * and the rod falls into the pocket: nobody has seen who did it.
@@ -956,7 +970,7 @@ export class Farm {
     const plan = { cave: 20, openAir: 45, weight: 1.6, maxNodes: 20000 }, weak = () => bot.health < 12.5;
     try {
       for (let k = 0; k < 6 && bot.health >= 15 && c.ticks - t0 < 2400; k++) {
-        const me = bot.entity.position, e = this.strays().sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
+        const me = bot.entity.position, e = this.strays().filter((q) => this.quiet(q)).sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
         if (!e) break;
         const n0 = inv.count("blaze_rod"), at = `${(e.position.x - S.x - 0.5).toFixed(1)}/${(e.position.y - S.y).toFixed(1)}/${(e.position.z - S.z - 0.5).toFixed(1)}`;
         const cx = Math.floor(e.position.x), cz = Math.floor(e.position.z), fy = Math.floor(e.position.y - 0.02);
@@ -964,9 +978,14 @@ export class Farm {
         const there = await nav.go(goal.at(V(cx, fy - 2, cz)), { mode: "mole", timeout: 700, stall: 260, soft: true, tries: 1, until: () => weak() || !bot.entities[e.id] || !!this.intruder(), plan: { ...plan, maxY: Math.max(low, fy - 2) } });
         if (await this.shake()) continue; // somebody came in after the bot: first him, then the rod
         const opened = [];
-        if (there && !weak()) {
+        let clear = there && !weak();
+        if (clear) {
           if (faces(c).length) await hull(c);
           await nav.center();
+          for (let w = 0; w < 160 && bot.entities[e.id] && !this.quiet(e) && !this.intruder(); w++) await c.tick();
+          clear = !bot.entities[e.id] || this.quiet(e);
+        }
+        if (clear) {
           const out = async (a, b) => { if (this.solid(a, fy, b) && (await act.dig(V(a, fy, b)))) opened.push([a, b]); };
           await out(cx, cz);
           for (let w = 0; w < 30 && inv.count("blaze_rod") === n0; w++) {
@@ -977,8 +996,8 @@ export class Farm {
           for (const [a, b] of opened) for (let w = 0; w < 4 && !this.solid(a, fy, b); w++) if (!(await act.place(V(a, fy, b)))) await c.tick(3);
         }
         const got = inv.count("blaze_rod") > n0;
-        if (!got) e.lost = true;
-        c.journal.log("cell", { what: "stray", at, got, there: !!there, hp: +bot.health.toFixed(1) });
+        if (!got && (clear || !there)) e.lost = true;
+        c.journal.log("cell", { what: "stray", at, got, there: !!there, clear, hp: +bot.health.toFixed(1) });
         if (weak()) break;
       }
       let home = false;
@@ -1022,7 +1041,7 @@ Farm.prototype.work = async function work({ limit = 40000 } = {}) {
     const why = await this.fight();
     if (why === "collect") { await this.collect(); inside = false; }
     else if (why === "pit") { await this.pit(); inside = false; if (this.drops().length) await this.collect(); }
-    else if (why === "jam" && this.strays().length && c.bot.health >= 17) { await this.foray(); inside = false; this.jamAt = c.ticks; }
+    else if (why === "jam" && this.strays().some((e) => this.quiet(e)) && c.bot.health >= 17) { await this.foray(); inside = false; this.jamAt = c.ticks; }
     else if (why === "jam") {
       const h = await this.poke();
       inside = false;
