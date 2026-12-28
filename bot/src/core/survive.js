@@ -233,7 +233,10 @@ export class Survive {
     this.spots = [...(this.spots ?? []), { x: at.x, y: at.y, z: at.z, r: k.shoots ? 36 : 16, cost: 60, until: c.ticks + 4000 }];
     // running into the next one's arrows is worse than a wall right here
     const hp = c.bot.health, bad = () => c.bot.health <= hp - 4 || c.bot.health <= 6;
-    let ok = await c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, until: bad, plan: { maxNodes: 12000 } });
+    const off = (plan) => c.nav.go(goal.away(this.hostiles(16).map((x) => x.e.position.clone()).concat(at), k.shoots ? 40 : 26), { timeout: 500, stall: 120, soft: true, until: bad, plan: { maxNodes: 12000, ...plan } });
+    // running is running: whoever stops to dig or to lay a step is bitten in the back the whole time
+    let ok = await off({ canDig: false, canPlace: false });
+    if (!ok && !bad() && this.gap(e) > 4) ok = await off({});
     if (bad() && this.hostiles(16).some((x) => this.canSee(x.e))) ok = false;
     c.journal.log("survive", { what: "flee", mob: e.name, ok, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1) });
     return ok;
