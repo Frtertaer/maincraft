@@ -434,11 +434,13 @@ export class Act {
   craft(name, want, opt) { return this.ctx.spend("craft", () => this._craft(name, want, opt)); }
   async _craft(name, want = 1, { keepTable = false } = {}) {
     const { ctx } = this;
-    if (ctx.inv.count(name) >= want) return true;
+    const lack = want - ctx.inv.count(name);
+    if (lack <= 0) return true;
     let table = null;
     let r = this.recipe(name, null);
     if (!r) {
       await ctx.inv.room(2); // the thing itself, and the table on its way back
+      want = ctx.inv.count(name) + lack; // a worn one may have been thrown out for it: that is no reason to make two, there are sticks for one
       table = await this.station("crafting_table");
       if (!table) return false;
       r = this.recipe(name, table);
