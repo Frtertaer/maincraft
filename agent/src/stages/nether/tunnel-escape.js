@@ -14,7 +14,7 @@ const GOLD_NAME = "nether_gold_ore";
 const CARDS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DYS = [0, 1, -1];
 const ESCAPE_DIST = 22, ANCHOR_BAN_MS = 45000, EDGE_BAN_MS = 60000, STEP_RANGE = 0.8;
-const PERSIST_BONUS = 8, GOLD_BONUS = 12, DIR_WEIGHT = 0.6, RADIAL_WEIGHT = 0.8, ANCHOR_DIST_WEIGHT = 1.0, FWD_WEIGHT = 1.4;
+const PERSIST_BONUS = 8, GOLD_BONUS = 5, DIR_WEIGHT = 0.6, RADIAL_WEIGHT = 0.8, ANCHOR_DIST_WEIGHT = 1.0, FWD_WEIGHT = 1.4, LOCAL_BONUS = 4, LOCAL_RADIUS = 4, PROGRESS_WEIGHT = 1.6, BACKTRACK_PENALTY = 10;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function finiteNum(value, fallback) { const n = Number(value); return Number.isFinite(n) ? n : fallback; }
@@ -134,18 +134,18 @@ function scoreCandidate(bot, me, cand, course, origin, originD, gold) {
   let score = 0;
   if (dir && Number(dir.dx) === cand.dx && Number(dir.dz) === cand.dz) score += PERSIST_BONUS;
   if (dir && Number(dir.dy) === cand.dy) score += 1;
-  const ax = cand.anchor.x + 0.5, az = cand.anchor.z + 0.5;
+  const ax = cand.anchor.x + 0.5, az = cand.anchor.z + 0.5, tx = cand.nx + 0.5, tz = cand.nz + 0.5;
+  const localDist = Math.hypot(ax - me.x, az - me.z), anchorDist = Math.hypot(ax - origin.x, az - origin.z), nextDist = Math.hypot(tx - origin.x, tz - origin.z);
   score += FWD_WEIGHT * clamp((ax - me.x) * cand.dx + (az - me.z) * cand.dz, -4, 2);
   score += DIR_WEIGHT * clamp((ax - origin.x) * cand.dx + (az - origin.z) * cand.dz, -6, 6);
-  const tx = cand.nx + 0.5, tz = cand.nz + 0.5;
   score += DIR_WEIGHT * clamp((tx - origin.x) * cand.dx + (tz - origin.z) * cand.dz, -6, 6);
-  score += RADIAL_WEIGHT * Math.max(-2, Math.min(2, Math.hypot(tx - origin.x, tz - origin.z) - originD));
+  score += RADIAL_WEIGHT * clamp(nextDist - originD, -2, 2) + PROGRESS_WEIGHT * clamp(nextDist - originD, -3, 3);
+  if (localDist <= LOCAL_RADIUS) score += LOCAL_BONUS; if (anchorDist < originD - 1.5) score -= BACKTRACK_PENALTY;
   if (gold) {
     const gx = gold.x - me.x, gz = gold.z - me.z, gn = Math.hypot(gx, gz);
     if (gn > 1e-6) score += GOLD_BONUS * ((cand.dx * gx + cand.dz * gz) / gn);
   }
-  score -= ANCHOR_DIST_WEIGHT * Math.hypot(ax - me.x, az - me.z);
-  score -= proximityPenalty(bot, cand);
+  score -= ANCHOR_DIST_WEIGHT * localDist + proximityPenalty(bot, cand);
   if (cand.dy !== 0) score -= 0.1;
   return score;
 }
@@ -252,9 +252,9 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
   const bfs = env.bfs;
   if (!me || !bfs || !Array.isArray(bfs.cells)) return null;
   const now = Date.now();
-  const reset = () => { if (course.tunnelActive === true) course.tunnelActive = false; return null; };
+  const wasActive = course.tunnelActive === true, reset = () => { if (course.tunnelActive === true) { course.tunnelActive = false; course.tunnelOrigin = null; course.tunnelDir = null; } return null; };
   if (!isNetherDimension(bot) || bfs.exhausted !== true) return reset();
-  if (course.tunnelActive === true) {
+  if (wasActive) {
     if (escapedPocket(bot, me, bfs, course.tunnelOrigin)) return reset();
   } else {
     const stuck = Number(course.stuck) || 0;
@@ -263,7 +263,7 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
   }
   const chosen = chooseTunnelVector(bot, me, bfs.cells, course, now);
   if (!chosen) return reset();
-  if (!posOf(course.tunnelOrigin)) course.tunnelOrigin = { x: me.x, y: me.y, z: me.z };
+  if (!wasActive) course.tunnelOrigin = { x: me.x, y: me.y, z: me.z };
   course.tunnelActive = true;
   course.tunnelDir = { dx: chosen.dx, dz: chosen.dz, dy: chosen.dy };
   const timeoutMs = finiteNum(env.timeoutMs, 7000);

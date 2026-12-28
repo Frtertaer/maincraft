@@ -297,6 +297,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     const stuckNow = Number(course.stuck) || 0;
     const tunnelBfs = bfs.reached ? scoutBfsReachable(bot, me, { x: Math.floor(me.x) + 1000, y: Math.floor(me.y), z: Math.floor(me.z) + 1000 }, 256, ledgeLock) : bfs;
     netherBfs = tunnelBfs;
+    if (!tunnelBfs.exhausted && course.tunnelActive === true) { course.tunnelActive = false; course.tunnelOrigin = null; course.tunnelDir = null; }
     let frontCarve = false;
     if (!alt && !bfs.reached && bfs.exhausted && !hasAlt) {
       const gdx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), gdz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
