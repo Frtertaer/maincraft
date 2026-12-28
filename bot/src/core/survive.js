@@ -30,6 +30,10 @@ export function raging(c, e) {
   return Number(e.metadata?.[i < 0 ? 21 : i] ?? 0) > 0;
 }
 
+/** A drowned with a trident is an archer: from eighteen blocks away he took a full set of iron apart in two throws. */
+const TRIDENT = { near: 18, shoots: true };
+const kind = (e) => (e.name === "drowned" && /trident/.test(e.heldItem?.name ?? e.equipment?.[0]?.name ?? "") ? TRIDENT : MOBS[e.name]);
+
 /** Near the surface: whoever waits outside in the dark will meet the sun in the morning. */
 const openAbove = (c) => c.dimension === "overworld" && c.nav.feet().y >= 58;
 
@@ -48,7 +52,7 @@ export class Survive {
     const me = bot.entity.position;
     const out = [];
     for (const e of Object.values(bot.entities)) {
-      const k = MOBS[e.name];
+      const k = kind(e);
       if (!k || e === bot.entity || !e.isValid || (k.tall && (this.ctx.dimension === "end" || !screams(this.ctx, e))) || (k.wild && !raging(this.ctx, e))) continue; // an enderman nobody has stared at is a neighbour
       if (/^(magma_cube|slime)$/.test(e.name)) e.width = e.height = 0.52 * Math.max(1, Number(e.metadata?.[16] ?? 1)); // the data know only the smallest one
       const d = e.position.distanceTo(me);
@@ -182,7 +186,7 @@ export class Survive {
     const c = this.ctx;
     const e = c.bot.entities[id];
     if (!e) return;
-    const k = MOBS[e.name] ?? {};
+    const k = kind(e) ?? {};
     this.met = [...(this.met ?? []).filter((t) => t > c.ticks - 3000), c.ticks];
     const pack = this.hostiles(9).filter((x) => !x.k.shoots && this.canSee(x.e)).length;
     // a wall between us is always the cheapest answer: put it up when there is room and something to build with
