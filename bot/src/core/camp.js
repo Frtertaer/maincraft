@@ -137,10 +137,16 @@ export async function tower(c) {
   } finally { for (const k of ["jump", "sneak"]) bot.setControlState(k, false); }
   // down the same way: the block under the feet, one by one
   for (let k = 0; k < HIGH + 6 && c.nav.feet().y > base.y; k++) {
+    const p = bot.entity.position;
+    // leaning over the edge the body misses the next block and falls all the way
+    if (Math.hypot(p.x - base.x - 0.5, p.z - base.z - 0.5) > 0.2) { bot.setControlState("sneak", true); await c.nav.center(); }
     const f = c.nav.feet();
-    if (!(await act.dig(new Vec3(f.x, f.y - 1, f.z)))) break;
+    // the sun does nothing to a husk or a creeper: from here the arm reaches them and they do not reach the bot
+    if (f.y - base.y <= 3) await c.survive.above();
+    if (f.x !== base.x || f.z !== base.z || !(await act.dig(new Vec3(f.x, f.y - 1, f.z)))) break;
     for (let t = 0; t < 12 && !(bot.entity.onGround && t > 2); t++) await c.tick();
   }
+  bot.setControlState("sneak", false);
   c.journal.log("camp", { pos: c.where(), time: time(c), down: true, hp: +bot.health.toFixed(1) });
   return true;
 }

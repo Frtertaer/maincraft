@@ -335,6 +335,17 @@ export class Survive {
     }
     return false;
   }
+  /** On top of a pillar: whoever stands at its foot is hit from above until nobody is left within reach. */
+  async above(limit = 5000) {
+    const c = this.ctx, t0 = c.ticks;
+    let last = c.ticks, hits = 0;
+    while (c.ticks - t0 < limit && c.ticks - last < 100) {
+      const list = this.hostiles(7).filter((x) => !x.k.shoots && x.e.position.y < c.bot.entity.position.y - 1.9);
+      if (!list.length) break;
+      if (list.some((x) => this.gap(x.e) <= 2.9) && (await this.blow())) { last = c.ticks; hits++; } else await c.tick(2);
+    }
+    if (hits) c.journal.log("survive", { what: "above", hits, ticks: c.ticks - t0, hp: +c.bot.health.toFixed(1), left: this.hostiles(7).length });
+  }
   charge(weapon) { const n = weapon?.name ?? ""; return /sword/.test(n) ? 13 : /_axe/.test(n) ? 22 : /pickaxe/.test(n) ? 17 : 10; }
 
   /** Melee with the full attack cooldown, shield up between the blows, always at the one that is closest. */
@@ -492,9 +503,12 @@ export class Survive {
     const target = { done: (x, y, z) => far(x, z) >= 17 && dry(x, y, z), h: (x, y, z) => Math.max(0, 17 - far(x, z)) * 4 };
     // the alarms are off in here, and "surface" tells the guard that somebody looks after the air: nobody did, and one drowned on the way to dry land
     let went = false;
+    // a drowned at the heels: that comes first, the alarms are off in here
+    const hp = c.bot.health, bitten = () => c.bot.health < hp - 1.5 && this.hostiles(6).length > 0;
     for (let k = 0; k < 5 && !went; k++) {
       this.step = "dry";
-      went = await c.nav.go(target, k % 2 ? { mode: "mole", timeout: 1500, stall: 400, soft: true, plan: { maxNodes: 40000 } } : { timeout: 900, stall: 300, soft: true, plan: { maxNodes: 30000, swim: 8, dive: 60 } });
+      went = await c.nav.go(target, k % 2 ? { mode: "mole", timeout: 1500, stall: 400, soft: true, until: bitten, plan: { maxNodes: 40000 } } : { timeout: 900, stall: 300, soft: true, until: bitten, plan: { maxNodes: 30000, swim: 8, dive: 60 } });
+      if (bitten()) { went = false; break; }
       if ((c.bot.oxygenLevel ?? 20) < 14 && this.headWet() && !(await this.up())) break;
     }
     c.journal.log("survive", { what: "dry", ok: !!went, from: [Math.round(x0), Math.round(z0)], at: c.where() });
