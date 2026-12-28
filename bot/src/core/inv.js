@@ -153,12 +153,23 @@ export class Inv {
   async room(n = 1) {
     if (this.freeSlots() >= n || (await this.tidy({ keepFree: n }))) return true;
     for (let guard = 0; guard < 6 && this.freeSlots() < n; guard++) {
-      const least = this.rubble(true) ?? this.items.filter((i) => LEAST.test(i.name)).sort((a, b) => a.count - b.count)[0];
+      const least = this.least();
       if (!least) return false;
       await this.toss(least);
       await this.ctx.tick(2);
     }
     return this.freeSlots() >= n;
+  }
+  /**
+   * What goes when nothing in the bag is rubble. The stone for pickaxes was rubble too, and when the netherrack had run out the only one: seventy-four
+   * stones flew out for a slot, and the bot with forty logs went home because it had no stone.
+   */
+  least() {
+    const small = (l) => l.sort((a, b) => a.count - b.count)[0], tool = this.count(TOOLSTONE), wood = this.items.filter((i) => WOOD.test(i.name) || /_(stem|hyphae)$/.test(i.name));
+    const r = this.rubble(true), spare = r && !(TOOLSTONE.includes(r.name) && tool <= 160);
+    return (spare ? r : null) ?? small(this.items.filter((i) => LEAST.test(i.name)))
+      ?? (wood.reduce((s, i) => s + i.count * (/_planks$/.test(i.name) ? 1 : 4), 0) > 80 ? small(wood) : null)
+      ?? small(this.items.filter((i) => i.name === "coal" && this.count("coal") - i.count >= 16)) ?? (this.freeSlots() < 1 ? r : null);
   }
   /** Worn stone pickaxes beyond three and stations beyond what is ever used at once. */
   spare() {

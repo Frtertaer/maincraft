@@ -25,3 +25,10 @@ test("nothing but useful things: the rubble goes, the kit stays", async () => {
   assert.equal(await inv.room(3), true);
   assert.ok(inv.count("cobblestone") >= 128 && inv.has("oak_log", 14) && inv.has("cooked_beef", 9) && inv.has("bow"));
 });
+test("the stone for pickaxes is no rubble: spare wood goes before it", async () => {
+  const { inv } = bag([...KIT, ["birch_log", 12], ["spruce_log", 16], ["crimson_stem", 8], ["cobblestone", 10], ...Array.from({ length: 5 }, () => ["stone_pickaxe", 1]), ["iron_helmet", 1], ["cooked_porkchop", 8], ["cooked_mutton", 8], ["cooked_chicken", 8], ["bow", 1], ["ender_pearl", 2], ["blaze_rod", 2], ["diamond", 1], ["stone_axe", 1]]);
+  assert.equal(inv.freeSlots(), 0);
+  assert.equal(await inv.room(2), true);
+  assert.ok(inv.count("cobblestone") === 74, String(inv.count("cobblestone")));
+  assert.ok(inv.count(/_log$|_stem$/) >= 14);
+});
