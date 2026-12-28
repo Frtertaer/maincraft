@@ -131,7 +131,9 @@ export class Nav {
     const bare = mode === "mole" && c.survive.bare();
     this.mode = mode;
     const lost = () => !r.ok && /^no-(path|progress)$/.test(r.reason);
-    let r = await run(bare ? SOLID : {}, bare ? 1 : tries);
+    // two throws of a trident kill whoever has no iron on: a river is walked round as long as the way round is not much longer
+    const f0 = this.feet(), shy = mode === "walk" && c.survive.bare() && !this.bot.entity.isInWater && !(c.cells.refresh().at(f0.x, f0.y, f0.z) & F.WATER);
+    let r = await run(bare ? SOLID : shy ? { swim: 18 } : {}, bare ? 1 : tries);
     if (bare && !strict && lost()) r = await run(BARE);
     if (bare && !strict && !soft && lost()) r = await run({});
     this.mode = null;

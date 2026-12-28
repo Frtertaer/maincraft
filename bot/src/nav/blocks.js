@@ -139,7 +139,7 @@ export class Grid {
     if (a & F.LOW) return true;
     const g = this.f(x, y - 1, z);
     // песок и гравий над пустотой держатся, пока рядом ничего не тронули, а бот как раз копает рядом
-    return !!(a & F.PASS) && !!(g & F.STAND) && !(g & F.FALL && this.f(x, y - 2, z) & F.PASS);
+    return !!(a & F.PASS) && !!(g & F.STAND) && !(g & F.FALL && hangs(this, x, y - 1, z));
   }
 
   /** Высота ног, если стоять в этой клетке. */
@@ -199,4 +199,10 @@ export function buildCount(bot) {
   let n = 0, stone = 0;
   for (const i of bot.inventory.items()) if (BUILD.test(i.name) && !(bot.reserve && /_planks$/.test(i.name))) { n += i.count; if (/^(cobblestone|cobbled_deepslate|blackstone)$/.test(i.name)) stone += i.count; }
   return n - Math.min(bot.reserve ?? 0, stone);
+}
+
+/** Sand or gravel at this cell, and the whole heap of it, lies on nothing. */
+export function hangs(g, x, y, z) {
+  for (let n = 0; n < 24; n += 1) { const f = g.f(x, y - 1 - n, z); if (f & F.PASS) return true; if (!(f & F.FALL)) return false; }
+  return false;
 }

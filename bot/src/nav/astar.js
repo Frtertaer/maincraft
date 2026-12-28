@@ -1,6 +1,6 @@
 // Поиск пути по вокселям: ходьба, подъём, спуск, копание, мост, столб, плавание, прыжок через щель.
 // Цена шага — игровые тики. Если цель дальше загруженных чанков, возвращается лучший путь к краю известного.
-import { F, Grid, Tools, buildCount } from "./blocks.js";
+import { F, Grid, Tools, buildCount, hangs } from "./blocks.js";
 
 export const M = { START: 0, WALK: 1, UP: 2, DROP: 3, DIAG: 4, PILLAR: 5, DOWN: 6, SWIM: 7, SWIM_UP: 8, SWIM_DOWN: 9, BRIDGE: 10, JUMP: 11, STEP_PLACE: 12 };
 export const MNAME = Object.fromEntries(Object.entries(M).map(([k, v]) => [v, k.toLowerCase()]));
@@ -223,7 +223,7 @@ export async function findPath(bot, start, goal, opts = {}) {
   let n = 0;
   let slice = performance.now();
   // sand or gravel over a hole is no floor: it comes down with the first block dug beside it, and the bot after it
-  const ground = (x, y, z) => { const f = g.f(x, y, z); return f & F.FALL && f & F.STAND && g.f(x, y - 1, z) & F.PASS ? f & ~F.STAND : f; };
+  const ground = (x, y, z) => { const f = g.f(x, y, z); return f & F.FALL && f & F.STAND && hangs(g, x, y, z) ? f & ~F.STAND : f; };
   let reason = "exhausted";
   while (open.size) {
     const i = open.pop();

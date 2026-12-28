@@ -1,7 +1,7 @@
 // Исполнитель пути: тик за тиком жмёт клавиши, копает и ставит блоки по дороге.
 // Только обычные действия игрока: управление через setControlState, взгляд, копание, установка.
 import { Vec3 } from "vec3";
-import { F, Grid, Tools, BUILD, buildCount } from "./blocks.js";
+import { F, Grid, Tools, BUILD, buildCount, hangs } from "./blocks.js";
 import { M, MNAME } from "./astar.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -494,7 +494,7 @@ export class Walker {
     const sides = g.f(a.x + 1, a.y - 1, a.z) | g.f(a.x - 1, a.y - 1, a.z) | g.f(a.x, a.y - 1, a.z + 1) | g.f(a.x, a.y - 1, a.z - 1) | g.f(a.x, a.y - 2, a.z);
     if (sides & F.LAVA) return { ok: false, reason: "lava" };
     // what lies under the floor now, not when the way was planned: four fell to their death through a thin or a hanging one
-    const holds = (y) => { const f = g.f(a.x, y, a.z); return f & (F.STAND | F.WATER) && !(f & F.FALL && g.f(a.x, y - 1, a.z) & F.PASS); };
+    const holds = (y) => { const f = g.f(a.x, y, a.z); return f & (F.STAND | F.WATER) && !(f & F.FALL && hangs(g, a.x, y, a.z)); };
     let deep = 2;
     while (deep <= 5 && !holds(a.y - deep)) deep += 1;
     if (deep > Math.max(4, a.y - b.y + 1)) return { ok: false, reason: "hollow" };

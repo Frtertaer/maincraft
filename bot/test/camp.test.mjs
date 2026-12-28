@@ -32,7 +32,7 @@ test("a search in an even desert does not go round in circles", () => {
 });
 
 test("gravel hanging over a cave is no floor", async () => {
-  const world = (x, y, z) => ((x === 0 || x === 1) && z === 0 && (y === 0 || y === 1) ? "air" : y === -1 && x >= 2 && x <= 4 && Math.abs(z) <= 2 ? "gravel" : y < -1 && y > -12 && x >= 2 && x <= 4 && Math.abs(z) <= 2 ? "air" : "stone");
+  const world = (x, y, z) => ((x === 0 || x === 1) && z === 0 && (y === 0 || y === 1) ? "air" : y <= -1 && y >= -3 && x >= 2 && x <= 4 && Math.abs(z) <= 2 ? "gravel" : y < -3 && y > -12 && x >= 2 && x <= 4 && Math.abs(z) <= 2 ? "air" : "stone");
   const r = await findPath(fakeBot(world, { items: TOOLS }), { x: 0, y: 0, z: 0 }, goalXZ(8, 0, 1), { weight: 1, maxNodes: 60000, maxMs: 20000 });
   assert.equal(r.ok, true, r.reason);
   assert.ok(!r.path.some((p) => p.y === 0 && p.x >= 2 && p.x <= 4 && Math.abs(p.z) <= 2), "walks on hanging gravel");
