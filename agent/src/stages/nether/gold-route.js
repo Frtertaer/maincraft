@@ -1,5 +1,5 @@
 import { inventoryCounts, normalizeName } from "../../planner/snapshot.js";
-import { blockAt } from "./tunnel-recovery.js";
+import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js";
 
 const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -75,7 +75,7 @@ export function updateShelfProgress(course, me, goldTotal, now) {
   const anchor = course.shelfProgress;
   if (!anchor || Math.hypot(me.x - anchor.x, me.z - anchor.z) >= 8 || goldTotal > anchor.lastGold) {
     if (anchor && goldTotal > anchor.lastGold) course.goldTunnelProgress = null;
-    if (anchor && goldTotal > anchor.lastGold) course.clusterFails = [];
+    if (anchor && goldTotal > anchor.lastGold) course.clusterFails = []; if (anchor && goldTotal > anchor.lastGold) course.macroStall = null;
     course.shelfProgress = { x: me.x, y: me.y, z: me.z, at: now, steps: anchor ? 0 : 1, lastGold: goldTotal };
     if (anchor) course.goldScoutTimeouts = 0;
   } else {
@@ -110,7 +110,7 @@ export function recordScoutMove(bot, course, slot, result, zeroMove, end, now = 
   if (zeroMove || (!result?.ok && /pathfinder[ _-]*timeout|no[ _-]*path/i.test(`${result?.message} ${result?.reason}`))) {
     banScoutBearing(course, slot, now);
     course.goldScoutTimeouts = (course.goldScoutTimeouts || 0) + 1;
-  }
+    if (zeroMove || !result?.ok) recordMacroStall(course, end || anchor || {}, "gold-scout", now);  }
   course.bearing = nextUnbannedBearing(course, slot + 1, now);
   if (end && Math.hypot(end.x - anchor.x, end.z - anchor.z) >= 8) updateShelfProgress(course, end, scoutGoldTotal(bot), now);
 }
@@ -179,10 +179,10 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
 export function recordGoldTunnel(course, target, before, bot, result, now) {
   const after = bot.entity.position;
   if (!target || scoutGoldTotal(bot) > course.shelfProgress.lastGold) {
-    course.goldTunnelProgress = null; course.clusterFails = [];
+    course.goldTunnelProgress = null; course.clusterFails = []; course.macroStall = null;
     return;
   }
-  const key = cellKey(target), dist = distance(after, target);
+  const key = cellKey(target), dist = distance(after, target); if (result?.carved >= 1) noteMacroCarve(course, after, result.carved, now);
   if (course.goldTunnelProgress?.key !== key) {
     course.goldTunnelProgress = { key, best: distance(before, target), stalls: 0 };
   }

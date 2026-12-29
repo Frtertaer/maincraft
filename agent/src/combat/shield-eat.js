@@ -523,33 +523,33 @@ export function installShieldEat(proto) {
     // Never trade the shield for a bite under trident fire: the consume takes
     // ~2s and the next throw lands inside it (run #8 ate at hp 5.6 with a
     // drowned at 9.5m; using went 1->0 before the killing trident).
-    if (bot.inventory?.slots?.[45]?.name === "shield" && (this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now) || this._incomingTrident(TRIDENT_REACT_RANGE))) return false;
-    if (!opts.covered && bot.inventory?.slots?.[45]?.name === "shield" && this._shieldMeleeHold()) return false;
-    if (!opts.covered && this._shieldThreat(4.5)?.name === "drowned") return false;
-    if (!opts.covered) {
+    const hp = Number(bot.health), food = Number(bot.food);
+    const magmaInfo = !opts.covered && this._inNether() ? magmaMeleeInfo(this, 8) : null;
+    const shieldUp = bot.inventory?.slots?.[45]?.name === "shield";
+    const magmaNormal = shieldUp ? (hp <= 13 || (hp <= 15 && food <= 17)) : hp <= 12;
+    const magmaNearOk = !!magmaInfo && (magmaInfo.nearest >= 2.6 || hp <= (shieldUp ? 8 : 7));
+    const magmaSafeEat = !!magmaInfo?.only && food < 20 && magmaInfo.hasFood && magmaNormal && magmaNearOk && !this._incomingProjectile(12);
+    if (shieldUp && (this._rangedDrownedThreat(TRIDENT_REACT_RANGE, now) || this._incomingTrident(TRIDENT_REACT_RANGE))) return false;
+    if (!opts.covered && !magmaSafeEat && shieldUp && this._shieldMeleeHold()) return false;
+    if (!opts.covered && !magmaSafeEat && this._shieldThreat(4.5)?.name === "drowned") return false;
+    if (!opts.covered && !magmaSafeEat) {
       // m2b26 P0-2: no unprotected bite with any close melee (or diving phantom).
       const dive = this._divingPhantom();
       const diveNear = !!dive?.position && dive.position.distanceTo(bot.entity.position) <= 4.5;
       if (this._groundMeleeContact(4.5) || diveNear) return false;
     }
-    const criticalNetherEat = this._inNether() && Number(bot.health ?? 20) <= 15 && Number(bot.food ?? 20) <= 17;
-    if (this._inNether() && !opts.covered && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
-    if (this._inNether() && !opts.covered && criticalNetherEat) {
+    const criticalNetherEat = this._inNether() && hp <= 15 && food <= 17;
+    if (this._inNether() && !opts.covered && !magmaSafeEat && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
+    if (this._inNether() && !opts.covered && !magmaSafeEat && criticalNetherEat) {
       const openMelee = this._closeMeleeThreats(8).some((t) => {
         if (!(t?.d <= 2.2)) return false;
-        try {
-          return hasLosTo(bot, t.e?.position || t.position);
-        } catch {
-          return true;
-        }
+        try { return hasLosTo(bot, t.e?.position || t.position); } catch { return true; }
       });
       if (openMelee || this._closeVisibleBlaze(2.2) || this._incomingProjectile(12)) return false;
     }
     if (this._eatLockActive(now)) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
-    const hp = Number(bot.health);
-    const food = Number(bot.food);
     if (!force && hp > this.cfg.eatBelowHealth && food > this.cfg.eatBelowFood) return false;
     // `want` pins the bite (the edge-hold's cooked_porkchop) instead of
     // letting the pick order burn a golden apple meant for a boss
@@ -694,4 +694,25 @@ export function installShieldEat(proto) {
     }
   }
   });
+}
+
+function magmaMeleeInfo(self, radius = 8) {
+  const bot = self.bot, me = bot?.entity?.position;
+  if (!me) return null;
+  let nearest = Infinity, other = false;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue;
+    if (Number(e.health ?? e.hp ?? 20) <= 0) continue;
+    const name = self._mobName(e), d = e.position.distanceTo(me);
+    if (!Number.isFinite(d) || d > radius) continue;
+    const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    if (name === "magma_cube") { if (dy <= 3.5 && d < nearest) nearest = d; continue; }
+    if (name === "zombified_piglin" || dy > 4) continue;
+    if (name === "piglin" && !self._isHostile(e)) continue;
+    if (name === "phantom" || name === "blaze" || EXPLODER.has(name) || isBossMobName(name)) { other = true; continue; }
+    if (!(self._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name))) continue;
+    other = true;
+  }
+  if (!Number.isFinite(nearest)) return null;
+  return { nearest, only: !other, food: Number(bot.food ?? 20), hasFood: !!pickBestFood(bot) };
 }

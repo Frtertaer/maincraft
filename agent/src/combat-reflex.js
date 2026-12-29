@@ -47,7 +47,7 @@ class CombatReflex {
     this._blockSince = 0;
     this._cubeBusy = false;
     this._cubeCoverUntil = 0;
-    this._magmaSneakOff = null;
+    this._magmaSneakOff = null; this._lastShieldPierceAt = 0;
     this._aggroPiglins = new Map();
     this._piglinSwingAt = new Map();
     this._stats = {
@@ -314,7 +314,7 @@ class CombatReflex {
         // fire ticks hurt every second — engaging on them turns a burn
         // into a blind chase across the lava that lit it
         if (!this._burning()) this.engage({ holdMs: this.cfg.holdMsAfterHit * 2 });
-        if (!this._closeMeleeThreats(8).length && !this._closeVisibleBlaze(3.4)) void this._tryEat(true);
+        const closeMelee = this._closeMeleeThreats(8), magmaOnly = !closeMelee.length && this._inNether() && !!this._hostileContactWithin(8, "magma_cube"); if ((!closeMelee.length || magmaOnly) && !this._closeVisibleBlaze(3.4)) void this._tryEat(true);
       }
     };
     this.bot.on("entityHurt", this._onHurt);

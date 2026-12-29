@@ -175,8 +175,8 @@ export function installMagmaBurn(proto) {
     } catch {}
     return this._magmaCloseCounter(target, dist, now);
   },
-  async _magmaCloseCounter(target, dist, now, prepareOnly = false) {
-    const bot = this.bot;
+  async _magmaCloseCounter(target, dist, now, prepareOnly = false) { const bot = this.bot;
+    await magmaPreCounter(this, target, dist, now, prepareOnly);
     if (!(await prepareMagmaCounter(this, target, dist)) || prepareOnly) return false;
     if (!Number.isFinite(dist) || this._eatLockActive() || !this._preparedMutationValid()) return false;
     this._faceThreat(target.position, "magma_cube");
@@ -562,7 +562,8 @@ function safeCombatCell(bot, p) {
 function chooseMagmaRetreat(self, target) {
   const bot = self.bot;
   const jump = isMagmaOverheadThreat(bot, target);
-  const step = pickSafeCombatStep(bot, target, jump);
+  const pierce = Date.now() - Number(self._lastShieldPierceAt || 0) <= 4000;
+  const step = pickSafeCombatStep(bot, target, jump, { pierce, lowHp: Number(bot.health) <= 12 });
   if (!step || jump || needsMagmaFoodSpace(bot, target)) return step;
   // Open ground still permits breaking contact in one goal. Keep the short
   // step if the longer route would take us onto a more exposed shelf.
@@ -589,12 +590,13 @@ function guardMagmaRetreat(move) {
   };
 }
 
-function pickSafeCombatStep(bot, target, preferLateral) {
+function pickSafeCombatStep(bot, target, preferLateral, opts = {}) {
   const me = bot?.entity?.position, tp = target?.position;
   if (!me || !tp || !bot.blockAt) return null;
   const p = me.floored(), tx = tp.x - me.x, tz = tp.z - me.z;
   const horizontal = Math.hypot(tx, tz);
   const needSpace = needsMagmaFoodSpace(bot, target);
+  const alert = opts.pierce === true || opts.lowHp === true;
   const cells = new Map();
   const support = (x, z) => {
     const key = x * 5 + z;
@@ -625,7 +627,12 @@ function pickSafeCombatStep(bot, target, preferLateral) {
       const rim = hasCliffDropRisk(bot, q.x, q.y, q.z);
       const lateral = preferLateral && horizontal ? 1 + dot / (horizontal * Math.hypot(dx, dz)) : 0;
       const shortOfFoodRange = needSpace && Math.hypot(distance, tp.y - me.y) < 2.6;
-      const score = distance + 2 * solid + 3 * lateral - (rim ? 16 : 0) - (shortOfFoodRange ? 4 : 0);
+      const cover = cellCover(bot, q);
+      const coverBonus = alert ? cover.walls * 1.2 + cover.roof * 6 : cover.walls * 0.3 + cover.roof * 1.5;
+      const dropPenalty = cover.drops * (alert ? 1.4 : 0.9);
+      const farBonus = alert && Math.hypot(distance, tp.y - me.y) >= 3 ? 4 : 0;
+      const score = (alert ? 1.7 : 1) * distance + 2 * solid + 3 * lateral + coverBonus + farBonus -
+        (rim ? 16 : 0) - dropPenalty - (shortOfFoodRange ? (alert ? 9 : 4) : 0);
       if (score > bestScore) {
         best = q;
         bestScore = score;
@@ -633,4 +640,71 @@ function pickSafeCombatStep(bot, target, preferLateral) {
     }
   }
   return best;
+}
+
+function magmaMeleeInfo(self, radius = 8) {
+  const bot = self.bot, me = bot?.entity?.position;
+  if (!me) return null;
+  let nearest = Infinity, other = false;
+  for (const e of Object.values(bot.entities || {})) {
+    if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue;
+    if (Number(e.health ?? e.hp ?? 20) <= 0) continue;
+    const name = self._mobName(e), d = e.position.distanceTo(me);
+    if (!Number.isFinite(d) || d > radius) continue;
+    const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    if (name === "magma_cube") { if (dy <= 3.5 && d < nearest) nearest = d; continue; }
+    if (name === "zombified_piglin" || dy > 4) continue;
+    if (name === "piglin" && !self._isHostile(e)) continue;
+    if (name === "phantom" || name === "blaze" || name === "creeper") { other = true; continue; }
+    if (!(self._isHostile(e) || e.kind === "Hostile mobs")) continue;
+    other = true;
+  }
+  if (!Number.isFinite(nearest)) return null;
+  return { nearest, only: !other, food: Number(bot.food ?? 20), hasFood: !!pickBestFood(bot) };
+}
+
+function hasSolidCeiling(bot) {
+  const me = bot?.entity?.position;
+  if (!me || !bot.blockAt) return false;
+  const b = bot.blockAt(new Vec3(Math.floor(me.x), Math.floor(me.y) + 2, Math.floor(me.z)));
+  return !!b && fullBlock(b) && !hotBlockName(b.name);
+}
+
+function cellCover(bot, p) {
+  const at = (dx, dy, dz) => bot.blockAt(new Vec3(Math.floor(p.x) + dx, Math.floor(p.y) + dy, Math.floor(p.z) + dz));
+  let walls = 0;
+  for (const [dx, dz] of SIDES) for (const dy of [0, 1]) {
+    const b = at(dx, dy, dz);
+    if (fullBlock(b) && !hotBlockName(b.name)) walls++;
+  }
+  const roofB = at(0, 2, 0);
+  const roof = fullBlock(roofB) && !hotBlockName(roofB.name) ? 1 : 0;
+  let drops = 0;
+  for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+    const d = Math.hypot(dx, dz);
+    if (d < 0.5 || d > 3.01) continue;
+    const f1 = at(dx, -1, dz), f2 = at(dx, -2, dz);
+    if (!f1 || !fullBlock(f1) || hotBlockName(f1.name) || !f2 || hotBlockName(f2.name)) drops++;
+  }
+  return { walls, roof, drops };
+}
+
+async function magmaPreCounter(self, target, dist, now, prepareOnly) {
+  const bot = self.bot, me = bot?.entity?.position;
+  if (!me || !target?.position || !self._inNether?.() || self._mobName(target) !== "magma_cube") return;
+  const hp = Number(bot.health ?? 20), d = target.position.distanceTo(me);
+  const shieldUpAt = Math.max(Number(self._shieldUpAt || 0), Number(self._blockSince || 0));
+  const upAgeMs = self._blocking && shieldUpAt > 0 ? now - shieldUpAt : 0;
+  const hurtAt = Math.max(Number(self._lastHurtAt || 0), Number(bot._lastHurtAt || 0), Number(bot._lastMobHurt?.at || 0));
+  if (upAgeMs >= 400 && hurtAt > 0 && now - hurtAt <= 800 && d <= 4.5) self._lastShieldPierceAt = now;
+  if (hp <= 12 && d <= 4.5 && !hasSolidCeiling(bot)) self._lastShieldPierceAt = now;
+  if (prepareOnly || self._eatLockActive(now)) return;
+  const pack = magmaMeleeInfo(self, 8), food = Number(bot.food ?? 20), shieldUp = bot.inventory?.slots?.[45]?.name === "shield";
+  const win = shieldUp ? (hp <= 13 || (hp <= 15 && food <= 17)) : hp <= 12;
+  if (!pack?.only || food >= 20 || !win) return;
+  if (hp <= 8 && d < 2.6) {
+    const step = pickSafeCombatStep(bot, target, isMagmaOverheadThreat(bot, target), { pierce: true, lowHp: true });
+    if (step) self._chaseGoal(new goals.GoalNear(step.x, step.y, step.z, 0));
+  }
+  await self._tryEat(true);
 }
