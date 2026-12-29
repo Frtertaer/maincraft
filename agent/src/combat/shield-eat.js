@@ -239,7 +239,7 @@ export function installShieldEat(proto) {
   _hasShieldSpare() { return (this.bot?.inventory?.items?.() || []).some((i) => i?.name === "shield"); },
   _reconcileBrokenShield() {
     const bot = this.bot; if (!bot || bot.inventory?.slots?.[45]?.name === "shield" || this._hasShieldSpare()) return false;
-    if (!this._blocking && bot._shieldUseActive !== true && bot.usingHeldItem !== true) return false;
+    if (!this._blocking && (this._eatLockActive() || (bot._shieldUseActive !== true && bot.usingHeldItem !== true))) return false;
     if (this._blocking) this._stopBlock(); else deactivateShieldUse(bot); return true;
   },
   _threatStillLive(threat, radius = 4.5) {
@@ -441,7 +441,7 @@ export function installShieldEat(proto) {
     const hurtByThis = e?.id != null && bot?._lastMobHurt?.id === e.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
     const dive = this._divingPhantom();
     if (dive?.position && dive.position.distanceTo(bot.entity.position) <= 4.5) return true;
-    if (Number.isFinite(d) && d <= 3.6 && hp <= 8) return true;
+    if (this._mobName(e) === "magma_cube" && this._inNether()) return false; if (Number.isFinite(d) && d <= 3.6 && hp <= 8) return true;
     if ((threat?.name === "drowned" || this._mobName(e) === "drowned") && Number.isFinite(d) && d <= 4.5 && (freshHurt || hurtByThis || hp <= 8)) return true;
     // m2b26 P0-2: any close melee contact cancels an in-flight bite.
     if (this._groundMeleeContact(4.5)) return true;
