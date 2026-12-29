@@ -1,6 +1,7 @@
 import { executeAction } from "../../actions.js";
 import { mostWornStonePickaxe, toolRemainingUses } from "../../core/equip.js";
 import { awaitCraftSlotGain, craftEquipmentItem, dropJunkIfNeeded } from "./equipment.js";
+import { tableDrop, tableStep } from "./tunnel-recovery.js";
 import { controlled } from "../../planner/control.js";
 import { acted } from "../../planner/stage.js";
 import { countExact, inventoryCounts, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
@@ -95,16 +96,38 @@ const singleCraftControl = {
 };
 
 async function reclaimCraftingTable(bot, ctx, pos) {
-  const pick = mostWornStonePickaxe(bot);
-  if (!pick) return;
+  const guard = fn => controlled(ctx.control, ctx.token, fn);
+  const run = action => (ctx.executeAction || executeAction)(bot, action, ctx.mcData);
+  const step = (target, pickup) => guard(() => tableStep(bot, ctx, target, pickup, run));
+  const inReach = () => {
+    const p = bot.entity?.position;
+    if (!p || Math.hypot(p.x - pos.x, p.y - pos.y, p.z - pos.z) > 3.8) return false;
+    return Math.hypot(p.x - pos.x - 0.5, p.y - pos.y - 0.5, p.z - pos.z - 0.5) <= 3.8;
+  };
+  if (!inReach() && (!await step(pos, false) || !inReach())) return false;
+  const tool = mostWornStonePickaxe(bot) || invItems(bot).find(it =>
+    /^(stone|wooden)_axe$/.test(itemName(it)) && toolRemainingUses(it) > 0);
+  if (tool) await guard(() => bot.equip(tool, "hand"));
+  if (bot.heldItem && (!tool || itemName(bot.heldItem) !== itemName(tool))) {
+    if (bot.unequip) await guard(() => bot.unequip("hand"));
+    if (bot.heldItem) {
+      const empty = bot.inventory?.slots?.findIndex((it, i) => i >= 36 && i < 45 && !it) ?? -1;
+      const safe = invItems(bot).find(it => !/_(pickaxe|axe|sword|hoe|shovel)$/.test(itemName(it)));
+      if (empty >= 0 && bot.setQuickBarSlot) await guard(() => bot.setQuickBarSlot(empty - 36));
+      else if (safe) await guard(() => bot.equip(safe, "hand"));
+    }
+  }
   const before = countExact(bot, "crafting_table");
-  await controlled(ctx.control, ctx.token, () => bot.equip(pick, "hand"));
-  const dug = await controlled(ctx.control, ctx.token, () => {
-    if (itemName(blockAt(bot, pos.x, pos.y, pos.z)) !== "crafting_table") return;
-    if (itemName(bot.heldItem) !== "stone_pickaxe" || !(toolRemainingUses(bot.heldItem) > 0)) return;
-    return (ctx.executeAction || executeAction)(bot, { type: "dig", ...pos, timeoutMs: 9000 }, ctx.mcData);
+  const dug = await guard(() => {
+    if (!inReach() || itemName(blockAt(bot, pos.x, pos.y, pos.z)) !== "crafting_table") return;
+    const held = bot.heldItem;
+    if (itemName(held) === "iron_pickaxe") return;
+    if (held && tool && (itemName(held) !== itemName(tool) || toolRemainingUses(held) <= 0)) return;
+    return run({ type: "dig", ...pos, timeoutMs: 9000 });
   });
-  if (dug?.ok) await awaitCraftSlotGain(bot, "crafting_table", before, 1200);
+  if (!dug?.ok) return false;
+  if (countExact(bot, "crafting_table") <= before) await step(tableDrop(bot, pos), true);
+  return await awaitCraftSlotGain(bot, "crafting_table", before, 1500) > 0;
 }
 
 /** Safe Nether-local stone_pickaxe recraft. Never touches the Overworld. */
@@ -151,18 +174,21 @@ export async function ensureNetherStonePickStep(bot, ctx) {
       if (!pos || !countName(invItems(bot), "crafting_table")) return markPickCraftFail(state);
       const action = { type: "place", item: "crafting_table", ...pos, face: "top" };
       const result = await controlled(ctx.control, ctx.token, () => (ctx.executeAction || executeAction)(bot, action, ctx.mcData));
-      if (!result?.ok || !hasNearbyTable(bot) || itemName(blockAt(bot, pos.x, pos.y, pos.z)) !== "crafting_table") {
-        return markPickCraftFail(state);
-      }
-      placed = pos;
+      if (itemName(blockAt(bot, pos.x, pos.y, pos.z)) === "crafting_table") placed = pos;
+      if (!result?.ok || !placed || !hasNearbyTable(bot)) return markPickCraftFail(state);
     }
     await craft("stone_pickaxe", targetCount);
   } catch {
     return markPickCraftFail(state);
   } finally {
-    if (placed) await reclaimCraftingTable(bot, ctx, placed).catch(() => {});
-    if (hadLock) bot._toolLock = prevLock;
-    else delete bot._toolLock;
+    try {
+      if (placed && !await reclaimCraftingTable(bot, ctx, placed)) ctx.log?.("[nether] crafting_table not recovered");
+    } catch (err) {
+      ctx.log?.(`[nether] crafting_table reclaim failed: ${err.message}`);
+    } finally {
+      if (hadLock) bot._toolLock = prevLock;
+      else delete bot._toolLock;
+    }
   }
 
   if (mostWornStonePickaxe(bot)) {

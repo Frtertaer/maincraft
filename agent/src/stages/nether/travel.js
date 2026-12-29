@@ -4,6 +4,7 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
+import { abyssExposure, SCOUT_CARVE_RE } from "./tunnel-recovery.js";
 import { tunnelEscapeStep } from "./tunnel-escape.js";
 
 const FORTRESS_BLOCK_RE = /^nether_brick/;
@@ -160,10 +161,14 @@ export function nearestSafePassableCell(bot, pos, radius = 3) {
   return out[0] || null;
 }
 
-const SCOUT_CARVE_RE = /^(netherrack|basalt|smooth_basalt|blackstone|polished_blackstone|nether_bricks|chiseled_nether_bricks|cracked_nether_bricks)$/, SCOUT_HAZARD_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|gravel|sand|red_sand|suspicious_gravel|suspicious_sand|nether_portal|bedrock|barrier)$/;
+const SCOUT_HAZARD_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|gravel|sand|red_sand|suspicious_gravel|suspicious_sand|nether_portal|bedrock|barrier)$/;
+function scoutAbyss(bot, base, dx, dz) {
+  return abyssExposure(bot, { nx: base.x, ny: base.y, nz: base.z, dx, dz }).abyssExposure > 0;
+}
 async function carveScoutWall(bot, me, target) {
   const pick = mostWornStonePick(bot), dx = Math.sign(Number(target.x) - me.x), dz = Math.sign(Number(target.z) - me.z), base = { x: Math.floor(me.x) + dx, y: Math.floor(me.y), z: Math.floor(me.z) + dz }, unsafe = (b) => !b || SCOUT_HAZARD_RE.test(normalizeName(b.name));
   if (!pick || (!dx && !dz) || typeof bot?.dig !== "function") return 0;
+  if (scoutAbyss(bot, base, dx, dz)) return 0;
   const foot = base, head = { x: base.x, y: base.y + 1, z: base.z }, carve = [];
   for (const c of [foot, head]) {
     const b = blockAt(bot, c.x, c.y, c.z), name = normalizeName(b?.name), reachable = Math.hypot(c.x + 0.5 - me.x, c.y + 0.5 - (me.y + 1.62), c.z + 0.5 - me.z) <= 4.2;
@@ -204,7 +209,7 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
   const solidSafe = (b) => !!b && b.boundingBox === "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name));
   const openSafe = (b) => !(b && b.boundingBox === "block") && !(b && SCOUT_HAZARD_RE.test(normalizeName(b.name)));
   const stand = (x, y, z) => solidSafe(blockAt(bot, x, y - 1, z)) && openSafe(blockAt(bot, x, y, z)) && openSafe(blockAt(bot, x, y + 1, z));
-  const seen = new Set([`${sx},${sy},${sz}`]), queue = [{ x: sx, y: sy, z: sz }], cells = [];
+  const seen = new Set([`${sx},${sy},${sz}`]), queue = [{ x: sx, y: sy, z: sz, bfsDist: 0 }], cells = [];
   let qi = 0, reached = false;
   while (qi < queue.length && cells.length < maxNodes) {
     const c = queue[qi++]; cells.push(c);
@@ -213,7 +218,7 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
       const nx = c.x + dx, ny = c.y + dy, nz = c.z + dz, key = `${nx},${ny},${nz}`;
       if (seen.has(key) || !stand(nx, ny, nz)) continue;
       if (dy === 1 && !openSafe(blockAt(bot, c.x, c.y + 2, c.z))) continue;
-      seen.add(key); queue.push({ x: nx, y: ny, z: nz });
+      seen.add(key); queue.push({ x: nx, y: ny, z: nz, bfsDist: c.bfsDist + 1 });
     }
   }
   return { reached, exhausted: !reached && qi >= queue.length, cells };
@@ -308,6 +313,8 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
       const gdx = Math.sign(Math.floor(target.x) - Math.floor(me.x)), gdz = Math.sign(Math.floor(target.z) - Math.floor(me.z));
       const gfx = Math.floor(me.x) + gdx, gfz = Math.floor(me.z) + gdz;
       frontCarve = !!(gdx || gdz) && [blockAt(bot, gfx, Math.floor(me.y), gfz), blockAt(bot, gfx, Math.floor(me.y) + 1, gfz)].some((b) => SCOUT_CARVE_RE.test(normalizeName(b?.name)));
+      // A quick horizontal carve must not bypass a safer uphill or inland exit.
+      if (frontCarve && (me.y <= 48 || scoutAbyss(bot, { x: gfx, y: Math.floor(me.y), z: gfz }, gdx, gdz))) frontCarve = false;
     }
     if (tunnelBfs.exhausted && (course.tunnelActive === true || (!frontCarve && (forced || stuckNow >= 2 || !alt)))) {
       const tunneled = await tunnelEscapeStep(bot, ctx, { me, bfs: tunnelBfs, course, forcedRelocate: forced, scoutGoto, timeoutMs, bannedGoldKeys: ctx?.state?._netherGoldStall?.bannedKeys });
