@@ -4,10 +4,9 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
-import { abyssExposure, blockAt, SCOUT_CARVE_RE } from "./tunnel-recovery.js";
+import { abyssExposure, blockAt, recordClusterFail, SCOUT_CARVE_RE } from "./tunnel-recovery.js";
 import { tunnelEscapeStep } from "./tunnel-escape.js";
 import * as goldRoute from "./gold-route.js";
-
 const FORTRESS_BLOCK_RE = /^nether_brick/;
 const EXPLORER_RING = [56, 72, 88, 112];
 
@@ -289,6 +288,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const chooseGold = () => goldScout ? goldRoute.pickTunnelGoldTarget(bot, ctx, Date.now(), course) : undefined;
   const tryTunnel = async (at, bfs, relocate, goldTarget = chooseGold()) => {
     attempted = true;
+    if (forced) recordClusterFail(course, at, null, course.tunnelDir);
     if (!bfs.exhausted) bfs = { ...scoutBfsReachable(bot, at, null, 96, ledgeLock), exhausted: true, local: true };
     const result = await tunnelEscapeStep(bot, ctx, { me: at, bfs, course, forcedRelocate: relocate, scoutGoto, timeoutMs,
       bannedGoldKeys: state._netherGoldStall?.bannedKeys, goldTarget });

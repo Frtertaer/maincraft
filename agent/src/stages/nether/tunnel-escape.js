@@ -1,5 +1,5 @@
 import {
-  CARDS, abyssExposure, anchorKey, blockAt, gotoBudgetLeft, recoverApproach, recoveryScore, safeHeadroom,
+  CARDS, abyssExposure, anchorKey, blockAt, clearClusterFails, gotoBudgetLeft, recoverApproach, recoveryScore, safeHeadroom,
 } from "./tunnel-recovery.js";
 import { acted, blocked } from "../../planner/stage.js";
 import { isNetherDimension, normalizeName } from "../../planner/snapshot.js";
@@ -161,7 +161,7 @@ export function chooseTunnelVector(bot, me, bfsCells, course, now = Date.now(), 
   const nearAbyss = cands.some(c => c.abyssExposure > 0), reorient = course?.reorientUntil > now;
   for (const cand of cands) {
     const score = scoreCandidate(bot, me, cand, course, origin, originD, gold, goldTarget != null)
-      + recoveryScore(cand, me, nearAbyss, reorient);
+      + recoveryScore(cand, me, nearAbyss, reorient, gold, course, now);
     const tie = Math.hypot(cand.anchor.x + 0.5 - me.x, cand.anchor.z + 0.5 - me.z) + cand.dy * 0.01;
     if (score > bestScore + 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && tie < bestTie - 1e-9)) {
       best = cand; bestScore = score; bestTie = tie;
@@ -308,7 +308,7 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
   if (columnPassable(bot, chosen) && typeof env.scoutGoto === "function" && gotoBudgetLeft(ctx)) {
     const dest = { x: chosen.nx + 0.5, y: chosen.ny, z: chosen.nz + 0.5 };
     const step = await env.scoutGoto(bot, ctx, dest, Math.min(timeoutMs, 2500), { range: STEP_RANGE });
-    stepped = step?.ok === true;
+    stepped = step?.ok === true; clearClusterFails(course, posOf(bot?.entity?.position) || me);
   }
   return acted(`tunnel escape carved ${carved} block(s) toward ${chosen.dx},${chosen.dz} @${chosen.nx},${chosen.ny},${chosen.nz}`, {
     phase: "tunnel-escape",

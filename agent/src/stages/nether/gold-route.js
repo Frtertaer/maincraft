@@ -9,9 +9,9 @@ function scanGold(bot, me) {
   if (!me || typeof bot?.findBlocks !== "function") return [];
   try {
     const hits = bot.findBlocks({
-      matching: b => normalizeName(b?.name) === "nether_gold_ore", maxDistance: 32, count: 64,
+      matching: b => normalizeName(b?.name) === "nether_gold_ore", maxDistance: 40, count: 128,
     });
-    return (hits || []).map(hit => hit?.position || hit).filter(p => p && distance(p, me) <= 32);
+    return (hits || []).map(hit => hit?.position || hit).filter(p => p && distance(p, me) <= 40);
   } catch {
     return [];
   }
@@ -42,6 +42,7 @@ export function syncGoldReachabilityBans(bot, ctx, bfsFn) {
   for (const ore of ores) {
     const key = cellKey(ore);
     if (fail[key] > now || memory[key] > now) continue;
+    if (normalizeName(blockAt(bot, ore.x, ore.y, ore.z)?.name) !== "nether_gold_ore") { fail[key] = memory[key] = until; masked[key] = true; continue; }
     if (Math.abs(ore.y - me.y) <= 4 && hasBfsCellNear(bfs, ore, 4.2, 3)) continue;
     fail[key] = memory[key] = until;
     masked[key] = true;
@@ -74,6 +75,7 @@ export function updateShelfProgress(course, me, goldTotal, now) {
   const anchor = course.shelfProgress;
   if (!anchor || Math.hypot(me.x - anchor.x, me.z - anchor.z) >= 8 || goldTotal > anchor.lastGold) {
     if (anchor && goldTotal > anchor.lastGold) course.goldTunnelProgress = null;
+    if (anchor && goldTotal > anchor.lastGold) course.clusterFails = [];
     course.shelfProgress = { x: me.x, y: me.y, z: me.z, at: now, steps: anchor ? 0 : 1, lastGold: goldTotal };
     if (anchor) course.goldScoutTimeouts = 0;
   } else {
@@ -155,25 +157,29 @@ function openFaces(bot, ore) {
 export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.state?._plannerGoldScout || ctx?.state?._plannerScoutCourse || {}) {
   const me = bot?.entity?.position, bans = course.goldTunnelBans || {};
   for (const key of Object.keys(bans)) if (bans[key] <= now) delete bans[key];
-  let best = null, bestScore = -Infinity;
+  let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity;
   for (const ore of scanGold(bot, me)) {
-    const key = cellKey(ore), dy = ore.y - me.y;
+    const key = cellKey(ore), dy = ore.y - me.y, d = distance(ore, me);
     if (bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
     if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
     const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14;
     const priority = level ? 60 : climb ? 30 : dy < -3 ? -30 : 0;
-    const score = priority - distance(ore, me) * 0.5 - Math.abs(dy) * 0.3 +
+    let score = priority - d * 0.5 - Math.abs(dy) * 0.3 +
       (climb && openFaces(bot, ore) >= 2 ? 8 : 0);
+    if (ore.y >= 78) score -= 80;
+    if (d <= 14 && ore.y >= 44 && Math.abs(dy) <= 4) score += 80;
+    else if (d <= 14 && Math.abs(dy) <= 6) score += 12;
+    if (ore.y >= 44 && ore.y <= 72 && score > beltScore) { beltScore = score; belt = ore; }
     if (score > bestScore) { bestScore = score; best = ore; }
   }
-  return best;
+  return belt || best;
 }
 
 export function recordGoldTunnel(course, target, before, bot, result, now) {
   const after = bot.entity.position;
   if (!target || scoutGoldTotal(bot) > course.shelfProgress.lastGold) {
-    course.goldTunnelProgress = null;
+    course.goldTunnelProgress = null; course.clusterFails = [];
     return;
   }
   const key = cellKey(target), dist = distance(after, target);
