@@ -62,7 +62,7 @@ export function recoveryScore(cand, me, nearAbyss, reorient) {
   const dist = Math.hypot(anchor.x + 0.5 - me.x, anchor.y - me.y, anchor.z + 0.5 - me.z);
   let score = dist <= 3.5 ? 3 : dist > 7 ? -6 : 0;
   if (bfsDist != null) score -= Math.min(6, bfsDist * 0.35);
-  if (abyssExposure) return score - 12 - abyssExposure * 14;
+  if (abyssExposure > 0) { score -= (ny <= 46 ? 24 : 12) + (dy <= 0 && ny < 56 ? 6 : 0); return score - 12 - abyssExposure * 14; }
   if (solidMass > 0) score += 6 + solidMass * (reorient ? 2 : 0.7);
   if (dy === 1 && ny < 56 && (me.y <= 48 || nearAbyss || reorient)) score += reorient ? 18 : 10;
   return score;
