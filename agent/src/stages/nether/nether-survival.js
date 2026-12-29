@@ -1,13 +1,16 @@
-import { mostWornStonePickaxe } from "../../core/equip.js";
-import { craftEquipmentItem, dropJunkIfNeeded, stonePickCraftMaterials } from "./equipment.js";
+import { executeAction } from "../../actions.js";
+import { mostWornStonePickaxe, toolRemainingUses } from "../../core/equip.js";
+import { awaitCraftSlotGain, craftEquipmentItem, dropJunkIfNeeded } from "./equipment.js";
+import { controlled } from "../../planner/control.js";
 import { acted } from "../../planner/stage.js";
-import { countExact, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
+import { countExact, inventoryCounts, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 
-const WOOD_TYPES = new Set(["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "crimson", "warped"]);
 const COBBLE_NAMES = new Set(["cobblestone", "blackstone", "cobbled_deepslate"]);
 const AIR_RE = /^(air|cave_air|void_air)$/;
 const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|bubble_column)$/;
-const GOLD_ITEMS = ["gold_nugget", "raw_gold", "gold_ingot", "nether_gold_ore", "golden_helmet", "gold_helmet"];
+const GOLD_UNITS = Object.entries({
+  gold_nugget: 1, raw_gold: 9, nether_gold_ore: 9, gold_ingot: 9, golden_helmet: 45, gold_helmet: 45, gold_block: 81,
+});
 const PICK_FAIL_COOLDOWN_MS = 20000, GOLD_BAN_MS = 120000, GOLD_COOLDOWN_MS = 45000;
 const GOLD_STALL_PER_KEY = 3, GOLD_STALL_TOTAL = 6, GOLD_PROGRESS_MARGIN = 0.5;
 const MACRO_START_DIST = 4, MACRO_OUT_BONUS = 6, MACRO_IN_PENALTY = 10, MACRO_HARD_PENALTY = 20;
@@ -22,19 +25,17 @@ const countCobble = (items) => items.reduce((sum, it) => (COBBLE_NAMES.has(itemN
 const countPlanks = (items) => items.reduce((sum, it) => (/_planks$/.test(itemName(it)) ? sum + itemCount(it) : sum), 0);
 const freeSlots = (bot) => 36 - invItems(bot).length;
 
-function logPlanksName(item) {
-  const match = /^(?:stripped_)?([a-z_]+)_(log|stem|wood)$/.exec(itemName(item));
-  return match && WOOD_TYPES.has(match[1]) ? `${match[1]}_planks` : null;
-}
 function woodStock(items) {
-  const byWood = new Map();
+  const logEntries = [];
+  let totalPlanks = countPlanks(items);
   for (const item of items) {
-    const plankName = logPlanksName(item);
-    if (plankName) byWood.set(plankName, (byWood.get(plankName) || 0) + itemCount(item));
+    const name = itemName(item), match = /^(?:stripped_)?([a-z_]+)_(?:log|stem|wood)$/.exec(name);
+    if (!match) continue;
+    const count = itemCount(item);
+    logEntries.push({ name, plankName: `${match[1]}_planks`, count });
+    totalPlanks += 4 * count;
   }
-  let best = { plankName: null, logs: 0 };
-  for (const [plankName, logs] of byWood.entries()) if (logs > best.logs) best = { plankName, logs };
-  return best;
+  return { logEntries, totalPlanks };
 }
 function posOf(value) {
   if (!value) return null;
@@ -50,46 +51,79 @@ function blockAt(bot, x, y, z) {
     : { x, y, z };
   try { return bot?.blockAt?.(point); } catch { return null; }
 }
-function hasNearbyTable(bot, maxDistance) {
-  try { return !!bot?.findBlock?.({ matching: (b) => normalizeName(b?.name) === "crafting_table", maxDistance }); } catch { return false; }
+function hasNearbyTable(bot) {
+  try {
+    const table = bot?.findBlock?.({ matching: (b) => itemName(b) === "crafting_table", maxDistance: 4 });
+    return itemName(table) === "crafting_table";
+  } catch { return false; }
 }
-function hasDryPlacementSpot(bot) {
+function dryTableSpot(bot) {
   const me = bot?.entity?.position;
-  if (!me) return false;
+  if (!me) return null;
   const fx = Math.floor(Number(me.x)), fy = Math.floor(Number(me.y)), fz = Math.floor(Number(me.z));
+  let best = null, nearest = Infinity;
   for (let dx = -2; dx <= 2; dx += 1) for (let dz = -2; dz <= 2; dz += 1) {
     if (!dx && !dz) continue;
     for (const dy of [0, -1, 1, -2]) {
-      const cell = blockAt(bot, fx + dx, fy + dy, fz + dz);
-      if (!cell || !AIR_RE.test(normalizeName(cell.name))) continue;
-      const below = blockAt(bot, fx + dx, fy + dy - 1, fz + dz);
-      if (below && below.boundingBox === "block" && !HOT_RE.test(normalizeName(below.name))) return true;
+      const x = fx + dx, y = fy + dy, z = fz + dz;
+      if (Math.abs(x + 0.5 - me.x) < 0.8 && Math.abs(z + 0.5 - me.z) < 0.8) continue;
+      const distance = Math.hypot(x + 0.5 - me.x, y - me.y, z + 0.5 - me.z);
+      if (distance >= nearest || Math.hypot(x - me.x, y - me.y, z - me.z) > 4) continue;
+      if (Math.hypot(x - me.x, y - 1 - me.y, z - me.z) > 4.2) continue;
+      if (!AIR_RE.test(itemName(blockAt(bot, x, y, z)))) continue;
+      const below = blockAt(bot, x, y - 1, z);
+      if (below?.boundingBox !== "block" || HOT_RE.test(itemName(below)) || below.waterlogged || below.isWaterlogged) continue;
+      best = { x, y, z };
+      nearest = distance;
     }
   }
-  return false;
+  return best;
 }
-function markPickCraftFail(state, now) {
-  if (state && typeof state === "object") state._netherPickCraftFailUntil = now + PICK_FAIL_COOLDOWN_MS;
+function markPickCraftFail(state) {
+  if (state) state._netherPickCraftFailUntil = Date.now() + PICK_FAIL_COOLDOWN_MS;
   return null;
+}
+
+// Even a failed 2x2 recipe normally enters ensureCraftingTable. Stop at the
+// first action boundary, before equipment can dig a niche to recraft this pick.
+const singleCraftControl = {
+  async exec(ctx, run) {
+    const result = await controlled(ctx.control, ctx.token, run);
+    if (!result?.ok) throw new Error(result?.message || "Nether craft refused");
+    return result;
+  },
+};
+
+async function reclaimCraftingTable(bot, ctx, pos) {
+  const pick = mostWornStonePickaxe(bot);
+  if (!pick) return;
+  const before = countExact(bot, "crafting_table");
+  await controlled(ctx.control, ctx.token, () => bot.equip(pick, "hand"));
+  const dug = await controlled(ctx.control, ctx.token, () => {
+    if (itemName(blockAt(bot, pos.x, pos.y, pos.z)) !== "crafting_table") return;
+    if (itemName(bot.heldItem) !== "stone_pickaxe" || !(toolRemainingUses(bot.heldItem) > 0)) return;
+    return (ctx.executeAction || executeAction)(bot, { type: "dig", ...pos, timeoutMs: 9000 }, ctx.mcData);
+  });
+  if (dug?.ok) await awaitCraftSlotGain(bot, "crafting_table", before, 1200);
 }
 
 /** Safe Nether-local stone_pickaxe recraft. Never touches the Overworld. */
 export async function ensureNetherStonePickStep(bot, ctx) {
   if (!isNetherDimension(bot)) return null;
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
-  const now = Date.now();
-  if (Number(state?._netherPickCraftFailUntil) > now) return null;
+  if (Number(state?._netherPickCraftFailUntil) > Date.now()) return null;
   if (mostWornStonePickaxe(bot)) return null;
   const items = invItems(bot);
   const cobble = countCobble(items);
   if (cobble < 3) return null;
-  const sticks0 = countName(items, "stick"), planks0 = countPlanks(items), wood0 = woodStock(items);
-  const tableCarried0 = countName(items, "crafting_table") > 0;
-  const tableAvailable0 = tableCarried0 || hasNearbyTable(bot, 16);
-  if (!(stonePickCraftMaterials(bot) || (!!wood0.plankName && wood0.logs > 0))) return null;
-  const sticksGoal0 = cobble >= 6 && (planks0 > 0 || wood0.logs > 0) ? 4 : 2;
-  const neededPlanks0 = (sticks0 < sticksGoal0 ? 2 : 0) + (tableAvailable0 ? 0 : 4);
-  if (planks0 + wood0.logs * 4 < neededPlanks0) return null;
+  const sticks = countName(items, "stick"), { totalPlanks, logEntries } = woodStock(items);
+  const hasTable = countName(items, "crafting_table") > 0 || hasNearbyTable(bot);
+  const tablePlanks = hasTable ? 0 : 4;
+  const planksNeed1 = tablePlanks + (sticks < 2 ? 2 : 0);
+  if (totalPlanks < planksNeed1) return null;
+  const planksNeed2 = tablePlanks + (sticks < 4 ? 2 : 0);
+  const targetCount = cobble >= 6 && totalPlanks >= planksNeed2 ? 2 : 1;
+  const needPlanks = targetCount === 2 ? planksNeed2 : planksNeed1;
 
   if (freeSlots(bot) <= 2) {
     try { await dropJunkIfNeeded(bot, ctx); } catch { /* junk drop best-effort */ }
@@ -97,40 +131,37 @@ export async function ensureNetherStonePickStep(bot, ctx) {
 
   const hadLock = Object.prototype.hasOwnProperty.call(bot, "_toolLock");
   const prevLock = bot._toolLock;
+  let placed = null;
   bot._toolLock = true;
   try {
-    const tryCraft = async (itemKey, count) => {
-      try { return await craftEquipmentItem(bot, ctx, itemKey, count, { depth: 1 }); } catch { return { ok: false }; }
-    };
+    const craftCtx = { ...ctx, control: singleCraftControl, token: ctx };
+    const craft = (item, count) => craftEquipmentItem(bot, craftCtx, item, count, { depth: 1 });
+    for (const { plankName, count } of logEntries) {
+      const deficit = needPlanks - countPlanks(invItems(bot));
+      if (deficit <= 0) break;
+      await craft(plankName, Math.min(4 * count, deficit));
+    }
+    if (countPlanks(invItems(bot)) < needPlanks) return markPickCraftFail(state);
+    if (tablePlanks) await craft("crafting_table", 1);
+    if (sticks < targetCount * 2) await craft("stick", 1);
+    if (countName(invItems(bot), "stick") < targetCount * 2) return markPickCraftFail(state);
 
-    let planks = countPlanks(invItems(bot)), sticks = countName(invItems(bot), "stick");
-    const wood = woodStock(invItems(bot));
-    const tableReady = countName(invItems(bot), "crafting_table") > 0 || hasNearbyTable(bot, 16);
-    const sticksGoal = cobble >= 6 && (planks > 0 || wood.logs > 0) ? 4 : 2;
-    const neededPlanks = (sticks < sticksGoal ? 2 : 0) + (tableReady ? 0 : 4);
-
-    if (planks < neededPlanks) {
-      const deficit = neededPlanks - planks;
-      if (!wood.plankName || wood.logs <= 0 || wood.logs * 4 < deficit) return markPickCraftFail(state, now);
-      if (!(await tryCraft(wood.plankName, deficit))?.ok) return markPickCraftFail(state, now);
-      planks = countPlanks(invItems(bot));
-      if (planks < neededPlanks) {
-        if (!(await tryCraft(wood.plankName, neededPlanks - planks))?.ok) return markPickCraftFail(state, now);
-        planks = countPlanks(invItems(bot));
+    if (!hasNearbyTable(bot)) {
+      const pos = dryTableSpot(bot);
+      if (!pos || !countName(invItems(bot), "crafting_table")) return markPickCraftFail(state);
+      const action = { type: "place", item: "crafting_table", ...pos, face: "top" };
+      const result = await controlled(ctx.control, ctx.token, () => (ctx.executeAction || executeAction)(bot, action, ctx.mcData));
+      if (!result?.ok || !hasNearbyTable(bot) || itemName(blockAt(bot, pos.x, pos.y, pos.z)) !== "crafting_table") {
+        return markPickCraftFail(state);
       }
-      if (planks < neededPlanks) return markPickCraftFail(state, now);
+      placed = pos;
     }
-    if (sticks < sticksGoal) {
-      if (countPlanks(invItems(bot)) < 2) return markPickCraftFail(state, now);
-      if (!(await tryCraft("stick", 1))?.ok) return markPickCraftFail(state, now);
-      sticks = countName(invItems(bot), "stick");
-      if (sticks < Math.min(2, sticksGoal)) return markPickCraftFail(state, now);
-    }
-    if (!hasNearbyTable(bot, 4) && !hasDryPlacementSpot(bot)) return markPickCraftFail(state, now);
-    const targetCount = cobble >= 6 && sticks >= 4 ? 2 : 1;
-    await tryCraft("stone_pickaxe", targetCount);
+    await craft("stone_pickaxe", targetCount);
+  } catch {
+    return markPickCraftFail(state);
   } finally {
-    if (hadLock || prevLock !== undefined) bot._toolLock = prevLock;
+    if (placed) await reclaimCraftingTable(bot, ctx, placed).catch(() => {});
+    if (hadLock) bot._toolLock = prevLock;
     else delete bot._toolLock;
   }
 
@@ -138,7 +169,7 @@ export async function ensureNetherStonePickStep(bot, ctx) {
     if (state) state._netherPickCraftFailUntil = 0;
     return acted("crafted nether stone_pickaxe from Nether materials", { phase: "nether_prep", reason: "craft-nether-pick" });
   }
-  return markPickCraftFail(state, now);
+  return markPickCraftFail(state);
 }
 
 /** Remember the macro origin on the first tunnel activation; reset owns the rest. */
@@ -150,33 +181,31 @@ export function updateMacroOrigin(course, pos) {
   return course.macroEscapeOrigin || null;
 }
 
+const horizontalDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+function activeOrigins(course, me) {
+  const macro = posOf(course?.macroEscapeOrigin), portal = posOf(course?.portalPos);
+  const origins = [];
+  if (macro) origins.push(macro);
+  if (portal && (!macro || horizontalDistance(portal, macro) > 0.5)) origins.push(portal);
+  return origins.filter(origin => horizontalDistance(me, origin) >= MACRO_START_DIST);
+}
+
 /** Anti-return score bias for tunnel candidates away from the macro origin/portal. */
 export function macroEscapeAdjust(candidate, ctx = {}) {
-  const course = ctx.course && typeof ctx.course === "object" ? ctx.course : {};
   const me = posOf(ctx.me);
-  const macro = posOf(course.macroEscapeOrigin) || posOf(course.portalPos);
-  if (!candidate || !me || !macro) return 0;
-  const meDist = Math.hypot(me.x - macro.x, me.z - macro.z);
-  if (meDist < MACRO_START_DIST) return 0;
+  if (!candidate || !me) return 0;
   const nx = Number(candidate.nx), nz = Number(candidate.nz);
   const ax = Number(candidate.anchor?.x ?? candidate.nx), az = Number(candidate.anchor?.z ?? candidate.nz);
   if (![nx, nz, ax, az].every(Number.isFinite)) return 0;
-  const nextDist = Math.hypot(nx + 0.5 - macro.x, nz + 0.5 - macro.z);
-  const anchorDist = Math.hypot(ax + 0.5 - macro.x, az + 0.5 - macro.z);
-  const delta = nextDist - meDist;
   let adjust = 0;
-  if (delta > 0.05) adjust += MACRO_OUT_BONUS * Math.min(2, delta);
-  else if (delta < -0.05) adjust -= MACRO_IN_PENALTY * Math.min(2, -delta);
-  if (nextDist < meDist - 1.5 || anchorDist < meDist - 1.5) adjust -= MACRO_HARD_PENALTY;
-  const portal = posOf(course.portalPos);
-  if (portal) {
-    const mePortal = Math.hypot(me.x - portal.x, me.z - portal.z);
-    if (mePortal >= MACRO_START_DIST) {
-      const nextPortal = Math.hypot(nx + 0.5 - portal.x, nz + 0.5 - portal.z);
-      const anchorPortal = Math.hypot(ax + 0.5 - portal.x, az + 0.5 - portal.z);
-      if (nextPortal < mePortal - 0.05) adjust -= MACRO_IN_PENALTY * Math.min(2, mePortal - nextPortal);
-      if (nextPortal < mePortal - 1.5 || anchorPortal < mePortal - 1.5) adjust -= MACRO_HARD_PENALTY;
-    }
+  for (const origin of activeOrigins(ctx.course, me)) {
+    const meDist = horizontalDistance(me, origin);
+    const nextDist = Math.hypot(nx + 0.5 - origin.x, nz + 0.5 - origin.z);
+    const anchorDist = Math.hypot(ax + 0.5 - origin.x, az + 0.5 - origin.z);
+    const delta = nextDist - meDist;
+    if (delta > 0.05) adjust += MACRO_OUT_BONUS * Math.min(2, delta);
+    else if (delta < -0.05) adjust -= MACRO_IN_PENALTY * Math.min(2, -delta);
+    if (nextDist < meDist - 1.5 || anchorDist < meDist - 1.5) adjust -= MACRO_HARD_PENALTY;
   }
   return adjust;
 }
@@ -191,15 +220,15 @@ export function suppressGoldBonus(gold, me, course = {}, bannedGoldKeys = null) 
     const until = Number(bans[key]);
     if (Number.isFinite(until) && until > Date.now()) return true;
   }
-  const macro = posOf(course?.macroEscapeOrigin) || posOf(course?.portalPos);
-  if (!macro) return false;
-  const meDist = Math.hypot(m.x - macro.x, m.z - macro.z);
-  if (meDist < MACRO_START_DIST) return false;
-  if (Math.hypot(g.x - macro.x, g.z - macro.z) < meDist - 2) return true;
-  return (g.x - m.x) * (m.x - macro.x) + (g.z - m.z) * (m.z - macro.z) < 0;
+  return activeOrigins(course, m).some(origin =>
+    horizontalDistance(g, origin) < horizontalDistance(m, origin) ||
+    (g.x - m.x) * (m.x - origin.x) + (g.z - m.z) * (m.z - origin.z) < 0);
 }
 
-const goldTotal = (bot) => GOLD_ITEMS.reduce((sum, name) => sum + countExact(bot, name), 0);
+function goldInventoryTotal(bot) {
+  const { exact } = inventoryCounts(bot);
+  return GOLD_UNITS.reduce((sum, [name, units]) => sum + (exact[name] || 0) * units, 0);
+}
 
 function goldStallState(ctx) {
   const state = ctx?.state && typeof ctx.state === "object" ? ctx.state : null;
@@ -212,18 +241,16 @@ function goldStallState(ctx) {
   if (!stall.bannedKeys || typeof stall.bannedKeys !== "object" || Array.isArray(stall.bannedKeys)) stall.bannedKeys = {};
   return stall;
 }
-function refreshGoldStall(bot, ctx) {
-  const stall = goldStallState(ctx);
-  if (!stall) return null;
-  const total = goldTotal(bot);
-  if (stall.lastGoldTotal == null) stall.lastGoldTotal = total;
-  else if (total > stall.lastGoldTotal) {
-    stall.lastGoldTotal = total;
+function syncGoldGrowth(bot, stall) {
+  const total = goldInventoryTotal(bot);
+  const grew = stall.lastGoldTotal != null && total > stall.lastGoldTotal;
+  stall.lastGoldTotal = total;
+  if (grew) {
     stall.totalStalls = 0;
     stall.keys = {};
     stall.cooldownUntil = 0;
   }
-  return stall;
+  return grew;
 }
 function goldHelmetReady(bot, ctx) {
   if (ctx?.snapshot?.armor?.hasGoldHelmet === true) return true;
@@ -234,8 +261,9 @@ function goldHelmetReady(bot, ctx) {
 /** True while the gold-ore-approach loop is cooling down and no helmet is craftable. */
 export function netherGoldApproachBlocked(bot, ctx) {
   if (!isNetherDimension(bot) && !isNetherDimension(ctx?.snapshot?.dimension)) return false;
-  const stall = refreshGoldStall(bot, ctx);
+  const stall = goldStallState(ctx);
   if (!stall) return false;
+  syncGoldGrowth(bot, stall);
   if (goldHelmetReady(bot, ctx)) return false;
   const now = Date.now();
   for (const key of Object.keys(stall.bannedKeys)) if (!(Number(stall.bannedKeys[key]) > now)) delete stall.bannedKeys[key];
@@ -255,8 +283,8 @@ function banGoldOreInEquipmentState(ctx, key, now) {
 
 /** Account one gold-ore approach result; returns true when the bot must redirect. */
 export function recordNetherGoldStep(bot, ctx, res) {
-  const stall = refreshGoldStall(bot, ctx);
-  if (!stall) return false;
+  const stall = goldStallState(ctx);
+  if (!stall || syncGoldGrowth(bot, stall)) return false;
   if (String(res?.reason || "") !== "gold-ore-approach") return false;
   const message = String(res?.message || "");
   const at = /at\s+(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/.exec(message);
