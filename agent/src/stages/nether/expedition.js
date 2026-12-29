@@ -1,5 +1,5 @@
 import { defineStage, done, waiting } from "../../planner/stage.js";
-import { countExact, isNetherDimension } from "../../planner/snapshot.js";
+import { countExact, dimensionName, isNetherDimension } from "../../planner/snapshot.js";
 import {
   activeSpeedrunCast,
   equipmentDeficits,
@@ -8,7 +8,8 @@ import {
   portalSupplyDeficits,
 } from "./equipment.js";
 import { barterComplete, barterStep } from "./barter.js";
-import { knownFortressTarget, retreatToShelter, scoutStep, travelStep } from "./travel.js";
+import { knownFortressTarget, retreatToShelter, scoutDryBfs, scoutStep, travelStep } from "./travel.js";
+import { syncGoldReachabilityBans } from "./gold-route.js";
 import { ensureNetherStonePickStep, netherGoldApproachBlocked, recordNetherGoldStep } from "./nether-survival.js";
 import { blazeStep } from "./blazes.js";
 
@@ -132,6 +133,12 @@ export function createNetherExpeditionStage() {
         return await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500, forcedRelocate: true, snapshot });
       }
       if (overworldSupply || (!initialDeficits.ready && (!initialDeficits.coreReady || inNether || overworldGoldPrep))) {
+        if (dimensionName(snapshot?.dimension) === "the_nether" && !snapshot?.armor?.hasGoldHelmet &&
+            typeof bot?.findBlocks === "function" && typeof bot.blockAt === "function" &&
+            !goldHelmetPrepAvailable(snapshot) && !goldHelmetPrepAvailable(bot) &&
+            !countExact(snapshot, "gold_helmet") && !countExact(bot, "gold_helmet")) {
+          syncGoldReachabilityBans(bot, ctx, scoutDryBfs);
+        }
         const equipment = await equipmentStep(bot, ctx);
         if (recordNetherGoldStep(bot, ctx, equipment)) {
           state._forceTunnelRelocate = true;

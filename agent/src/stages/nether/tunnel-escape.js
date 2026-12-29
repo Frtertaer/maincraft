@@ -89,7 +89,7 @@ export function findTunnelFrontier(bot, me, bfsCells, opts = {}) {
         const nx = c.x + dx, ny = c.y + dy, nz = c.z + dz;
         if (cellSet.has(`${nx},${ny},${nz}`) || cellSet.has(`${nx},${ny + 1},${nz}`)) continue;
         if (cellSet.has(`${nx + dx},${ny},${nz + dz}`) || cellSet.has(`${nx + dx},${ny + 1},${nz + dz}`)) continue;
-        if (dy < 0 && ny <= 46) continue;
+        if (dy < 0 && (ny <= 46 || (opts.local && !wallHasCarve(bot, nx, c.y, nz)))) continue;
         const cand = { anchor: { x: c.x, y: c.y, z: c.z }, dx, dz, dy, nx, ny, nz, bfsDist: c.bfsDist };
         if (banned(tunnelBans, edgeKey(cand), now) || banned(tunnelBans, anchorKey(c), now)) continue;
         if (!wallHasCarve(bot, nx, ny, nz)) continue;
@@ -109,8 +109,7 @@ function nearestGold(bot, me) {
   try { hits = bot.findBlocks({ matching: (b) => nameOf(b) === GOLD_NAME, maxDistance: 32, count: 4 }) || []; } catch { return null; }
   let best = null, bestD = Infinity;
   for (const hit of Array.isArray(hits) ? hits : []) {
-    const p = posOf(hit);
-    if (!p) continue;
+    const p = posOf(hit); if (!p) continue;
     const d = Math.hypot(p.x - me.x, p.z - me.z);
     if (d < bestD) { bestD = d; best = p; }
   }
@@ -127,7 +126,7 @@ function proximityPenalty(bot, cand) {
   return penalty;
 }
 
-function scoreCandidate(bot, me, cand, course, origin, originD, gold) {
+function scoreCandidate(bot, me, cand, course, origin, originD, gold, directed) {
   const dir = course?.tunnelDir;
   let score = dir && cand.dy === 0 && Number(dir.dy) === 0 ? 1 : 0;
   if (dir && Number(dir.dx) === cand.dx && Number(dir.dz) === cand.dz) score += PERSIST_BONUS;
@@ -139,9 +138,11 @@ function scoreCandidate(bot, me, cand, course, origin, originD, gold) {
   score += DIR_WEIGHT * clamp((tx - origin.x) * cand.dx + (tz - origin.z) * cand.dz, -6, 6);
   score += RADIAL_WEIGHT * clamp(nextDist - originD, -2, 2) + PROGRESS_WEIGHT * clamp(nextDist - originD, -3, 3);
   if (localDist <= LOCAL_RADIUS) score += LOCAL_BONUS; if (anchorDist < originD - 1.5) score -= BACKTRACK_PENALTY;
-  if (gold) {
+  if (gold && !cand.abyssExposure) {
     const gx = gold.x - me.x, gz = gold.z - me.z, gn = Math.hypot(gx, gz);
-    if (gn > 1e-6) score += GOLD_BONUS * ((cand.dx * gx + cand.dz * gz) / gn);
+    if (gn > 1e-6) score += GOLD_BONUS * (1 + (cand.dx * gx + cand.dz * gz) / gn);
+    if (directed) score += clamp(Math.hypot(gn, gold.y - me.y) - Math.hypot(gold.x - tx, gold.y - cand.ny, gold.z - tz), 0, GOLD_BONUS);
+    if (gold.y > me.y + 1 && cand.dy === 1) score += GOLD_BONUS;
   }
   score -= ANCHOR_DIST_WEIGHT * localDist + proximityPenalty(bot, cand);
   if (cand.dy !== 0) score -= 0.1;
@@ -149,16 +150,17 @@ function scoreCandidate(bot, me, cand, course, origin, originD, gold) {
 }
 
 /** Choose the best frontier vector, holding course.tunnelDir when possible. */
-export function chooseTunnelVector(bot, me, bfsCells, course, now = Date.now(), bannedGoldKeys = null, frontier = null) {
+export function chooseTunnelVector(bot, me, bfsCells, course, now = Date.now(), bannedGoldKeys = null, frontier = null, goldTarget = undefined) {
   const origin = posOf(course?.tunnelOrigin) || me;
   const cands = frontier || findTunnelFrontier(bot, me, bfsCells, { course, now });
   if (!cands.length) return null;
   const originD = Math.hypot(me.x - origin.x, me.z - origin.z);
-  const rawGold = nearestGold(bot, me), gold = rawGold && !suppressGoldBonus(rawGold, me, course, bannedGoldKeys) ? rawGold : null;
+  const rawGold = goldTarget === undefined ? nearestGold(bot, me) : goldTarget;
+  const gold = rawGold && !suppressGoldBonus(rawGold, me, course, bannedGoldKeys) ? rawGold : null;
   let best = null, bestScore = -Infinity, bestTie = Infinity;
   const nearAbyss = cands.some(c => c.abyssExposure > 0), reorient = course?.reorientUntil > now;
   for (const cand of cands) {
-    const score = scoreCandidate(bot, me, cand, course, origin, originD, gold)
+    const score = scoreCandidate(bot, me, cand, course, origin, originD, gold, goldTarget != null)
       + recoveryScore(cand, me, nearAbyss, reorient);
     const tie = Math.hypot(cand.anchor.x + 0.5 - me.x, cand.anchor.z + 0.5 - me.z) + cand.dy * 0.01;
     if (score > bestScore + 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && tie < bestTie - 1e-9)) {
@@ -234,10 +236,7 @@ async function digTunnelColumn(bot, cand, pick) {
   }
 }
 
-/**
- * One multi-step tunnel tick. env: { me, bfs, course, forcedRelocate,
- * scoutGoto, timeoutMs }. Returns a stage result or null when not active.
- */
+/** One tunnel tick. An explicit null goldTarget disables the nearest-ore fallback. */
 export async function tunnelEscapeStep(bot, ctx, env = {}) {
   const course = env.course && typeof env.course === "object" ? env.course : null;
   if (!course) return null;
@@ -254,8 +253,8 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
     const active = env.forcedRelocate === true || stuck >= 2 || !hasUnbannedAltTarget(bfs.cells, me, course, now);
     if (!active) return null;
   }
-  const frontier = findTunnelFrontier(bot, me, bfs.cells, { course, now });
-  const choose = candidates => chooseTunnelVector(bot, me, bfs.cells, course, Date.now(), env.bannedGoldKeys, candidates);
+  const frontier = findTunnelFrontier(bot, me, bfs.cells, { course, now, local: bfs.local });
+  const choose = candidates => chooseTunnelVector(bot, me, bfs.cells, course, Date.now(), env.bannedGoldKeys, candidates, env.goldTarget);
   let chosen = choose(frontier);
   if (!chosen) return reset();
   if (!wasActive) course.tunnelOrigin = { x: me.x, y: me.y, z: me.z }; updateMacroOrigin(course, course.tunnelOrigin || me);
@@ -303,7 +302,8 @@ export async function tunnelEscapeStep(bot, ctx, env = {}) {
     banEdge(course, chosen, now);
     return blocked("tunnel escape: no block carved", { phase: "tunnel-escape", reason: "tunnel-dig", acted: false });
   }
-  course.approachTimeouts = 0;
+  course.approachTimeouts = 0; course.goldScoutTimeouts = 0;
+  if (course.shelfProgress) course.shelfProgress.steps = 0;
   let stepped = false;
   if (columnPassable(bot, chosen) && typeof env.scoutGoto === "function" && gotoBudgetLeft(ctx)) {
     const dest = { x: chosen.nx + 0.5, y: chosen.ny, z: chosen.nz + 0.5 };

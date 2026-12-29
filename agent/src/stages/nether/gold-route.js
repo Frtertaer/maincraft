@@ -1,0 +1,193 @@
+import { inventoryCounts, normalizeName } from "../../planner/snapshot.js";
+import { blockAt } from "./tunnel-recovery.js";
+
+const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8;
+
+function scanGold(bot, me) {
+  if (!me || typeof bot?.findBlocks !== "function") return [];
+  try {
+    const hits = bot.findBlocks({
+      matching: b => normalizeName(b?.name) === "nether_gold_ore", maxDistance: 32, count: 64,
+    });
+    return (hits || []).map(hit => hit?.position || hit).filter(p => p && distance(p, me) <= 32);
+  } catch {
+    return [];
+  }
+}
+
+function hasBfsCellNear(bfs, ore, reach, height) {
+  return bfs.cells.some(cell => Math.abs(cell.y - ore.y) <= height && distance(cell, ore) <= reach);
+}
+
+/** Rebuild the temporary overlay on the two equipment blacklists each tick. */
+export function syncGoldReachabilityBans(bot, ctx, bfsFn) {
+  const state = ctx?.state, me = bot?.entity?.position;
+  if (!state || !me) return;
+  const ores = scanGold(bot, me);
+  const masked = state._goldRouteMaskedKeys ||= {};
+  const previous = state._goldRouteMaskUntil;
+  // A dig failure can replace either expiry between ticks. Only undo our own writes.
+  for (const key of Object.keys(masked)) {
+    if (previous && state._oreFailBan?.[key] === previous) delete state._oreFailBan[key];
+    if (previous && state.memory?.unreachableIronOres?.[key] === previous) delete state.memory.unreachableIronOres[key];
+    delete masked[key];
+  }
+  if (!ores.length) return;
+  const bfs = bfsFn(bot, me, null, 256);
+  const now = Date.now(), until = state._goldRouteMaskUntil = now + 300_000;
+  const fail = state._oreFailBan ||= {};
+  const memory = (state.memory ||= {}).unreachableIronOres ||= {};
+  for (const ore of ores) {
+    const key = cellKey(ore);
+    if (fail[key] > now || memory[key] > now) continue;
+    if (Math.abs(ore.y - me.y) <= 4 && hasBfsCellNear(bfs, ore, 4.2, 3)) continue;
+    fail[key] = memory[key] = until;
+    masked[key] = true;
+  }
+}
+
+export function banScoutBearing(course, slot, now, ttlMs = 90_000) {
+  (course.scoutBearingBans ||= {})[slot] = now + ttlMs;
+}
+
+export function nextUnbannedBearing(course, startSlot, now) {
+  for (let i = 0; i < 8; i++) {
+    const slot = (startSlot + i) % 8;
+    if (!(course.scoutBearingBans?.[slot] > now)) return slot;
+  }
+  return null;
+}
+
+export function countActiveBearingBans(course, now) {
+  return Object.values(course.scoutBearingBans || {}).filter(until => until > now).length;
+}
+
+export function scoutGoldTotal(bot) {
+  const { exact } = inventoryCounts(bot);
+  return (exact.gold_nugget || 0) + 9 * ((exact.gold_ingot || 0) + (exact.raw_gold || 0) +
+    (exact.nether_gold_ore || 0) + 9 * (exact.gold_block || 0));
+}
+
+export function updateShelfProgress(course, me, goldTotal, now) {
+  const anchor = course.shelfProgress;
+  if (!anchor || Math.hypot(me.x - anchor.x, me.z - anchor.z) >= 8 || goldTotal > anchor.lastGold) {
+    if (anchor && goldTotal > anchor.lastGold) course.goldTunnelProgress = null;
+    course.shelfProgress = { x: me.x, y: me.y, z: me.z, at: now, steps: anchor ? 0 : 1, lastGold: goldTotal };
+    if (anchor) course.goldScoutTimeouts = 0;
+  } else {
+    anchor.steps++;
+    anchor.lastGold = goldTotal;
+  }
+}
+
+export function isShelfStalled(course, now) {
+  return course.goldScoutTimeouts >= 2 || course.shelfProgress?.steps >= 5 || countActiveBearingBans(course, now) >= 6;
+}
+
+export function scoutBearings(bot, course, me, goldScout, now = Date.now()) {
+  if (goldScout) updateShelfProgress(course, me, scoutGoldTotal(bot), now);
+  const stalled = goldScout && isShelfStalled(course, now);
+  const slotOf = p => bearing(p.x - me.x, p.z - me.z);
+  const banned = slot => goldScout && course.scoutBearingBans?.[slot] > now;
+  const start = goldScout ? nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, now) : course.slot;
+  // Keep the ray centered in the chosen sector when rotating past a failure.
+  const offset = goldScout && countActiveBearingBans(course, now) ? 0 : ((course.ring || 0) % 2) * Math.PI / 8;
+  return { stalled, slotOf, banned, angle: (start % 8) * Math.PI / 4 + offset };
+}
+
+export function alternateBearings(first, rotate) {
+  const slots = Array.from({ length: 8 }, (_, i) => i);
+  if (rotate) return slots.map(i => (first + i) % 8);
+  return [first, ...slots.filter(i => i !== first)];
+}
+
+export function recordScoutMove(bot, course, slot, result, zeroMove, end, now = Date.now()) {
+  const anchor = course.shelfProgress;
+  if (zeroMove || (!result?.ok && /pathfinder[ _-]*timeout|no[ _-]*path/i.test(`${result?.message} ${result?.reason}`))) {
+    banScoutBearing(course, slot, now);
+    course.goldScoutTimeouts = (course.goldScoutTimeouts || 0) + 1;
+  }
+  course.bearing = nextUnbannedBearing(course, slot + 1, now);
+  if (end && Math.hypot(end.x - anchor.x, end.z - anchor.z) >= 8) updateShelfProgress(course, end, scoutGoldTotal(bot), now);
+}
+
+// No wall and no safe long ray. Change the launch point within the dry pocket.
+export function shelfStep(course, me, cells, safe, now = Date.now()) {
+  const tried = course.shelfSteps ||= {};
+  let step = null;
+  for (const key of Object.keys(tried)) if (tried[key] <= now) delete tried[key];
+  for (const c of cells) {
+    if (c.bfsDist > 4) break;
+    const key = cellKey(c);
+    if (tried[key] > now || course.zeroMoveBans?.[key] > now) continue;
+    const p = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 };
+    const dx = p.x - me.x, dz = p.z - me.z, d = Math.hypot(dx, dz);
+    if (d < 2.5 || d > 3.5 || !safe(p, dx / d, dz / d)) continue;
+    if (course.scoutBearingBans?.[bearing(dx, dz)] > now) {
+      step ||= p;
+      continue;
+    }
+    step = p;
+    break;
+  }
+  if (step) tried[cellKey(step)] = now + 45_000;
+  return step;
+}
+
+function behindOrigin(ore, me, origin) {
+  if (!origin) return false;
+  const dx = me.x - origin.x, dz = me.z - origin.z;
+  return Math.hypot(dx, dz) >= 12 && (ore.x - me.x) * dx + (ore.z - me.z) * dz < 0;
+}
+
+function openFaces(bot, ore) {
+  let open = 0;
+  for (const axis of ["x", "y", "z"]) for (const step of [-1, 1]) {
+    const p = { ...ore, [axis]: ore[axis] + step };
+    if (/^(air|cave_air|void_air)$/.test(normalizeName(blockAt(bot, p.x, p.y, p.z)?.name))) open++;
+  }
+  return open;
+}
+
+/** Walking masks deliberately do not exclude ore on the far side of a wall. */
+export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.state?._plannerGoldScout || ctx?.state?._plannerScoutCourse || {}) {
+  const me = bot?.entity?.position, bans = course.goldTunnelBans || {};
+  for (const key of Object.keys(bans)) if (bans[key] <= now) delete bans[key];
+  let best = null, bestScore = -Infinity;
+  for (const ore of scanGold(bot, me)) {
+    const key = cellKey(ore), dy = ore.y - me.y;
+    if (bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
+    if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
+    if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
+    const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14;
+    const priority = level ? 60 : climb ? 30 : dy < -3 ? -30 : 0;
+    const score = priority - distance(ore, me) * 0.5 - Math.abs(dy) * 0.3 +
+      (climb && openFaces(bot, ore) >= 2 ? 8 : 0);
+    if (score > bestScore) { bestScore = score; best = ore; }
+  }
+  return best;
+}
+
+export function recordGoldTunnel(course, target, before, bot, result, now) {
+  const after = bot.entity.position;
+  if (!target || scoutGoldTotal(bot) > course.shelfProgress.lastGold) {
+    course.goldTunnelProgress = null;
+    return;
+  }
+  const key = cellKey(target), dist = distance(after, target);
+  if (course.goldTunnelProgress?.key !== key) {
+    course.goldTunnelProgress = { key, best: distance(before, target), stalls: 0 };
+  }
+  const progress = course.goldTunnelProgress;
+  if (dist < progress.best) {
+    progress.best = dist;
+    progress.stalls = 0;
+  } else progress.stalls++;
+  if (dist <= 2.5 || progress.stalls >= 3 || (result?.reason === "tunnel-approach" && !course.tunnelDir)) {
+    (course.goldTunnelBans ||= {})[key] = now + 180_000;
+    course.goldTunnelProgress = null;
+    course.tunnelDir = null;
+  }
+}
