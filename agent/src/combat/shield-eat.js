@@ -203,12 +203,12 @@ export function installShieldEat(proto) {
   },
   // m2b26 P0-1: nearest close ground melee (no phantom/exploder, with LOS).
   _groundMeleeContact(maxDistance = 4.5) {
-    const bot = this.bot, me = bot?.entity?.position;
-    if (!me) return null;
+    const bot = this.bot, me = bot?.entity?.position; if (!me) return null;
     let best = null;
     for (const e of Object.values(bot?.entities || {})) {
       if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true || Number(e.health ?? e.hp ?? 20) <= 0) continue;
       const name = this._mobName(e);
+      if (name === "magma_cube" && this._inNether() && this._eatLockActive()) continue;
       if (name === "phantom" || EXPLODER.has(name) || isBossMobName(name) || NEVER_ATTACK.has(name)) continue;
       const d = e.position.distanceTo(me);
       if (!Number.isFinite(d) || d > maxDistance || Math.abs(Number(e.position.y) - Number(me.y)) > 2.4) continue;

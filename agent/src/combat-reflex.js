@@ -631,23 +631,23 @@ class CombatReflex {
     // The contact/fresh-hurt gate below still owns phase interruption.
     const magma = this._inNether() ? this._hostileContactWithin(6, "magma_cube") : null;
     const closeShield = this._shieldMeleeHold() || magma;
-    if (closeShield && !this._eatLockActive(now)) {
-      if (closeShield.e?.position) this._faceThreat(closeShield.e.position, closeShield.name);
+    const warmCube = magma || (this._inNether() && this._hostileContactWithin(6.5, "magma_cube"));
+    if (warmCube && !this._blocking && !this._eatLockActive(now)) await this._magmaCloseCounter(warmCube.e, warmCube.d, now, true);
+    const warmThreat = closeShield || warmCube;
+    if (warmThreat && !this._eatLockActive() && this._preparedMutationValid()) {
+      if (warmThreat.e?.position) this._faceThreat(warmThreat.e.position, warmThreat.name);
       await this._startBlock();
     }
-    if (bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now)) {
-      const holdThreat = this._shieldThreat();
-      if (holdThreat) {
-        const equipped = await this._ensureShieldOffhand(now);
-        if (this.mode === "off" || !this._preparedMutationValid()) return;
-        if (!this._threatStillLive(holdThreat, 4.5)) return;
-        if (equipped && bot.inventory?.slots?.[45]?.name === "shield") {
-          if (holdThreat.e?.position) this._faceThreat(holdThreat.e.position, holdThreat.name);
-          await this._startBlock();
-        }
+    if (warmCube && (this._eatLockActive() || (!closeShield && this._blocking))) return;
+    const holdThreat = bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now) && this._shieldThreat();
+    if (holdThreat) {
+      const equipped = await this._ensureShieldOffhand(now);
+      if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(holdThreat, 4.5)) return;
+      if (equipped && bot.inventory?.slots?.[45]?.name === "shield" && !this._eatLockActive()) {
+        if (holdThreat.e?.position) this._faceThreat(holdThreat.e.position, holdThreat.name);
+        await this._startBlock();
       }
     }
-
     const swarmPin = this._blazeSwarmPinInfo();
     if (swarmPin.active) {
       this._lockedId = null;

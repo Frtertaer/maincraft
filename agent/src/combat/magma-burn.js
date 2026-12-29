@@ -55,8 +55,8 @@ function dryBackoffCell(bot, p) {
   }
   return true;
 }
-
 export function installMagmaBurn(proto) {
+  const holdMagmaSword = restoreMagmaSword;
   Object.assign(proto, {
   // Hardcore wither-skeleton cycle: face it, keep the shield up, retreat
   // shield-first instead of strafing, and spend at most one charged swing
@@ -175,9 +175,9 @@ export function installMagmaBurn(proto) {
     } catch {}
     return this._magmaCloseCounter(target, dist, now);
   },
-  async _magmaCloseCounter(target, dist, now) {
+  async _magmaCloseCounter(target, dist, now, prepareOnly = false) {
     const bot = this.bot;
-    if (!target?.position || this._mobName(target) !== "magma_cube" || !this._inNether()) return false;
+    if (!(await prepareMagmaCounter(this, target, dist)) || prepareOnly) return false;
     if (!Number.isFinite(dist) || this._eatLockActive() || !this._preparedMutationValid()) return false;
     this._faceThreat(target.position, "magma_cube");
     const shielded = hasMagmaShield(this);
@@ -210,12 +210,12 @@ export function installMagmaBurn(proto) {
       if (shielded && !this._eatLockActive()) await this._startBlock();
     }
   },
-  _nearbyMagmaCount() {
-    const me = this.bot?.entity?.position; if (!me) return 0;
-    let n = 0; for (const e of Object.values(this.bot?.entities || {})) if (e?.position && e !== this.bot.entity && e.isValid !== false && e.dead !== true && this._mobName(e) === "magma_cube" && e.position.distanceTo(me) <= 8) n += 1;
-    return n;
-  },
-  _magmaBackoffCell(target, minDistance = 5.5) {
+  _nearbyMagmaCount() { return nearbyMagmaCount(this); },
+  _magmaBackoffCell(target, minDistance = null) {
+    if (minDistance == null) return chooseMagmaRetreat(this, target);
+
+    // Explicit longer retreats still check every crossed cell and diagonal corner.
+    const dryBackoffCell = safeCombatCell;
     const bot = this.bot, me = bot?.entity?.position, tp = target?.position;
     if (!me || !tp || !bot.blockAt) return null;
     const p = me.floored();
@@ -239,7 +239,7 @@ export function installMagmaBurn(proto) {
     }
     return best || single;
   },
-  _magmaCubeBackOff(target) {
+  _magmaCubeBackOff: guardMagmaRetreat(function (target) {
     const bot = this.bot;
     if (bot._phaseMove || this._eatLockActive() || !this._preparedMutationValid()) return false;
     const cell = this._magmaBackoffCell(target);
@@ -248,7 +248,7 @@ export function installMagmaBurn(proto) {
     this._chaseGoal(new goals.GoalNear(cell.x, cell.y, cell.z, 0));
     this._engagedUntil = Math.max(this._engagedUntil, Date.now() + 1200);
     return true;
-  },
+  }),
   async _magmaCubeTactic(target, dist, hp, now) {
     const bot = this.bot;
     if (!bot?.entity || !target?.position || this._eatLockActive()) return true;
@@ -489,4 +489,148 @@ export function installMagmaBurn(proto) {
     return true;
   }
   });
+}
+
+function nearbyMagmaCount(self) {
+  const me = self.bot?.entity?.position;
+  if (!me) return 0;
+  return Object.values(self.bot.entities || {}).filter(e => e?.position && e !== self.bot.entity &&
+    e.isValid !== false && !e.dead && self._mobName(e) === "magma_cube" && e.position.distanceTo(me) <= 8).length;
+}
+
+function isSword(item) {
+  return /_sword$/.test(item?.name);
+}
+
+async function prepareMagmaCounter(self, target, dist) {
+  const me = self.bot.entity?.position;
+  if (!me || !target?.position || self._mobName(target) !== "magma_cube" || !self._inNether() ||
+      target.isValid === false || target.dead || !Number.isFinite(dist) || self._eatLockActive() ||
+      !self._preparedMutationValid()) return false;
+  const dy = target.position.y - me.y;
+  if (dist > 6.5 || Math.abs(dy) > 3.5) return false;
+  // Upgrade before raising. A continuous block may only acquire a missing
+  // sword between jumps, outside contact range.
+  if (self._blocking && (isSword(self.bot.heldItem) || dist <= 2.4 ||
+      target.position.distanceTo(me) <= 2.4 || dy > 0.55 || target.velocity?.y > 0.12)) return true;
+  await holdMagmaSword(self);
+  return true;
+}
+
+// Recheck after the awaited raise, wall placement or meal. Only the preparation
+// above may change the hand during a block.
+function restoreMagmaSword(self) {
+  if (self._eatLockActive() || !self._preparedMutationValid()) return false;
+  if (self._blocking || isSword(self.bot.heldItem)) return isSword(self.bot.heldItem);
+  return holdMagmaSword(self);
+}
+
+function isMagmaOverheadThreat(bot, target) {
+  const me = bot?.entity?.position, tp = target?.position;
+  if (!me || !tp) return false;
+  const dy = tp.y - me.y, horizontal = Math.hypot(tp.x - me.x, tp.z - me.z);
+  return (horizontal <= 3.2 && (dy > 0.55 || target.velocity?.y > 0.12)) ||
+    (horizontal <= 1.4 && dy >= 0.25);
+}
+
+const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+function hasCliffDropRisk(bot, cx, cy, cz) {
+  for (const [dx, dz] of SIDES) {
+    let gap = 0;
+    for (let depth = 1; depth <= 8; depth++) {
+      const block = bot.blockAt(new Vec3(cx + dx, cy - depth, cz + dz));
+      if (!block || /^(flowing_)?lava$/.test(block.name)) return true;
+      gap = fullBlock(block) ? 0 : gap + 1;
+      if (gap >= 3) return true;
+    }
+  }
+  return false;
+}
+
+// Return the number of supporting neighbours, or zero for an unsafe cell.
+function safeCombatCell(bot, p) {
+  if (!dryBackoffCell(bot, p)) return 0;
+  let solid = 0;
+  for (const [dx, dz] of SIDES) {
+    const floor = bot.blockAt(p.offset(dx, -1, dz));
+    if (fullBlock(floor) && !hotBlockName(floor.name)) solid++;
+  }
+  return solid > 1 ? solid : 0;
+}
+
+function chooseMagmaRetreat(self, target) {
+  const bot = self.bot;
+  const jump = isMagmaOverheadThreat(bot, target);
+  const step = pickSafeCombatStep(bot, target, jump);
+  if (!step || jump || needsMagmaFoodSpace(bot, target)) return step;
+  // Open ground still permits breaking contact in one goal. Keep the short
+  // step if the longer route would take us onto a more exposed shelf.
+  const far = self._magmaBackoffCell(target, 5.5);
+  if (!far || far.offset(0.5, 0, 0.5).distanceTo(target.position) < 5.5 ||
+      safeCombatCell(bot, far) < safeCombatCell(bot, step)) return step;
+  if (hasCliffDropRisk(bot, far.x, far.y, far.z) && !hasCliffDropRisk(bot, step.x, step.y, step.z)) return step;
+  return far;
+}
+
+function needsMagmaFoodSpace(bot, target) {
+  return bot.health > 7 && bot.health <= 12 && target.position.distanceTo(bot.entity.position) < 2.6;
+}
+
+// A rejected route can also mean a narrow spur that the generic edge check
+// missed. Cancel stale movement and sneak without attempting a second swing.
+function guardMagmaRetreat(move) {
+  return function (target) {
+    if (move.call(this, target)) return true;
+    if (target?.position && !this.bot._phaseMove && !this._eatLockActive() && this._preparedMutationValid()) {
+      void this._magmaEdgeHold();
+    }
+    return false;
+  };
+}
+
+function pickSafeCombatStep(bot, target, preferLateral) {
+  const me = bot?.entity?.position, tp = target?.position;
+  if (!me || !tp || !bot.blockAt) return null;
+  const p = me.floored(), tx = tp.x - me.x, tz = tp.z - me.z;
+  const horizontal = Math.hypot(tx, tz);
+  const needSpace = needsMagmaFoodSpace(bot, target);
+  const cells = new Map();
+  const support = (x, z) => {
+    const key = x * 5 + z;
+    if (!cells.has(key)) cells.set(key, safeCombatCell(bot, p.offset(x, 0, z)));
+    return cells.get(key);
+  };
+  let best = null, bestScore = -Infinity;
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      const dot = dx * tx + dz * tz;
+      if ((!dx && !dz) || dot > 0) continue;
+      const solid = support(dx, dz);
+      if (!solid) continue;
+      // Check the whole swept rectangle, including both ways around corners.
+      let clear = true;
+      for (let x = 0; x <= Math.abs(dx) && clear; x++) {
+        for (let z = 0; z <= Math.abs(dz); z++) {
+          if ((x || z) && !support(x * Math.sign(dx), z * Math.sign(dz))) {
+            clear = false;
+            break;
+          }
+        }
+      }
+      if (!clear) continue;
+      const q = p.offset(dx, 0, dz);
+      const distance = Math.hypot(q.x + 0.5 - tp.x, q.z + 0.5 - tp.z);
+      if (distance <= horizontal) continue;
+      const rim = hasCliffDropRisk(bot, q.x, q.y, q.z);
+      const lateral = preferLateral && horizontal ? 1 + dot / (horizontal * Math.hypot(dx, dz)) : 0;
+      const shortOfFoodRange = needSpace && Math.hypot(distance, tp.y - me.y) < 2.6;
+      const score = distance + 2 * solid + 3 * lateral - (rim ? 16 : 0) - (shortOfFoodRange ? 4 : 0);
+      if (score > bestScore) {
+        best = q;
+        bestScore = score;
+      }
+    }
+  }
+  return best;
 }

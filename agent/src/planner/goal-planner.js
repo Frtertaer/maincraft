@@ -1006,6 +1006,18 @@ export class UtilityGoalPlanner {
     // the reflex faces it behind the shield, and walking the trail turns the
     // back on the next throw (run 20261212 @106,75,149: 20 -> 0.5 in 3.5s).
     if (snapshot.hp > 0 && tridentDrownedNear(bot, 14)) return "combat-defense";
+    // Keep expedition movement suspended through the next jump, even at full HP.
+    const me = bot?.entity?.position;
+    if (me && (snapshot.dim ?? bot.game?.dimension) === "the_nether") {
+      const wounded = snapshot.hp > 0 && snapshot.hp <= 15;
+      for (const e of Object.values(bot.entities || {})) {
+        if (!e?.position || e === bot.entity || e.isValid === false || e.dead || Number(e.health ?? e.hp ?? 20) <= 0) continue;
+        if ((e.name ?? e.mobType) !== "magma_cube") continue;
+        const dy = Math.abs(e.position.y - me.y);
+        const d = Math.hypot(e.position.x - me.x, dy, e.position.z - me.z);
+        if ((d <= 5.5 && dy <= 3.5) || (wounded && d <= 8 && dy <= 4.5)) return "combat-defense";
+      }
+    }
     // hp=6 with a zombie at 8m inside an active portal errand is a defense
     // emergency, not another portal-supply wait.
     if (snapshot.hp > 0 && snapshot.hp <= 10 && emergencyHostileNear(bot, 10)) return "combat-defense";
