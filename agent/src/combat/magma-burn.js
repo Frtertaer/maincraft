@@ -3,7 +3,58 @@ import { Vec3 } from "vec3";
 import { columnScan, hasLosTo, hotBlockName } from "../insurance.js";
 import { pickBestFood } from "../actions.js";
 import { controlStepToCell, isDryStandableCell, isEntityOnFire, isTouchingHot, touchingFireBlocks } from "../fire-utils.js";
-import { goals, MAGMA_TACTIC_Y, NETHER_WALL_ORDER } from "./common.js";
+import { goals, NETHER_WALL_ORDER } from "./common.js";
+
+function hasMagmaShield(self) {
+  return self.bot.inventory?.slots?.[45]?.name === "shield" || self._hasShieldSpare();
+}
+
+async function holdMagmaSword(self) {
+  const bot = self.bot;
+  if (self._eatLockActive() || self._blazeSwarmPinActive() || !self._preparedMutationValid()) return false;
+  const items = bot.inventory?.items?.() || [];
+  for (const tier of ["netherite", "diamond", "iron", "stone", "golden", "wooden"]) {
+    const name = tier + "_sword";
+    if (bot.heldItem?.name === name) return true;
+    const sword = items.find(i => i?.name === name);
+    if (!sword) continue;
+    try { await bot.equip(sword, "hand"); } catch { return false; }
+    return bot.heldItem?.name === name && !self._eatLockActive();
+  }
+  return false;
+}
+
+function fullBlock(b) {
+  return b?.boundingBox === "block" && (!b.shapes || b.shapes.some(s =>
+    s[0] === 0 && s[1] === 0 && s[2] === 0 && s[3] === 1 && s[4] === 1 && s[5] === 1));
+}
+
+function hasEnclosedChokeCorridor(bot, targetPos) {
+  const me = bot.entity?.position;
+  if (!me || !targetPos || !bot.blockAt) return false;
+  const dx = targetPos.x - me.x, dz = targetPos.z - me.z;
+  // Inspect the actual doorway one cell towards the cube, never a side pocket.
+  const x = Math.abs(dx) > Math.abs(dz) ? Math.sign(dx) : 0;
+  const z = x ? 0 : Math.sign(dz);
+  if ((!x && !z) || Math.abs(dx * z - dz * x) > 0.9) return false;
+  const door = me.floored().offset(x, 0, z);
+  const at = (side, y) => bot.blockAt(door.offset(side * z, y, -side * x));
+  return fullBlock(at(0, -1)) && fullBlock(at(0, 2)) && [0, 1].every(y =>
+    /^(air|cave_air|void_air)$/.test(at(0, y)?.name) && fullBlock(at(-1, y)) && fullBlock(at(1, y)));
+}
+
+function dryBackoffCell(bot, p) {
+  const at = (x, y, z) => bot.blockAt(p.offset(x, y, z));
+  const bad = b => /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal)$/.test(b?.name);
+  const floor = at(0, -1, 0);
+  if (!fullBlock(floor) || bad(floor) || bad(at(0, -2, 0))) return false;
+  for (const y of [0, 1]) {
+    const b = at(0, y, 0);
+    if (b?.boundingBox !== "empty" || bad(b)) return false;
+    if (bad(at(1, y, 0)) || bad(at(-1, y, 0)) || bad(at(0, y, 1)) || bad(at(0, y, -1))) return false;
+  }
+  return true;
+}
 
 export function installMagmaBurn(proto) {
   Object.assign(proto, {
@@ -110,10 +161,7 @@ export function installMagmaBurn(proto) {
     await this._startBlock();
     return true;
   },
-  // Pinned-rim trade: sneak refuses the slide, the off-hand shield eats
-  // the landing body-check, iron_sword swings only in the gap after the
-  // hop lands, cooked_porkchop at <=15hp. No retreat exists here — the
-  // lava/drop veto already proved it — so holding IS the escape.
+  // No safe cell behind us. Sneak on the rim while the normal counter runs.
   async _magmaEdgeHold(target, dist, hp, now) {
     const bot = this.bot;
     this._chaseGoal(null);
@@ -122,77 +170,45 @@ export function installMagmaBurn(proto) {
       bot.setControlState("sneak", true);
       clearTimeout(this._magmaSneakOff);
       this._magmaSneakOff = setTimeout(() => {
-        try {
-          bot.setControlState("sneak", false);
-        } catch {
-          /* ignore */
-        }
+        try { bot.setControlState("sneak", false); } catch {}
       }, 900);
-    } catch {
-      /* ignore */
-    }
-    try {
-      await bot.lookAt(target.position.offset(0, Math.max(0.3, (target.height || 0.5) * 0.5), 0), true);
-    } catch {
-      /* facing is best-effort */
-    }
-    if (hp <= 15) {
-      const pork = (bot.inventory?.items?.() || []).find((i) => i.name === "cooked_porkchop") || null;
-      void this._tryEat(true, pork);
-    }
-    void this._startBlock(); // raises the off-hand shield (activateItem(true))
-    if (dist > this.cfg.meleeDistance + 0.4 || now - this._lastHitAt < this.cfg.cooldownMs || !this._shieldReady()) return;
-    if (this._eatLockActive() || !this._cubeHopGap(target)) return; // a swing mid-bite cancels the eat
-    const hpNow = Number(bot?.health ?? hp ?? 20);
-    const name = this._mobName(target);
-    const finishConfirmed = this._witherFinishConfirmed(target);
-    const lowHpNetherGuard =
-      this._lowHpNetherMeleeShieldGuard(target, hpNow, dist) &&
-      !finishConfirmed &&
-      !(name === "wither_skeleton" && this._witherLegacyPinnedSwingException(target, hpNow));
-    const dropEdgeGuard = this._dropEdgeKnockbackGuard(target, hpNow, dist) && !finishConfirmed;
-    if (lowHpNetherGuard || dropEdgeGuard) {
-      await this._startBlock();
-      return;
-    }
-    try {
-      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
-      const sword = (bot.inventory?.items?.() || []).find((i) => i.name === "iron_sword");
-      if (sword && bot.heldItem?.name !== "iron_sword" && !this._eatLockActive() && !this._blazeSwarmPinActive()) {
-        await Promise.resolve(bot.equip(sword, "hand")).catch(() => {});
-      }
-      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
-      if (this._blocking) {
-        if (!this._eatLockActive()) try { bot.deactivateItem(); } catch { /* ignore */ }
-        this._blocking = false;
-      }
-      if (this._blazeSwarmPinActive() && await this._swarmPinPostAwaitVeto()) return;
-      await Promise.resolve(bot.attack(target));
-      this._lastHitAt = now;
-      this._stats.hits += 1;
-      void this._startBlock(); // shield right back up for the next hop
-    } catch {
-      /* swing failed */
-    }
+    } catch {}
+    return this._magmaCloseCounter(target, dist, now);
   },
-  // Low-hp cover still owns the retreat/wall decision (iter203), but a cube
-  // already inside contact reach cannot be answered with hits=0 forever. Spend
-  // one plain hop-gap swing and put the shield back immediately; no chase, no
-  // jump-crit, and never mid-bite.
   async _magmaCloseCounter(target, dist, now) {
     const bot = this.bot;
     if (!target?.position || this._mobName(target) !== "magma_cube" || !this._inNether()) return false;
-    if (!Number.isFinite(dist) || dist > 3.8 || !this._isArmed()) return false;
-    this._faceThreat(target.position);
-    await this._startBlock();
-    if (this._eatLockActive(now) || dist > this.cfg.meleeDistance + 0.35 || !this._cubeHopGap(target) || !this._shieldReady()) return false;
+    if (!Number.isFinite(dist) || this._eatLockActive() || !this._preparedMutationValid()) return false;
+    this._faceThreat(target.position, "magma_cube");
+    const shielded = hasMagmaShield(this);
+    if (shielded) await this._startBlock();
+    if (!(await holdMagmaSword(this))) return false;
+
+    // A continuous block must warm up once. A missing shield or the cube's
+    // vertical velocity must never cost us a charged sword swing.
     const chargeMs = Math.max(this.cfg.cooldownMs, this._weaponChargeMs());
-    if (now - this._lastHitAt < chargeMs) return false;
-    const hitsBefore = this._stats.hits;
-    await this._meleeHit(target, { plain: true, reblock: true });
-    this._faceThreat(target.position);
-    await this._startBlock();
-    return this._stats.hits > hitsBefore;
+    const reach = shielded ? 3.5 : 3.6;
+    const canSwing = () => {
+      const me = bot.entity.position;
+      return this._preparedMutationValid() && !this._eatLockActive() && !this._blazeSwarmPinActive() &&
+        target.isValid !== false && !target.dead && Number(target.health ?? target.hp ?? 20) > 0 &&
+        target.position.distanceTo(me) <= reach && Math.abs(target.position.y - me.y) <= 2.6 &&
+        /_sword$/.test(bot.heldItem?.name) && (!shielded || (bot.health >= 9 && this._shieldReady()));
+    };
+    if (dist > reach || now - this._lastHitAt < chargeMs || !canSwing()) return false;
+    try {
+      await bot.lookAt(target.position.offset(0, Math.max(0.3, (target.height || 0.5) * 0.5), 0), true);
+      if (!canSwing() || Date.now() - this._lastHitAt < chargeMs) return false;
+      if (this._blocking) this._stopBlock();
+      await bot.attack(target);
+      this._lastHitAt = Date.now();
+      this._stats.hits += 1;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (shielded && !this._eatLockActive()) await this._startBlock();
+    }
   },
   _nearbyMagmaCount() {
     const me = this.bot?.entity?.position; if (!me) return 0;
@@ -200,46 +216,69 @@ export function installMagmaBurn(proto) {
     return n;
   },
   _magmaBackoffCell(target, minDistance = 5.5) {
-    const bot = this.bot, me = bot?.entity?.position, tp = target?.position; if (!me || !tp || typeof bot?.blockAt !== "function") return null;
-    const p = me.floored(), at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
-    const bad = (b) => /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal)$/.test(String(b?.name || "")), solid = (b) => !!b && b.boundingBox === "block";
-    let best = null, bestD = Infinity;
-    for (const [dx, dz] of this._retreatDirs(tp)) for (let step = 2; step <= 6; step++) {
-      const x = p.x + dx * step, z = p.z + dz * step, cd = Math.hypot(x + 0.5 - tp.x, z + 0.5 - tp.z), floor = at(x, p.y - 1, z), feet = at(x, p.y, z), head = at(x, p.y + 1, z);
-      if (cd < minDistance || cd >= bestD || !solid(floor) || bad(floor) || bad(feet) || bad(head) || bad(at(x, p.y - 2, z))) continue;
-      if ((feet && solid(feet)) || (head && solid(head))) continue;
-      let hazard = false; for (const [ax, az] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const ay of [0, 1]) if (bad(at(x + ax, p.y + ay, z + az))) hazard = true;
-      if (!hazard) { best = { x, y: p.y, z }; bestD = cd; break; }
+    const bot = this.bot, me = bot?.entity?.position, tp = target?.position;
+    if (!me || !tp || !bot.blockAt) return null;
+    const p = me.floored();
+    const distance = q => Math.hypot(q.x + 0.5 - tp.x, q.z + 0.5 - tp.z);
+    let best = null, single = null;
+    for (const [dx, dz] of this._retreatDirs(tp)) {
+      let prev = p;
+      for (let step = 1; step <= 6; step++) {
+        const q = prev.offset(dx, 0, dz);
+        // Reject the whole ray at the first gap, including both corners of a diagonal.
+        if (!dryBackoffCell(bot, q) || (dx && dz &&
+          (!dryBackoffCell(bot, prev.offset(dx, 0, 0)) || !dryBackoffCell(bot, prev.offset(0, 0, dz))))) break;
+        if (distance(q) <= distance(prev)) break;
+        if (step === 1 && (!single || distance(q) > distance(single))) single = q;
+        if (distance(q) >= minDistance) {
+          if (!best || distance(q) < distance(best)) best = q;
+          break;
+        }
+        prev = q;
+      }
     }
-    return best;
+    return best || single;
   },
   _magmaCubeBackOff(target) {
-    const bot = this.bot, cell = this._magmaBackoffCell(target); if (!cell || bot._phaseMove) return false;
-    this._faceThreat(target.position, "magma_cube"); this._chaseGoal(new goals.GoalNear(cell.x, cell.y, cell.z, 1));
-    this._engagedUntil = Math.max(this._engagedUntil, Date.now() + 1200); void this._startBlock(); return true;
+    const bot = this.bot;
+    if (bot._phaseMove || this._eatLockActive() || !this._preparedMutationValid()) return false;
+    const cell = this._magmaBackoffCell(target);
+    if (!cell) return false;
+    this._faceThreat(target.position, "magma_cube");
+    this._chaseGoal(new goals.GoalNear(cell.x, cell.y, cell.z, 0));
+    this._engagedUntil = Math.max(this._engagedUntil, Date.now() + 1200);
+    return true;
   },
-  // Magma-cube tactic picker at nether y>=MAGMA_TACTIC_Y: corridor cover
-  // first, then the pinned-rim hold. Anything else returns false so the
-  // normal ledge/melee rules take the tick.
   async _magmaCubeTactic(target, dist, hp, now) {
     const bot = this.bot;
-    if (!bot?.entity || bot._phaseMove) return false;
-    if (this._cubeBusy) return true; // a corridor move is in flight — ticks overlap (void'd _tick)
-    if (now < (this._cubeCoverUntil || 0)) return false; // plug bought cover — normal pathing owns it
-    const cell = this._corridorCell(target.position);
-    if (cell) {
-      this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
-      this._cubeBusy = true;
-      try {
-        await this._takeCorridor(cell, target.position);
-      } finally {
-        this._cubeBusy = false;
+    if (!bot?.entity || !target?.position || this._eatLockActive()) return true;
+    const dy = Math.abs(target.position.y - bot.entity.position.y);
+    if (dist > 6 || dy > 3.5 || target.isValid === false || target.dead) return true;
+    if (dist > 3.6 && bot._phaseMove) return true;
+    if (dist > 3.15 && !this._botHasLos(target.position)) return true;
+
+    const pinned = !bot._phaseMove && this._edgeNear() && !this._magmaBackoffCell(target);
+    const hit = pinned ? await this._magmaEdgeHold(target, dist, hp, now) : await this._magmaCloseCounter(target, dist, now);
+    if (bot._phaseMove || this._eatLockActive() || !this._preparedMutationValid()) return true;
+    const d = target.position.distanceTo(bot.entity.position);
+    if (!hit && !hasMagmaShield(this) && hp <= 12) {
+      // Only spend a cooldown on a barrier in a real one-wide, two-high doorway.
+      if (d >= 2.2 && now - (this._wallAt || 0) >= 1500 && hasEnclosedChokeCorridor(bot, target.position)) {
+        const items = bot.inventory.items();
+        const barrier = NETHER_WALL_ORDER.map(name => items.find(i => i.name === name)).find(Boolean);
+        if (barrier) {
+          this._wallAt = now;
+          await this._threatWall(target.position, barrier).catch(() => 0);
+          await holdMagmaSword(this);
+        }
       }
-      return true;
+      if ((hp <= 7 || target.position.distanceTo(bot.entity.position) >= 2.6) &&
+          bot.food < 20 && now - this._lastEatAt >= 2500 && now >= (this._eatAbortUntil || 0)) {
+        await this._tryEat(true, null, { covered: true });
+        await holdMagmaSword(this);
+      }
     }
-    if (!this._edgeNear() || this._anyRetreat(target.position)) return false;
-    this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
-    await this._magmaEdgeHold(target, dist, hp, now);
+    if (!pinned && d < 5.5) this._magmaCubeBackOff(target);
     return true;
   },
   // Shared entity-flags bit 0 = on fire. metadata[0] can lag a tick behind

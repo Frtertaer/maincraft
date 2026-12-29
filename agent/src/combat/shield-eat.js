@@ -164,7 +164,7 @@ export function installShieldEat(proto) {
     }
     return null;
   },
-  _hostileContactWithin(maxDistance = 4.5) {
+  _hostileContactWithin(maxDistance = 4.5, onlyName = null) {
     const bot = this.bot;
     const me = bot?.entity?.position;
     if (!me) return null;
@@ -172,11 +172,12 @@ export function installShieldEat(proto) {
     for (const e of Object.values(bot?.entities || {})) {
       if (!e?.position || e === bot.entity || e.isValid === false) continue;
       const name = this._mobName(e);
+      if (onlyName && (name !== onlyName || e.dead === true || Number(e.health ?? e.hp ?? 20) <= 0)) continue;
       const hostile = this._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze";
       if (!hostile) continue;
       const d = e.position.distanceTo(me);
       const dy = Math.abs(Number(e.position.y) - Number(me.y));
-      if (!Number.isFinite(d) || d > maxDistance || dy > 3.0) continue;
+      if (!Number.isFinite(d) || d > maxDistance || dy > (onlyName === "magma_cube" ? 3.5 : 3.0)) continue;
       if (!best || d < best.d) best = { e, d, name };
     }
     return best;
@@ -621,7 +622,11 @@ export function installShieldEat(proto) {
     }
     if (this._blocking && !shieldActive) {
       if (dropState.serverUp && dropState.spurious) {
-        if (now - Number(this._lastShieldRaiseAt || 0) >= 450) {
+        if (this._eatLockActive(now)) return;
+        // A cube can land again inside the normal 450 ms retry window.
+        // Reassert off-hand use without restarting a continuous block's warm-up.
+        const cube = bot.inventory?.slots?.[45]?.name === "shield" && this._hostileContactWithin(5, "magma_cube");
+        if (cube || now - Number(this._lastShieldRaiseAt || 0) >= 450) {
           this._lastShieldRaiseAt = now;
           try {
             if (!this._preparedMutationValid()) return;

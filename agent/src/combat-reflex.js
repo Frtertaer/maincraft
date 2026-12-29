@@ -627,7 +627,10 @@ class CombatReflex {
     if (hp > 16) this._coverSteps = 0;
     if (Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) > 0 && now - Math.max(Number(this._lastHurtAt || 0), Number(bot?._lastHurtAt || 0)) <= 4000) this._logCombatHurt(now);
 
-    const closeShield = this._shieldMeleeHold();
+    // Warm up even on a rim where the offensive picker refuses a distant cube.
+    // The contact/fresh-hurt gate below still owns phase interruption.
+    const magma = this._inNether() ? this._hostileContactWithin(6, "magma_cube") : null;
+    const closeShield = this._shieldMeleeHold() || magma;
     if (closeShield && !this._eatLockActive(now)) {
       if (closeShield.e?.position) this._faceThreat(closeShield.e.position, closeShield.name);
       await this._startBlock();
@@ -695,7 +698,7 @@ class CombatReflex {
     // Emergency flee only at very low HP after eat attempt. A close Nether
     // melee mob is never fled back-first: the shielded frontal defense below
     // owns that contact even at critical HP.
-    if (hp <= this.cfg.fleeAtHealth && !activeNetherMelee) {
+    if (hp <= this.cfg.fleeAtHealth && !activeNetherMelee && !magma) {
       await this._tryEat(true);
       if (Number(bot.health) <= this.cfg.fleeAtHealth) {
         if (this._lockedId != null) this._stats.flees += 1;
@@ -734,7 +737,7 @@ class CombatReflex {
       }
     }
 
-    if (!activeNetherMelee && (hp <= this.cfg.eatBelowHealth || Number(bot.food) <= this.cfg.eatBelowFood)) {
+    if (!activeNetherMelee && !magma && (hp <= this.cfg.eatBelowHealth || Number(bot.food) <= this.cfg.eatBelowFood)) {
       // eat if not face-tanking (or force golden apple under heavy pressure)
       const near = this._pickBestThreat({ maxDistance: 3.5 });
       const coverFirst = this._inNether() && hp <= 14 ? this._pickBestThreat({ maxDistance: 4 }) : null;
@@ -745,7 +748,7 @@ class CombatReflex {
     }
 
     if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0;
-    if (this._inNether() && nearestMelee) {
+    if (this._inNether() && nearestMelee && nearestMelee.name !== "magma_cube") {
       const severalMelee = closeMelee.length > 1;
       if (hp <= 13 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {
         if (hp <= 13 || severalMelee) this._meleeRecoverUntilHp = Math.max(this._meleeRecoverUntilHp || 0, 16);
@@ -802,24 +805,11 @@ class CombatReflex {
           coverD = d;
         }
       }
-      if (coverFoe && !coverAggroEnderman) {
+      // Cube counters and wall placement share one decision after the interrupt gate.
+      if (coverFoe && !coverAggroEnderman && this._mobName(coverFoe) !== "magma_cube") {
         this._engagedUntil = Math.max(this._engagedUntil, now + 1500);
-        const coverName = this._mobName(coverFoe);
-        if (coverName === "magma_cube" && this._magmaCubeBackOff(coverFoe)) return;
         this._chaseGoal(null);
-        // a lava/drop-vetoed step into cover; a rim with no safe cell
-        // holds ground behind sneak+shield+wall instead. A phase move may
-        // own the pathfinder, but it must not suspend the low-hp magma
-        // wall — the fatal cube fight happens exactly inside those moves.
         const coverState = await this._lowHpCover(coverFoe, now);
-        const freshCubeHit =
-          coverName === "magma_cube" &&
-          ((bot?._lastMobHurt?.id === coverFoe.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000) ||
-            (coverD <= 3.8 && now - Number(bot?._lastHurtAt || 0) < 1600));
-        if (coverName === "magma_cube" && coverD <= 3.8 && (coverState === "covered" || freshCubeHit)) {
-          const countered = await this._magmaCloseCounter(coverFoe, coverD, now);
-          if (countered) return;
-        }
         if (coverState === "moving") return;
         const pork =
           hp <= 14
@@ -868,7 +858,7 @@ class CombatReflex {
     // While a boss is engaged the boss tick owns the hotbar — a
     // void-launched gear swap from this gap window lands mid-place
     // and stomps the held block (the "diamond_sword place" fails).
-    if (!this._eatLockActive() && !isBossMobName(previewName)) void this._ensureGear(false, lockedPreview);
+    if (!magma && !this._eatLockActive() && !isBossMobName(previewName)) void this._ensureGear(false, lockedPreview);
 
     let target = this._lockedId != null ? bot.entities[this._lockedId] : null;
     if (!target || target.isValid === false) {
@@ -899,6 +889,9 @@ class CombatReflex {
       }
     }
 
+    // Keep facing a jumping cube across the ledge/LOS selection gap and
+    // follow the nearest split instead of a farther locked parent.
+    if (magma && (!target || this._mobName(target) === "magma_cube")) target = magma.e;
     if (!target) {
       const liveContact = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
       if (liveContact?.e?.position) {
@@ -1034,11 +1027,7 @@ class CombatReflex {
       return;
     }
 
-    // Basalt-delta magma-cube tactics (the -4,72,-8 death — the "escape"
-    // swam a lava seep): at/above bridge height a corridor cell within 2m
-    // gets stepped into and plugged; a pinned rim with no safe retreat is
-    // held behind sneak+shield with swings only in the hop gap. Open
-    // ground or a real way out falls through to the normal rules.
+    // Never fall through to generic pursuit or an unchecked kite on a rim.
     if (
       tName === "magma_cube" &&
       this._inNether() &&
@@ -1066,13 +1055,6 @@ class CombatReflex {
         this._sneakGuard();
       }
       void this._startBlock();
-      return;
-    }
-
-    if (tName === "magma_cube" && this._inNether() && (hp <= 16 || dist > 3.15 || this._nearbyMagmaCount() > 1)) { // m2s1c: shield-hold + 5-6m dry backoff, never GoalFollow(2.2) into the cube
-      this._faceThreat(target.position, tName); await this._startBlock();
-      if (!this._magmaCubeBackOff(target) && !bot._phaseMove && !this._netherRetreatAway(target)) this._kiteAway(target);
-      if (dist <= this.cfg.meleeDistance && this._shieldReady(now) && !this._eatLockActive(now)) await this._meleeHit(target, { plain: true });
       return;
     }
 
