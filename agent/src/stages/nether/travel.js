@@ -5,7 +5,7 @@ import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
 import { abyssExposure, banOpenCavernEscalation, blockAt, isOpenCavernExposed, isRockWallCell, macroStallFails, nearestRockWallCell, noteMacroCarve, recordClusterFail, recordMacroStall, SCOUT_CARVE_RE } from "./tunnel-recovery.js"; import { isSpireCell, lowDescentForbidden, noteSafeTrail, noteVisitedSector, routeLog, runRockWallFallback, trackCommittedProgress } from "./cavern-escape.js";
-import { banBiomeExitDir, detectNetherBiome, dirSafe, ensureBiomeExitCourse, isChunkLoadedAt } from "./biome-exit.js";
+import { banBiomeExitDir, detectNetherBiome, dirSafe, ensureBiomeExitCourse, isChunkLoadedAt, logBiomeExit } from "./biome-exit.js";
 import { tunnelEscapeStep } from "./tunnel-escape.js";
 import * as goldRoute from "./gold-route.js"; import { directCarveBore, directCarveCliffed, directCarveHeld, directCarveKey, directCarveReady, directCarveStep, noteGoldCommit, combatYieldActive } from "./direct-carve.js"; import { noteNetherPerf } from "./gold-scan.js";
 const FORTRESS_BLOCK_RE = /^nether_brick/;
@@ -51,59 +51,26 @@ export function scanFortressNearby(bot, maxDistance = 96) {
 }
 function standableAt(bot, pos) {
   if (!pos || typeof bot?.blockAt !== "function") return true;
-  const feet = blockAt(bot, pos.x, pos.y, pos.z);
-  const head = blockAt(bot, pos.x, pos.y + 1, pos.z);
-  const below = blockAt(bot, pos.x, pos.y - 1, pos.z);
-  const open = (b) => !b || b.boundingBox !== "block" || /^(air|cave_air|void_air|nether_portal)$/.test(normalizeName(b.name));
-  const bad = (b) => /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/.test(normalizeName(b?.name));
+  const feet = blockAt(bot, pos.x, pos.y, pos.z), head = blockAt(bot, pos.x, pos.y + 1, pos.z), below = blockAt(bot, pos.x, pos.y - 1, pos.z), open = (b) => !b || b.boundingBox !== "block" || /^(air|cave_air|void_air|nether_portal)$/.test(normalizeName(b.name)), bad = (b) => /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water)$/.test(normalizeName(b?.name));
   return open(feet) && open(head) && below && below.boundingBox === "block" && !bad(below) && !bad(feet) && !bad(head);
 }
-
 function explorationTarget(bot, state, snapshot) {
-  const me = posOf(bot?.entity?.position);
-  if (!me) return null;
-  const course = state._plannerTravelCourse && typeof state._plannerTravelCourse === "object" ? state._plannerTravelCourse : (state._plannerTravelCourse = { slot: 0, ring: 0 });
-  const anchor = knownPortalTarget(bot, state, snapshot) || me;
-  const radius = EXPLORER_RING[course.ring % EXPLORER_RING.length];
-  const angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
-  return {
-    x: Math.round(anchor.x + Math.cos(angle) * radius),
-    y: Math.round(me.y),
-    z: Math.round(anchor.z + Math.sin(angle) * radius),
-    slot: course.slot,
-  };
+  const me = posOf(bot?.entity?.position); if (!me) return null;
+  const course = state._plannerTravelCourse && typeof state._plannerTravelCourse === "object" ? state._plannerTravelCourse : (state._plannerTravelCourse = { slot: 0, ring: 0 }), anchor = knownPortalTarget(bot, state, snapshot) || me, radius = EXPLORER_RING[course.ring % EXPLORER_RING.length], angle = (course.slot % 8) * (Math.PI / 4) + (course.ring % 2) * (Math.PI / 8);
+  return { x: Math.round(anchor.x + Math.cos(angle) * radius), y: Math.round(me.y), z: Math.round(anchor.z + Math.sin(angle) * radius), slot: course.slot };
 }
 
-function advanceCourse(course) {
-  course.slot = (course.slot || 0) + 1; if (course.slot % 8 === 0) course.ring = (course.ring || 0) + 1;
-}
+function advanceCourse(course) { course.slot = (course.slot || 0) + 1; if (course.slot % 8 === 0) course.ring = (course.ring || 0) + 1; }
 
 function noteExplorationResult(state, target, ok) {
-  const course = state._plannerTravelCourse && typeof state._plannerTravelCourse === "object" ? state._plannerTravelCourse : (state._plannerTravelCourse = { slot: 0, ring: 0 });
-  // Success advances too: once a ring point has been reached, repeating that
-  // same point proves nothing and can pin the search in a one-block dead end.
-  advanceCourse(course);
-  const rec = { x: target?.x, y: target?.y, z: target?.z, at: Date.now(), ok: ok === true };
-  if (ok) state._plannerTravelLastReach = rec;
-  else state._plannerTravelLastFail = rec;
+  const course = state._plannerTravelCourse && typeof state._plannerTravelCourse === "object" ? state._plannerTravelCourse : (state._plannerTravelCourse = { slot: 0, ring: 0 }); advanceCourse(course);
+  const rec = { x: target?.x, y: target?.y, z: target?.z, at: Date.now(), ok: ok === true }; if (ok) state._plannerTravelLastReach = rec; else state._plannerTravelLastFail = rec;
 }
 
 export function nearestSafePassableCell(bot, pos, radius = 3) {
-  const center = posOf(pos);
-  if (!center || typeof bot?.blockAt !== "function") return null;
-  const out = [];
-  for (let dy = -2; dy <= 2; dy++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      for (let dz = -radius; dz <= radius; dz++) {
-        if (!dx && !dy && !dz) continue;
-        const cand = { x: Math.floor(center.x) + dx + 0.5, y: Math.floor(center.y) + dy, z: Math.floor(center.z) + dz + 0.5 };
-        if (!standableAt(bot, cand)) continue;
-        out.push({ ...cand, d: Math.hypot(dx, dy, dz) });
-      }
-    }
-  }
-  out.sort((a, b) => a.d - b.d);
-  return out[0] || null;
+  const center = posOf(pos); if (!center || typeof bot?.blockAt !== "function") return null;
+  const out = []; for (let dy = -2; dy <= 2; dy++) for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) { if (!dx && !dy && !dz) continue; const cand = { x: Math.floor(center.x) + dx + 0.5, y: Math.floor(center.y) + dy, z: Math.floor(center.z) + dz + 0.5 }; if (standableAt(bot, cand)) out.push({ ...cand, d: Math.hypot(dx, dy, dz) }); }
+  out.sort((a, b) => a.d - b.d); return out[0] || null;
 }
 
 const SCOUT_HAZARD_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|gravel|sand|red_sand|suspicious_gravel|suspicious_sand|nether_portal|bedrock|barrier)$/;
@@ -137,18 +104,10 @@ async function carveScoutWall(bot, me, target) {
 
 const SCOUT_CLIFF_HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block)$/;
 function scoutCliffColumn(bot, x, y, z) {
-  const at = (xx, yy, zz) => blockAt(bot, xx, yy, zz), solid = (b) => b && b.boundingBox === "block", hot = (b) => SCOUT_CLIFF_HOT_RE.test(normalizeName(b?.name));
-  const floor = at(x, y - 1, z), feet = at(x, y, z), head = at(x, y + 1, z), up2 = at(x, y + 2, z);
-  if (!floor || hot(floor) || !feet || hot(feet) || !head || hot(head) || !up2 || hot(up2)) return true;
-  if (solid(feet) && solid(head)) return true;
-  if (solid(feet) && !solid(head) && !solid(up2)) return false;
-  for (const oy of [1, 2]) { const b = at(x, y - oy, z); if (hot(b)) return true; if (solid(b)) return false; }
-  let open = 0; for (let yy = y - 1; yy >= y - 7; yy--) { const b = at(x, yy, z); if (hot(b)) return true; if (solid(b)) return open >= 3; open++; }
-  return open >= 3; }
-function scoutRayUnsafe(bot, ux, uz, p = posOf(bot?.entity?.position)) {
-  if (!p) return false;
-  const y = Math.floor(p.y), atLead = (lead) => scoutCliffColumn(bot, Math.floor(p.x + ux * lead), y, Math.floor(p.z + uz * lead));
-  return atLead(2.0) || atLead(0.8) || atLead(1.2); }
+  const at = (xx, yy, zz) => blockAt(bot, xx, yy, zz), solid = (b) => b && b.boundingBox === "block", hot = (b) => SCOUT_CLIFF_HOT_RE.test(normalizeName(b?.name)), floor = at(x, y - 1, z), feet = at(x, y, z), head = at(x, y + 1, z), up2 = at(x, y + 2, z);
+  if (!floor || hot(floor) || !feet || hot(feet) || !head || hot(head) || !up2 || hot(up2)) return true; if (solid(feet) && solid(head)) return true; if (solid(feet) && !solid(head) && !solid(up2)) return false; for (const oy of [1, 2]) { const b = at(x, y - oy, z); if (hot(b)) return true; if (solid(b)) return false; }
+  let open = 0; for (let yy = y - 1; yy >= y - 7; yy--) { const b = at(x, yy, z); if (hot(b)) return true; if (solid(b)) return open >= 3; open++; } return open >= 3; }
+function scoutRayUnsafe(bot, ux, uz, p = posOf(bot?.entity?.position)) { if (!p) return false; const y = Math.floor(p.y), atLead = (lead) => scoutCliffColumn(bot, Math.floor(p.x + ux * lead), y, Math.floor(p.z + uz * lead)); return atLead(2.0) || atLead(0.8) || atLead(1.2); }
 export { scoutBfsReachable as scoutDryBfs };
 function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
   const t0 = Date.now(), cache = new Map();
@@ -179,25 +138,40 @@ function trimLoadedTarget(bot, me, p) { if (cellLoaded(bot, p)) return p; const 
 function cellTimeoutBanned(course, p, now) { if (!p) return false; const m = course?.timeoutCellBans; return !!m && Number(m[`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`]) > now; }
 function banTimeoutCell(course, p, now) { if (!p) return; const m = course.timeoutCellBans && typeof course.timeoutCellBans === "object" ? course.timeoutCellBans : (course.timeoutCellBans = {}); const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) for (let oz = -1; oz <= 1; oz++) m[`${x + ox},${y + oy},${z + oz}`] = now + 120_000; }
 function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null, cavernAware = false, timeoutBans = null) { let best = null, bestD = -Infinity, openBest = null, openD = -Infinity;
-  for (const c of cells) {
-    const cx = c.x + 0.5, cz = c.z + 0.5, dx = cx - me.x, dz = cz - me.z, d = Math.hypot(dx, dz);
-    if (d < 2.5 || (ledgeLock && d > 5)) continue;
-    if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
+  for (const c of cells) { const cx = c.x + 0.5, cz = c.z + 0.5, dx = cx - me.x, dz = cz - me.z, d = Math.hypot(dx, dz); if (d < 2.5 || (ledgeLock && d > 5)) continue; if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
     if ((zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) || (timeoutBans && Number(timeoutBans[`${c.x},${c.y},${c.z}`]) > Date.now())) continue; if (lowDescentForbidden(bot, me, c) || isSpireCell(bot, { x: cx, y: c.y, z: cz }, cavernAware)) continue;
-    if (!cellLoaded(bot, c) || scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
-    if (cavernAware && isOpenCavernExposed(bot, { x: cx, y: c.y, z: cz })) { if (d > openD) { openD = d; openBest = { x: cx, y: c.y, z: cz }; } continue; }
-    if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; }
-  }
+    if (!cellLoaded(bot, c) || scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue; if (cavernAware && isOpenCavernExposed(bot, { x: cx, y: c.y, z: cz })) { if (d > openD) { openD = d; openBest = { x: cx, y: c.y, z: cz }; } continue; } if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; } }
   return best || (cavernAware ? openBest : null); }
 function scoutLedgeTrapped(bot, me) {
   const x = Math.floor(me.x), y = Math.floor(me.y), z = Math.floor(me.z); let footing = false;
   for (let dx = -1; dx <= 1 && !footing; dx++) for (let dz = -1; dz <= 1 && !footing; dz++) { const b = blockAt(bot, x + dx, y - 1, z + dz); footing = !!(b && b.boundingBox === "block" && !SCOUT_CLIFF_HOT_RE.test(normalizeName(b.name))); }
-  if (!footing) return false;
-  for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, ux = Math.cos(th), uz = Math.sin(th); if (!scoutCliffColumn(bot, Math.floor(me.x + ux * 2.0), y, Math.floor(me.z + uz * 2.0))) return false; }
-  return true; }
+  if (!footing) return false; for (let k = 0; k < 8; k++) { const th = k * Math.PI / 4, ux = Math.cos(th), uz = Math.sin(th); if (!scoutCliffColumn(bot, Math.floor(me.x + ux * 2.0), y, Math.floor(me.z + uz * 2.0))) return false; } return true; }
+const BIOME_SLOT8 = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+function biomeDProj(x, z, me, dir) { const dx = Math.sign(Number(dir?.dx) || 0), dz = Math.sign(Number(dir?.dz) || 0), n = Math.hypot(dx, dz); return !me || !n ? 0 : ((Number(x) - Number(me.x)) * dx + (Number(z) - Number(me.z)) * dz) / n; }
+function biomeSlotForward(slot, dir) { const s = BIOME_SLOT8[((slot % 8) + 8) % 8] || [0, 0], dx = Math.sign(Number(dir?.dx) || 0), dz = Math.sign(Number(dir?.dz) || 0); return s[0] * dx + s[1] * dz > 0; }
+function biomeRecentHit(course, me, now) { const list = (Array.isArray(course.biomeMarchRecentCells) ? course.biomeMarchRecentCells : []).filter((e) => e && now - Number(e.at || 0) <= 90_000); course.biomeMarchRecentCells = list; const k = `${Math.floor(me.x / 2)},${Math.floor(me.z / 2)}`, prev = list[list.length - 1]; return { list, k, oscillating: !!prev && prev.k !== k && list.some((e) => e.k === k) && course._biomeMarchLastOk === true }; }
+function biomeMarchTick(course, me, dir, now) {
+  if (!course || !me || !dir) return { oscillating: false }; const dx = Math.sign(Number(dir.dx) || 0), dz = Math.sign(Number(dir.dz) || 0); if (!dx && !dz) return { oscillating: false };
+  const origin = course.biomeExitOrigin && Number.isFinite(Number(course.biomeExitOrigin.x)) ? course.biomeExitOrigin : (course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }), proj = ((me.x - Number(origin.x)) * dx + (me.z - Number(origin.z)) * dz) / Math.hypot(dx, dz), stale = Number(course._biomeMarchAt || 0) > 0 && now - Number(course._biomeMarchAt) > 90_000, best = course.biomeMarchBestProj;
+  if (stale || best == null) { course.biomeMarchBestProj = proj; course.biomeMarchNoProgressTicks = 0; course.biomeMarchCarveStalls = 0; course.biomeMarchStuckAtProgress = Number(course.stuck || 0); course.biomeMarchRecentCells = []; }
+  else if (proj >= Number(best) + 1.5) { course.biomeMarchBestProj = proj; course.biomeMarchNoProgressTicks = 0; course.biomeMarchCarveStalls = 0; course.biomeMarchStuckAtProgress = Number(course.stuck || 0); }
+  else course.biomeMarchNoProgressTicks = Number(course.biomeMarchNoProgressTicks || 0) + 1;
+  course._biomeMarchAt = now; const rec = biomeRecentHit(course, me, now); rec.list.push({ k: rec.k, at: now }); course.biomeMarchRecentCells = rec.list.slice(-8);
+  return { proj, oscillating: rec.oscillating };
+}
+function biomeBfsAlt(cells, bot, me, slot, prefDir, course, now) {
+  let best = null, bestProj = -Infinity, bestD = -Infinity; const dx = Math.sign(Number(prefDir?.dx) || 0), dz = Math.sign(Number(prefDir?.dz) || 0), selfK = `${Math.floor(me.x / 2)},${Math.floor(me.z / 2)}`, recent = new Set((Array.isArray(course?.biomeMarchRecentCells) ? course.biomeMarchRecentCells : []).filter((e) => e && now - Number(e.at || 0) <= 90_000).map((e) => e.k).filter((k) => k !== selfK));
+  for (const c of cells || []) { const cx = c.x + 0.5, cz = c.z + 0.5, ddx = cx - me.x, ddz = cz - me.z, d = Math.hypot(ddx, ddz), dProj = biomeDProj(cx, cz, me, prefDir);
+    if (d < 2.5 || ((Math.round(Math.atan2(ddz, ddx) * 4 / Math.PI) + 8) % 8) !== slot || dProj < 1.5) continue;
+    if (recent.has(`${Math.floor(c.x / 2)},${Math.floor(c.z / 2)}`)) continue;
+    if (Number(course?.zeroMoveBans?.[`${c.x},${c.y},${c.z}`]) > now || Number(course?.timeoutCellBans?.[`${c.x},${c.y},${c.z}`]) > now) continue;
+    if (!cellLoaded(bot, c) || lowDescentForbidden(bot, me, c) || isSpireCell(bot, { x: cx, y: c.y, z: cz }, false) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
+    if (scoutCliffColumn(bot, c.x, c.y, c.z) || abyssExposure(bot, { nx: c.x, ny: c.y, nz: c.z, dx, dz }).abyssExposure > 1) continue;
+    if (!best || dProj > bestProj || (dProj === bestProj && d > bestD)) { bestProj = dProj; bestD = d; best = { x: cx, y: c.y, z: cz }; } }
+  return best;
+}
 async function scoutGoto(bot, ctx, target, timeoutMs, locked = false, opts = {}) {
-  const options = locked && typeof locked === "object" ? locked : (opts && typeof opts === "object" ? opts : {});
-  const lock = locked === true || options.locked === true;
+  const options = locked && typeof locked === "object" ? locked : (opts && typeof opts === "object" ? opts : {}); const lock = locked === true || options.locked === true;
   const gb = ctx?.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), limit = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2;
   if (gb && spent >= limit) return { ok: false, message: "goto budget spent" };
   if (!isChunkLoadedAt(bot, target.x, target.y, target.z) || !isChunkLoadedAt(bot, target.x, target.y - 1, target.z)) return { ok: false, message: "unloaded target" };
@@ -225,9 +199,11 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   let angle = heading; const escNow = Date.now(); if (forced) recordMacroStall(course, me, "forced", escNow); noteSafeTrail(bot, course, me, escNow); const macroFails = macroStallFails(course, escNow), exposedNow = isOpenCavernExposed(bot, me);
   const raceLabel = label === "biome-exit" || label === "piglin", prefDir = preferredDir || (label === "biome-exit" ? course.biomeExitDir : null);
   if (label === "biome-exit" && prefDir) angle = Math.atan2(Number(prefDir.dz), Number(prefDir.dx));
+  const biomePref = label === "biome-exit" && !!prefDir, march = biomePref ? biomeMarchTick(course, me, prefDir, escNow) : null;
   const racePf = raceLabel ? (course.pfTimeoutStreak = (Array.isArray(course.pfTimeoutStreak) ? course.pfTimeoutStreak : []).filter((t) => escNow - Number(t) <= 3e4)).length : 0;
   const cavernEscape = macroFails >= 4 || (exposedNow && (goldRoute.isShelfStalled(course, escNow) || macroFails >= 2));
-  const escapeActive = cavernEscape || (raceLabel && racePf >= 2 && exposedNow); if (escapeActive) { banOpenCavernEscalation(bot, me, course, escNow); const escSlot = goldRoute.nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, escNow); if (escSlot != null) angle = (escSlot % 8) * Math.PI / 4; }
+  const biomeEscalate = biomePref && !(racePf >= 2 || macroFails >= 4);
+  let escapeActive = cavernEscape || (raceLabel && racePf >= 2 && exposedNow); if (escapeActive) { banOpenCavernEscalation(bot, me, course, escNow); const escSlot = goldRoute.nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, escNow); if (escSlot != null) angle = (escSlot % 8) * Math.PI / 4; }
   if (goldScout) {
     let held = directCarveHeld(bot, course, escNow); if (held && Number(held.stalls || 0) >= 4) { (course.goldTunnelBans ||= {})[directCarveKey(held)] = escNow + 180_000; course.committedGoldTarget = null; clearForce(); return blocked(`gold target stalled banned`, { phase: label, reason: "gold-stall-ban" }); } if (held && (goldRoute.behindOrigin(held, me, course.macroEscapeOrigin) || goldRoute.behindOrigin(held, me, course.portalPos))) { course.committedGoldTarget = null; held = null; } if (!course.committedGoldTarget) { goldRoute.pickTunnelGoldTarget(bot, ctx, escNow, course); held = directCarveHeld(bot, course, escNow); if (held && !(typeof bot?.setControlState === "function" && directCarveBore(bot, me, state, held, course) && directCarveReady(bot, state, course, held))) { if (directCarveCliffed(bot, me, state, held, course)) { (course.goldTunnelBans ||= {})[directCarveKey(held)] = escNow + 180_000; course.committedGoldTarget = null; clearForce(); return blocked(`gold target over cliff banned`, { phase: label, reason: "gold-cliff" }); } delete course.committedGoldTarget; held = null; } }
     const boreEligible = !!held && typeof bot?.setControlState === "function", bore = boreEligible ? directCarveBore(bot, me, state, held, course) : null; if (held) noteGoldCommit(bot, course, held, bore ? "direct" : stalled || course.tunnelActive === true ? "tunnel" : "scout", { log: ctx.log, now: escNow, me }); if (boreEligible && !bore && directCarveCliffed(bot, me, state, held, course)) { (course.goldTunnelBans ||= {})[directCarveKey(held)] = escNow + 180_000; course.committedGoldTarget = null; clearForce(); return blocked(`gold target over cliff banned`, { phase: label, reason: "gold-cliff" }); }
@@ -245,7 +221,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
       const runDir = label === "biome-exit" ? (prefDir || course.biomeExitDir) : prefDir;
       const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { mode: label === "biome-exit" ? "biome" : "piglin", preferredDir: runDir, log: ctx.log, now: escNow, me }));
       if (dc.reason === "combat-yield") return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
-      if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; if (label === "biome-exit") { course._biomeExitMode = "carve"; if (runDir && (Number(dc.dir?.dx || 0) !== Math.sign(Number(runDir.dx) || 0) || Number(dc.dir?.dz || 0) !== Math.sign(Number(runDir.dz) || 0) || !dirSafe(bot, me, runDir))) { banBiomeExitDir(course, runDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log }); } } clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
+      if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; if (label === "biome-exit") { course._biomeExitMode = "carve"; course.biomeMarchCarveStalls = Number(course.biomeMarchCarveStalls || 0) + 1; if (course.biomeMarchCarveStalls >= 4 || Number(course.biomeMarchNoProgressTicks || 0) >= 6 || (runDir && (Number(dc.dir?.dx || 0) !== Math.sign(Number(runDir.dx) || 0) || Number(dc.dir?.dz || 0) !== Math.sign(Number(runDir.dz) || 0) || !dirSafe(bot, me, runDir)))) { banBiomeExitDir(course, runDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log }); } } clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
       if (label === "biome-exit" && runDir && (dc.reason === "direct-carve-no-safe-dir" || dc.reason === "direct-carve-dig" || !dirSafe(bot, me, runDir))) { banBiomeExitDir(course, runDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log }); course.pfTimeoutStreak = []; }
     }
   }
@@ -254,20 +230,22 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   if (portalKnown) course.portalPos = { x: portalKnown.x, y: portalKnown.y, z: portalKnown.z };
   const portal = label === "gold" ? portalKnown : null;
   if (label === "gold" && portal && Math.hypot(me.x - portal.x, me.z - portal.z) < 24 && (forced || Number(course.stuck) >= 1)) angle = Math.atan2(me.z - portal.z, me.x - portal.x) + (((course.slot || 0) % 3) - 1) * (Math.PI / 6); if (goldScout && !exposedNow && !cavernEscape && course.committedGoldTarget) { const cg = course.committedGoldTarget; if (escNow - Number(cg.at || 0) <= 120_000) { const cs = ((Math.round(Math.atan2(Number(cg.z) - me.z, Number(cg.x) - me.x) * 4 / Math.PI) + 8) % 8); if (!(course.scoutBearingBans?.[cs] > escNow)) angle = cs * Math.PI / 4; } }
-  let target = null, fallback = null, standableFallback = null;
+  let target = null, fallback = null, standableFallback = null, walkOk = false;
   const tOrigin = course.tunnelOrigin || (course.everTunneled === true ? (course.macroEscapeOrigin || course.portalPos || null) : null), tDist = tOrigin ? Math.hypot(me.x - tOrigin.x, me.z - tOrigin.z) : 0;
   const backTrack = (p) => tDist >= 22 && !!p && Math.hypot(Number(p.x) - tOrigin.x, Number(p.z) - tOrigin.z) <= tDist;
   for (let spin = 0; spin < 8 && !target; spin += 1) {
     const r = radius + ((course.ring || 0) % 3) * 8, raw = { x: Math.round(me.x + Math.cos(angle) * r), y: Math.round(me.y), z: Math.round(me.z + Math.sin(angle) * r) }, base = cellLoaded(bot, raw) ? raw : trimLoadedTarget(bot, me, raw), near = base ? nearestSafePassableCell(bot, base, 3) : null, cand = near && cellLoaded(bot, near) ? near : base;
+    if (biomePref && !biomeSlotForward(slotOf({ x: me.x + Math.cos(angle), z: me.z + Math.sin(angle) }), prefDir)) { angle += Math.PI / 4; continue; }
+    if (biomePref && cand && biomeDProj(cand.x, cand.z, me, prefDir) < -1.0) { angle += Math.PI / 4; continue; }
     if (!cand || !cellLoaded(bot, cand) || cellTimeoutBanned(course, cand, escNow) || cellTimeoutBanned(course, raw, escNow)) { angle += Math.PI / 4; continue; }
     if (slotBanned(slotOf(raw)) || slotBanned(slotOf(cand))) { angle += Math.PI / 4; continue; }
     if ([blockAt(bot, cand.x, cand.y, cand.z), blockAt(bot, cand.x, cand.y + 1, cand.z), blockAt(bot, cand.x, cand.y - 1, cand.z)].some((b) => b && SCOUT_HAZARD_RE.test(normalizeName(b.name)))) { angle += Math.PI / 4; continue; }
     if (inNether && (backTrack(cand) || backTrack(raw))) { angle += Math.PI / 4; continue; }
-    if (!fallback && cellLoaded(bot, raw) && !cellTimeoutBanned(course, raw, escNow)) fallback = raw;
+    if (!fallback && cellLoaded(bot, raw) && !cellTimeoutBanned(course, raw, escNow) && (!biomePref || biomeDProj(raw.x, raw.z, me, prefDir) >= -1.0)) fallback = raw;
     if (standableAt(bot, cand)) {
-      if (!inNether) { target = cand; break; }
+      if (!inNether) { target = cand; walkOk = true; break; }
       if (!standableFallback) standableFallback = cand;
-      const tx = Math.floor(cand.x) + 0.5, tz = Math.floor(cand.z) + 0.5, dx = tx - me.x, dz = tz - me.z, n = Math.hypot(dx, dz) || 1; if (!scoutRayUnsafe(bot, dx / n, dz / n, me)) { target = cand; break; }
+      const tx = Math.floor(cand.x) + 0.5, tz = Math.floor(cand.z) + 0.5, dx = tx - me.x, dz = tz - me.z, n = Math.hypot(dx, dz) || 1; if (!scoutRayUnsafe(bot, dx / n, dz / n, me) && (!biomePref || biomeDProj(cand.x, cand.z, me, prefDir) >= 1.5)) { target = cand; walkOk = true; break; }
     }
     angle += Math.PI / 4;
   }
@@ -285,16 +263,37 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (goldScout) { goldRoute.recordGoldTunnel(course, goldTarget, at, bot, result, Date.now()); const msg = `${result?.message || ""} ${result?.reason || ""}`; if (result?.status === "acted" || Number(result?.carved) >= 1) course.pfTimeoutStreak = []; else if (/pathfinder[ _-]*timeout/i.test(msg) || result?.reason === "tunnel-approach") (course.pfTimeoutStreak ||= []).push(Date.now()); }
     return result;
   };
-  if (inNether && (target || stalled || escapeActive)) {
+  if (inNether && (target || stalled || escapeActive || biomeEscalate)) {
     const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock);
     let alt = null;
-    for (const slot of goldRoute.alternateBearings(chosenSlot, goldScout)) {
+    if (biomePref) {
+      for (const slot of goldRoute.alternateBearings(chosenSlot, goldScout)) { if (alt || bfs.reached) break; if (!biomeSlotForward(slot, prefDir) || slotBanned(slot)) continue; alt = biomeBfsAlt(bfs.cells, bot, me, slot, prefDir, course, escNow); if (backTrack(alt)) alt = null; }
+    } else for (const slot of goldRoute.alternateBearings(chosenSlot, goldScout)) {
       if (alt || bfs.reached) break;
       if (!slotBanned(slot)) alt = scoutBfsAlt(bfs.cells, bot, me, slot, ledgeLock, course.zeroMoveBans, escapeActive, course.timeoutCellBans);
       if (backTrack(alt)) alt = null;
     }
     const hasAlt = bfs.cells.some((c) => Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) >= 2.5);
     tunnelBfs = bfs.reached ? scoutBfsReachable(bot, me, null, 256, ledgeLock) : bfs;
+    if (biomeEscalate) {
+      const walkTarget = alt && cellLoaded(bot, alt) ? alt : target, forwardOk = !!walkTarget && cellLoaded(bot, walkTarget) && standableAt(bot, walkTarget) && biomeDProj(walkTarget.x, walkTarget.z, me, prefDir) >= 1.5;
+      const stuckDelta = Number(course.stuck || 0) - Number(course.biomeMarchStuckAtProgress || 0);
+      if (!forwardOk || Number(course.biomeMarchNoProgressTicks || 0) >= 2 || stuckDelta >= 2 || !!(march && march.oscillating)) {
+        course.biomeMarchNoProgressTicks = Number(course.biomeMarchNoProgressTicks || 0) + 1; recordMacroStall(course, me, `${label}-carve`, escNow);
+        if (combatYieldActive(bot)) return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
+        if (!exposedNow) {
+          const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { preferredDir: prefDir, mode: "biome", log: ctx.log, now: escNow, me })); course._biomeExitMode = "carve"; logBiomeExit(ctx, course, detectNetherBiome(bot, me), prefDir, me, escNow, { log: ctx.log, mode: "carve" });
+          if (dc.reason === "combat-yield") return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
+          const sameDir = (d) => !!d && Math.sign(Number(d.dx) || 0) === Math.sign(Number(prefDir.dx) || 0) && Math.sign(Number(d.dz) || 0) === Math.sign(Number(prefDir.dz) || 0);
+          if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; course.biomeMarchCarveStalls = Number(course.biomeMarchCarveStalls || 0) + 1;
+            if (!sameDir(dc.dir) || !dirSafe(bot, me, prefDir) || course.biomeMarchCarveStalls >= 4 || Number(course.biomeMarchNoProgressTicks || 0) >= 6) { banBiomeExitDir(course, prefDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log, now: escNow }); }
+            clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
+          banBiomeExitDir(course, prefDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log, now: escNow }); course.pfTimeoutStreak = []; clearForce();
+          return blocked(`biome-exit carve failed: ${dc.reason || "no-safe-dir"}`, { phase: label, reason: "biome-exit-dir-ban" });
+        }
+        escapeActive = true;
+      }
+    }
     if (escapeActive) { if (label === "biome-exit") course._biomeExitMode = "tunnel";
       if (goldScout && macroFails >= 4 && !exposedNow) { const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { target: directCarveHeld(bot, course, escNow), mode: "stall", log: ctx.log, now: escNow })); if (dc.reason === "combat-yield") return blocked(`gold combat-yield`, { phase: label, reason: "combat-yield" }); if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); clearForce(); return acted(`macroStall direct carve ${dc.dug} block(s) mode=stall`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); } }
       const hereWall = isRockWallCell(bot, me), wallTarget = hereWall ? null : nearestRockWallCell(bot, tunnelBfs.cells, me); let tunnelAt = hereWall ? me : null;
@@ -343,11 +342,12 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5, failMsg = `${result?.message || ""} ${result?.reason || ""}`, pfFail = failed && !/goal superseded/i.test(failMsg) && /pathfinder[ _-]*timeout|no[ _-]*path/i.test(failMsg), pfTimeoutOnly = pfFail && /pathfinder[ _-]*timeout/i.test(failMsg);
   if (result?.ok) { if (goldScout || raceLabel) course.pfTimeoutStreak = []; }
   else if (pfTimeoutOnly || (pfFail && !goldScout)) (course.pfTimeoutStreak ||= []).push(Date.now());
+  if (label === "piglin" && result?.ok && target) { const list = (Array.isArray(course.piglinRecentCells) ? course.piglinRecentCells : []).filter((e) => e && Date.now() - Number(e.at || 0) <= 60_000).slice(-5), k = `${Math.floor(target.x / 2)},${Math.floor(target.z / 2)}`, prev = list[list.length - 1], hits = list.filter((e) => e.k === k).length + 1; list.push({ k, at: Date.now() }); course.piglinRecentCells = list.slice(-6); if (hits >= 2 && prev && prev.k !== k) { banTimeoutCell(course, target, Date.now() + 0); recordMacroStall(course, end || me, `${label}-scout`, Date.now()); } }
   if (pfFail) { banTimeoutCell(course, target, Date.now()); if (!goldScout) { goldRoute.banScoutBearing(course, chosenSlot, Date.now()); recordMacroStall(course, end || me, `${label}-scout`, Date.now()); } }
   const shift = !!end ? Math.hypot(end.x - me.x, end.y - me.y, end.z - me.z) : 0, targetOpen = [0, 1].every((dy) => { const b = blockAt(bot, target.x, target.y + dy, target.z); return !b || (b.boundingBox !== "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name))); }), zeroMove = !failed && !!end && shift < 0.75 && targetOpen;
   if (zeroMove) { course.zeroMoveBans = course.zeroMoveBans && typeof course.zeroMoveBans === "object" ? course.zeroMoveBans : {}; course.zeroMoveBans[`${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`] = Date.now() + 45000; }
   course.slot = chosenSlot; advanceCourse(course); if (end) { noteVisitedSector(course, end, Date.now()); noteSafeTrail(bot, course, end, Date.now()); }
-  course.stuck = failed || !moved || zeroMove ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; clearForce();
+  course.stuck = failed || !moved || zeroMove ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; if (label === "biome-exit") course._biomeMarchLastOk = result?.ok === true; clearForce();
   if (goldScout) goldRoute.recordScoutMove(bot, course, chosenSlot, result, zeroMove, end);
   if (!attempted && end && ((zeroMove && tunnelBfs?.exhausted) || (goldScout && goldRoute.isShelfStalled(course, Date.now())))) {
     const tunneled = await tryTunnel(end, tunnelBfs, true);
