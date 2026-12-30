@@ -1,5 +1,5 @@
 import { inventoryCounts, normalizeName } from "../../planner/snapshot.js";
-import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js";
+import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js"; import { committedPick, noteVisitedSector, trackCommittedProgress } from "./cavern-escape.js";
 
 const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -93,7 +93,7 @@ export function scoutBearings(bot, course, me, goldScout, now = Date.now()) {
   const stalled = goldScout && isShelfStalled(course, now);
   const slotOf = p => bearing(p.x - me.x, p.z - me.z);
   const banned = slot => goldScout && course.scoutBearingBans?.[slot] > now;
-  const start = goldScout ? nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, now) : course.slot;
+  const start = goldScout ? nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, now) : course.slot; if (goldScout && start != null) course.bearing = start;
   // Keep the ray centered in the chosen sector when rotating past a failure.
   const offset = goldScout && countActiveBearingBans(course, now) ? 0 : ((course.ring || 0) % 2) * Math.PI / 8;
   return { stalled, slotOf, banned, angle: (start % 8) * Math.PI / 4 + offset };
@@ -106,12 +106,12 @@ export function alternateBearings(first, rotate) {
 }
 
 export function recordScoutMove(bot, course, slot, result, zeroMove, end, now = Date.now()) {
-  const anchor = course.shelfProgress;
-  if (zeroMove || (!result?.ok && /pathfinder[ _-]*timeout|no[ _-]*path/i.test(`${result?.message} ${result?.reason}`))) {
+  const anchor = course.shelfProgress || {}, failed = zeroMove || !result?.ok;
+  if (failed) {
     banScoutBearing(course, slot, now);
     course.goldScoutTimeouts = (course.goldScoutTimeouts || 0) + 1;
-    if (zeroMove || !result?.ok) recordMacroStall(course, end || anchor || {}, "gold-scout", now);  }
-  course.bearing = nextUnbannedBearing(course, slot + 1, now);
+    recordMacroStall(course, end || anchor, "gold-scout", now); }
+  course.bearing = nextUnbannedBearing(course, (Number(slot) + 1) % 8, now); if (end) noteVisitedSector(course, end, now);
   if (end && Math.hypot(end.x - anchor.x, end.z - anchor.z) >= 8) updateShelfProgress(course, end, scoutGoldTotal(bot), now);
 }
 
@@ -157,24 +157,24 @@ function openFaces(bot, ore) {
 export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.state?._plannerGoldScout || ctx?.state?._plannerScoutCourse || {}) {
   const me = bot?.entity?.position, bans = course.goldTunnelBans || {};
   for (const key of Object.keys(bans)) if (bans[key] <= now) delete bans[key];
-  let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity;
+  let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
   for (const ore of scanGold(bot, me)) {
     const key = cellKey(ore), dy = ore.y - me.y, d = distance(ore, me);
-    if (bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
+    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
     if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
-    const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14;
+    const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14, faces = openFaces(bot, ore);
     const priority = level ? 60 : climb ? 30 : dy < -3 ? -30 : 0;
-    let score = priority - d * 0.5 - Math.abs(dy) * 0.3 +
-      (climb && openFaces(bot, ore) >= 2 ? 8 : 0);
+    const beltY = ore.y >= 44 && ore.y <= 72, openBonus = beltY ? (faces >= 2 ? 26 : faces >= 1 ? 10 : 0) : 0;
+    let score = priority - d * 0.5 - Math.abs(dy) * 0.3 + openBonus + (climb && faces >= 2 ? 8 : 0);
     if (ore.y >= 78) score -= 80;
     if (d <= 14 && ore.y >= 44 && Math.abs(dy) <= 4) score += 80;
     else if (d <= 14 && Math.abs(dy) <= 6) score += 12;
-    if (ore.y >= 44 && ore.y <= 72 && score > beltScore) { beltScore = score; belt = ore; }
+    scores.set(key, score);
+    if (beltY && score > beltScore) { beltScore = score; belt = ore; }
     if (score > bestScore) { bestScore = score; best = ore; }
   }
-  return belt || best;
-}
+  return committedPick(bot, me, course, now, belt || best, scores, cellKey); }
 
 export function recordGoldTunnel(course, target, before, bot, result, now) {
   const after = bot.entity.position;
@@ -182,7 +182,7 @@ export function recordGoldTunnel(course, target, before, bot, result, now) {
     course.goldTunnelProgress = null; course.clusterFails = []; course.macroStall = null;
     return;
   }
-  const key = cellKey(target), dist = distance(after, target); if (result?.carved >= 1) noteMacroCarve(course, after, result.carved, now);
+  const key = cellKey(target), dist = distance(after, target); if (result?.carved >= 1) noteMacroCarve(course, after, result.carved, now); trackCommittedProgress(course, key, dist, now);
   if (course.goldTunnelProgress?.key !== key) {
     course.goldTunnelProgress = { key, best: distance(before, target), stalls: 0 };
   }

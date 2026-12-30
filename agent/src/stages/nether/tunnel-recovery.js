@@ -30,7 +30,7 @@ export function recoveryScore(cand, me, nearAbyss, reorient, gold = null, course
   if (dy === 1 && ny >= 74 && !goldAbove(10)) score -= 250;
   if (dy === 0 && ny >= 62 && solidMass > 0) score += 6;
   if (dy === -1 && ny >= 54 && (me.y >= 72 || (gold && gold.y >= 44 && gold.y < me.y - 1))) score += 10;
-  if (course?.bannedTunnelDirs && Number(course.bannedTunnelDirs[`${dx},${dz}`]) > now) score -= 120;
+  if (course?.bannedTunnelDirs && Number(course.bannedTunnelDirs[`${dx},${dz}`]) > now) score -= 120; { const cs = course?.carvedSectors?.[`${Math.floor(nx / 8)}_${Math.floor(nz / 8)}`], cg = course?.committedGoldTarget; if (cs && Number(cs.count) >= 4 && now - Number(cs.at || 0) <= 300_000 && !(cg && Math.hypot(Number(cg.x) - me.x, Number(cg.y) - me.y, Number(cg.z) - me.z) <= 8)) score -= 32; }
   if (gold) {
     const gx = gold.x - me.x, gy = gold.y - me.y, gz = gold.z - me.z, d0 = Math.hypot(gx, gy, gz), d1 = Math.hypot(gold.x - (nx + 0.5), gold.y - ny, gold.z - (nz + 0.5));
     if (d0 <= 14 && Math.abs(gy) <= 6) { const dir = course?.tunnelDir, step = d0 - d1; if (dir && Number(dir.dx) === dx && Number(dir.dz) === dz && step < 0.05) score -= 8; if (step > 0.02) score += 6 + 24 * Math.min(2, step / 1.5); }
@@ -40,14 +40,14 @@ export const anchorKey = c => `${c.x},${c.y},${c.z}|*`;
 export function recordMacroStall(course, pos, kind, now = Date.now()) {
   if (!course || typeof course !== "object" || !pos || !Number.isFinite(Number(pos.x))) return false;
   const x = Number(pos.x), y = Number(pos.y ?? 0), z = Number(pos.z); let m = course.macroStall && typeof course.macroStall === "object" ? course.macroStall : null;
-  if (m && (now - Number(m.at || 0) > MACRO_WINDOW_MS || Math.hypot(x - m.ax, y - m.ay, z - m.az) >= 18)) m = null;
+  if (m && (now - Number(m.at || 0) > MACRO_WINDOW_MS || (Math.hypot(x - m.ax, y - m.ay, z - m.az) >= 18 && !(course.visitedSectors && typeof course.visitedSectors === "object" && Number(course.visitedSectors[`${Math.floor(x / 8)}_${Math.floor(z / 8)}`]) > 0)))) m = null;
   if (!m) m = course.macroStall = { ax: x, ay: y, az: z, fails: 0, at: now, lastProgressAt: now, carves: 0, kind: "" };
   if (Math.hypot(x - m.ax, y - m.ay, z - m.az) <= MACRO_RADIUS) m.fails = Number(m.fails || 0) + 1; m.lastFailAt = now; m.kind = String(kind || ""); return m.fails; }
 export function macroStallFails(course, now = Date.now()) { const m = course?.macroStall; return !m || typeof m !== "object" || now - Number(m.at || 0) > MACRO_WINDOW_MS ? 0 : Number(m.fails || 0); }
 export function clearMacroStall(course) { if (course && typeof course === "object") course.macroStall = null; }
-export function noteMacroCarve(course, pos, carved, now = Date.now()) {
-  const m = course?.macroStall; if (!m || typeof m !== "object" || !pos || !(Number(carved) >= 1)) return false; m.carves = Number(m.carves || 0) + Number(carved);
-  if (m.carves >= 4 && Math.hypot(Number(pos.x) - m.ax, Number(pos.y ?? m.ay) - m.ay, Number(pos.z) - m.az) >= 6) { course.macroStall = null; return true; } return false; }
+export function noteMacroCarve(course, pos, carved, now = Date.now()) { const ok = course && typeof course === "object" && pos && Number(carved) >= 1; if (ok) { const k = `${Math.floor(Number(pos.x) / 8)}_${Math.floor(Number(pos.z) / 8)}`, map = course.carvedSectors ||= {}, cs = map[k]; if (!cs || now - Number(cs.at || 0) > 300_000) map[k] = { count: Number(carved), at: now }; else { cs.count = Number(cs.count || 0) + Number(carved); cs.at = now; } }
+  const m = course?.macroStall; if (!m || typeof m !== "object" || !ok) return false; m.carves = Number(m.carves || 0) + Number(carved); const sk = `${Math.floor(Number(pos.x) / 8)}_${Math.floor(Number(pos.z) / 8)}`, vs = course.visitedSectors, fresh = !(vs && typeof vs === "object" && Number(vs[sk]) > 0);
+  if (m.carves >= 4 && Math.hypot(Number(pos.x) - m.ax, Number(pos.y ?? m.ay) - m.ay, Number(pos.z) - m.az) >= 6 && fresh) { (course.visitedSectors ||= {})[sk] = now; course.macroStall = null; return true; } return false; }
 export function isOpenCavernExposed(bot, me) {
   if (!bot?.blockAt || !me) return false;
   const x = Math.floor(me.x), y = Math.floor(me.y), z = Math.floor(me.z), at = (dx, dy, dz) => blockAt(bot, x + dx, y + dy, z + dz), hot = b => /^(lava|flowing_lava|fire|soul_fire|magma_block)$/.test(name(b));

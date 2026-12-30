@@ -4,7 +4,7 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
-import { abyssExposure, banOpenCavernEscalation, blockAt, isOpenCavernExposed, isRockWallCell, macroStallFails, nearestRockWallCell, noteMacroCarve, recordClusterFail, recordMacroStall, SCOUT_CARVE_RE } from "./tunnel-recovery.js";
+import { abyssExposure, banOpenCavernEscalation, blockAt, isOpenCavernExposed, isRockWallCell, macroStallFails, nearestRockWallCell, noteMacroCarve, recordClusterFail, recordMacroStall, SCOUT_CARVE_RE } from "./tunnel-recovery.js"; import { isSpireCell, lowDescentForbidden, noteSafeTrail, noteVisitedSector, routeLog, runRockWallFallback } from "./cavern-escape.js";
 import { tunnelEscapeStep } from "./tunnel-escape.js";
 import * as goldRoute from "./gold-route.js";
 const FORTRESS_BLOCK_RE = /^nether_brick/;
@@ -214,7 +214,7 @@ function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null, cavernAwa
     const cx = c.x + 0.5, cz = c.z + 0.5, dx = cx - me.x, dz = cz - me.z, d = Math.hypot(dx, dz);
     if (d < 2.5 || (ledgeLock && d > 5)) continue;
     if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
-    if (zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) continue;
+    if (zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) continue; if (lowDescentForbidden(bot, me, c) || isSpireCell(bot, { x: cx, y: c.y, z: cz }, cavernAware)) continue;
     if (scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
     if (cavernAware && isOpenCavernExposed(bot, { x: cx, y: c.y, z: cz })) { if (d > openD) { openD = d; openBest = { x: cx, y: c.y, z: cz }; } continue; }
     if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; }
@@ -252,13 +252,13 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const course = state[key] && typeof state[key] === "object" ? state[key] : (state[key] = { slot: 0, ring: 0 });
   if (goldScout && !ctx.gotoBudget) ctx = { ...ctx, gotoBudget: { count: 0, max: 2 } };
   const { stalled, slotOf, banned, angle: heading } = goldRoute.scoutBearings(bot, course, me, goldScout);
-  let angle = heading; const escNow = Date.now(), macroFails = macroStallFails(course, escNow), exposedNow = isOpenCavernExposed(bot, me);
+  let angle = heading; const escNow = Date.now(); if (forced) recordMacroStall(course, me, "forced", escNow); noteSafeTrail(bot, course, me, escNow); const macroFails = macroStallFails(course, escNow), exposedNow = isOpenCavernExposed(bot, me);
   const cavernEscape = macroFails >= 4 || (exposedNow && (goldRoute.isShelfStalled(course, escNow) || macroFails >= 2)); if (cavernEscape) { banOpenCavernEscalation(bot, me, course, escNow); const escSlot = goldRoute.nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, escNow); if (escSlot != null) angle = (escSlot % 8) * Math.PI / 4; }
   const allBanned = goldRoute.countActiveBearingBans(course, escNow) >= 8, slotBanned = (slot) => !allBanned && banned(slot);
   const portalKnown = knownPortalTarget(bot, state, snapshot || ctx.snapshot);
   if (portalKnown) course.portalPos = { x: portalKnown.x, y: portalKnown.y, z: portalKnown.z };
   const portal = label === "gold" ? portalKnown : null;
-  if (label === "gold" && portal && Math.hypot(me.x - portal.x, me.z - portal.z) < 24 && (forced || Number(course.stuck) >= 1)) angle = Math.atan2(me.z - portal.z, me.x - portal.x) + (((course.slot || 0) % 3) - 1) * (Math.PI / 6);
+  if (label === "gold" && portal && Math.hypot(me.x - portal.x, me.z - portal.z) < 24 && (forced || Number(course.stuck) >= 1)) angle = Math.atan2(me.z - portal.z, me.x - portal.x) + (((course.slot || 0) % 3) - 1) * (Math.PI / 6); if (goldScout && !exposedNow && !cavernEscape && course.committedGoldTarget) { const cg = course.committedGoldTarget; if (escNow - Number(cg.at || 0) <= 120_000) { const cs = ((Math.round(Math.atan2(Number(cg.z) - me.z, Number(cg.x) - me.x) * 4 / Math.PI) + 8) % 8); if (!(course.scoutBearingBans?.[cs] > escNow)) angle = cs * Math.PI / 4; } }
   let target = null, fallback = null, standableFallback = null;
   const tOrigin = course.tunnelOrigin || (course.everTunneled === true ? (course.macroEscapeOrigin || course.portalPos || null) : null), tDist = tOrigin ? Math.hypot(me.x - tOrigin.x, me.z - tOrigin.z) : 0;
   const backTrack = (p) => tDist >= 22 && !!p && Math.hypot(Number(p.x) - tOrigin.x, Number(p.z) - tOrigin.z) <= tDist;
@@ -302,8 +302,8 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (cavernEscape) {
       const hereWall = isRockWallCell(bot, me), wallTarget = hereWall ? null : nearestRockWallCell(bot, tunnelBfs.cells, me); let tunnelAt = hereWall ? me : null;
       if (!hereWall && wallTarget && budgetOk) { const moved = await scoutGoto(bot, ctx, wallTarget, ledgeLock ? stepTimeout : timeoutMs, ledgeLock), movedTo = posOf(bot?.entity?.position); if (moved?.ok && movedTo && isRockWallCell(bot, movedTo)) tunnelAt = movedTo; }
-      if (tunnelAt) { const localBfs = { ...scoutBfsReachable(bot, tunnelAt, null, 96, ledgeLock), exhausted: true, local: true }; const tunneled = await tryTunnel(tunnelAt, localBfs, true, chooseGold()); if (tunneled) { clearForce(); return tunneled; } }
-      if (wallTarget && !tunnelAt) return blocked(`${label} scout rock wall unreachable`, { reason: `${label}-scout` });
+      if (tunnelAt) { const localBfs = { ...scoutBfsReachable(bot, tunnelAt, null, 96, ledgeLock), exhausted: true, local: true }; const tunneled = await tryTunnel(tunnelAt, localBfs, true, chooseGold()); if (tunneled) { const tp = posOf(bot?.entity?.position) || tunnelAt; noteVisitedSector(course, tp, Date.now()); noteSafeTrail(bot, course, tp, Date.now()); routeLog(ctx, course, macroFails, exposedNow, macroFails >= 4 ? "macroStall" : "cavernEscape", escNow); clearForce(); return tunneled; } else routeLog(ctx, course, macroFails, exposedNow, macroFails >= 4 ? "macroStall" : "cavernEscape", escNow); }
+      if (!tunnelAt) { const fb = await runRockWallFallback(bot, ctx, course, me, scoutBfsReachable(bot, me, null, 512, ledgeLock).cells, { scoutGoto, budgetOk, timeoutMs: ledgeLock ? stepTimeout : timeoutMs, ledgeLock, now: escNow, failSlot: chosenSlot, macroFails, exposed: exposedNow }); if (fb?.ok) { if (course.bearing != null) course.slot = course.bearing; recordMacroStall(course, me, "rock-wall-fallback", escNow); clearForce(); return acted(`scouting for ${label}: rock-wall fallback bearing ${course.slot}`, { phase: label }); } if (wallTarget) { if (goldScout) goldRoute.recordScoutMove(bot, course, chosenSlot, { ok: false, message: "rock wall unreachable" }, false, me, escNow); else recordMacroStall(course, me, `${label}-scout`, escNow); return blocked(`${label} scout rock wall unreachable`, { reason: `${label}-scout` }); } }
     }
     if (!tunnelBfs.exhausted && !stalled) {
       if (course.tunnelActive === true) { course.tunnelActive = false; course.tunnelOrigin = null; course.tunnelDir = null; }
@@ -320,7 +320,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     const goldTarget = stalled || tunnelBfs.exhausted ? chooseGold() : null;
     if (stalled || (tunnelBfs.exhausted && (goldTarget || course.tunnelActive === true || (!frontCarve && (forced || course.stuck >= 2 || !alt))))) {
       const tunneled = await tryTunnel(me, tunnelBfs, forced || stalled || !!goldTarget, goldTarget);
-      if (tunneled) { clearForce(); return tunneled; }
+      if (tunneled) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, Date.now()); noteSafeTrail(bot, course, tp, Date.now()); clearForce(); return tunneled; }
     }
     if (stalled && target && noSafeRay && !tunnelBfs.exhausted) {
       target = goldRoute.shelfStep(course, me, tunnelBfs.cells, (p, x, z) => !backTrack(p) && !scoutRayUnsafe(bot, x, z, me));
@@ -329,14 +329,14 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     else if (frontCarve) {
       const carved = await carveScoutWall(bot, me, target);
       if (carved > 0) {
-        noteMacroCarve(course, posOf(bot?.entity?.position) || me, carved, Date.now()); course.slot = chosenSlot; advanceCourse(course);
+        noteMacroCarve(course, posOf(bot?.entity?.position) || me, carved, Date.now()); noteVisitedSector(course, posOf(bot?.entity?.position) || me, Date.now()); course.slot = chosenSlot; advanceCourse(course);
         if (goldScout) course.bearing = goldRoute.nextUnbannedBearing(course, course.slot, Date.now());
         clearForce();
         return acted(`scouting for ${label}: carved ${carved} block(s) bearing ${course.slot}`, { phase: label });
       }
     }
   }
-  if (!target) { if (goldScout) recordMacroStall(course, me, "gold-scout", Date.now()); clearForce(); return blocked(`${label} scout has no dry sector`, { reason: `${label}-scout` }); }
+  if (!target) { if (goldScout) goldRoute.recordScoutMove(bot, course, slotOf({ x: me.x + Math.cos(angle), z: me.z + Math.sin(angle) }), { ok: false, message: "no dry sector" }, false, me, Date.now()); else recordMacroStall(course, me, `${label}-scout`, Date.now()); clearForce(); return blocked(`${label} scout has no dry sector`, { reason: `${label}-scout` }); }
   if (inNether) {
     const p = bot.entity?.position, ly = Number(p?.y ?? me.y) + 1.62, tx = Math.floor(target.x) + 0.5, tz = Math.floor(target.z) + 0.5, dx = tx - Number(p?.x ?? me.x), dz = tz - Number(p?.z ?? me.z);
     if (typeof bot.lookAt === "function") try { await bot.lookAt(new Vec3(tx, ly, tz), true); } catch { /* look best-effort */ }
@@ -346,16 +346,16 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5;
   const shift = !!end ? Math.hypot(end.x - me.x, end.y - me.y, end.z - me.z) : 0, targetOpen = [0, 1].every((dy) => { const b = blockAt(bot, target.x, target.y + dy, target.z); return !b || (b.boundingBox !== "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name))); }), zeroMove = !failed && !!end && shift < 0.75 && targetOpen;
   if (zeroMove) { course.zeroMoveBans = course.zeroMoveBans && typeof course.zeroMoveBans === "object" ? course.zeroMoveBans : {}; course.zeroMoveBans[`${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`] = Date.now() + 45000; }
-  course.slot = chosenSlot; advanceCourse(course);
+  course.slot = chosenSlot; advanceCourse(course); if (end) { noteVisitedSector(course, end, Date.now()); noteSafeTrail(bot, course, end, Date.now()); }
   course.stuck = failed || !moved || zeroMove ? (Number(course.stuck) || 0) + 1 : 0; if (failed) course.slot = (Number(course.slot) || 0) + 1; clearForce();
   if (goldScout) goldRoute.recordScoutMove(bot, course, chosenSlot, result, zeroMove, end);
   if (!attempted && end && ((zeroMove && tunnelBfs?.exhausted) || (goldScout && goldRoute.isShelfStalled(course, Date.now())))) {
     const tunneled = await tryTunnel(end, tunnelBfs, true);
-    if (tunneled) return tunneled;
+    if (tunneled) { const tp = posOf(bot?.entity?.position) || end; noteVisitedSector(course, tp, Date.now()); noteSafeTrail(bot, course, tp, Date.now()); return tunneled; }
   }
   if ((failed || zeroMove) && label === "gold" && inNether) {
     const carved = await carveScoutWall(bot, me, target);
-    if (carved > 0) { noteMacroCarve(course, posOf(bot?.entity?.position) || me, carved, Date.now()); return acted(`scouting for ${label}: carved ${carved} block(s) bearing ${course.slot}`, { phase: label }); }
+    if (carved > 0) { noteMacroCarve(course, posOf(bot?.entity?.position) || me, carved, Date.now()); noteVisitedSector(course, posOf(bot?.entity?.position) || me, Date.now()); return acted(`scouting for ${label}: carved ${carved} block(s) bearing ${course.slot}`, { phase: label }); }
   }
   if (!result?.ok || zeroMove) return blocked(`${label} scout route failed: ${result?.message || (zeroMove ? "zero move" : "no route")}`, { reason: `${label}-scout` });
   return acted(`scouting for ${label} bearing ${course.slot}`, { phase: label });
