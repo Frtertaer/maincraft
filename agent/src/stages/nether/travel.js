@@ -5,7 +5,7 @@ import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
 import { abyssExposure, banOpenCavernEscalation, blockAt, isOpenCavernExposed, isRockWallCell, macroStallFails, nearestRockWallCell, noteMacroCarve, recordClusterFail, recordMacroStall, SCOUT_CARVE_RE } from "./tunnel-recovery.js"; import { isSpireCell, lowDescentForbidden, noteSafeTrail, noteVisitedSector, routeLog, runRockWallFallback, trackCommittedProgress } from "./cavern-escape.js";
-import { banBiomeExitDir, isChunkLoadedAt } from "./biome-exit.js";
+import { banBiomeExitDir, detectNetherBiome, dirSafe, ensureBiomeExitCourse, isChunkLoadedAt } from "./biome-exit.js";
 import { tunnelEscapeStep } from "./tunnel-escape.js";
 import * as goldRoute from "./gold-route.js"; import { directCarveBore, directCarveCliffed, directCarveHeld, directCarveKey, directCarveReady, directCarveStep, noteGoldCommit, combatYieldActive } from "./direct-carve.js"; import { noteNetherPerf } from "./gold-scan.js";
 const FORTRESS_BLOCK_RE = /^nether_brick/;
@@ -156,7 +156,7 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
   const sx = Math.floor(me.x), sy = Math.floor(me.y), sz = Math.floor(me.z), gx = Math.floor(target?.x), gy = Math.floor(target?.y), gz = Math.floor(target?.z);
   const solidSafe = (b) => !!b && b.boundingBox === "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name));
   const openSafe = (b) => !(b && b.boundingBox === "block") && !(b && SCOUT_HAZARD_RE.test(normalizeName(b.name)));
-  const stand = (x, y, z) => solidSafe(at(x, y - 1, z)) && openSafe(at(x, y, z)) && openSafe(at(x, y + 1, z));
+  const stand = (x, y, z) => !!at(x, y, z) && solidSafe(at(x, y - 1, z)) && openSafe(at(x, y, z)) && openSafe(at(x, y + 1, z)) && colLoaded(bot, x, y, z);
   const seen = new Set([`${sx},${sy},${sz}`]), queue = [{ x: sx, y: sy, z: sz, bfsDist: 0 }], cells = [];
   let qi = 0, reached = false, expired = false;
   while (qi < queue.length && cells.length < maxNodes) {
@@ -174,8 +174,8 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
   }
   return { reached, exhausted: !reached && !expired && qi >= queue.length, cells };
 }
-function cellLoaded(bot, p) { return !!p && isChunkLoadedAt(bot, p.x, p.y, p.z) && isChunkLoadedAt(bot, p.x, p.y - 1, p.z); }
-function trimLoadedTarget(bot, me, p) { if (cellLoaded(bot, p)) return p; const dx = Number(p.x) - me.x, dz = Number(p.z) - me.z; for (let k = 6; k >= 1; k--) { const q = { x: Math.round(me.x + dx * k / 7), y: Math.round(p.y), z: Math.round(me.z + dz * k / 7) }; if (Math.hypot(q.x - me.x, q.z - me.z) >= 2 && cellLoaded(bot, q) && standableAt(bot, q)) return q; } return null; }
+function cellLoaded(bot, p) { return !!p && isChunkLoadedAt(bot, p.x, p.y, p.z) && isChunkLoadedAt(bot, p.x, p.y - 1, p.z); } function colLoaded(bot, x, y, z) { const fx = Math.floor(Number(x)), fy = Math.floor(Number(y)), fz = Math.floor(Number(z)); if (![fx, fy, fz].every(Number.isFinite)) return false; if (typeof bot?.world?.getColumnAt !== "function") return true; try { return !!bot.world.getColumnAt(new Vec3(fx, fy, fz)) && !!bot.world.getColumnAt(new Vec3(fx, fy - 1, fz)); } catch { return false; } }
+function trimLoadedTarget(bot, me, p) { if (cellLoaded(bot, p)) return p; const dx = Number(p.x) - me.x, dz = Number(p.z) - me.z, d = Math.hypot(dx, dz); if (!(d >= 2)) return null; for (let r = Math.ceil(d) - 1; r >= 2; r--) { const q = { x: Math.round(me.x + dx / d * r), y: Math.round(p.y), z: Math.round(me.z + dz / d * r) }; if (Math.hypot(q.x - me.x, q.z - me.z) >= 2 && cellLoaded(bot, q) && standableAt(bot, q)) return q; } return null; }
 function cellTimeoutBanned(course, p, now) { if (!p) return false; const m = course?.timeoutCellBans; return !!m && Number(m[`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`]) > now; }
 function banTimeoutCell(course, p, now) { if (!p) return; const m = course.timeoutCellBans && typeof course.timeoutCellBans === "object" ? course.timeoutCellBans : (course.timeoutCellBans = {}); const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) for (let oz = -1; oz <= 1; oz++) m[`${x + ox},${y + oy},${z + oz}`] = now + 120_000; }
 function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null, cavernAware = false, timeoutBans = null) { let best = null, bestD = -Infinity, openBest = null, openD = -Infinity;
@@ -184,7 +184,7 @@ function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null, cavernAwa
     if (d < 2.5 || (ledgeLock && d > 5)) continue;
     if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
     if ((zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) || (timeoutBans && Number(timeoutBans[`${c.x},${c.y},${c.z}`]) > Date.now())) continue; if (lowDescentForbidden(bot, me, c) || isSpireCell(bot, { x: cx, y: c.y, z: cz }, cavernAware)) continue;
-    if (scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
+    if (!cellLoaded(bot, c) || scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
     if (cavernAware && isOpenCavernExposed(bot, { x: cx, y: c.y, z: cz })) { if (d > openD) { openD = d; openBest = { x: cx, y: c.y, z: cz }; } continue; }
     if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; }
   }
@@ -245,8 +245,8 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
       const runDir = label === "biome-exit" ? (prefDir || course.biomeExitDir) : prefDir;
       const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { mode: label === "biome-exit" ? "biome" : "piglin", preferredDir: runDir, log: ctx.log, now: escNow, me }));
       if (dc.reason === "combat-yield") return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
-      if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; if (label === "biome-exit") course._biomeExitMode = "carve"; clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
-      if (label === "biome-exit" && runDir && (dc.reason === "direct-carve-no-safe-dir" || dc.reason === "direct-carve-dig")) { banBiomeExitDir(course, runDir, escNow); course.pfTimeoutStreak = []; }
+      if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; if (label === "biome-exit") { course._biomeExitMode = "carve"; if (runDir && (Number(dc.dir?.dx || 0) !== Math.sign(Number(runDir.dx) || 0) || Number(dc.dir?.dz || 0) !== Math.sign(Number(runDir.dz) || 0) || !dirSafe(bot, me, runDir))) { banBiomeExitDir(course, runDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log }); } } clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
+      if (label === "biome-exit" && runDir && (dc.reason === "direct-carve-no-safe-dir" || dc.reason === "direct-carve-dig" || !dirSafe(bot, me, runDir))) { banBiomeExitDir(course, runDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log }); course.pfTimeoutStreak = []; }
     }
   }
   const allBanned = goldRoute.countActiveBearingBans(course, escNow) >= 8, bannedNow = (slot) => goldScout ? banned(slot) : Number(course.scoutBearingBans?.[slot]) > escNow, slotBanned = (slot) => !allBanned && bannedNow(slot);
@@ -322,7 +322,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (stalled && target && noSafeRay && !tunnelBfs.exhausted) {
       target = goldRoute.shelfStep(course, me, tunnelBfs.cells, (p, x, z) => !backTrack(p) && !scoutRayUnsafe(bot, x, z, me));
       if (target) chosenSlot = slotOf(target);
-    } else if (alt) { target = alt; chosenSlot = slotOf(target); }
+    } else if (alt && cellLoaded(bot, alt)) { target = alt; chosenSlot = slotOf(target); }
     else if (frontCarve) {
       const carved = await carveScoutWall(bot, me, target);
       if (carved > 0) {
@@ -338,7 +338,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     const p = bot.entity?.position, ly = Number(p?.y ?? me.y) + 1.62, tx = Math.floor(target.x) + 0.5, tz = Math.floor(target.z) + 0.5, dx = tx - Number(p?.x ?? me.x), dz = tz - Number(p?.z ?? me.z);
     if (typeof bot.lookAt === "function") try { await bot.lookAt(new Vec3(tx, ly, tz), true); } catch { /* look best-effort */ }
     if (bot.entity && Math.hypot(dx, dz) > 1e-6) bot.entity.yaw = Math.atan2(-dx, -dz); }
-  let result = budgetOk ? await scoutGoto(bot, ctx, target, ledgeLock ? stepTimeout : timeoutMs, ledgeLock) : { ok: false, message: "goto budget spent" };
+  let result = budgetOk && cellLoaded(bot, target) ? await scoutGoto(bot, ctx, target, ledgeLock ? stepTimeout : timeoutMs, ledgeLock) : { ok: false, message: target && !cellLoaded(bot, target) ? "unloaded target" : "goto budget spent" };
   if (budgetOk && inNether && !ledgeLock && !result?.ok && /goal superseded/i.test(String(result?.message || result?.reason || "")) && spent + 1 < cap) result = await scoutGoto(bot, ctx, target, stepTimeout, true);
   const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5, failMsg = `${result?.message || ""} ${result?.reason || ""}`, pfFail = failed && !/goal superseded/i.test(failMsg) && /pathfinder[ _-]*timeout|no[ _-]*path/i.test(failMsg), pfTimeoutOnly = pfFail && /pathfinder[ _-]*timeout/i.test(failMsg);
   if (result?.ok) { if (goldScout || raceLabel) course.pfTimeoutStreak = []; }

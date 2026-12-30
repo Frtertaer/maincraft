@@ -330,6 +330,7 @@ export async function barterStep(bot, ctx) {
     const me = bot?.entity?.position, course = state._plannerPiglinScout && typeof state._plannerPiglinScout === "object" ? state._plannerPiglinScout : (state._plannerPiglinScout = { slot: 0, ring: 0 });
     const biome = detectNetherBiome(bot, me);
     if (isNonPiglinBiome(biome)) {
+      if (!course.portalPos && state?.portalPos) course.portalPos = state.portalPos;
       ensureBiomeExitCourse(bot, state, course, biome, { log: ctx.log });
       const result = await scoutStep(bot, ctx, { key: "_plannerPiglinScout", label: "biome-exit", radius: 14, timeoutMs: 6500, preferredDir: course.biomeExitDir });
       const tag = `exiting_${biome}_for_piglin`, suffix = result?.reason && result.reason !== "biome-exit" ? `:${result.reason}` : "";
