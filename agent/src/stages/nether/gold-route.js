@@ -138,7 +138,7 @@ export function shelfStep(course, me, cells, safe, now = Date.now()) {
   return step;
 }
 
-function behindOrigin(ore, me, origin) {
+export function behindOrigin(ore, me, origin) {
   if (!origin) return false;
   const dx = me.x - origin.x, dz = me.z - origin.z;
   return Math.hypot(dx, dz) >= 12 && (ore.x - me.x) * dx + (ore.z - me.z) * dz < 0;
