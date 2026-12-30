@@ -50,7 +50,7 @@ export function syncGoldReachabilityBans(bot, ctx, bfsFn) {
 }
 
 export function banScoutBearing(course, slot, now, ttlMs = 90_000) {
-  (course.scoutBearingBans ||= {})[slot] = now + ttlMs;
+  const prev = Number(course.bearingFailAt?.[slot]) || 0, ttl = ttlMs === 90_000 && prev && now - prev <= 300_000 ? 180_000 : ttlMs; (course.bearingFailAt ||= {})[slot] = now; (course.scoutBearingBans ||= {})[slot] = now + ttl;
 }
 
 export function nextUnbannedBearing(course, startSlot, now) {

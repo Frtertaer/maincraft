@@ -1,0 +1,162 @@
+import { Vec3 } from "vec3";
+import { normalizeName } from "../../planner/snapshot.js";
+import { abyssExposure, blockAt, noteMacroCarve } from "./tunnel-recovery.js";
+import { mostWornStonePickaxe, toolRemainingUses } from "../../core/equip.js";
+
+const CARDS = [[1, 0], [-1, 0], [0, 1], [0, -1]], DYS = [0, 1, -1], NEIGHBORS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+const CARVE_RE = /^(netherrack|basalt|smooth_basalt|polished_basalt|blackstone|polished_blackstone|gilded_blackstone|nether_quartz_ore|nether_gold_ore|nether_bricks|chiseled_nether_bricks|cracked_nether_bricks)$/;
+const AIR_RE = /^(air|cave_air|void_air)$/, LAVA_FIRE_RE = /^(lava|flowing_lava|fire|soul_fire)$/;
+const DRY_BAD_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal|gravel|sand|red_sand|suspicious_gravel|suspicious_sand)$/;
+const nameOf = (b) => normalizeName(b?.name), solid = (b) => !!b && b.boundingBox === "block", finite = (v) => Number.isFinite(Number(v));
+const dryFloor = (b) => solid(b) && !DRY_BAD_RE.test(nameOf(b)), openCell = (b) => !!b && b.boundingBox !== "block" && !DRY_BAD_RE.test(nameOf(b));
+const cellOf = (v) => { const r = v?.position || v?.pos || v; return r && finite(r.x) && finite(r.y) && finite(r.z) ? { x: Math.floor(Number(r.x)), y: Math.floor(Number(r.y)), z: Math.floor(Number(r.z)) } : null; };
+export function directCarveKey(rec) { return `${Math.floor(Number(rec.x))},${Math.floor(Number(rec.y))},${Math.floor(Number(rec.z))}`; }
+function emitLog(course, opts, key, throttleMs, msg, now) { if (!course || typeof course !== "object") return; if (Number(course[key]) > 0 && now - Number(course[key]) < throttleMs) return; course[key] = now; const log = typeof opts?.log === "function" ? opts.log : typeof console?.log === "function" ? console.log.bind(console) : null; if (log) log(msg); }
+function neighborsLava(bot, x, y, z) { for (const [ax, ay, az] of NEIGHBORS) if (LAVA_FIRE_RE.test(nameOf(blockAt(bot, x + ax, y + ay, z + az)))) return true; return false; }
+function openFaceCount(bot, rec) { let n = 0; for (const [ax, ay, az] of NEIGHBORS) if (AIR_RE.test(nameOf(blockAt(bot, Number(rec.x) + ax, Number(rec.y) + ay, Number(rec.z) + az)))) n += 1; return n; }
+function markVisited(course, pos, now) { if (!course || typeof course !== "object" || !pos) return; const map = (course.visitedSectors ||= {}); map[`${Math.floor(Number(pos.x) / 8)}_${Math.floor(Number(pos.z) / 8)}`] = now; for (const k of Object.keys(map)) if (now - Number(map[k] || 0) > 600_000) delete map[k]; }
+
+export function noteGoldCommit(bot, course, rec, mode, opts = {}) {
+  if (!course || typeof course !== "object" || !rec) return;
+  const now = finite(opts.now) ? Number(opts.now) : Date.now(), me = opts.me || bot?.entity?.position || {};
+  const d = Math.hypot(Number(rec.x) - Number(me.x), Number(rec.y) - Number(me.y), Number(rec.z) - Number(me.z));
+  emitLog(course, opts, "_lastGoldCommitLogAt", 10_000, `[nether-route] gold-commit pos=${Math.floor(Number(rec.x))},${Math.floor(Number(rec.y))},${Math.floor(Number(rec.z))} d=${d.toFixed(1)} open=${openFaceCount(bot, rec)} mode=${mode}`, now);
+}
+export function directCarveHeld(bot, course, now = Date.now()) {
+  const rec = course?.committedGoldTarget;
+  if (!rec || typeof rec !== "object" || !finite(rec.x) || !finite(rec.y) || !finite(rec.z)) return null;
+  if (now - Number(rec.at || 0) > 120_000 || Number(course.goldTunnelBans?.[directCarveKey(rec)]) > now) return null;
+  return nameOf(blockAt(bot, rec.x, rec.y, rec.z)) === "nether_gold_ore" ? rec : null;
+}
+function walkReachableNear(bot, me, ore) {
+  const sx = Math.floor(Number(me.x)), sy = Math.floor(Number(me.y)), sz = Math.floor(Number(me.z)), seen = new Set([`${sx},${sy},${sz}`]), queue = [{ x: sx, y: sy, z: sz }];
+  const stand = (x, y, z) => dryFloor(blockAt(bot, x, y - 1, z)) && openCell(blockAt(bot, x, y, z)) && openCell(blockAt(bot, x, y + 1, z));
+  for (let qi = 0; qi < queue.length && qi < 180; qi += 1) { const c = queue[qi]; if (Math.abs(c.y - ore.y) <= 3 && Math.hypot(c.x - ore.x, c.y - ore.y, c.z - ore.z) <= 4.2) return true;
+    for (const [dx, dz] of CARDS) for (const dy of [0, -1, 1]) { const nx = c.x + dx, ny = c.y + dy, nz = c.z + dz, key = `${nx},${ny},${nz}`; if (!seen.has(key) && stand(nx, ny, nz)) { seen.add(key); queue.push({ x: nx, y: ny, z: nz }); } } }
+  return false;
+}
+export function directCarveBore(bot, me, state, rec) {
+  if (!rec || !me) return null;
+  const x = Math.floor(Number(rec.x)), y = Math.floor(Number(rec.y)), z = Math.floor(Number(rec.z)), my = Math.floor(Number(me.y));
+  if (![x, y, z].every(Number.isFinite) || y < 44 || Math.abs(y - my) > 4) return null;
+  const d = Math.hypot(x + 0.5 - Number(me.x), y - Number(me.y), z + 0.5 - Number(me.z));
+  if (d > 14.0) return null;
+  const masked = !!(state && typeof state === "object" && state._goldRouteMaskedKeys && state._goldRouteMaskedKeys[`${x},${y},${z}`]);
+  if (!masked && walkReachableNear(bot, me, { x, y, z })) return null;
+  const fx = Math.floor(Number(me.x)), fz = Math.floor(Number(me.z)), dx = Math.abs(x - fx) >= Math.abs(z - fz) ? Math.sign(x - fx) : 0, dz = dx ? 0 : Math.sign(z - fz);
+  if ((dx || dz) && abyssExposure(bot, { nx: fx + dx, ny: my, nz: fz + dz, dx, dz }).abyssExposure > 0) return null;
+  return { x, y, z, d };
+}
+function noteGoldStall(course, target, now, lavaBlocked) {
+  if (!course || typeof course !== "object") return false;
+  const rec = course.committedGoldTarget;
+  if (!rec || typeof rec !== "object" || (target && directCarveKey(target) !== directCarveKey(rec))) return false;
+  rec.stalls = Number(rec.stalls || 0) + 1;
+  if (rec.stalls < 4 && !lavaBlocked) return false;
+  (course.goldTunnelBans ||= {})[directCarveKey(rec)] = now + 180_000; course.committedGoldTarget = null; return true;
+}
+function evaluateDir(bot, me, dx, dz, dy, target, flow) {
+  const nx = me.x + dx, ny = me.y + dy, nz = me.z + dz;
+  if (dy === -1 && ny <= 46) return null;
+  if (abyssExposure(bot, { nx, ny, nz, dx, dz }).abyssExposure > 0) return null;
+  const closeAbove = !!target && Number(target.y) > me.y && Math.hypot(Number(target.x) - me.x, Number(target.y) - me.y, Number(target.z) - me.z) <= 10;
+  if (dy === 1 && (ny >= 74 || (ny >= 68 && !closeAbove))) return null;
+  if (!dryFloor(blockAt(bot, nx, ny - 1, nz))) return null;
+  const eye = { x: me.x + 0.5, y: me.y + 1.62, z: me.z + 0.5 }, cells = [[nx, ny, nz], [nx, ny + 1, nz]], carve = [];
+  if (dy === 1) cells.push([me.x, me.y + 2, me.z]); if (dy === -1) cells.push([nx, me.y + 1, nz]);
+  for (const [x, y, z] of cells) {
+    const b = blockAt(bot, x, y, z); if (!b) return null;
+    const nm = nameOf(b);
+    if (LAVA_FIRE_RE.test(nm)) { flow.lavaBlocked = true; return null; } if (DRY_BAD_RE.test(nm)) return null;
+    if (b.boundingBox !== "block" || AIR_RE.test(nm)) continue;
+    if (!CARVE_RE.test(nm) || Math.hypot(x + 0.5 - eye.x, y + 0.5 - eye.y, z + 0.5 - eye.z) > 4.0) return null;
+    if (neighborsLava(bot, x, y, z)) { flow.lavaBlocked = true; return null; } carve.push({ x, y, z });
+  }
+  return carve.length ? { dx, dz, dy, nx, ny, nz, carve } : null;
+}
+function scoreDir(me, cand, target, course, now) {
+  const { dx, dz, dy, nx, ny, nz } = cand; let score = 0;
+  if (target) score += (Math.hypot(Number(target.x) - (me.x + 0.5), Number(target.y) - (me.y + 1), Number(target.z) - (me.z + 0.5)) - Math.hypot(Number(target.x) - (nx + 0.5), Number(target.y) - ny, Number(target.z) - (nz + 0.5))) * 40;
+  else { const sk = `${Math.floor(nx / 8)}_${Math.floor(nz / 8)}`, seen = course?.visitedSectors?.[sk], carved = course?.carvedSectors?.[sk];
+    if (seen && now - Number(seen) <= 600_000) score -= 4; if (carved && now - Number(carved.at || 0) <= 300_000 && Number(carved.count || 0) >= 3) score -= 6;
+    if (Number(course?.bannedTunnelDirs?.[`${dx},${dz}`]) > now) score -= 20; }
+  for (const key of ["portalPos", "macroEscapeOrigin"]) { const origin = course?.[key]; if (!origin || !finite(origin.x) || !finite(origin.z)) continue;
+    const d0 = Math.hypot(me.x - Number(origin.x), me.z - Number(origin.z)), d1 = Math.hypot(nx - Number(origin.x), nz - Number(origin.z)); if (d0 >= 12 && d1 < d0) score -= 10; }
+  return dy !== 0 ? score - 0.5 : score;
+}
+function columnPassable(bot, cand) { const { nx, ny, nz, dx, dz } = cand; return openCell(blockAt(bot, nx, ny, nz)) && openCell(blockAt(bot, nx, ny + 1, nz)) && dryFloor(blockAt(bot, nx, ny - 1, nz)) && abyssExposure(bot, { nx, ny, nz, dx, dz }).abyssExposure === 0; }
+async function stepCell(bot, me, cand, opts) {
+  const { nx, ny, nz, dy } = cand;
+  try { if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(nx + 0.5, ny + 1.62, nz + 0.5), true); } catch { /* look best effort */ }
+  if (typeof bot.setControlState !== "function") return false;
+  const reached = () => { const p = bot?.entity?.position; return !!p && Math.floor(Number(p.x)) === nx && Math.floor(Number(p.z)) === nz && Math.abs(Math.floor(Number(p.y)) - ny) <= 1; };
+  const limit = finite(opts?.stepWait) ? Math.max(0, Math.min(650, Number(opts.stepWait))) : 650;
+  try { bot.setControlState("forward", true); if (dy === 1) bot.setControlState("jump", true);
+    if (!reached() && limit > 0) { const deadline = Date.now() + limit; while (Date.now() < deadline && !reached()) await new Promise((resolve) => setTimeout(resolve, Math.min(16, Math.max(1, deadline - Date.now())))); }
+    return reached(); }
+  finally { try { bot.setControlState?.("jump", false); bot.setControlState?.("forward", false); bot.clearControlStates?.(); } catch { /* controls best effort */ } }
+}
+function emitDirectLog(course, opts, dir, dug, stepped, mode, now) { emitLog(course, opts, "_lastDirectCarveLogAt", 5000, `[nether-route] direct-carve dir=${dir.dx},${dir.dy},${dir.dz} dug=${dug} stepped=${stepped ? 1 : 0} mode=${mode}`, now); }
+async function holdLocked(bot, pick, fn) {
+  const hadLock = Object.prototype.hasOwnProperty.call(bot, "_toolLock"), prevLock = bot._toolLock;
+  try { bot._toolLock = true; try { await bot.equip?.(pick, "hand"); } catch { /* equip refused */ }
+    const held = bot.heldItem; if (!held || normalizeName(held.name) !== "stone_pickaxe" || toolRemainingUses(held) <= 0) return null;
+    return await fn(); }
+  finally { if (hadLock || prevLock !== undefined) bot._toolLock = prevLock; else delete bot._toolLock; }
+}
+async function carveAndStep(bot, course, pick, me, cand, mode, opts, now) {
+  const dug = await holdLocked(bot, pick, async () => { let count = 0;
+    for (const c of cand.carve) { const held = bot.heldItem; if (!held || normalizeName(held.name) !== "stone_pickaxe" || toolRemainingUses(held) <= 0) break;
+      if (neighborsLava(bot, c.x, c.y, c.z)) break; const live = blockAt(bot, c.x, c.y, c.z); if (!live || live.boundingBox !== "block") continue;
+      if (!CARVE_RE.test(nameOf(live))) break; try { await bot.dig(live, true); count += 1; } catch { break; } }
+    return count; });
+  if (dug === null) return { acted: false, dug: 0, stepped: false, reason: "direct-carve-held", mode };
+  let stepped = false; if (dug > 0 && columnPassable(bot, cand)) stepped = await stepCell(bot, me, cand, opts);
+  if (dug > 0) noteMacroCarve(course, { x: cand.nx + 0.5, y: cand.ny, z: cand.nz + 0.5 }, dug, now);
+  if (dug > 0 || stepped) markVisited(course, stepped ? { x: cand.nx, y: cand.ny, z: cand.nz } : me, now);
+  const acted = dug > 0 || stepped;
+  if (acted) emitDirectLog(course, opts, { dx: cand.dx, dy: cand.dy, dz: cand.dz }, dug, stepped, mode, now);
+  return { acted, dug, stepped, dir: { dx: cand.dx, dy: cand.dy, dz: cand.dz }, reason: acted ? "direct-carve" : "direct-carve-dig", mode };
+}
+async function harvestReachGold(bot, state, course, pick, target, opts, now) {
+  const raw = bot?.entity?.position, me = cellOf(raw);
+  if (!me || !dryFloor(blockAt(bot, me.x, me.y - 1, me.z))) return { acted: false, dug: 0, stepped: false };
+  const eye = { x: Number(raw.x), y: Number(raw.y) + 1.62, z: Number(raw.z) }, list = [];
+  if (target && finite(target.x)) list.push(target);
+  if (typeof bot?.findBlocks === "function") { try { for (const hit of bot.findBlocks({ matching: (b) => normalizeName(b?.name) === "nether_gold_ore", maxDistance: 5, count: 16 }) || []) { const p = cellOf(hit); if (p) list.push(p); } } catch { /* scan best effort */ } }
+  let best = null;
+  for (const p of list) {
+    if (nameOf(blockAt(bot, p.x, p.y, p.z)) !== "nether_gold_ore" || neighborsLava(bot, p.x, p.y, p.z)) continue;
+    const d = Math.hypot(p.x + 0.5 - eye.x, p.y + 0.5 - eye.y, p.z + 0.5 - eye.z), dx = p.x - me.x, dz = p.z - me.z, dy = p.y - me.y;
+    if (d > 4.0 || Math.abs(dy) > 2 || (dy === -1 && p.y <= 46)) continue;
+    if (!best || d < best.d) best = { p, d, cand: { nx: p.x, ny: p.y, nz: p.z, dx: Math.sign(dx), dz: Math.sign(dz), dy, adjacent: Math.abs(dx) + Math.abs(dz) === 1 && Math.abs(dy) <= 1 } };
+  }
+  if (!best) return { acted: false, dug: 0, stepped: false };
+  const key = `${best.p.x},${best.p.y},${best.p.z}`;
+  if (state && typeof state === "object") { if (state._oreFailBan && typeof state._oreFailBan === "object") delete state._oreFailBan[key];
+    if (state.memory?.unreachableIronOres && typeof state.memory.unreachableIronOres === "object") delete state.memory.unreachableIronOres[key];
+    if (state._goldRouteMaskedKeys && typeof state._goldRouteMaskedKeys === "object") delete state._goldRouteMaskedKeys[key]; }
+  const dug = await holdLocked(bot, pick, async () => { if (neighborsLava(bot, best.p.x, best.p.y, best.p.z)) return 0; const live = blockAt(bot, best.p.x, best.p.y, best.p.z);
+    if (nameOf(live) !== "nether_gold_ore") return 0; try { await bot.dig(live, true); return 1; } catch { return 0; } });
+  if (!dug) return { acted: false, dug: 0, stepped: false };
+  let stepped = false; if (best.cand.adjacent && columnPassable(bot, best.cand)) stepped = await stepCell(bot, me, best.cand, opts);
+  noteMacroCarve(course, { x: best.p.x + 0.5, y: best.p.y, z: best.p.z }, dug, now); markVisited(course, best.p, now);
+  const dir = { dx: best.cand.dx, dy: best.p.y - me.y, dz: best.cand.dz };
+  emitDirectLog(course, opts, dir, dug, stepped, "gold", now);
+  return { acted: true, dug, stepped, dir, reason: "direct-carve-gold", mode: "gold" };
+}
+export async function directCarveStep(bot, state, course, opts = {}) {
+  const mode = opts.mode === "gold" ? "gold" : "stall", now = finite(opts.now) ? Number(opts.now) : Date.now(), me = cellOf(opts.me || bot?.entity?.position);
+  if (!me || typeof bot?.blockAt !== "function") return { acted: false, dug: 0, stepped: false, reason: "direct-carve-no-position" };
+  const pick = mostWornStonePickaxe(bot);
+  if (!pick) { if (mode === "gold") noteGoldStall(course, opts.target, now, false); return { acted: false, dug: 0, stepped: false, reason: "direct-carve-no-pick" }; }
+  if (typeof bot?.dig !== "function") return { acted: false, dug: 0, stepped: false, reason: "direct-carve-no-dig" };
+  const target = opts.target && finite(opts.target.x) && finite(opts.target.y) && finite(opts.target.z) ? opts.target : null;
+  if (mode === "gold") { const harvested = await harvestReachGold(bot, state, course, pick, target, opts, now); if (harvested.acted) return harvested; }
+  const flow = { lavaBlocked: false }; let best = null;
+  for (const [dx, dz] of CARDS) for (const dy of DYS) { const cand = evaluateDir(bot, me, dx, dz, dy, target, flow); if (!cand) continue; cand.score = scoreDir(me, cand, target, course, now); if (!best || cand.score > best.score) best = cand; }
+  if (!best) { if (mode === "gold") noteGoldStall(course, target, now, flow.lavaBlocked); return { acted: false, dug: 0, stepped: false, reason: "direct-carve-no-safe-dir", lavaBlocked: flow.lavaBlocked }; }
+  const result = await carveAndStep(bot, course, pick, me, best, mode, opts, now);
+  if (!result.acted && mode === "gold") noteGoldStall(course, target, now, false);
+  return result;
+}
