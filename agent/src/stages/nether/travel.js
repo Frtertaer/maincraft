@@ -5,43 +5,21 @@ import { acted, blocked, waiting, yielded } from "../../planner/stage.js";
 import { dimensionName, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { EXPEDITION_MIN_ARMOR_POINTS, mostWornStonePick, needsOverworldResupply } from "./equipment.js";
 import { abyssExposure, banOpenCavernEscalation, blockAt, isOpenCavernExposed, isRockWallCell, macroStallFails, nearestRockWallCell, noteMacroCarve, recordClusterFail, recordMacroStall, SCOUT_CARVE_RE } from "./tunnel-recovery.js"; import { isSpireCell, lowDescentForbidden, noteSafeTrail, noteVisitedSector, routeLog, runRockWallFallback, trackCommittedProgress } from "./cavern-escape.js";
+import { banBiomeExitDir, isChunkLoadedAt } from "./biome-exit.js";
 import { tunnelEscapeStep } from "./tunnel-escape.js";
-import * as goldRoute from "./gold-route.js"; import { directCarveBore, directCarveCliffed, directCarveHeld, directCarveKey, directCarveReady, directCarveStep, noteGoldCommit } from "./direct-carve.js"; import { noteNetherPerf } from "./gold-scan.js";
+import * as goldRoute from "./gold-route.js"; import { directCarveBore, directCarveCliffed, directCarveHeld, directCarveKey, directCarveReady, directCarveStep, noteGoldCommit, combatYieldActive } from "./direct-carve.js"; import { noteNetherPerf } from "./gold-scan.js";
 const FORTRESS_BLOCK_RE = /^nether_brick/;
 const EXPLORER_RING = [56, 72, 88, 112];
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 async function perfCall(course, log, name, fn) { const t0 = Date.now(); const out = await fn(); noteNetherPerf(course, log, name, Date.now() - t0, Date.now()); return out; }
 
-function posOf(value) { if (!value) return null; const raw = value.position || value.pos || value;
-  const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z); return [x, y, z].every(Number.isFinite) ? { x, y, z } : null; }
+function posOf(value) { if (!value) return null; const raw = value.position || value.pos || value; const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z); return [x, y, z].every(Number.isFinite) ? { x, y, z } : null; }
 function dist(a, b) { if (!a || !b) return Infinity; if (typeof a.distanceTo === "function") { try { return a.distanceTo(b); } catch { /* fall through */ } } return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y), Number(a.z) - Number(b.z)); }
-function recordStructure(state, type, pos, dimension) {
-  if (!state || !pos) return null;
-  state.knownStructures = state.knownStructures && typeof state.knownStructures === "object" ? state.knownStructures : {};
-  const key = `${type}:${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)}`;
-  const rec = { type, x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim: dimensionName(dimension), at: Date.now() };
-  state.knownStructures[key] = rec;
-  return rec;
-}
+function recordStructure(state, type, pos, dimension) { if (!state || !pos) return null; state.knownStructures = state.knownStructures && typeof state.knownStructures === "object" ? state.knownStructures : {}; const rec = { type, x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), dim: dimensionName(dimension), at: Date.now() }; state.knownStructures[`${type}:${rec.x},${rec.y},${rec.z}`] = rec; return rec; }
 export function knownPortalTarget(bot, state, snapshot = null) {
-  for (const cand of [
-    state?.netherPortalPos,
-    state?._netherPortalPos,
-    state?.portalPos,
-    state?._portalPos,
-  ]) {
-    const pos = posOf(cand);
-    if (pos) return pos;
-  }
-  const structural = (snapshot?.knownStructures || []).find((s) => s.type === "portal" || s.type === "nether_portal");
-  if (structural) return posOf(structural);
-  try {
-    const block = bot?.findBlock?.({ matching: (b) => normalizeName(b?.name) === "nether_portal", maxDistance: 72 });
-    const pos = posOf(block);
-    if (pos) return pos;
-  } catch {
-    /* portal scan is best-effort */
-  }
+  for (const cand of [state?.netherPortalPos, state?._netherPortalPos, state?.portalPos, state?._portalPos]) { const pos = posOf(cand); if (pos) return pos; }
+  const structural = (snapshot?.knownStructures || []).find((s) => s.type === "portal" || s.type === "nether_portal"); if (structural) return posOf(structural);
+  try { const pos = posOf(bot?.findBlock?.({ matching: (b) => normalizeName(b?.name) === "nether_portal", maxDistance: 72 })); if (pos) return pos; } catch { /* portal scan is best-effort */ }
   return null;
 }
 export function knownFortressTarget(bot, state, snapshot = null) {
@@ -97,8 +75,7 @@ function explorationTarget(bot, state, snapshot) {
 }
 
 function advanceCourse(course) {
-  course.slot = (course.slot || 0) + 1;
-  if (course.slot % 8 === 0) course.ring = (course.ring || 0) + 1;
+  course.slot = (course.slot || 0) + 1; if (course.slot % 8 === 0) course.ring = (course.ring || 0) + 1;
 }
 
 function noteExplorationResult(state, target, ok) {
@@ -197,12 +174,16 @@ function scoutBfsReachable(bot, me, target, maxNodes = 256, ledgeLock = false) {
   }
   return { reached, exhausted: !reached && !expired && qi >= queue.length, cells };
 }
-function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null, cavernAware = false) { let best = null, bestD = -Infinity, openBest = null, openD = -Infinity;
+function cellLoaded(bot, p) { return !!p && isChunkLoadedAt(bot, p.x, p.y, p.z) && isChunkLoadedAt(bot, p.x, p.y - 1, p.z); }
+function trimLoadedTarget(bot, me, p) { if (cellLoaded(bot, p)) return p; const dx = Number(p.x) - me.x, dz = Number(p.z) - me.z; for (let k = 6; k >= 1; k--) { const q = { x: Math.round(me.x + dx * k / 7), y: Math.round(p.y), z: Math.round(me.z + dz * k / 7) }; if (Math.hypot(q.x - me.x, q.z - me.z) >= 2 && cellLoaded(bot, q) && standableAt(bot, q)) return q; } return null; }
+function cellTimeoutBanned(course, p, now) { if (!p) return false; const m = course?.timeoutCellBans; return !!m && Number(m[`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`]) > now; }
+function banTimeoutCell(course, p, now) { if (!p) return; const m = course.timeoutCellBans && typeof course.timeoutCellBans === "object" ? course.timeoutCellBans : (course.timeoutCellBans = {}); const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z); for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) for (let oz = -1; oz <= 1; oz++) m[`${x + ox},${y + oy},${z + oz}`] = now + 120_000; }
+function scoutBfsAlt(cells, bot, me, slot, ledgeLock, zeroBans = null, cavernAware = false, timeoutBans = null) { let best = null, bestD = -Infinity, openBest = null, openD = -Infinity;
   for (const c of cells) {
     const cx = c.x + 0.5, cz = c.z + 0.5, dx = cx - me.x, dz = cz - me.z, d = Math.hypot(dx, dz);
     if (d < 2.5 || (ledgeLock && d > 5)) continue;
     if (((Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8) !== slot) continue;
-    if (zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) continue; if (lowDescentForbidden(bot, me, c) || isSpireCell(bot, { x: cx, y: c.y, z: cz }, cavernAware)) continue;
+    if ((zeroBans && Number(zeroBans[`${c.x},${c.y},${c.z}`]) > Date.now()) || (timeoutBans && Number(timeoutBans[`${c.x},${c.y},${c.z}`]) > Date.now())) continue; if (lowDescentForbidden(bot, me, c) || isSpireCell(bot, { x: cx, y: c.y, z: cz }, cavernAware)) continue;
     if (scoutRayUnsafe(bot, dx / d, dz / d, me) || !standableAt(bot, { x: cx, y: c.y, z: cz })) continue;
     if (cavernAware && isOpenCavernExposed(bot, { x: cx, y: c.y, z: cz })) { if (d > openD) { openD = d; openBest = { x: cx, y: c.y, z: cz }; } continue; }
     if (d > bestD) { bestD = d; best = { x: cx, y: c.y, z: cz }; }
@@ -219,6 +200,7 @@ async function scoutGoto(bot, ctx, target, timeoutMs, locked = false, opts = {})
   const lock = locked === true || options.locked === true;
   const gb = ctx?.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), limit = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2;
   if (gb && spent >= limit) return { ok: false, message: "goto budget spent" };
+  if (!isChunkLoadedAt(bot, target.x, target.y, target.z) || !isChunkLoadedAt(bot, target.x, target.y - 1, target.z)) return { ok: false, message: "unloaded target" };
   const mv = bot?.pathfinder?.movements, prevCanDig = mv?.canDig, prevLock = bot._cliffSneakLock;
   if (gb) gb.count = spent + 1;
   if (lock) bot._cliffSneakLock = true; if (mv) mv.canDig = false;
@@ -232,7 +214,7 @@ async function scoutGoto(bot, ctx, target, timeoutMs, locked = false, opts = {})
   }
 }
 /** Bounded deterministic scout move used when a piglin/blaze scan is empty. */
-export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label = "target", radius = 18, timeoutMs = 7000, forcedRelocate = false, snapshot = null } = {}) {
+export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label = "target", radius = 18, timeoutMs = 7000, forcedRelocate = false, snapshot = null, preferredDir = null } = {}) {
   const state = ctx.state || {}, me = posOf(bot?.entity?.position), inNether = isNetherDimension(bot), goldScout = inNether && label === "gold";
   if (!me) return blocked(`no position for ${label} scouting`, { reason: "no-position" });
   const forced = forcedRelocate === true || (label === "gold" && (state._forceTunnelRelocate === true || state.memory?._forceTunnelRelocate === true));
@@ -241,7 +223,11 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   if (goldScout && !ctx.gotoBudget) ctx = { ...ctx, gotoBudget: { count: 0, max: 2 } };
   const { stalled, slotOf, banned, angle: heading } = goldRoute.scoutBearings(bot, course, me, goldScout);
   let angle = heading; const escNow = Date.now(); if (forced) recordMacroStall(course, me, "forced", escNow); noteSafeTrail(bot, course, me, escNow); const macroFails = macroStallFails(course, escNow), exposedNow = isOpenCavernExposed(bot, me);
-  const cavernEscape = macroFails >= 4 || (exposedNow && (goldRoute.isShelfStalled(course, escNow) || macroFails >= 2)); if (cavernEscape) { banOpenCavernEscalation(bot, me, course, escNow); const escSlot = goldRoute.nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, escNow); if (escSlot != null) angle = (escSlot % 8) * Math.PI / 4; }
+  const raceLabel = label === "biome-exit" || label === "piglin", prefDir = preferredDir || (label === "biome-exit" ? course.biomeExitDir : null);
+  if (label === "biome-exit" && prefDir) angle = Math.atan2(Number(prefDir.dz), Number(prefDir.dx));
+  const racePf = raceLabel ? (course.pfTimeoutStreak = (Array.isArray(course.pfTimeoutStreak) ? course.pfTimeoutStreak : []).filter((t) => escNow - Number(t) <= 3e4)).length : 0;
+  const cavernEscape = macroFails >= 4 || (exposedNow && (goldRoute.isShelfStalled(course, escNow) || macroFails >= 2));
+  const escapeActive = cavernEscape || (raceLabel && racePf >= 2 && exposedNow); if (escapeActive) { banOpenCavernEscalation(bot, me, course, escNow); const escSlot = goldRoute.nextUnbannedBearing(course, course.bearing ?? course.slot ?? 0, escNow); if (escSlot != null) angle = (escSlot % 8) * Math.PI / 4; }
   if (goldScout) {
     let held = directCarveHeld(bot, course, escNow); if (held && Number(held.stalls || 0) >= 4) { (course.goldTunnelBans ||= {})[directCarveKey(held)] = escNow + 180_000; course.committedGoldTarget = null; clearForce(); return blocked(`gold target stalled banned`, { phase: label, reason: "gold-stall-ban" }); } if (held && (goldRoute.behindOrigin(held, me, course.macroEscapeOrigin) || goldRoute.behindOrigin(held, me, course.portalPos))) { course.committedGoldTarget = null; held = null; } if (!course.committedGoldTarget) { goldRoute.pickTunnelGoldTarget(bot, ctx, escNow, course); held = directCarveHeld(bot, course, escNow); if (held && !(typeof bot?.setControlState === "function" && directCarveBore(bot, me, state, held, course) && directCarveReady(bot, state, course, held))) { if (directCarveCliffed(bot, me, state, held, course)) { (course.goldTunnelBans ||= {})[directCarveKey(held)] = escNow + 180_000; course.committedGoldTarget = null; clearForce(); return blocked(`gold target over cliff banned`, { phase: label, reason: "gold-cliff" }); } delete course.committedGoldTarget; held = null; } }
     const boreEligible = !!held && typeof bot?.setControlState === "function", bore = boreEligible ? directCarveBore(bot, me, state, held, course) : null; if (held) noteGoldCommit(bot, course, held, bore ? "direct" : stalled || course.tunnelActive === true ? "tunnel" : "scout", { log: ctx.log, now: escNow, me }); if (boreEligible && !bore && directCarveCliffed(bot, me, state, held, course)) { (course.goldTunnelBans ||= {})[directCarveKey(held)] = escNow + 180_000; course.committedGoldTarget = null; clearForce(); return blocked(`gold target over cliff banned`, { phase: label, reason: "gold-cliff" }); }
@@ -253,7 +239,17 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     const pf = Array.isArray(course.pfTimeoutStreak) ? course.pfTimeoutStreak.filter((t) => escNow - Number(t) <= 30_000) : []; course.pfTimeoutStreak = pf;
     if (!exposedNow && pf.length >= 2) { const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { target: held, mode: "stall", log: ctx.log, now: escNow })); if (dc.reason === "combat-yield") return blocked(`gold combat-yield`, { phase: label, reason: "combat-yield" }); if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; clearForce(); return acted(`direct carve after route timeouts ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); } }
   }
-  const allBanned = goldRoute.countActiveBearingBans(course, escNow) >= 8, slotBanned = (slot) => !allBanned && banned(slot);
+  if (raceLabel && (racePf >= 2 || macroFails >= 4)) {
+    if (combatYieldActive(bot)) return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
+    if (!exposedNow) {
+      const runDir = label === "biome-exit" ? (prefDir || course.biomeExitDir) : prefDir;
+      const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { mode: label === "biome-exit" ? "biome" : "piglin", preferredDir: runDir, log: ctx.log, now: escNow, me }));
+      if (dc.reason === "combat-yield") return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
+      if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; if (label === "biome-exit") course._biomeExitMode = "carve"; clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
+      if (label === "biome-exit" && runDir && (dc.reason === "direct-carve-no-safe-dir" || dc.reason === "direct-carve-dig")) { banBiomeExitDir(course, runDir, escNow); course.pfTimeoutStreak = []; }
+    }
+  }
+  const allBanned = goldRoute.countActiveBearingBans(course, escNow) >= 8, bannedNow = (slot) => goldScout ? banned(slot) : Number(course.scoutBearingBans?.[slot]) > escNow, slotBanned = (slot) => !allBanned && bannedNow(slot);
   const portalKnown = knownPortalTarget(bot, state, snapshot || ctx.snapshot);
   if (portalKnown) course.portalPos = { x: portalKnown.x, y: portalKnown.y, z: portalKnown.z };
   const portal = label === "gold" ? portalKnown : null;
@@ -262,11 +258,12 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
   const tOrigin = course.tunnelOrigin || (course.everTunneled === true ? (course.macroEscapeOrigin || course.portalPos || null) : null), tDist = tOrigin ? Math.hypot(me.x - tOrigin.x, me.z - tOrigin.z) : 0;
   const backTrack = (p) => tDist >= 22 && !!p && Math.hypot(Number(p.x) - tOrigin.x, Number(p.z) - tOrigin.z) <= tDist;
   for (let spin = 0; spin < 8 && !target; spin += 1) {
-    const r = radius + ((course.ring || 0) % 3) * 8, raw = { x: Math.round(me.x + Math.cos(angle) * r), y: Math.round(me.y), z: Math.round(me.z + Math.sin(angle) * r) }, cand = nearestSafePassableCell(bot, raw, 3) || raw;
+    const r = radius + ((course.ring || 0) % 3) * 8, raw = { x: Math.round(me.x + Math.cos(angle) * r), y: Math.round(me.y), z: Math.round(me.z + Math.sin(angle) * r) }, base = cellLoaded(bot, raw) ? raw : trimLoadedTarget(bot, me, raw), near = base ? nearestSafePassableCell(bot, base, 3) : null, cand = near && cellLoaded(bot, near) ? near : base;
+    if (!cand || !cellLoaded(bot, cand) || cellTimeoutBanned(course, cand, escNow) || cellTimeoutBanned(course, raw, escNow)) { angle += Math.PI / 4; continue; }
     if (slotBanned(slotOf(raw)) || slotBanned(slotOf(cand))) { angle += Math.PI / 4; continue; }
     if ([blockAt(bot, cand.x, cand.y, cand.z), blockAt(bot, cand.x, cand.y + 1, cand.z), blockAt(bot, cand.x, cand.y - 1, cand.z)].some((b) => b && SCOUT_HAZARD_RE.test(normalizeName(b.name)))) { angle += Math.PI / 4; continue; }
     if (inNether && (backTrack(cand) || backTrack(raw))) { angle += Math.PI / 4; continue; }
-    if (!fallback) fallback = raw;
+    if (!fallback && cellLoaded(bot, raw) && !cellTimeoutBanned(course, raw, escNow)) fallback = raw;
     if (standableAt(bot, cand)) {
       if (!inNether) { target = cand; break; }
       if (!standableFallback) standableFallback = cand;
@@ -275,7 +272,7 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     angle += Math.PI / 4;
   }
   const noSafeRay = !target;
-  target = target || standableFallback || fallback;
+  target = target || standableFallback || fallback; if (target && !cellLoaded(bot, target)) target = trimLoadedTarget(bot, me, target);
   const gb = ctx.gotoBudget, spent = Number(gb?.count ?? gb?.used ?? 0), cap = gb ? Math.min(2, Number(gb?.max ?? 2)) : 2, budgetOk = !gb || spent < cap, ledgeLock = inNether && scoutLedgeTrapped(bot, me), stepTimeout = Math.min(timeoutMs, 3000);
   let chosenSlot = target ? slotOf(target) : 0, tunnelBfs = null, attempted = false;
   const chooseGold = () => { if (!goldScout) return undefined; const picked = goldRoute.pickTunnelGoldTarget(bot, ctx, Date.now(), course), rec = picked ? directCarveHeld(bot, course, Date.now()) : null; if (rec) noteGoldCommit(bot, course, rec, directCarveBore(bot, me, state, rec, course) ? "direct" : stalled || course.tunnelActive === true ? "tunnel" : "scout", { log: ctx.log, me }); return picked; };
@@ -288,17 +285,17 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (goldScout) { goldRoute.recordGoldTunnel(course, goldTarget, at, bot, result, Date.now()); const msg = `${result?.message || ""} ${result?.reason || ""}`; if (result?.status === "acted" || Number(result?.carved) >= 1) course.pfTimeoutStreak = []; else if (/pathfinder[ _-]*timeout/i.test(msg) || result?.reason === "tunnel-approach") (course.pfTimeoutStreak ||= []).push(Date.now()); }
     return result;
   };
-  if (inNether && (target || stalled || cavernEscape)) {
+  if (inNether && (target || stalled || escapeActive)) {
     const bfs = scoutBfsReachable(bot, me, target, 256, ledgeLock);
     let alt = null;
     for (const slot of goldRoute.alternateBearings(chosenSlot, goldScout)) {
       if (alt || bfs.reached) break;
-      if (!slotBanned(slot)) alt = scoutBfsAlt(bfs.cells, bot, me, slot, ledgeLock, course.zeroMoveBans, cavernEscape);
+      if (!slotBanned(slot)) alt = scoutBfsAlt(bfs.cells, bot, me, slot, ledgeLock, course.zeroMoveBans, escapeActive, course.timeoutCellBans);
       if (backTrack(alt)) alt = null;
     }
     const hasAlt = bfs.cells.some((c) => Math.hypot(c.x + 0.5 - me.x, c.z + 0.5 - me.z) >= 2.5);
     tunnelBfs = bfs.reached ? scoutBfsReachable(bot, me, null, 256, ledgeLock) : bfs;
-    if (cavernEscape) {
+    if (escapeActive) { if (label === "biome-exit") course._biomeExitMode = "tunnel";
       if (goldScout && macroFails >= 4 && !exposedNow) { const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { target: directCarveHeld(bot, course, escNow), mode: "stall", log: ctx.log, now: escNow })); if (dc.reason === "combat-yield") return blocked(`gold combat-yield`, { phase: label, reason: "combat-yield" }); if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); clearForce(); return acted(`macroStall direct carve ${dc.dug} block(s) mode=stall`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); } }
       const hereWall = isRockWallCell(bot, me), wallTarget = hereWall ? null : nearestRockWallCell(bot, tunnelBfs.cells, me); let tunnelAt = hereWall ? me : null;
       if (!hereWall && wallTarget && budgetOk) { const moved = await scoutGoto(bot, ctx, wallTarget, ledgeLock ? stepTimeout : timeoutMs, ledgeLock), movedTo = posOf(bot?.entity?.position); if (moved?.ok && movedTo && isRockWallCell(bot, movedTo)) tunnelAt = movedTo; }
@@ -343,7 +340,10 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
     if (bot.entity && Math.hypot(dx, dz) > 1e-6) bot.entity.yaw = Math.atan2(-dx, -dz); }
   let result = budgetOk ? await scoutGoto(bot, ctx, target, ledgeLock ? stepTimeout : timeoutMs, ledgeLock) : { ok: false, message: "goto budget spent" };
   if (budgetOk && inNether && !ledgeLock && !result?.ok && /goal superseded/i.test(String(result?.message || result?.reason || "")) && spent + 1 < cap) result = await scoutGoto(bot, ctx, target, stepTimeout, true);
-  const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5; if (goldScout) { if (result?.ok) course.pfTimeoutStreak = []; else if (/pathfinder[ _-]*timeout/i.test(`${result?.message || ""} ${result?.reason || ""}`)) (course.pfTimeoutStreak ||= []).push(Date.now()); }
+  const end = posOf(bot?.entity?.position), failed = !result?.ok, moved = !!end && Math.hypot(end.x - me.x, end.z - me.z) >= 1.5, failMsg = `${result?.message || ""} ${result?.reason || ""}`, pfFail = failed && !/goal superseded/i.test(failMsg) && /pathfinder[ _-]*timeout|no[ _-]*path/i.test(failMsg), pfTimeoutOnly = pfFail && /pathfinder[ _-]*timeout/i.test(failMsg);
+  if (result?.ok) { if (goldScout || raceLabel) course.pfTimeoutStreak = []; }
+  else if (pfTimeoutOnly || (pfFail && !goldScout)) (course.pfTimeoutStreak ||= []).push(Date.now());
+  if (pfFail) { banTimeoutCell(course, target, Date.now()); if (!goldScout) { goldRoute.banScoutBearing(course, chosenSlot, Date.now()); recordMacroStall(course, end || me, `${label}-scout`, Date.now()); } }
   const shift = !!end ? Math.hypot(end.x - me.x, end.y - me.y, end.z - me.z) : 0, targetOpen = [0, 1].every((dy) => { const b = blockAt(bot, target.x, target.y + dy, target.z); return !b || (b.boundingBox !== "block" && !SCOUT_HAZARD_RE.test(normalizeName(b.name))); }), zeroMove = !failed && !!end && shift < 0.75 && targetOpen;
   if (zeroMove) { course.zeroMoveBans = course.zeroMoveBans && typeof course.zeroMoveBans === "object" ? course.zeroMoveBans : {}; course.zeroMoveBans[`${Math.floor(target.x)},${Math.floor(target.y)},${Math.floor(target.z)}`] = Date.now() + 45000; }
   course.slot = chosenSlot; advanceCourse(course); if (end) { noteVisitedSector(course, end, Date.now()); noteSafeTrail(bot, course, end, Date.now()); }

@@ -10,6 +10,7 @@ import {
 } from "../../planner/snapshot.js";
 import { craftGoldIngotFromNuggets, findSafeGoldOre, GOLD_HELMET_INGOT_COST } from "./equipment.js";
 import { scoutStep } from "./travel.js";
+import { detectNetherBiome, ensureBiomeExitCourse, isNonPiglinBiome, resetBiomeExitCourse } from "./biome-exit.js";
 
 export const BARTER_TIMEOUT_MS = 7000;
 export const FIRE_RESISTANCE_SECURE_TICKS = 2400;
@@ -325,7 +326,18 @@ export async function barterStep(bot, ctx) {
   }
 
   const piglin = nearestCalmPiglin(bot, 18);
-  if (!piglin?.position) return scoutStep(bot, ctx, { key: "_plannerPiglinScout", label: "piglin", radius: 14, timeoutMs: 6500 });
+  if (!piglin?.position) {
+    const me = bot?.entity?.position, course = state._plannerPiglinScout && typeof state._plannerPiglinScout === "object" ? state._plannerPiglinScout : (state._plannerPiglinScout = { slot: 0, ring: 0 });
+    const biome = detectNetherBiome(bot, me);
+    if (isNonPiglinBiome(biome)) {
+      ensureBiomeExitCourse(bot, state, course, biome, { log: ctx.log });
+      const result = await scoutStep(bot, ctx, { key: "_plannerPiglinScout", label: "biome-exit", radius: 14, timeoutMs: 6500, preferredDir: course.biomeExitDir });
+      const tag = `exiting_${biome}_for_piglin`, suffix = result?.reason && result.reason !== "biome-exit" ? `:${result.reason}` : "";
+      return result && typeof result === "object" ? { ...result, reason: `${tag}${suffix}` } : result;
+    }
+    resetBiomeExitCourse(course);
+    return scoutStep(bot, ctx, { key: "_plannerPiglinScout", label: "piglin", radius: 14, timeoutMs: 6500 });
+  }
   const distance = dist(bot.entity?.position, piglin.position);
   if (distance > 3.2) {
     const approached = await controlled(ctx.control, ctx.token, async () =>
