@@ -85,7 +85,7 @@ class CombatReflex {
     this._lastRangedAbortAt = 0;
     this._witherNoProgress = null;
     this._lastCombatHurtLogAt = 0;
-    this._lastLoggedHurtAt = 0;
+    this._lastLoggedHurtAt = 0; this._lastStopBlockCaller = "unknown";
     this._bossState = { allowStickTp: false };
     this._installShieldInterruptObservers();
   }
@@ -153,7 +153,7 @@ class CombatReflex {
     if (mode === "off") {
       this._lockedId = null;
       this._engagedUntil = 0;
-      this._stopBlock();
+      this._stopBlock("off");
       this._clearMotion();
     }
   }
@@ -364,7 +364,7 @@ class CombatReflex {
     if (this._onHurt) this.bot.removeListener("entityHurt", this._onHurt);
     if (this._onEntitySwingArm) this.bot.removeListener("entitySwingArm", this._onEntitySwingArm);
     if (this._onEntityGone) this.bot.removeListener("entityGone", this._onEntityGone);
-    this._stopBlock();
+    this._stopBlock("cleanup");
     this._clearMotion();
     try {
       if (!this.bot._phaseMove) this.bot.pathfinder?.setGoal(null);
@@ -404,7 +404,7 @@ class CombatReflex {
     const upAgeMs = Number.isFinite(Number(this._shieldUpAt)) && Number(this._shieldUpAt) > 0 ? Math.max(0, now - Number(this._shieldUpAt)) : 0;
     const yawDeltaDeg = Number.isFinite(Number(this._lastYawDeltaDeg)) ? Number(this._lastYawDeltaDeg).toFixed(1) : "0.0";
     const owner = String(this._lastYawOwner || "none").replace(/[^a-z0-9_:-]/gi, "_").slice(0, 32);
-    const dropReason = String(this._shieldDropReason || "none").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32);
+    const dropReason = String(this._shieldDropReason || "none").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32); const stopCaller = String(this._lastStopBlockCaller || "unknown").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32);
     const rawSlotRec = bot?._combatReflexShieldInterrupts?.slot || null;
     const qbsNow = Number.isFinite(Number(bot?.quickBarSlot)) ? Number(bot.quickBarSlot) : null;
     const slotAt = Number(rawSlotRec?.at || 0);
@@ -417,7 +417,7 @@ class CombatReflex {
     const slotDiag = dropReason === "slotChange" && slotRec
       ? ` prevSlot=${slotRec?.prevSlot ?? "?"} nextSlot=${slotRec?.nextSlot ?? (qbsNow ?? "?")} item=${String(slotRec?.itemName || bot?.heldItem?.name || "?").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)} caller=${String(slotRec?.caller || "unknown").replace(/[^a-zA-Z0-9_:-]/g, "_").slice(0, 32)}`
       : "";
-    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} dropReason=${dropReason}${slotDiag} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
+    this.log(`[combat-hurt] hp=${num(hp, 1)} threat=${threat.name}@${num(threat.d, 1)}m shield=${shield} offhand=${offhand} using=${using} blk=${blk} upAgeMs=${Math.round(upAgeMs)} dropReason=${dropReason} stopCaller=${stopCaller}${slotDiag} yawOwner=${owner} yawDeltaDeg=${yawDeltaDeg}`);
     return true;
   }
 
@@ -546,7 +546,7 @@ class CombatReflex {
     }
   }
 
-  _stopBlock() {
+  _stopBlock(reason = "unknown") { this._lastStopBlockCaller = String(reason || "unknown");
     if (!this._blocking) return;
     if (!this._eatLockActive()) deactivateShieldUse(this.bot);
     else try { this.bot._shieldUseActive = false; this.bot.usingHeldItem = false; } catch {}
@@ -584,7 +584,7 @@ class CombatReflex {
     const inWater = this._isInWater(bot);
     if (!inWater && this._waterSwim) { this._waterSwim = this._waterForward = false; try { for (const k of ["jump", "forward", "back", "left", "right"]) bot.setControlState(k, false); } catch {} }
     this._reconcileBrokenShield();
-    if (this._shieldCooldownActive(now) && this._blocking) this._stopBlock();
+    if (this._shieldCooldownActive(now) && this._blocking) this._stopBlock("cooldown");
     this._updatePhantomTracks(now);
     this._pruneAggroPiglins(now);
     if (this._eatLockActive(now)) {
@@ -620,7 +620,7 @@ class CombatReflex {
       // relocate/carve hop — the bot hot-loops standing still next to the
       // mob it can't outrun anyway. Parked until the burrow resolves.
       this._lockedId = null;
-      this._stopBlock();
+      this._stopBlock("shelter");
       return;
     }
 
@@ -709,7 +709,7 @@ class CombatReflex {
         const frontShield = NETHER_MELEE_THREATS.has(fleeName) && fleeD <= 8;
         this._lockedId = null;
         this._engagedUntil = 0;
-        if (!frontShield && !this._shieldMeleeHold()) this._stopBlock();
+        if (!frontShield && !this._shieldMeleeHold()) this._stopBlock("flee");
         try {
           if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
           bot.clearControlStates();
@@ -911,7 +911,7 @@ class CombatReflex {
           this._faceThreat(hold.position, hold.name);
           await this._startBlock();
         } else {
-          this._stopBlock();
+          this._stopBlock("no-target");
         }
       }
       return;
@@ -990,7 +990,7 @@ class CombatReflex {
     const bossRange = isBossMobName(tName) ? 96 : this.cfg.maxDistance + 6;
     if (!Number.isFinite(dist) || dist > bossRange) {
       this._lockedId = null;
-      if (!this._shieldMeleeHold()) this._stopBlock();
+      if (!this._shieldMeleeHold()) this._stopBlock("range");
       return;
     }
 
@@ -1124,7 +1124,7 @@ class CombatReflex {
 
     // Boss skills take over entirely
     if (isBossMobName(tName)) {
-      this._stopBlock();
+      this._stopBlock("boss");
       try {
         const handled = await bossCombatTick(bot, target, this._bossState, this.log);
         if (handled) {
@@ -1254,7 +1254,7 @@ class CombatReflex {
       const liveContact = this._nonBlazeMeleeContact(4.0, 2.2, Date.now());
       if (!liveContact && this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position, this._blazeShieldThreat(target, dist) ? "blaze" : "fireball");
     } else if (!(heavyMelee && dist <= this.cfg.meleeDistance) && !this._shieldMeleeHold()) {
-      this._stopBlock();
+      this._stopBlock("switch");
     }
 
     // A ghast floats over the lava it baits you onto — a follow-goal

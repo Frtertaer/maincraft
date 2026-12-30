@@ -441,7 +441,7 @@ export function installMagmaBurn(proto) {
       if (!bot._phaseMove) bot.clearControlStates();
       return true;
     }
-    if (!blazePressure && !this._shieldMeleeHold()) this._stopBlock(); // outside blaze pressure a raised shield only slows the retreat
+    if (!blazePressure && !this._shieldMeleeHold()) this._stopBlock("burn-clear"); // outside blaze pressure a raised shield only slows the retreat
     // a goal that walks the fire line re-ignites every step — phase move
     // or not, it loses this argument
     try {
@@ -511,8 +511,8 @@ async function prepareMagmaCounter(self, target, dist) {
   if (dist > 6.5 || Math.abs(dy) > 3.5) return false;
   // Upgrade before raising. A continuous block may only acquire a missing
   // sword between jumps, outside contact range.
-  if (self._blocking && (isSword(self.bot.heldItem) || dist <= 2.4 ||
-      target.position.distanceTo(me) <= 2.4 || dy > 0.55 || target.velocity?.y > 0.12)) return true;
+  if (self._blocking && (isSword(self.bot.heldItem) || dist <= 5.5 ||
+      target.position.distanceTo(me) <= 5.5 || dy > 0.55 || target.velocity?.y > 0.12)) return true;
   await holdMagmaSword(self);
   return true;
 }

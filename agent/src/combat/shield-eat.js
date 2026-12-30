@@ -240,7 +240,7 @@ export function installShieldEat(proto) {
   _reconcileBrokenShield() {
     const bot = this.bot; if (!bot || bot.inventory?.slots?.[45]?.name === "shield" || this._hasShieldSpare()) return false;
     if (!this._blocking && (this._eatLockActive() || (bot._shieldUseActive !== true && bot.usingHeldItem !== true))) return false;
-    if (this._blocking) this._stopBlock(); else deactivateShieldUse(bot); return true;
+    if (this._blocking) this._stopBlock("shield-broken"); else deactivateShieldUse(bot); return true;
   },
   _threatStillLive(threat, radius = 4.5) {
     const e = threat?.e, me = this.bot?.entity?.position; if (!e?.position || e.isValid === false || (Number.isFinite(Number(e.hp)) && Number(e.hp) <= 0)) return false;
@@ -289,7 +289,7 @@ export function installShieldEat(proto) {
   async _waterSurvivalTick(now = Date.now(), hp = Number(this.bot?.health ?? 20)) {
     const bot = this.bot; if (!bot?.entity) return false;
     if (bot._inShelter || bot._burrowActive) { try { bot._inShelter = false; bot._burrowActive = false; } catch {} }
-    this._reconcileBrokenShield(); if (this._shieldCooldownActive(now) && this._blocking) this._stopBlock();
+    this._reconcileBrokenShield(); if (this._shieldCooldownActive(now) && this._blocking) this._stopBlock("cooldown");
     const lowAirNow = () => this._isSubmerged(bot) || Number(bot?.oxygenLevel ?? 20) < 14;
     const eatThreat = this._eatLockActive(now) ? this._shieldThreat(4.5) : null;
     if (eatThreat && this._criticalEatInterrupt(eatThreat, now)) this._abortEatForMeleeDefense(eatThreat);
@@ -302,13 +302,13 @@ export function installShieldEat(proto) {
         if (!this._eatLockActive(now)) { if (threat.e?.position) this._faceThreat(threat.e.position, threat.name); await this._startBlock(); }
       } else if (this._hasShieldSpare()) {
         const got = await this._ensureShieldOffhand(now);
-        if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(threat, 4.5) || !got || bot.inventory?.slots?.[45]?.name !== "shield") { if (this._blocking) this._stopBlock(); return true; }
+        if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(threat, 4.5) || !got || bot.inventory?.slots?.[45]?.name !== "shield") { if (this._blocking) this._stopBlock("water"); return true; }
         const lowAfter = lowAirNow();
-        if (lowAfter && !wasLowAir) { if (this._blocking) this._stopBlock(); this._swimUpOut(threat); return true; }
+        if (lowAfter && !wasLowAir) { if (this._blocking) this._stopBlock("water"); this._swimUpOut(threat); return true; }
         lowAir = lowAfter;
         if (threat.e?.position) this._faceThreat(threat.e.position, threat.name);
         await this._startBlock();
-        if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(threat, 4.5)) { if (this._blocking) this._stopBlock(); return true; }
+        if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(threat, 4.5)) { if (this._blocking) this._stopBlock("water"); return true; }
       }
     }
     const hpNow = Number(bot?.health ?? hp);
@@ -316,7 +316,7 @@ export function installShieldEat(proto) {
       const hasShield = bot.inventory?.slots?.[45]?.name === "shield";
       if (!hasShield || (this._blocking && this._shieldReady(Date.now()))) { await this._meleeHit(threat.e, { plain: true, reblock: hasShield }); if (hasShield && !this._blocking && !this._shieldCooldownActive(Date.now()) && this._threatStillLive(threat, 4.5)) await this._startBlock(); }
     }
-    if (!threat && !tridentHold && this._blocking) this._stopBlock();
+    if (!threat && !tridentHold && this._blocking) this._stopBlock("water");
     if (lowAir || (threat && hpNow <= 12) || (!threat && this._waterSwim)) this._swimUpOut(threat);
     return true;
   },
@@ -561,7 +561,7 @@ export function installShieldEat(proto) {
     if (bot._eatBusyUntil && Date.now() < bot._eatBusyUntil) return false;
     const eatRun = (this._eatRun = Number(this._eatRun || 0) + 1);
     this._lastEatAt = now;
-    this._stopBlock();
+    this._stopBlock("eat");
     deactivateShieldUse(bot);
     this._clearMotion();
     // flag the equip window too; consumeFood owns the flag through the bite
@@ -605,7 +605,7 @@ export function installShieldEat(proto) {
     if (!this._preparedMutationValid()) return;
     const bot = this.bot;
     const now = Date.now();
-    if (this._shieldCooldownActive(now)) { if (this._blocking) this._stopBlock(); return; }
+    if (this._shieldCooldownActive(now)) { if (this._blocking) this._stopBlock("cooldown"); return; }
     const dropState = this._shieldDropState(now);
     const shieldActive = dropState.active;
     const stampLiveAdoption = () => {

@@ -1,20 +1,14 @@
-import { inventoryCounts, normalizeName } from "../../planner/snapshot.js";
+import { inventoryCounts, normalizeName } from "../../planner/snapshot.js"; import { scanGoldCached, goldCombatActive, noteNetherPerf } from "./gold-scan.js";
 import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js"; import { committedPick, noteVisitedSector, trackCommittedProgress } from "./cavern-escape.js";
 
 const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8;
 
-function scanGold(bot, me) {
-  if (!me || typeof bot?.findBlocks !== "function") return [];
-  try {
-    const hits = bot.findBlocks({
-      matching: b => normalizeName(b?.name) === "nether_gold_ore", maxDistance: 40, count: 128,
-    });
-    return (hits || []).map(hit => hit?.position || hit).filter(p => p && distance(p, me) <= 40);
-  } catch {
-    return [];
-  }
+function scanGold(bot, me, owner, now = Date.now()) {
+  if (!me) return [];
+  const fallback = () => { if (typeof bot?.findBlocks !== "function") return []; try { const hits = bot.findBlocks({ matching: b => normalizeName(b?.name) === "nether_gold_ore", maxDistance: 40, count: 128 }); return (hits || []).map(hit => hit?.position || hit).filter(p => p && distance(p, me) <= 40); } catch { return []; } };
+  return scanGoldCached(bot, me, owner, now, fallback, 40, 128);
 }
 
 function hasBfsCellNear(bfs, ore, reach, height) {
@@ -25,7 +19,9 @@ function hasBfsCellNear(bfs, ore, reach, height) {
 export function syncGoldReachabilityBans(bot, ctx, bfsFn) {
   const state = ctx?.state, me = bot?.entity?.position;
   if (!state || !me) return;
-  const ores = scanGold(bot, me);
+  if (goldCombatActive(bot)) return;
+  const t0 = Date.now();
+  const ores = scanGold(bot, me, state, t0);
   const masked = state._goldRouteMaskedKeys ||= {};
   const previous = state._goldRouteMaskUntil;
   // A dig failure can replace either expiry between ticks. Only undo our own writes.
@@ -47,6 +43,7 @@ export function syncGoldReachabilityBans(bot, ctx, bfsFn) {
     fail[key] = memory[key] = until;
     masked[key] = true;
   }
+  noteNetherPerf(state, ctx?.log, "syncGoldReachabilityBans", Date.now() - t0, t0);
 }
 
 export function banScoutBearing(course, slot, now, ttlMs = 90_000) {
@@ -155,10 +152,11 @@ function openFaces(bot, ore) {
 
 /** Walking masks deliberately do not exclude ore on the far side of a wall. */
 export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.state?._plannerGoldScout || ctx?.state?._plannerScoutCourse || {}) {
-  const me = bot?.entity?.position, bans = course.goldTunnelBans || {};
+  const me = bot?.entity?.position, bans = course.goldTunnelBans || {}, t0 = Date.now();
   for (const key of Object.keys(bans)) if (bans[key] <= now) delete bans[key];
+  const staleRec = course.committedGoldTarget; if (staleRec && (behindOrigin(staleRec, me, course.macroEscapeOrigin) || behindOrigin(staleRec, me, course.portalPos) || Number(staleRec.stalls || 0) >= 4)) course.committedGoldTarget = null;
   let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
-  for (const ore of scanGold(bot, me)) {
+  for (const ore of scanGold(bot, me, ctx?.state || course, now)) {
     const key = cellKey(ore), dy = ore.y - me.y, d = distance(ore, me);
     if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
@@ -169,12 +167,14 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
     let score = priority - d * 0.5 - Math.abs(dy) * 0.3 + openBonus + (climb && faces >= 2 ? 8 : 0);
     if (ore.y >= 78) score -= 80;
     if (d <= 14 && ore.y >= 44 && Math.abs(dy) <= 4) score += 80;
+    else if (d <= 20 && ore.y >= 44 && Math.abs(dy) <= 4) score += 20;
     else if (d <= 14 && Math.abs(dy) <= 6) score += 12;
     scores.set(key, score);
     if (beltY && score > beltScore) { beltScore = score; belt = ore; }
     if (score > bestScore) { bestScore = score; best = ore; }
   }
-  return committedPick(bot, me, course, now, belt || best, scores, cellKey); }
+  const out = committedPick(bot, me, course, now, belt || best, scores, cellKey);
+  noteNetherPerf(ctx?.state || course, ctx?.log, "pickTunnelGoldTarget", Date.now() - t0, now); return out; }
 
 export function recordGoldTunnel(course, target, before, bot, result, now) {
   const after = bot.entity.position;
