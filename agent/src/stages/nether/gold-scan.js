@@ -69,7 +69,7 @@ function scanLoadedGold(bot, me, maxDistance, count) {
       }
     }
   }
-  out.sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y, a.z - me.z) - Math.hypot(b.x - me.x, b.y - me.y, b.z - me.z));
+  out.sort((a, b) => Math.hypot(a.x + 0.5 - me.x, a.y - me.y, a.z + 0.5 - me.z) - Math.hypot(b.x + 0.5 - me.x, b.y - me.y, b.z + 0.5 - me.z));
   return out.slice(0, count);
 }
 
@@ -78,7 +78,7 @@ export function goldCombatActive(bot) {
   const me = bot?.entity?.position;
   if (!me) return false;
   for (const e of Object.values(bot?.entities || {})) {
-    if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue;
+    if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true || e.metadata?.dead === true || (Number.isFinite(Number(e.health)) && Number(e.health) <= 0)) continue;
     if (normalizeName(e?.name) !== "magma_cube") continue;
     try { if (e.position.distanceTo(me) <= 8.5) return true; } catch {
       if (Math.hypot(Number(e.position.x) - Number(me.x), Number(e.position.y) - Number(me.y), Number(e.position.z) - Number(me.z)) <= 8.5) return true;
@@ -102,6 +102,19 @@ function goldLive(bot, p) {
   try { return normalizeName(bot.blockAt(p)?.name) === LIVE_NAME; } catch { return false; }
 }
 
+function goldAlive(bot, p) {
+  if (!p) return false;
+  if (typeof bot?.blockAt !== "function") return true;
+  try { const b = bot.blockAt(p); return !b || normalizeName(b?.name) === LIVE_NAME; } catch { return false; }
+}
+
+function liveCacheOres(bot, entry) {
+  if (entry.blind && !entry.nullBlind) return entry.ores;
+  const list = entry.ores.filter(p => goldAlive(bot, p));
+  if (list.length !== entry.ores.length) entry.ores = list;
+  return list;
+}
+
 export function scanGoldCached(bot, me, owner, now, fallback, maxDistance = 40, count = 128) {
   if (!me) return [];
   const key = owner && typeof owner === "object" ? owner : null;
@@ -110,13 +123,14 @@ export function scanGoldCached(bot, me, owner, now, fallback, maxDistance = 40, 
   const fresh = hasEntry && now - Number(entry.at || 0) <= GOLD_SCAN_TTL_MS &&
     Math.hypot(Number(me.x) - entry.ax, Number(me.y) - entry.ay, Number(me.z) - entry.az) < GOLD_SCAN_MOVE &&
     entry.radius === maxDistance && entry.count === count && entry.sig === goldSig(bot, key);
-  if (fresh) return entry.blind ? entry.ores : entry.ores.filter(p => goldLive(bot, p));
-  if (goldCombatActive(bot)) return hasEntry ? (entry.blind ? entry.ores : entry.ores.filter(p => goldLive(bot, p))) : [];
+  if (fresh) return liveCacheOres(bot, entry);
+  if (goldCombatActive(bot)) return hasEntry ? liveCacheOres(bot, entry) : [];
   let ores = scanLoadedGold(bot, me, maxDistance, count);
   if (!ores) ores = typeof fallback === "function" ? fallback() : [];
   if (!Array.isArray(ores)) ores = [];
   const blind = ores.length > 0 && !ores.some(p => goldLive(bot, p));
-  if (key) key._goldOreScan = { at: now, ax: Number(me.x), ay: Number(me.y), az: Number(me.z), radius: maxDistance, count, sig: goldSig(bot, key), ores, blind };
+  const nullBlind = blind && typeof bot?.blockAt === "function" && ores.every(p => { try { return bot.blockAt(p) == null; } catch { return false; } });
+  if (key) key._goldOreScan = { at: now, ax: Number(me.x), ay: Number(me.y), az: Number(me.z), radius: maxDistance, count, sig: goldSig(bot, key), ores, blind, nullBlind };
   return ores;
 }
 

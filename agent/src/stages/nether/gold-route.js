@@ -2,7 +2,7 @@ import { inventoryCounts, normalizeName } from "../../planner/snapshot.js"; impo
 import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js"; import { committedPick, noteVisitedSector, trackCommittedProgress } from "./cavern-escape.js";
 
 const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
-const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); const oreDistance = (ore, me) => Math.hypot(Number(ore.x) + 0.5 - Number(me.x), Number(ore.y) - Number(me.y), Number(ore.z) + 0.5 - Number(me.z));
 const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8;
 
 function scanGold(bot, me, owner, now = Date.now()) {
@@ -30,7 +30,7 @@ export function syncGoldReachabilityBans(bot, ctx, bfsFn) {
     if (previous && state.memory?.unreachableIronOres?.[key] === previous) delete state.memory.unreachableIronOres[key];
     delete masked[key];
   }
-  if (!ores.length) return;
+  if (!ores.length) { noteNetherPerf(state, ctx?.log, "syncGoldReachabilityBans", Date.now() - t0, t0); return; }
   const bfs = bfsFn(bot, me, null, 256);
   const now = Date.now(), until = state._goldRouteMaskUntil = now + 300_000;
   const fail = state._oreFailBan ||= {};
@@ -157,7 +157,7 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
   const staleRec = course.committedGoldTarget; if (staleRec && (behindOrigin(staleRec, me, course.macroEscapeOrigin) || behindOrigin(staleRec, me, course.portalPos) || Number(staleRec.stalls || 0) >= 4)) course.committedGoldTarget = null;
   let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
   for (const ore of scanGold(bot, me, ctx?.state || course, now)) {
-    const key = cellKey(ore), dy = ore.y - me.y, d = distance(ore, me);
+    const key = cellKey(ore), dy = ore.y - me.y, d = oreDistance(ore, me);
     if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
     if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
