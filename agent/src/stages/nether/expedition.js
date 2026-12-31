@@ -7,7 +7,7 @@ import {
   needsOverworldResupply,
   portalSupplyDeficits,
 } from "./equipment.js";
-import { barterComplete, barterStep } from "./barter.js";
+import { barterComplete, barterStep, barterTransactionActive } from "./barter.js";
 import { knownFortressTarget, retreatToShelter, scoutDryBfs, scoutStep, travelStep } from "./travel.js";
 import { syncGoldReachabilityBans } from "./gold-route.js";
 import { ensureNetherStonePickStep, netherGoldApproachBlocked, recordNetherGoldStep } from "./nether-survival.js";
@@ -119,6 +119,10 @@ export function createNetherExpeditionStage() {
 
       if (inNether && (snapshot.hp || 20) < 8) {
         return await retreatToShelter(bot, ctx, "critical-hp");
+      }
+
+      if (inNether && snapshot?.armor?.hasGoldHelmet === true && !barterComplete(snapshot) && barterTransactionActive(state)) {
+        return { phase: "barter", ...(await barterStep(bot, ctx)) };
       }
 
       const pickRes = await ensureNetherStonePickStep(bot, ctx);
