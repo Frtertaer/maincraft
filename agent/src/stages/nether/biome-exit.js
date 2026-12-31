@@ -121,8 +121,8 @@ export function ensureBiomeExitCourse(bot, state, course, biome, opts = {}) {
   const bans = course.biomeExitBannedDirs instanceof Map ? course.biomeExitBannedDirs : (course.biomeExitBannedDirs = new Map());
   for (const [k, until] of bans) if (!(until > now)) bans.delete(k);
   if (course.biomeExitLastBiome !== biome || !course.biomeExitOrigin) {
-    course.biomeExitLastBiome = biome; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course._biomeExitMode = "walk";
-    if (opts.resetDir === true) { course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; resetBiomeMarchFields(course); }
+    course.biomeExitLastBiome = biome; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course._biomeExitMode = "walk"; resetBiomeMarchFields(course);
+    if (opts.resetDir === true) { course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; }
   }
   const visible = piglinBiomeDir(bot, me, 32, course, now);
   if (visible) {
