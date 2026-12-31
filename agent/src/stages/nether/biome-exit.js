@@ -2,7 +2,7 @@ import { Vec3 } from "vec3";
 import { normalizeName } from "../../planner/snapshot.js";
 const DIR8 = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const AIR_RE = /^(air|cave_air|void_air)$/, HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal|barrier)$/;
-const ROCK_RE = /^(netherrack|basalt|smooth_basalt|polished_basalt|blackstone|polished_blackstone|gilded_blackstone|nether_quartz_ore|nether_gold_ore|nether_bricks|chiseled_nether_bricks|cracked_nether_bricks|crimson_nylium|warped_nylium|soul_sand|soul_soil)$/;
+const ROCK_RE = /^(netherrack|basalt|smooth_basalt|polished_basalt|blackstone|polished_blackstone|gilded_blackstone|nether_quartz_ore|nether_gold_ore|nether_bricks|chiseled_nether_bricks|cracked_nether_bricks|crimson_nylium|warped_nylium|soul_sand|soul_soil)$/; const HARD_RE = /^(bedrock|barrier|obsidian|crying_obsidian|ancient_debris|respawn_anchor|spawner|nether_brick|nether_bricks|cracked_nether_bricks|chiseled_nether_bricks|gilded_blackstone|iron_bars|chain)$/;
 const PIGLIN_BIOMES = new Set(["nether_wastes", "crimson_forest"]), NON_PIGLIN_BIOMES = new Set(["basalt_deltas", "soul_sand_valley", "warped_forest"]);
 const LOG_MS = 10_000, LOCK_MS = 90_000, DIR_BAN_MS = 180_000;
 function blockAt(bot, x, y, z) { try { return bot?.blockAt?.(new Vec3(Math.floor(Number(x)), Math.floor(Number(y)), Math.floor(Number(z)))); } catch { return null; } }
@@ -48,7 +48,7 @@ function openOrCarve(b) { if (!b) return false; const name = normalizeName(b.nam
 function sideSupport(bot, x, y, z) { const a = blockAt(bot, x, y, z), b = blockAt(bot, x, y - 1, z); return [a, b].some((blk) => blk && blk.boundingBox === "block" && !HOT_RE.test(normalizeName(blk.name))); }
 function nearDrySafe(bot, me, dir) {
   const x = Math.floor(me.x + dir.dx), y = Math.floor(me.y), z = Math.floor(me.z + dir.dz), feet = blockAt(bot, x, y, z), head = blockAt(bot, x, y + 1, z);
-  if (!feet || !head) return false; if (HOT_RE.test(normalizeName(feet.name)) || HOT_RE.test(normalizeName(head.name)) || !openOrCarve(head)) return false;
+  if (!feet || !head) return false; if (HOT_RE.test(normalizeName(feet.name)) || HOT_RE.test(normalizeName(head.name)) || HARD_RE.test(normalizeName(feet.name)) || HARD_RE.test(normalizeName(head.name)) || !openOrCarve(head)) return false;
   if (feet.boundingBox === "block" && !openOrCarve(feet)) return false;
   for (let d = 1; d <= 3; d++) { const b = blockAt(bot, x, y - d, z); if (!b || HOT_RE.test(normalizeName(b.name))) return false; if (b.boundingBox === "block") return true; }
   return false;
@@ -110,7 +110,7 @@ export function banBiomeExitDir(course, dir, now = Date.now(), opts = null) {
   bans.set(dirKey(d), now + DIR_BAN_MS);
   const cur = dirVec(course.biomeExitDir); if (cur && cur.dx === d.dx && cur.dz === d.dz) { course._biomeExitPrevDir = { dx: cur.dx, dz: cur.dz }; course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; resetBiomeMarchFields(course); }
   const logFn = opts?.ctx?.log || opts?.log || course._biomeExitLogFn;
-  if (typeof logFn === "function" && !(Number(course._lastBiomeExitBanLogAt) > 0 && now - Number(course._lastBiomeExitBanLogAt) < LOG_MS)) { course._lastBiomeExitBanLogAt = now; logFn(`[nether-route] biome-exit ban dir=${d.dx},${d.dz} cause=${opts?.cause || course._biomeExitBanCause || "hazard"} bans=${activeBanCount(bans, now)}/8`); }
+  if (typeof logFn === "function") { const banCause = opts?.cause || course._biomeExitBanCause || "hazard", banLogs = course._biomeExitBanLogs instanceof Map ? course._biomeExitBanLogs : (course._biomeExitBanLogs = new Map()), banKey = dirKey(d) + ":" + banCause, last = Number(banLogs.get(banKey) || 0); if (!(last > 0 && now - last < LOG_MS)) { banLogs.set(banKey, now); logFn(`[nether-route] biome-exit ban dir=${d.dx},${d.dz} cause=${banCause} bans=${activeBanCount(bans, now)}/8`); } }
 }
 export function resetBiomeExitCourse(course) {
   if (!course || typeof course !== "object") return; resetBiomeMarchFields(course);
@@ -119,19 +119,19 @@ export function resetBiomeExitCourse(course) {
 export function ensureBiomeExitCourse(bot, state, course, biome, opts = {}) {
   if (!course || typeof course !== "object") return null;
   const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now(), me = cellOf(bot?.entity?.position); if (!me) return null;
-  if (!course.portalPos && state?.portalPos) course.portalPos = state.portalPos; if (!course.biomeExitMacroOrigin && isNonPiglinBiome(biome)) course.biomeExitMacroOrigin = { x: me.x, y: me.y, z: me.z };
+  const noMacro = !course.biomeExitMacroOrigin; if (!course.portalPos && state?.portalPos) course.portalPos = state.portalPos; if (noMacro && isNonPiglinBiome(biome)) course.biomeExitMacroOrigin = { x: me.x, y: me.y, z: me.z };
   const bans = course.biomeExitBannedDirs instanceof Map ? course.biomeExitBannedDirs : (course.biomeExitBannedDirs = new Map());
   for (const [k, until] of bans) if (!(until > now)) bans.delete(k);
-  if (course.biomeExitLastBiome !== biome || !course.biomeExitOrigin) { course.biomeExitLastBiome = biome; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course._biomeExitMode = "walk"; resetBiomeMarchFields(course); if (opts.resetDir === true) { course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; } }
+  if (course.biomeExitLastBiome !== biome || !course.biomeExitOrigin) { course.biomeExitLastBiome = biome; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course.biomeMarchOriginKey = `${me.x},${me.z}`; course._biomeExitMode = "walk"; resetBiomeMarchFields(course); if (opts.resetDir === true) { course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; } }
   const visible = piglinBiomeDir(bot, me, 32, course, now, opts);
   if (visible) {
-    if (!course.biomeExitDir || Number(course.biomeExitDir.dx) !== visible.dx || Number(course.biomeExitDir.dz) !== visible.dz) { if (course.biomeExitDir) course._biomeExitPrevDir = { dx: Number(course.biomeExitDir.dx) || 0, dz: Number(course.biomeExitDir.dz) || 0 }; course.biomeExitDir = { ...visible }; course.biomeExitDirLockedUntil = now + LOCK_MS; course._biomeExitTier = "tier1"; resetBiomeMarchFields(course); }
+    if (!course.biomeExitDir || Number(course.biomeExitDir.dx) !== visible.dx || Number(course.biomeExitDir.dz) !== visible.dz) { if (course.biomeExitDir) course._biomeExitPrevDir = { dx: Number(course.biomeExitDir.dx) || 0, dz: Number(course.biomeExitDir.dz) || 0 }; course.biomeExitDir = { ...visible }; course.biomeExitDirLockedUntil = now + LOCK_MS; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course.biomeMarchOriginKey = `${me.x},${me.z}`; course._biomeExitTier = "tier1"; resetBiomeMarchFields(course); }
     course.biomeExitMacroHeading = { dx: visible.dx, dz: visible.dz }; logBiomeExit(opts.ctx, course, biome, course.biomeExitDir, me, now, opts); return course.biomeExitDir;
   }
   let cur = dirVec(course.biomeExitDir), curKey = cur ? dirKey(cur) : null, macro = dirVec(course.biomeExitMacroHeading), curSafe = cur ? dirSafe(bot, me, cur) : false;
-  if (macro && cur && Number(course.biomeMarchBestProj) >= 20 && dirDot(cur, macro) < 0.9 && !(Number(bans.get(dirKey(macro))) > now) && dirSafe(bot, me, macro)) { course._biomeExitPrevDir = { dx: cur.dx, dz: cur.dz }; course.biomeExitDir = { dx: macro.dx, dz: macro.dz }; course.biomeExitDirLockedUntil = now + LOCK_MS; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course._biomeExitTier = "tier1"; resetBiomeMarchFields(course); logBiomeExit(opts.ctx, course, biome, course.biomeExitDir, me, now, opts); return course.biomeExitDir; }
-  let locked = !!cur && Number(course.biomeExitDirLockedUntil || 0) > now && !(Number(bans.get(curKey)) > now);
-  if (locked && cur) { if (curSafe || (activeBanCount(bans, now) < 8 && nearDrySafe(bot, me, cur))) { logBiomeExit(opts.ctx, course, biome, cur, me, now, opts); return cur; } course._biomeExitBanCause = "hazard"; banBiomeExitDir(course, cur, now, opts); cur = null; locked = false; }
+  if (macro && cur && Number(course.biomeMarchBestProj) >= 20 && dirDot(cur, macro) < 0.9 && !(Number(bans.get(dirKey(macro))) > now) && dirSafe(bot, me, macro)) { const oldO = course.biomeExitOrigin, moved = !oldO || Math.hypot(oldO.x - me.x, oldO.z - me.z) >= 12; course._biomeExitPrevDir = { dx: cur.dx, dz: cur.dz }; course.biomeExitDir = { dx: macro.dx, dz: macro.dz }; course.biomeExitDirLockedUntil = now + LOCK_MS; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course.biomeMarchOriginKey = `${me.x},${me.z}`; course._biomeExitTier = "tier1"; resetBiomeMarchFields(course); if (moved) course.biomeMarchBestProj = 0; logBiomeExit(opts.ctx, course, biome, course.biomeExitDir, me, now, opts); return course.biomeExitDir; }
+  if (cur && !course.biomeExitMacroHeading && noMacro && Number(course.biomeExitDirLockedUntil || 0) > now && !(Number(bans.get(curKey)) > now) && isNonPiglinBiome(biome)) { course.biomeExitMacroHeading = { dx: cur.dx, dz: cur.dz }; macro = dirVec(course.biomeExitMacroHeading); } let locked = !!cur && Number(course.biomeExitDirLockedUntil || 0) > now && !(Number(bans.get(curKey)) > now);
+  if (locked && cur) { const frontOpen = !!macro && dirDot(cur, macro) < -0.01 && DIR8.some(([dx, dz]) => { const dir = { dx, dz }; return !(Number(bans.get(dirKey(dir))) > now) && dirDot(dir, macro) >= -0.01 && (dirSafe(bot, me, dir) || (activeBanCount(bans, now) < 8 && nearDrySafe(bot, me, dir))); }); if (frontOpen) locked = false; else if (curSafe || (activeBanCount(bans, now) < 8 && nearDrySafe(bot, me, cur))) { logBiomeExit(opts.ctx, course, biome, cur, me, now, opts); return cur; } else { course._biomeExitBanCause = "hazard"; banBiomeExitDir(course, cur, now, opts); cur = null; locked = false; } }
   const bansActive = activeBanCount(bans, now), cand = [];
   for (const [dx, dz] of DIR8) {
     const dir = { dx, dz }; if (Number(bans.get(dirKey(dir))) > now) continue;
@@ -141,8 +141,8 @@ export function ensureBiomeExitCourse(bot, state, course, biome, opts = {}) {
   const pickBest = (tier, frontOnly) => { let best = null, bestScore = -Infinity; for (const c of cand) { if (c.tier !== tier || (frontOnly && !c.front)) continue; if (c.s > bestScore || (c.s === bestScore && !best)) { bestScore = c.s; best = c; } } return best; };
   const win = macro ? (pickBest(1, true) || pickBest(2, true) || pickBest(1, false) || pickBest(2, false)) : (pickBest(1, true) || pickBest(2, true));
   if (!win) { if (course.biomeExitDir) course._biomeExitPrevDir = dirVec(course.biomeExitDir); course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; course._biomeExitTier = "none"; logBiomeExit(opts.ctx, course, biome, null, me, now, opts); return null; }
-  const picked = win.dir, prevPick = cur || dirVec(course._biomeExitPrevDir); if (prevPick) course._biomeExitPrevDir = { dx: prevPick.dx, dz: prevPick.dz };
+  const picked = win.dir, same = !!cur && Number(cur.dx) === Number(picked.dx) && Number(cur.dz) === Number(picked.dz), prevPick = cur || dirVec(course._biomeExitPrevDir); if (prevPick) course._biomeExitPrevDir = { dx: prevPick.dx, dz: prevPick.dz };
   course.biomeExitDir = { ...picked }; course.biomeExitDirLockedUntil = now + LOCK_MS; course._biomeExitMode = "walk"; course._biomeExitTier = win.tier === 1 ? "tier1" : "tier2";
-  if (!course.biomeExitMacroHeading && isNonPiglinBiome(biome) && (!cur || cur.dx !== picked.dx || cur.dz !== picked.dz)) course.biomeExitMacroHeading = { dx: picked.dx, dz: picked.dz };
-  resetBiomeMarchFields(course); logBiomeExit(opts.ctx, course, biome, course.biomeExitDir, me, now, opts); return course.biomeExitDir;
+  if (!course.biomeExitMacroHeading && isNonPiglinBiome(biome) && !same) course.biomeExitMacroHeading = { dx: picked.dx, dz: picked.dz }; if (!same) { const oldO = course.biomeExitOrigin, moved = !oldO || Math.hypot(oldO.x - me.x, oldO.z - me.z) >= 12; course.biomeExitOrigin = { x: me.x, y: me.y, z: me.z }; course.biomeMarchOriginKey = `${me.x},${me.z}`; resetBiomeMarchFields(course); if (moved) course.biomeMarchBestProj = 0; }
+  logBiomeExit(opts.ctx, course, biome, course.biomeExitDir, me, now, opts); return course.biomeExitDir;
 }
