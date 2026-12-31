@@ -8,7 +8,7 @@ import { dropLosWall } from "./actions.js";
 import { bossCombatTick, isBossMobName } from "./boss-combat.js";
 import { activateShieldOnce, deactivateShieldUse } from "./fire-utils.js";
 import { goals, applyChaseMovements, DEFAULTS, OVERMATCHED, RANGED, EXPLODER, SWEEP_MIN_HP, TRIDENT_REACT_RANGE, TRIDENT_HOLD_RANGE, EDGE_HOLD_REACH, EDGE_HOLD_MOBS, MAGMA_TACTIC_Y, NETHER_MELEE_THREATS, NETHER_SHIELD_MELEE, AGGRO_PIGLIN_CONTACT_D } from "./combat/common.js";
-import { installShieldEat } from "./combat/shield-eat.js";
+import { installShieldEat, visibleHostileWithin } from "./combat/shield-eat.js";
 import { installThreats } from "./combat/threats.js";
 import { installMovement } from "./combat/movement.js";
 import { installMagmaBurn } from "./combat/magma-burn.js";
@@ -747,7 +747,7 @@ class CombatReflex {
       }
     }
 
-    if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0; if (!activeNetherMelee && !magma && !this._eatLockActive() && hp > this.cfg.eatBelowHealth && Number(bot.food) > this.cfg.eatBelowFood && hp <= 17 && Number(bot.food) <= 17 && !this._burning()) { void this._tryEat(false); if (this._eatLockActive()) return; }
+    if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0; if (!activeNetherMelee && !magma && !this._eatLockActive() && hp > this.cfg.eatBelowHealth && Number(bot.food) > this.cfg.eatBelowFood && hp <= 17 && Number(bot.food) <= 17 && !this._burning() && !visibleHostileWithin(this, 8.0)) { void this._tryEat(false); if (this._eatLockActive()) return; }
     if (this._inNether() && nearestMelee && nearestMelee.name !== "magma_cube") {
       const severalMelee = closeMelee.length > 1;
       if (hp <= 13 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {
