@@ -747,7 +747,7 @@ class CombatReflex {
       }
     }
 
-    if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0;
+    if ((this._meleeRecoverUntilHp || 0) <= hp) this._meleeRecoverUntilHp = 0; if (!activeNetherMelee && !magma && !this._eatLockActive() && hp > this.cfg.eatBelowHealth && Number(bot.food) > this.cfg.eatBelowFood && hp <= 17 && Number(bot.food) <= 17 && !this._burning()) { void this._tryEat(false); if (this._eatLockActive()) return; }
     if (this._inNether() && nearestMelee && nearestMelee.name !== "magma_cube") {
       const severalMelee = closeMelee.length > 1;
       if (hp <= 13 || severalMelee || (this._meleeRecoverUntilHp || 0) > hp) {

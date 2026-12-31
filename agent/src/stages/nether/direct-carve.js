@@ -124,7 +124,7 @@ async function carveAndStep(bot, course, pick, me, cand, mode, opts, now) {
   const dug = await holdLocked(bot, pick, async () => { let count = 0;
     for (const c of cand.carve) { const held = bot.heldItem; if (!held || normalizeName(held.name) !== "stone_pickaxe" || toolRemainingUses(held) <= 0) break;
       if (neighborsLava(bot, c.x, c.y, c.z)) break; const live = blockAt(bot, c.x, c.y, c.z); if (!live || live.boundingBox !== "block") continue;
-      if (!CARVE_RE.test(nameOf(live))) break; try { await bot.dig(live, true); count += 1; } catch { break; } }
+      if (!CARVE_RE.test(nameOf(live))) break; try { await bot.dig(live, true); const after = blockAt(bot, c.x, c.y, c.z); if (!after || after.boundingBox === "empty" || AIR_RE.test(nameOf(after))) count += 1; } catch { break; } if (count >= 2) break; }
     return count; });
   if (dug === null) return { acted: false, dug: 0, stepped: false, reason: "direct-carve-held", mode };
   let stepped = false; if (dug > 0 && columnPassable(bot, cand)) stepped = await stepCell(bot, me, cand, opts);
@@ -153,7 +153,7 @@ async function harvestReachGold(bot, state, course, pick, target, opts, now) {
     if (state.memory?.unreachableIronOres && typeof state.memory.unreachableIronOres === "object") delete state.memory.unreachableIronOres[key];
     if (state._goldRouteMaskedKeys && typeof state._goldRouteMaskedKeys === "object") delete state._goldRouteMaskedKeys[key]; }
   const dug = await holdLocked(bot, pick, async () => { if (neighborsLava(bot, best.p.x, best.p.y, best.p.z)) return 0; const live = blockAt(bot, best.p.x, best.p.y, best.p.z);
-    if (nameOf(live) !== "nether_gold_ore") return 0; try { await bot.dig(live, true); return 1; } catch { return 0; } });
+    if (nameOf(live) !== "nether_gold_ore") return 0; try { await bot.dig(live, true); const after = blockAt(bot, best.p.x, best.p.y, best.p.z); return !after || after.boundingBox === "empty" || AIR_RE.test(nameOf(after)) ? 1 : 0; } catch { return 0; } });
   if (!dug) return { acted: false, dug: 0, stepped: false };
   let stepped = false; if (best.cand.adjacent && columnPassable(bot, best.cand)) stepped = await stepCell(bot, me, best.cand, opts);
   noteMacroCarve(course, { x: best.p.x + 0.5, y: best.p.y, z: best.p.z }, dug, now); if (course && typeof course === "object") course._lastCarveAt = now; markVisited(course, best.p, now);

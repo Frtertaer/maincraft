@@ -441,7 +441,7 @@ export function installMagmaBurn(proto) {
       if (!bot._phaseMove) bot.clearControlStates();
       return true;
     }
-    if (!blazePressure && !this._shieldMeleeHold()) this._stopBlock("burn-clear"); // outside blaze pressure a raised shield only slows the retreat
+    if (!blazePressure && !this._shieldMeleeHold() && !burnClearShieldHold(this, now)) this._stopBlock("burn-clear"); // outside blaze pressure a raised shield only slows the retreat
     // a goal that walks the fire line re-ignites every step — phase move
     // or not, it loses this argument
     try {
@@ -491,60 +491,60 @@ export function installMagmaBurn(proto) {
   });
 }
 
-function nearbyMagmaCount(self) {
-  const me = self.bot?.entity?.position;
-  if (!me) return 0;
-  return Object.values(self.bot.entities || {}).filter(e => e?.position && e !== self.bot.entity &&
-    e.isValid !== false && !e.dead && self._mobName(e) === "magma_cube" && e.position.distanceTo(me) <= 8).length;
+function burnClearShieldHold(self, now) {
+  const bot = self.bot, me = bot?.entity?.position;
+  if (!me || !bot?.entities) return false;
+  const upAt = Math.max(Number(self._shieldUpAt || 0), Number(self._blockSince || 0));
+  const warming = self._blocking === true && (upAt <= 0 || now - upAt < 350);
+  const hurt = bot._lastMobHurt, hurtAt = Number(hurt?.at || 0), fresh = hurtAt > 0 && now - hurtAt <= 5000;
+  const zpHurt = fresh && String(hurt?.name || "").toLowerCase().replace(/^minecraft:/, "") === "zombified_piglin";
+  const names = new Set(["magma_cube", "wither_skeleton", "piglin_brute", "hoglin", "zoglin", "skeleton", "blaze"]);
+  for (const e of Object.values(bot.entities)) {
+    if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue;
+    if (Number.isFinite(Number(e.health ?? e.hp)) && Number(e.health ?? e.hp) <= 0) continue;
+    const name = self._mobName(e), d = e.position.distanceTo(me);
+    if (!Number.isFinite(d)) continue;
+    const dy = Math.abs(Number(e.position.y) - Number(me.y));
+    let threat = false;
+    if (name === "zombified_piglin") {
+      const byId = fresh && e.id != null && hurt.id === e.id, byName = zpHurt && (hurt.id == null || hurt.id === e.id);
+      const target = e.target === bot.entity || (e.target?.id != null && e.target.id === bot.entity?.id) || e.attackTarget === bot.entity || e.targetEntity === bot.entity;
+      const v = e.velocity, speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0;
+      const dx = me.x - e.position.x, dz = me.z - e.position.z, hd = Math.hypot(dx, dz);
+      const chase = speed >= 0.12 && hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.5;
+      const extra = e.angry === true || e.isAngry === true || e.hostile === true || (self._lockedId === e.id && (self._engagedUntil || 0) > now && self._stats?.lastTarget === "zombified_piglin") || ((bot._combatInterruptUntil || 0) > now && bot._combatInterruptTarget === "zombified_piglin");
+      threat = byId || byName || target || chase || extra;
+    } else if (names.has(name) || (name === "piglin" && self._isHostile?.(e)) || self._isHostile?.(e) === true) threat = true;
+    if (!threat) continue;
+    if (d <= 6.5 && dy <= 3.5) return true;
+    if (warming && d <= 8.0 && dy <= 4.0) return true;
+  }
+  return false;
 }
 
-function isSword(item) {
-  return /_sword$/.test(item?.name);
-}
+function nearbyMagmaCount(self) { const me = self.bot?.entity?.position; if (!me) return 0; return Object.values(self.bot.entities || {}).filter(e => e?.position && e !== self.bot.entity && e.isValid !== false && !e.dead && self._mobName(e) === "magma_cube" && e.position.distanceTo(me) <= 8).length; }
+
+function isSword(item) { return /_sword$/.test(item?.name); }
 
 async function prepareMagmaCounter(self, target, dist) {
   const me = self.bot.entity?.position;
-  if (!me || !target?.position || self._mobName(target) !== "magma_cube" || !self._inNether() ||
-      target.isValid === false || target.dead || !Number.isFinite(dist) || self._eatLockActive() ||
-      !self._preparedMutationValid()) return false;
+  if (!me || !target?.position || self._mobName(target) !== "magma_cube" || !self._inNether() || target.isValid === false || target.dead || !Number.isFinite(dist) || self._eatLockActive() || !self._preparedMutationValid()) return false;
   const dy = target.position.y - me.y;
   if (dist > 6.5 || Math.abs(dy) > 3.5) return false;
-  // Upgrade before raising. A continuous block may only acquire a missing
-  // sword between jumps, outside contact range.
   if (self._blocking && (isSword(self.bot.heldItem) || dist <= 5.5 ||
       target.position.distanceTo(me) <= 5.5 || dy > 0.55 || target.velocity?.y > 0.12)) return true;
   await holdMagmaSword(self);
   return true;
 }
 
-// Recheck after the awaited raise, wall placement or meal. Only the preparation
-// above may change the hand during a block.
-function restoreMagmaSword(self) {
-  if (self._eatLockActive() || !self._preparedMutationValid()) return false;
-  if (self._blocking || isSword(self.bot.heldItem)) return isSword(self.bot.heldItem);
-  return holdMagmaSword(self);
-}
+function restoreMagmaSword(self) { if (self._eatLockActive() || !self._preparedMutationValid()) return false; if (self._blocking || isSword(self.bot.heldItem)) return isSword(self.bot.heldItem); return holdMagmaSword(self); }
 
-function isMagmaOverheadThreat(bot, target) {
-  const me = bot?.entity?.position, tp = target?.position;
-  if (!me || !tp) return false;
-  const dy = tp.y - me.y, horizontal = Math.hypot(tp.x - me.x, tp.z - me.z);
-  return (horizontal <= 3.2 && (dy > 0.55 || target.velocity?.y > 0.12)) ||
-    (horizontal <= 1.4 && dy >= 0.25);
-}
+function isMagmaOverheadThreat(bot, target) { const me = bot?.entity?.position, tp = target?.position; if (!me || !tp) return false; const dy = tp.y - me.y, horizontal = Math.hypot(tp.x - me.x, tp.z - me.z); return (horizontal <= 3.2 && (dy > 0.55 || target.velocity?.y > 0.12)) || (horizontal <= 1.4 && dy >= 0.25); }
 
 const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 function hasCliffDropRisk(bot, cx, cy, cz) {
-  for (const [dx, dz] of SIDES) {
-    let gap = 0;
-    for (let depth = 1; depth <= 8; depth++) {
-      const block = bot.blockAt(new Vec3(cx + dx, cy - depth, cz + dz));
-      if (!block || /^(flowing_)?lava$/.test(block.name)) return true;
-      gap = fullBlock(block) ? 0 : gap + 1;
-      if (gap >= 3) return true;
-    }
-  }
+  for (const [dx, dz] of SIDES) { let gap = 0; for (let depth = 1; depth <= 8; depth++) { const block = bot.blockAt(new Vec3(cx + dx, cy - depth, cz + dz)); if (!block || /^(flowing_)?lava$/.test(block.name)) return true; gap = fullBlock(block) ? 0 : gap + 1; if (gap >= 3) return true; } }
   return false;
 }
 

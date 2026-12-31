@@ -282,13 +282,13 @@ export async function scoutStep(bot, ctx, { key = "_plannerScoutCourse", label =
         recordMacroStall(course, me, `${label}-carve`, escNow);
         if (combatYieldActive(bot)) return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
         if (!exposedNow) {
-          const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { preferredDir: prefDir, mode: "biome", log: ctx.log, now: escNow, me })); course._biomeExitMode = "carve"; logBiomeExit(ctx, course, detectNetherBiome(bot, me), prefDir, me, escNow, { log: ctx.log, mode: "carve" });
+          const dc = await perfCall(course, ctx.log, "direct-carve", () => directCarveStep(bot, state, course, { preferredDir: prefDir, mode: "biome", log: ctx.log, now: escNow, me })); const carveOk = !!(dc.acted && (Number(dc.dug) > 0 || dc.stepped)); course._biomeExitMode = carveOk ? "carve" : "carve-fail"; logBiomeExit(ctx, course, detectNetherBiome(bot, me), prefDir, me, escNow, { log: ctx.log, mode: course._biomeExitMode });
           if (dc.reason === "combat-yield") return blocked(`${label} combat-yield`, { phase: label, reason: "combat-yield" });
           const sameDir = (d) => dirAligned(d, prefDir);
-          if (dc.acted) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; course.biomeMarchCarveStalls = Number(course.biomeMarchCarveStalls || 0) + 1;
+          if (carveOk) { const tp = posOf(bot?.entity?.position) || me; noteVisitedSector(course, tp, escNow); noteSafeTrail(bot, course, tp, escNow); course.pfTimeoutStreak = []; course.biomeMarchCarveStalls = Number(course.biomeMarchCarveStalls || 0) + 1;
             if (!sameDir(dc.dir) || !dirSafe(bot, me, prefDir) || course.biomeMarchCarveStalls >= 4 || Number(course.biomeMarchNoProgressTicks || 0) >= 6) { banBiomeExitDir(course, prefDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log, now: escNow }); }
             clearForce(); return acted(`direct carve ${label} ${dc.dug} block(s)`, { phase: label, reason: "direct-carve", carved: dc.dug, stepped: dc.stepped }); }
-          banBiomeExitDir(course, prefDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log, now: escNow }); course.pfTimeoutStreak = []; clearForce();
+          course.biomeMarchCarveStalls = Number(course.biomeMarchCarveStalls || 0) + 1; banBiomeExitDir(course, prefDir, escNow); ensureBiomeExitCourse(bot, state, course, detectNetherBiome(bot, me), { log: ctx.log, now: escNow }); course.pfTimeoutStreak = []; clearForce();
           return blocked(`biome-exit carve failed: ${dc.reason || "no-safe-dir"}`, { phase: label, reason: "biome-exit-dir-ban" });
         }
         escapeActive = true;

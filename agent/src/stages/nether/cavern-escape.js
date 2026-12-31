@@ -13,14 +13,14 @@ const dry = b => !!b && b.boundingBox === "block" && !HAZARD_RE.test(nameOf(b)),
 export const sectorKeyOf = p => `${Math.floor(Number(p.x) / 8)}_${Math.floor(Number(p.z) / 8)}`;
 export const bearingSlot = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8;
 export function dryStandable(bot, x, y, z) { return dry(blockAt(bot, x, y - 1, z)) && openSafe(blockAt(bot, x, y, z)) && openSafe(blockAt(bot, x, y + 1, z)); }
-export function dryNeighborCount(bot, x, y, z) {
+export function dryNeighborCount(bot, x, y, z, deadline = Infinity) {
   let n = 0;
-  for (const [dx, dz] of CARDS) { let ok = false; for (const dy of [-1, 0, 1]) if (!ok && dryStandable(bot, x + dx, y + dy, z + dz)) ok = true; if (ok) n++; }
+  for (const [dx, dz] of CARDS) { if (deadline !== Infinity && Date.now() >= deadline) break; let ok = false; for (const dy of [-1, 0, 1]) if (!ok && dryStandable(bot, x + dx, y + dy, z + dz)) ok = true; if (ok) n++; }
   return n;
 }
-function probeDown(bot, x, y, z) {
+function probeDown(bot, x, y, z, deadline = Infinity) {
   let gap = 0;
-  for (let d = 1; d <= 12; d++) {
+  for (let d = 1; d <= 12; d++) { if (deadline !== Infinity && Date.now() >= deadline) return 0;
     const b = blockAt(bot, x, y - d, z);
     if (!b) break;
     if (/^(lava|flowing_lava)$/.test(nameOf(b))) return -1;
@@ -30,22 +30,22 @@ function probeDown(bot, x, y, z) {
   }
   return 0;
 }
-function exposureLocal(bot, nx, ny, nz, dx, dz, cache = new Map()) {
+function exposureLocal(bot, nx, ny, nz, dx, dz, cache = new Map(), deadline = Infinity) {
   let abyss = 0;
-  for (let k = 1; k <= 3; k++) for (let side = -1; side <= 1; side++) {
+  for (let k = 1; k <= 3; k++) for (let side = -1; side <= 1; side++) { if (deadline !== Infinity && Date.now() >= deadline) return abyss;
     const x = nx + dx * k - dz * side, z = nz + dz * k + dx * side, key = `${x},${ny},${z}`;
-    if (!cache.has(key)) cache.set(key, probeDown(bot, x, ny, z));
+    if (!cache.has(key)) cache.set(key, probeDown(bot, x, ny, z, deadline));
     if (cache.get(key) < 0) abyss++;
   }
   return abyss;
 }
-function openExposedLocal(bot, me) {
+function openExposedLocal(bot, me, deadline = Infinity) {
   if (!bot?.blockAt || !me) return false;
   const x = Math.floor(me.x), y = Math.floor(me.y), z = Math.floor(me.z), at = (dx, dy, dz) => blockAt(bot, x + dx, y + dy, z + dz);
   let open = 0, total = 0, walls = 0;
-  for (const [ux, uz] of DIR8) for (let s = 2; s <= 5; s++) {
+  for (const [ux, uz] of DIR8) for (let s = 2; s <= 5; s++) { if (deadline !== Infinity && Date.now() >= deadline) return false;
     total++; let gap = 0, drop = false;
-    for (let d = 1; d <= 6; d++) { const b = at(ux * s, -d, uz * s); if (!b) { gap = 4; break; } if (/^(lava|flowing_lava)$/.test(nameOf(b))) { drop = true; break; } if (b.boundingBox === "block") break; gap++; }
+    for (let d = 1; d <= 6; d++) { if (deadline !== Infinity && Date.now() >= deadline) break; const b = at(ux * s, -d, uz * s); if (!b) { gap = 4; break; } if (/^(lava|flowing_lava)$/.test(nameOf(b))) { drop = true; break; } if (b.boundingBox === "block") break; gap++; }
     if (drop || gap >= 4) open++;
   }
   for (const [dx, dz] of CARDS) for (const dy of [0, 1]) { const b = at(dx, dy, dz); if (b && b.boundingBox === "block" && !HOT_RE.test(nameOf(b))) walls++; }
@@ -81,8 +81,8 @@ export function liveGoldNear(bot, cell, radius = 4.2) {
     }
     return false;
   }
-  const r = Math.ceil(radius), bx = Math.floor(cell.x), by = Math.floor(cell.y), bz = Math.floor(cell.z);
-  for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
+  const r = Math.ceil(radius), bx = Math.floor(cell.x), by = Math.floor(cell.y), bz = Math.floor(cell.z), deadline = Date.now() + 40;
+  for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) { if (Date.now() >= deadline) return false;
     if (Math.hypot(dx, dy, dz) > radius) continue;
     if (nameOf(blockAt(bot, bx + dx, by + dy, bz + dz)) === "nether_gold_ore") return true;
   }
@@ -99,36 +99,36 @@ export function isSpireCell(bot, cell, cavernAware = false) {
   return false;
 }
 export function selectExpandedFallback(bot, me, cells, course, now = Date.now()) {
-  const mx = Number(me.x), my = Number(me.y), mz = Number(me.z), list = Array.isArray(cells) ? cells : [];
-  const valid = list.filter(c => c && Math.hypot(c.x + 0.5 - mx, c.y - my, c.z + 0.5 - mz) >= 1.5 && !lowDescentForbidden(bot, me, c) && dryStandable(bot, c.x, c.y, c.z));
+  const mx = Number(me.x), my = Number(me.y), mz = Number(me.z), list = Array.isArray(cells) ? cells : [], deadline = Date.now() + 40;
+  const valid = list.filter(c => Date.now() < deadline && c && Math.hypot(c.x + 0.5 - mx, c.y - my, c.z + 0.5 - mz) >= 1.5 && !lowDescentForbidden(bot, me, c) && dryStandable(bot, c.x, c.y, c.z));
   if (!valid.length) return null;
   const wall = [];
-  for (const c of valid) {
+  for (const c of valid) { if (Date.now() >= deadline) break;
     if (!rockWallAdjacent(bot, c)) continue;
     let exp = 0;
-    for (const [dx, dz] of CARDS) {
+    for (const [dx, dz] of CARDS) { if (Date.now() >= deadline) break;
       const f = blockAt(bot, c.x + dx, c.y, c.z + dz), h = blockAt(bot, c.x + dx, c.y + 1, c.z + dz);
-      if (CARVE_RE.test(nameOf(f)) || CARVE_RE.test(nameOf(h))) { exp = exposureLocal(bot, c.x, c.y, c.z, dx, dz); if (exp === 0) break; }
+      if (CARVE_RE.test(nameOf(f)) || CARVE_RE.test(nameOf(h))) { exp = exposureLocal(bot, c.x, c.y, c.z, dx, dz, new Map(), deadline); if (exp === 0) break; }
     }
-    if (exp === 0 && !openExposedLocal(bot, c)) wall.push(c);
+    if (exp === 0 && !openExposedLocal(bot, c, deadline)) wall.push(c);
   }
   if (wall.length) { wall.sort((a, b) => Math.hypot(a.x + 0.5 - mx, a.z + 0.5 - mz) - Math.hypot(b.x + 0.5 - mx, b.z + 0.5 - mz)); return { x: wall[0].x + 0.5, y: wall[0].y, z: wall[0].z + 0.5 }; }
   const trail = Array.isArray(course?.safeSolidTrail) ? course.safeSolidTrail.filter(t => Number.isFinite(Number(t.x))) : [];
   if (trail.length) {
     let best = null, bestD = Infinity;
-    for (const c of valid) for (const t of trail) {
+    for (const c of valid) { if (Date.now() >= deadline) break; for (const t of trail) { if (Date.now() >= deadline) break;
       const d = Math.hypot(c.x + 0.5 - Number(t.x), c.z + 0.5 - Number(t.z)), dm = Math.hypot(mx - Number(t.x), mz - Number(t.z));
       if (d < dm - 0.5 && d < bestD) { bestD = d; best = c; }
-    }
+    } }
     if (best) return { x: best.x + 0.5, y: best.y, z: best.z + 0.5 };
   }
   let best = null, bestScore = -Infinity;
-  for (const c of valid) {
-    const neighbors = dryNeighborCount(bot, c.x, c.y, c.z);
+  for (const c of valid) { if (Date.now() >= deadline) break;
+    const neighbors = dryNeighborCount(bot, c.x, c.y, c.z, deadline);
     if (neighbors < 3) continue;
     let exp = 0;
-    for (const [dx, dz] of CARDS) exp = Math.max(exp, exposureLocal(bot, c.x, c.y, c.z, dx, dz));
-    const score = Math.hypot(c.x + 0.5 - mx, c.z + 0.5 - mz) * 0.6 + neighbors * 4 - exp * 30 - (openExposedLocal(bot, c) ? 20 : 0);
+    for (const [dx, dz] of CARDS) { if (Date.now() >= deadline) break; exp = Math.max(exp, exposureLocal(bot, c.x, c.y, c.z, dx, dz, new Map(), deadline)); }
+    const score = Math.hypot(c.x + 0.5 - mx, c.z + 0.5 - mz) * 0.6 + neighbors * 4 - exp * 30 - (openExposedLocal(bot, c, deadline) ? 20 : 0);
     if (score > bestScore) { bestScore = score; best = c; }
   }
   return best ? { x: best.x + 0.5, y: best.y, z: best.z + 0.5 } : null;
@@ -143,7 +143,7 @@ export async function runRockWallFallback(bot, ctx, course, me, cells, opts = {}
   const t0 = Date.now();
   let moved = null, end = null;
   if (target && opts.budgetOk !== false && typeof opts.scoutGoto === "function") {
-    moved = await opts.scoutGoto(bot, ctx, target, Number(opts.timeoutMs) || 4000, !!opts.ledgeLock);
+    moved = await opts.scoutGoto(bot, ctx, target, Math.min(3000, Number(opts.timeoutMs) || 4000), !!opts.ledgeLock);
     end = posOf(bot?.entity?.position) || target;
     if (moved?.ok) { noteSafeTrail(bot, course, end, now); noteVisitedSector(course, end, now); }
   }

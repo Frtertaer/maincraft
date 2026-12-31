@@ -199,7 +199,7 @@ export function installShieldEat(proto) {
   },
   _shieldMeleeHold(radius = 4.5) {
     const bot = this.bot; if (!bot?.entity?.position || bot?.inventory?.slots?.[45]?.name !== "shield" || this._shieldCooldownActive()) return null;
-    return this._shieldThreat(radius);
+    return this._shieldThreat(radius) || aggressiveZombifiedPiglinNear(this, Math.max(Number(radius) || 4.5, 6.5), Date.now());
   },
   // m2b26 P0-1: nearest close ground melee (no phantom/exploder, with LOS).
   _groundMeleeContact(maxDistance = 4.5) {
@@ -550,7 +550,7 @@ export function installShieldEat(proto) {
     if (this._eatLockActive(now)) return false; // a second consume cancels the one in flight
     if (typeof bot.food === "number" && bot.food >= 20) return false;
     if (now - this._lastEatAt < 2500 && !force) return false;
-    if (!force && hp > this.cfg.eatBelowHealth && food > this.cfg.eatBelowFood) return false;
+    if (!force && (quietRegenWindow(this, hp, food, opts) ? !(food <= 14 || (hp <= 17 && food <= 17)) : (hp > this.cfg.eatBelowHealth && food > this.cfg.eatBelowFood))) return false;
     // `want` pins the bite (the edge-hold's cooked_porkchop) instead of
     // letting the pick order burn a golden apple meant for a boss
     const item = want || pickBestFood(bot);
@@ -695,24 +695,24 @@ export function installShieldEat(proto) {
   }
   });
 }
-
-function magmaMeleeInfo(self, radius = 8) {
-  const bot = self.bot, me = bot?.entity?.position;
-  if (!me) return null;
-  let nearest = Infinity, other = false;
-  for (const e of Object.values(bot.entities || {})) {
-    if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue;
-    if (Number(e.health ?? e.hp ?? 20) <= 0) continue;
-    const name = self._mobName(e), d = e.position.distanceTo(me);
-    if (!Number.isFinite(d) || d > radius) continue;
-    const dy = Math.abs(Number(e.position.y) - Number(me.y));
-    if (name === "magma_cube") { if (dy <= 3.5 && d < nearest) nearest = d; continue; }
-    if (name === "zombified_piglin" || dy > 4) continue;
-    if (name === "piglin" && !self._isHostile(e)) continue;
-    if (name === "phantom" || name === "blaze" || EXPLODER.has(name) || isBossMobName(name)) { other = true; continue; }
-    if (!(self._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name))) continue;
-    other = true;
-  }
-  if (!Number.isFinite(nearest)) return null;
-  return { nearest, only: !other, food: Number(bot.food ?? 20), hasFood: !!pickBestFood(bot) };
+function aggressiveZombifiedPiglinNear(self, radius = 6.5, now = Date.now()) {
+  const bot = self.bot, me = bot?.entity?.position; if (!me || !bot?.entities) return null;
+  const hurt = bot._lastMobHurt, hurtAt = Number(hurt?.at || 0), fresh = hurtAt > 0 && now - hurtAt <= 5000, zpHurt = fresh && String(hurt?.name || "").toLowerCase().replace(/^minecraft:/, "") === "zombified_piglin"; let best = null, bestD = Infinity;
+  for (const e of Object.values(bot.entities)) { if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true || (Number.isFinite(Number(e.health ?? e.hp)) && Number(e.health ?? e.hp) <= 0) || self._mobName(e) !== "zombified_piglin") continue;
+    const d = e.position.distanceTo(me); if (!Number.isFinite(d) || d > radius || Math.abs(Number(e.position.y) - Number(me.y)) > 3.5) continue; if (typeof self._botHasLos === "function" && !self._botHasLos(e.position)) continue;
+    const byId = fresh && e.id != null && hurt.id === e.id, byName = zpHurt && (hurt.id == null || hurt.id === e.id), target = e.target === bot.entity || (e.target?.id != null && e.target.id === bot.entity?.id) || e.attackTarget === bot.entity || e.targetEntity === bot.entity;
+    const v = e.velocity, speed = v ? Math.hypot(Number(v.x || 0), Number(v.z || 0)) : 0, dx = me.x - e.position.x, dz = me.z - e.position.z, hd = Math.hypot(dx, dz), chase = speed >= 0.12 && hd > 0.1 && (dx * Number(v.x || 0) + dz * Number(v.z || 0)) / (hd * speed) >= 0.5;
+    const extra = e.angry === true || e.isAngry === true || e.hostile === true || (self._lockedId === e.id && (self._engagedUntil || 0) > now && self._stats?.lastTarget === "zombified_piglin") || ((bot._combatInterruptUntil || 0) > now && bot._combatInterruptTarget === "zombified_piglin") || self._isHostile?.(e) === true;
+    if ((byId || byName || target || chase || extra) && d < bestD) { bestD = d; best = { e, d, name: "zombified_piglin" }; } }
+  return best;
+}
+function quietRegenWindow(self, hp, food, opts = {}) {
+  if (opts?.covered || !self.bot?.entity?.position || !Number.isFinite(Number(hp)) || !Number.isFinite(Number(food))) return false;
+  if ((typeof self._burning === "function" && self._burning() === true) || (typeof self._closeMeleeThreats === "function" && (self._closeMeleeThreats(8) || []).length) || (typeof self._groundMeleeContact === "function" && self._groundMeleeContact(8)) || (typeof self._closeVisibleBlaze === "function" && self._closeVisibleBlaze(8))) return false;
+  const now = Date.now(); if ((typeof self._incomingProjectile === "function" && self._incomingProjectile(12)) || (typeof self._incomingTrident === "function" && self._incomingTrident(TRIDENT_REACT_RANGE)) || (typeof self._rangedDrownedThreat === "function" && self._rangedDrownedThreat(TRIDENT_REACT_RANGE, now)) || aggressiveZombifiedPiglinNear(self, 8, now)) return false;
+  return true;
+}
+function magmaMeleeInfo(self, radius = 8) { const bot = self.bot, me = bot?.entity?.position; if (!me) return null; let nearest = Infinity, other = false;
+  for (const e of Object.values(bot.entities || {})) { if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true || Number(e.health ?? e.hp ?? 20) <= 0) continue; const name = self._mobName(e), d = e.position.distanceTo(me); if (!Number.isFinite(d) || d > radius) continue; const dy = Math.abs(Number(e.position.y) - Number(me.y)); if (name === "magma_cube") { if (dy <= 3.5 && d < nearest) nearest = d; continue; } if (name === "zombified_piglin" || dy > 4) continue; if (name === "piglin" && !self._isHostile(e)) continue; if (name === "phantom" || name === "blaze" || name === "creeper") { other = true; continue; } if (self._isHostile(e) || e.kind === "Hostile mobs") other = true; }
+  return !Number.isFinite(nearest) ? null : { nearest, only: !other, food: Number(bot.food ?? 20), hasFood: !!pickBestFood(bot) };
 }
