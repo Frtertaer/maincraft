@@ -55,10 +55,7 @@ function dist(a, b) {
 }
 
 /**
- * Milestone-1 prepared Nether expedition. This is deliberately a stage, not
- * a copy of progression.js: it sequences the migrated concerns (kit, gold
- * helmet, conservative barter, travel, prepared blaze fight). Overworld
- * portal entry is owned by overworld.portal, not by the legacy supply ladder.
+ * Milestone-1 prepared Nether expedition stage: kit, gold helmet, conservative barter, travel, blaze fight; portal owned by overworld.portal.
  */
 export function createNetherExpeditionStage() {
   return defineStage({
@@ -121,8 +118,11 @@ export function createNetherExpeditionStage() {
         return await retreatToShelter(bot, ctx, "critical-hp");
       }
 
+      const tx = state._plannerBarter, txUntil = tx ? Number(tx.claimedAt ? tx.payoutDeadline : tx.hardDeadline) : 0;
+      if (inNether && snapshot?.armor?.hasGoldHelmet === true && barterComplete(snapshot) && tx) state._plannerBarter = null;
       if (inNether && snapshot?.armor?.hasGoldHelmet === true && !barterComplete(snapshot) && barterTransactionActive(state)) {
-        return { phase: "barter", ...(await barterStep(bot, ctx)) };
+        if (!tx?.claimedAt && Number.isFinite(txUntil) && Date.now() >= txUntil) state._plannerBarter = null;
+        if (barterTransactionActive(state)) return { phase: "barter", ...(await barterStep(bot, ctx)) };
       }
 
       const pickRes = await ensureNetherStonePickStep(bot, ctx);

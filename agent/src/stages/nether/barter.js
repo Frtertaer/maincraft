@@ -45,7 +45,6 @@ function confirmBarterPayout(state, ctx, payout) {
 }
 
 export function fireResistanceSecured(snapshot) { const fr = snapshot?.fireResistance; return !!fr && ((Number(fr.bottles) || 0) > 0 || (Number(fr.effectTicks) || 0) >= FIRE_RESISTANCE_SECURE_TICKS); }
-/** Pearls alone do not finish barter: the Fire Resistance potion is part of the goal. */
 export function barterComplete(snapshot) { return (Number(snapshot?.inventory?.exact?.ender_pearl) || 0) >= 12 && fireResistanceSecured(snapshot); }
 
 export function goldHelmetObtained(bot, snapshot = null) {
@@ -53,7 +52,6 @@ export function goldHelmetObtained(bot, snapshot = null) {
   const counts = snapshot?.inventory?.exact; return counts ? (Number(counts.golden_helmet) || 0) > 0 : countExact(bot, "golden_helmet") > 0;
 }
 
-/** Until the helmet exists, five ingots are untouchable crafting reserve. */
 export function barterGoldAvailable(bot, snapshot = null) { const total = snapshot?.inventory?.exact ? Number(snapshot.inventory.exact.gold_ingot) || 0 : countExact(bot, "gold_ingot"); return Math.max(0, total - (goldHelmetObtained(bot, snapshot) ? 0 : GOLD_HELMET_INGOT_COST)); }
 
 function metaFlag(entity, fragments) {
@@ -124,7 +122,6 @@ function findGoldIngot(bot) { try { return bot?.inventory?.items?.().find((item)
 function barterState(state) { state._plannerBarter = state._plannerBarter && typeof state._plannerBarter === "object" ? state._plannerBarter : null; return state._plannerBarter; }
 function clearBarterState(state) { state._plannerBarter = null; }
 
-/** True while an in-flight barter transaction must resolve the next beat (no route-cooldown/relocation detour). */
 export function barterTransactionActive(state) { return !!barterState(state); }
 export function barterWaitActive(state, now = Date.now()) { const tx = barterState(state); if (!tx) return false; const until = tx.claimedAt ? Number(tx.payoutDeadline || 0) : Number(tx.hardDeadline || tx.timeoutAt || 0); return now < until; }
 
@@ -150,7 +147,6 @@ function resetSelfPickup(state, ctx, tx, now) {
   return waiting("barter self-pickup — transaction reset before safer offer", { phase: "barter", reason: "self-pickup", expectedWait: true, pauseUntil: now + 600 });
 }
 
-/** Vanilla 1.21.1 piglin aggro: breaking nether gold ore within 16m of any live piglin (adult or baby) angers it even with a golden helmet. */
 export function goldMiningPiglinBlocked(bot, pos = null, radius = 16) {
   const me = bot?.entity?.position, points = [pos, me].filter((p) => p && Number.isFinite(Number(p.x)));
   if (!points.length || !bot?.entities) return false;
@@ -174,13 +170,13 @@ function barterLootEntities(bot, radius = 8) {
   });
 }
 
-export async function pickupBarterLoot(bot, ctx, radius = 8) {
-  let visited = 0; const me = bot?.entity?.position;
+export async function pickupBarterLoot(bot, ctx, radius = 8, tx = null, budget = ctx?.gotoBudget || { count: 0, max: 2 }) {
+  let visited = 0; const me = bot?.entity?.position, seen = Array.isArray(tx?.startLootKeys) ? tx.startLootKeys : [];
   for (const drop of barterLootEntities(bot, radius).slice(0, 3)) {
-    if (!budgetLeft(ctx) || !safeIngotDrop(bot, drop, me)) continue;
-    spendBudget(ctx);
-    const p = drop.position, result = await controlled(ctx.control, ctx.token, async () =>
-      executeAction(bot, { type: "goto", x: p.x, y: p.y, z: p.z, range: 1, timeoutMs: 3500 }, ctx.mcData).catch(() => ({ ok: false })));
+    if (seen.includes(lootKey(drop))) continue;
+    if (!budgetLeft(budget) || !safeIngotDrop(bot, drop, me)) continue;
+    spendBudget(budget);
+    const p = drop.position, result = await controlled(ctx.control, ctx.token, async () => executeAction(bot, { type: "goto", x: p.x, y: p.y, z: p.z, range: 1, timeoutMs: 3500 }, ctx.mcData).catch(() => ({ ok: false })));
     if (result?.ok) visited += 1;
   }
   return visited;
@@ -205,6 +201,22 @@ function safeIngotDrop(bot, drop, me) {
   } catch { return false; }
 }
 
+function cellWalkable(bot, x, y, z) { try { const head = bot.blockAt(new Vec3(x, y + 1, z)), feet = bot.blockAt(new Vec3(x, y, z)), below = bot.blockAt(new Vec3(x, y - 1, z)), deep = bot.blockAt(new Vec3(x, y - 2, z));
+  return !!feet && feet.boundingBox !== "block" && !HOT_BLOCKS.test(normalizeName(feet.name)) && !(head && (head.boundingBox === "block" || HOT_BLOCKS.test(normalizeName(head.name)))) && drySolidBlock(below) && drySolidBlock(deep);
+} catch { return false; } }
+
+function safePath(bot, from, to) {
+  const fx = Number(from?.x), fy = Math.floor(Number(from?.y)), fz = Number(from?.z), tx = Number(to?.x), tz = Number(to?.z);
+  if (![fx, fy, fz, tx, tz].every(Number.isFinite) || typeof bot?.blockAt !== "function") return false;
+  const d = Math.hypot(tx - fx, tz - fz), steps = Math.max(1, Math.ceil(d / 0.5)); let px = null, pz = null;
+  for (let i = 0; i <= steps; i++) {
+    const x = Math.floor(fx + (tx - fx) * (i / steps)), z = Math.floor(fz + (tz - fz) * (i / steps));
+    if (!cellWalkable(bot, x, fy, z) || (px != null && px !== x && pz !== z && (!cellWalkable(bot, x, fy, pz) || !cellWalkable(bot, px, fy, z)))) return false;
+    px = x; pz = z;
+  }
+  return true;
+}
+
 function preOfferStepBack(bot, piglin, state, now) {
   const me = bot?.entity?.position, pp = piglin?.position;
   if (!me || !pp || typeof bot?.blockAt !== "function" || typeof bot?.setControlState !== "function") return 0;
@@ -213,20 +225,16 @@ function preOfferStepBack(bot, piglin, state, now) {
   if (!Number.isFinite(ux) || !Number.isFinite(uz) || (Math.abs(ux) < 1e-6 && Math.abs(uz) < 1e-6)) { ux = -1; uz = 0; }
   const target = Number(state?._plannerBarterSaferOfferUntil || 0) > now ? 3.6 : 2.9;
   const cand = new Vec3(Number(pp.x) + ux * target, Number(me.y), Number(pp.z) + uz * target);
-  if (!safeIngotDrop(bot, { position: cand }, me)) return 0;
+  if (!safeIngotDrop(bot, { position: cand }, me) || !safePath(bot, me, cand)) return 0;
   return Math.max(120, Math.min(500, Math.round(((target - d) / 4.317) * 1000)));
 }
 
-function budgetLeft(ctx) { const gb = ctx?.gotoBudget, cap = gb ? Math.min(2, Number(gb.max ?? 2)) : 2; return !gb || Number(gb.count ?? gb.used ?? 0) < cap; }
-function spendBudget(ctx) { const gb = ctx?.gotoBudget; if (gb && typeof gb === "object") gb.count = Number(gb.count ?? gb.used ?? 0) + 1; }
+function budgetLeft(budget) { const gb = budget && typeof budget === "object" ? budget : null, cap = gb ? Math.min(2, Number(gb.max ?? 2)) : 2; return !gb || Number(gb.count ?? gb.used ?? 0) < cap; }
+function spendBudget(budget) { const gb = budget && typeof budget === "object" ? budget : null; if (gb) gb.count = Number(gb.count ?? gb.used ?? 0) + 1; }
 
-async function pickupSafeIngot(bot, ctx, drop, me) {
-  if (!drop || !safeIngotDrop(bot, drop, me) || !budgetLeft(ctx)) return false;
-  spendBudget(ctx);
-  const p = drop.position;
-  const res = await controlled(ctx.control, ctx.token, async () =>
-    executeAction(bot, { type: "goto", x: p.x, y: p.y, z: p.z, range: 0.6, timeoutMs: 3000 }, ctx.mcData).catch(() => ({ ok: false }))
-  );
+async function pickupSafeIngot(bot, ctx, drop, me, budget = ctx?.gotoBudget || { count: 0, max: 2 }) {
+  if (!drop || !safeIngotDrop(bot, drop, me) || !budgetLeft(budget)) return false; spendBudget(budget);
+  const p = drop.position, res = await controlled(ctx.control, ctx.token, async () => executeAction(bot, { type: "goto", x: p.x, y: p.y, z: p.z, range: 0.6, timeoutMs: 3000 }, ctx.mcData).catch(() => ({ ok: false })));
   return res?.ok === true;
 }
 
@@ -241,11 +249,10 @@ function nearestPiglinCandidate(bot, maxDistance = 18, state = null, now = Date.
   return best;
 }
 
-async function resetIngotTimeout(bot, ctx, state, tx, drops, now) {
+async function resetIngotTimeout(bot, ctx, state, tx, drops, now, budget = ctx?.gotoBudget || { count: 0, max: 2 }) {
   const me = bot?.entity?.position, drop = drops?.[0] || null;
-  const picked = drop && me ? await pickupSafeIngot(bot, ctx, drop, me).catch(() => false) : false;
-  let piglin = tx?.piglinId != null ? bot?.entities?.[tx.piglinId] : null;
-  if (!piglin?.position || isPiglinBanned(state, piglin, now)) piglin = nearestPiglinCandidate(bot, 18, state, now);
+  const picked = drop && me ? await pickupSafeIngot(bot, ctx, drop, me, budget).catch(() => false) : false;
+  let piglin = tx?.piglinId != null ? bot?.entities?.[tx.piglinId] : null; if (!piglin?.position || isPiglinBanned(state, piglin, now)) piglin = nearestPiglinCandidate(bot, 18, state, now);
   const banned = banPiglin(state, piglin, now); ignoreWorldIngots(state, drops, now);
   clearBarterState(state); state._plannerBarterCooldownUntil = 0; state._plannerBarterWorldIngot = null;
   if (typeof ctx?.log === "function") ctx.log(`[nether-barter] transaction reset reason=pickup-timeout piglin=${piglin?.id ?? tx?.piglinId ?? "none"} banned=${banned ? 1 : 0} drops=${drops?.length || 0} pickup=${picked ? "ok" : "skipped"} banTtlMs=${BARTER_BAN_TTL_MS}`);
@@ -258,18 +265,13 @@ async function digVisibleGold(bot, ctx) {
   if (!ore?.position) return null;
   if (goldMiningPiglinBlocked(bot, ore.position)) return blocked("mining safe gold ore denied: target within 16m of a live piglin", { phase: "barter", reason: "gold-piglin-guard" });
   const p = ore.position;
-  const dug = await controlled(ctx.control, ctx.token, async () =>
-    executeAction(bot, { type: "dig", x: p.x, y: p.y, z: p.z, timeoutMs: 12000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
-  );
+  const dug = await controlled(ctx.control, ctx.token, async () => executeAction(bot, { type: "dig", x: p.x, y: p.y, z: p.z, timeoutMs: 12000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err })));
   return dug?.ok ? acted("mining safe gold ore for barter", { phase: "barter" }) : blocked(`gold ore dig failed: ${dug?.message || "no route"}`, { reason: "gold-route" });
 }
 
-/**
- * One conservative piglin transaction: at most one ingot in flight; a repeated
- * step only waits/picks up; a reconnect never throws a second blind ingot.
- */
+/** One conservative piglin transaction: at most one ingot in flight; reconnect never tosses a second blind ingot. */
 export async function barterStep(bot, ctx) {
-  const snapshot = ctx.snapshot, state = ctx.state || {};
+  const snapshot = ctx.snapshot, state = ctx.state || {}, budget = ctx?.gotoBudget && typeof ctx.gotoBudget === "object" ? ctx.gotoBudget : { count: 0, max: 2 };
   if (!isNetherDimension(snapshot?.dimension)) return waiting("barter waits for the nether", { phase: "barter" });
   if (barterComplete(snapshot)) { if (barterState(state)) clearBarterState(state); return done("barter complete: pearls and fire resistance secured", { phase: "barter" }); }
   if (snapshot?.armor?.hasGoldHelmet !== true) return blocked("calm piglin barter requires a worn golden helmet", { reason: "gold-helmet-required" });
@@ -278,35 +280,34 @@ export async function barterStep(bot, ctx) {
   if (tx) {
     if (!Number.isFinite(Number(tx.hardDeadline))) tx.hardDeadline = Number(tx.offeredAt || tx.startedAt || now) + BARTER_WORLD_INGOT_MAX_MS;
     if (tx.generation !== ctx.control?.generation) {
-      // The transaction is world state, not control-generation state. Keep it
-      // through the reconnect and restart its verification window; only the
-      // world itself (payout, unclaimed ingot, or ingot in the piglin's hand)
-      // may resolve it. No blind 1.2s reset-and-respend.
+      // Transaction is world state across reconnects; only world payout/unclaimed/hand evidence resolves it.
       tx.generation = ctx.control?.generation ?? tx.generation;
       tx.reconnects = (tx.reconnects || 0) + 1;
       tx.timeoutAt = Math.min(Math.max(Number(tx.timeoutAt) || 0, now + timeoutMs), Number(tx.hardDeadline));
       const waitUntil = Number(tx.claimedAt ? tx.payoutDeadline : tx.hardDeadline) || now + timeoutMs;
       return yielded("barter reconnect — transaction preserved, no blind ingot", { phase: "barter", reason: "reconnect", expectedWait: true, pauseUntil: waitUntil });
     }
-    const early = inventoryPayout(bot, tx);
-    if (early) return confirmBarterPayout(state, ctx, early);
-    await pickupBarterLoot(bot, ctx, 8).catch(() => 0);
-    const paid = inventoryPayout(bot, tx) || freshLootPayout(bot, tx);
-    if (paid) return confirmBarterPayout(state, ctx, paid);
     const evidence = unresolvedBarterEvidence(bot, tx, state);
+    const settled = tx.claimedAt || !(evidence.goldDrops.length && !evidence.piglinHasGold);
+    const early = inventoryPayout(bot, tx);
+    if (early && settled) return confirmBarterPayout(state, ctx, early);
+    await pickupBarterLoot(bot, ctx, 8, tx, budget).catch(() => 0);
+    const paid = settled ? (inventoryPayout(bot, tx) || freshLootPayout(bot, tx)) : null;
+    if (paid) return confirmBarterPayout(state, ctx, paid);
     if (selfPickupReturned(bot, tx, evidence)) return resetSelfPickup(state, ctx, tx, now);
-    if (!tx.claimedAt && (evidence.piglinHasGold || evidence.goldDrops.length === 0)) {
+    const hard = Number(tx.hardDeadline);
+    if (!tx.claimedAt && now >= hard) return await resetIngotTimeout(bot, ctx, state, tx, evidence.goldDrops, now, budget);
+    if (!tx.claimedAt && liveEntity(evidence.piglin) && (evidence.piglinHasGold || evidence.goldDrops.length === 0)) {
       tx.claimedAt = now; tx.payoutDeadline = now + BARTER_PAYOUT_WINDOW_MS; tx.phase = "claimed";
       if (typeof ctx?.log === "function") ctx.log(`[nether-barter] piglin claimed ingot tx payoutWindowMs=${BARTER_PAYOUT_WINDOW_MS}`);
     }
     if (tx.claimedAt) {
       const payoutUntil = Number(tx.payoutDeadline || 0);
-      if (now >= payoutUntil) return await resetIngotTimeout(bot, ctx, state, tx, evidence.goldDrops, now);
+      if (now >= payoutUntil) return await resetIngotTimeout(bot, ctx, state, tx, evidence.goldDrops, now, budget);
       return waiting("waiting for piglin barter payout", { phase: "barter", reason: "payout-window", expectedWait: true, pauseUntil: payoutUntil });
     }
-    const hard = Number(tx.hardDeadline);
     if (evidence.goldDrops.length) tx.worldIngotPasses = Number(tx.worldIngotPasses || 0) + 1;
-    if (now >= hard || (evidence.goldDrops.length && Number(tx.worldIngotPasses || 0) >= 3)) return await resetIngotTimeout(bot, ctx, state, tx, evidence.goldDrops, now);
+    if (evidence.goldDrops.length && Number(tx.worldIngotPasses || 0) >= 3) return await resetIngotTimeout(bot, ctx, state, tx, evidence.goldDrops, now, budget);
     if (evidence.goldDrops.length) return waiting("gold ingot still in the world — verifying piglin pickup before another offer", { phase: "barter", expectedWait: true, pauseUntil: hard });
     if (evidence.lootDrops.length) return waiting("barter loot still in the world — collecting before another offer", { phase: "barter", expectedWait: true, pauseUntil: hard });
     if (now >= tx.timeoutAt) { clearBarterState(state); state._plannerBarterCooldownUntil = now + 500; return waiting("barter verified unpaid/unclaimed — transaction reset before another ingot", { phase: "barter", reason: "unpaid-reset", expectedWait: true, pauseUntil: now + 500 }); }
@@ -318,8 +319,6 @@ export async function barterStep(bot, ctx) {
     if (nuggetCraft?.ok) return acted("crafted gold_ingot from 9 nuggets for barter", { phase: "barter" });
     const mined = await digVisibleGold(bot, ctx);
     if (mined) return mined;
-    // No visible ore is a Nether-local shortage, not an overworld supply
-    // failure: run one bounded safe scout before reporting the shortage.
     const scout = await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500 });
     if (scout.status === "acted") return scout;
     return blocked(`barter gold exhausted (helmet reserve protected); ${scout.message}`, { reason: "gold-shortage" });
@@ -339,6 +338,7 @@ export async function barterStep(bot, ctx) {
     return scoutStep(bot, ctx, { key: "_plannerPiglinScout", label: "piglin", radius: 14, timeoutMs: 6500 });
   }
   if (dist(bot.entity?.position, piglin.position) > 3.2) {
+    if (!budgetLeft(budget)) return waiting("barter approach goto budget exhausted", { phase: "barter", reason: "goto-budget", expectedWait: true }); spendBudget(budget);
     const approached = await controlled(ctx.control, ctx.token, async () =>
       executeAction(bot, { type: "goto", x: piglin.position.x, y: piglin.position.y, z: piglin.position.z, range: 3, timeoutMs: 9000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
     );
@@ -353,7 +353,7 @@ export async function barterStep(bot, ctx) {
     const rec = prev || (state._plannerBarterWorldIngot = { firstSeenAt: now, hardDeadline: now + BARTER_WORLD_INGOT_MAX_MS, refusals: 0 });
     if (!Number.isFinite(Number(rec.hardDeadline))) rec.hardDeadline = Number(rec.firstSeenAt || now) + BARTER_WORLD_INGOT_MAX_MS;
     rec.refusals = Number(rec.refusals || 0) + 1;
-    if (now >= Number(rec.hardDeadline) || rec.refusals >= 3) return await resetIngotTimeout(bot, ctx, state, null, drops, now);
+    if (now >= Number(rec.hardDeadline) || rec.refusals >= 3) return await resetIngotTimeout(bot, ctx, state, null, drops, now, budget);
     return waiting("gold ingot still in the world — verifying piglin pickup before another offer", { phase: "barter", expectedWait: true, pauseUntil: Number(rec.hardDeadline) });
   }
   if (state._plannerBarterWorldIngot) state._plannerBarterWorldIngot = null;
