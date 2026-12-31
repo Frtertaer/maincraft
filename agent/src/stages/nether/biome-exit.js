@@ -140,7 +140,7 @@ export function ensureBiomeExitCourse(bot, state, course, biome, opts = {}) {
     if (!safe && (s > fallbackScore || fallback == null)) { fallbackScore = s; fallback = dir; }
   }
   const picked = chosen || fallback;
-  if (!picked) { logBiomeExit(opts.ctx, course, biome, null, me, now, opts); return null; }
+  if (!picked) { if (course.biomeExitDir) course._biomeExitPrevDir = dirVec(course.biomeExitDir); course.biomeExitDir = null; course.biomeExitDirLockedUntil = 0; logBiomeExit(opts.ctx, course, biome, null, me, now, opts); return null; }
   const prevPick = cur || dirVec(course._biomeExitPrevDir); if (prevPick) course._biomeExitPrevDir = { dx: prevPick.dx, dz: prevPick.dz };
   course.biomeExitDir = { ...picked }; course.biomeExitDirLockedUntil = now + LOCK_MS; course._biomeExitMode = "walk"; resetBiomeMarchFields(course);
   logBiomeExit(opts.ctx, course, biome, course.biomeExitDir, me, now, opts);
