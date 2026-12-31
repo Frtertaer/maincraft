@@ -33,15 +33,15 @@ function dirVec(dir) { if (!dir) return null; const dx = Math.sign(Number(dir.dx
 function dirKey(dir) { return `${dir.dx},${dir.dz}`; }
 function dirDot(a, b) { const ax = Number(a?.dx) || 0, az = Number(a?.dz) || 0, bx = Number(b?.dx) || 0, bz = Number(b?.dz) || 0, an = Math.hypot(ax, az), bn = Math.hypot(bx, bz); return an && bn ? (ax * bx + az * bz) / (an * bn) : 0; }
 function dirUnit(dir) { const dx = Math.sign(Number(dir?.dx) || 0), dz = Math.sign(Number(dir?.dz) || 0), n = Math.hypot(dx, dz); return n ? { dx, dz, ux: dx / n, uz: dz / n } : null; }
-function dirActive(map, dir, now) { return Number(map?.[dirKey(dir)]) > now; }
-function dirExhausted(course, dir, now) { return !!course?.biomeExitExhaustedHeadings && Number(course.biomeExitExhaustedHeadings[dirKey(dir)]) > now; }
+function mapGet(m, k) { return m instanceof Map ? m.get(k) : m?.[k]; } function dirActive(map, dir, now) { return Number(mapGet(map, dirKey(dir))) > now; }
+function dirExhausted(course, dir, now) { return Number(mapGet(course?.biomeExitExhaustedHeadings, dirKey(dir))) > now; }
 function headingProj(me, origin, dir) { const d = dirUnit(dir), o = origin || me; return d && o ? ((me.x - Number(o.x)) * d.dx + (me.z - Number(o.z)) * d.dz) / Math.hypot(d.dx, d.dz) : 0; }
 function initHeadingMeta(course, me, now, dir, keepBans = false) { if (!course || typeof course !== "object") return; course.biomeExitHeadingStartedAt = now; course.biomeExitHeadingProgressAt = now; course.biomeExitHeadingBestProj = headingProj(me, course.biomeExitMacroOrigin, dir); course.biomeExitHeadingBans = keepBans ? Number(course.biomeExitHeadingBans || 0) : 0; }
 function farPiglinBiomeRay(bot, me, course, now) {
   if (typeof bot?.world?.getColumnAt !== "function") return null;
-  const cache = course?._farBiomeCache;
-  if (cache && now - Number(cache.at || 0) < FAR_TTL_MS && Math.hypot(me.x - Number(cache.x), me.z - Number(cache.z)) < 8) { if (!cache.dir) return null; const cd = dirVec(cache.dir); if (cd && !dirActive(course?.biomeExitBannedDirs, cd, now) && !dirExhausted(course, cd, now)) return cd; }
-  let best = null, bestD = Infinity; const bans = course?.biomeExitBannedDirs, active = activeBanCount(bans, now);
+  const cache = course?._farBiomeCache, bans = course?.biomeExitBannedDirs, active = activeBanCount(bans, now); if (active >= 8) return null;
+  if (cache && now - Number(cache.at || 0) < FAR_TTL_MS && Math.hypot(me.x - Number(cache.x), me.z - Number(cache.z)) < 8) { if (!cache.dir) return null; const cd = dirVec(cache.dir); if (cd && !dirActive(bans, cd, now) && !dirExhausted(course, cd, now) && (dirSafe(bot, me, cd) || nearDrySafe(bot, me, cd))) return cd; if (course) course._farBiomeCache = null; }
+  let best = null, bestD = Infinity;
   for (const [dx, dz] of DIR8) { const dir = { dx, dz }; if (dirActive(bans, dir, now) || dirExhausted(course, dir, now)) continue; const u = dirUnit(dir);
     for (const r of FAR_STEPS) { const p = new Vec3(Math.round(me.x + u.ux * r), Math.round(me.y), Math.round(me.z + u.uz * r)); let col = null; try { col = bot.world.getColumnAt(p); } catch { col = null; } if (!col || typeof col.getBiome !== "function") continue; let nm = ""; try { nm = biomeNameOf({ biome: col.getBiome(p) }, bot); } catch { nm = ""; }
       if (!isPiglinBiome(nm)) continue; if ((dirSafe(bot, me, dir) || (active < 8 && nearDrySafe(bot, me, dir))) && r < bestD) { bestD = r; best = dir; } break; } }
@@ -54,7 +54,7 @@ function nearDrySafe(bot, me, dir) {
   if (!feet || !head) return false; if (HOT_RE.test(normalizeName(feet.name)) || HOT_RE.test(normalizeName(head.name)) || HARD_RE.test(normalizeName(feet.name)) || HARD_RE.test(normalizeName(head.name)) || !openOrCarve(head)) return false;
   if (feet.boundingBox === "block" && !openOrCarve(feet)) return false; for (let d = 1; d <= 3; d++) { const b = blockAt(bot, x, y - d, z); if (!b || HOT_RE.test(normalizeName(b.name))) return false; if (b.boundingBox === "block") return true; } return false;
 }
-function activeBanCount(bans, now) { let n = 0; if (bans instanceof Map) for (const u of bans.values()) if (Number(u) > now) n += 1; return n; }
+function activeBanCount(bans, now) { let n = 0; if (bans instanceof Map) { for (const u of bans.values()) if (Number(u) > now) n += 1; } else if (bans && typeof bans === "object") { for (const k of Object.keys(bans)) if (Number(bans[k]) > now) n += 1; } return n; }
 export function dirSafe(bot, me, dir) {
   for (let k = 1; k <= 4; k++) {
     const x = Math.floor(me.x + dir.dx * k), y = Math.floor(me.y), z = Math.floor(me.z + dir.dz * k), feet = blockAt(bot, x, y, z), head = blockAt(bot, x, y + 1, z); if (!feet || !head || !openOrCarve(head)) return false;
