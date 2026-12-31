@@ -99,16 +99,16 @@ function scoreDir(me, cand, target, course, now, pref) {
     const d0 = Math.hypot(me.x - Number(origin.x), me.z - Number(origin.z)), d1 = Math.hypot(nx - Number(origin.x), nz - Number(origin.z)); if (d0 >= 12 && d1 < d0) score -= 10; }
   return dy !== 0 ? score - 0.5 : score;
 }
-function columnPassable(bot, cand) { const { nx, ny, nz, dx, dz } = cand; return openCell(blockAt(bot, nx, ny, nz)) && openCell(blockAt(bot, nx, ny + 1, nz)) && dryFloor(blockAt(bot, nx, ny - 1, nz)) && !neighborsLava(bot, nx, ny, nz) && !neighborsLava(bot, nx, ny + 1, nz) && !dirCliff(bot, nx, ny, nz, dx, dz); }
+function columnPassable(bot, cand, me = null) { const { nx, ny, nz, dx, dz, dy } = cand; const ceil = dy !== 1 || !me || openCell(blockAt(bot, me.x, me.y + 2, me.z)); return ceil && openCell(blockAt(bot, nx, ny, nz)) && openCell(blockAt(bot, nx, ny + 1, nz)) && dryFloor(blockAt(bot, nx, ny - 1, nz)) && !neighborsLava(bot, nx, ny, nz) && !neighborsLava(bot, nx, ny + 1, nz) && !dirCliff(bot, nx, ny, nz, dx, dz); }
 async function stepCell(bot, me, cand, opts) {
   const { nx, ny, nz, dy } = cand;
-  if (!columnPassable(bot, cand)) return false;
+  if (!columnPassable(bot, cand, me)) return false;
   try { if (typeof bot.lookAt === "function") await bot.lookAt(new Vec3(nx + 0.5, ny + 1.62, nz + 0.5), true); } catch { /* look best effort */ }
-  if (typeof bot.setControlState !== "function" || !columnPassable(bot, cand)) return false;
+  if (typeof bot.setControlState !== "function" || !columnPassable(bot, cand, me)) return false;
   const reached = () => { const p = bot?.entity?.position; return !!p && Math.floor(Number(p.x)) === nx && Math.floor(Number(p.z)) === nz && Math.abs(Math.floor(Number(p.y)) - ny) <= 1; };
   const limit = finite(opts?.stepWait) ? Math.max(0, Math.min(650, Number(opts.stepWait))) : 650;
   try { bot.setControlState("forward", true); if (dy === 1) bot.setControlState("jump", true);
-    if (!reached() && limit > 0) { const deadline = Date.now() + limit; while (Date.now() < deadline && !reached()) { if (!columnPassable(bot, cand)) return false; await new Promise((resolve) => setTimeout(resolve, Math.min(16, Math.max(1, deadline - Date.now())))); } }
+    if (!reached() && limit > 0) { const deadline = Date.now() + limit; while (Date.now() < deadline && !reached()) { if (!columnPassable(bot, cand, me)) return false; await new Promise((resolve) => setTimeout(resolve, Math.min(16, Math.max(1, deadline - Date.now())))); } }
     return reached(); }
   finally { try { bot.setControlState?.("jump", false); bot.setControlState?.("forward", false); bot.clearControlStates?.(); } catch { /* controls best effort */ } }
 }
@@ -121,13 +121,13 @@ async function holdLocked(bot, pick, fn) {
   finally { if (hadLock || prevLock !== undefined) bot._toolLock = prevLock; else delete bot._toolLock; }
 }
 async function carveAndStep(bot, course, pick, me, cand, mode, opts, now) {
-  const dug = await holdLocked(bot, pick, async () => { let count = 0;
-    for (const c of cand.carve) { const held = bot.heldItem; if (!held || normalizeName(held.name) !== "stone_pickaxe" || toolRemainingUses(held) <= 0) break;
+  const dug = await holdLocked(bot, pick, async () => { let count = 0, attempts = 0;
+    for (const c of cand.carve) { if (attempts >= 2) break; const held = bot.heldItem; if (!held || normalizeName(held.name) !== "stone_pickaxe" || toolRemainingUses(held) <= 0) break;
       if (neighborsLava(bot, c.x, c.y, c.z)) break; const live = blockAt(bot, c.x, c.y, c.z); if (!live || live.boundingBox !== "block") continue;
-      if (!CARVE_RE.test(nameOf(live))) break; try { await bot.dig(live, true); const after = blockAt(bot, c.x, c.y, c.z); if (!after || after.boundingBox === "empty" || AIR_RE.test(nameOf(after))) count += 1; } catch { break; } if (count >= 2) break; }
+      if (!CARVE_RE.test(nameOf(live))) break; attempts += 1; try { await bot.dig(live, true); const after = blockAt(bot, c.x, c.y, c.z); if (after != null) { if (!after || after.boundingBox === "empty" || AIR_RE.test(nameOf(after))) count += 1; } } catch { break; } if (count >= 2) break; }
     return count; });
   if (dug === null) return { acted: false, dug: 0, stepped: false, reason: "direct-carve-held", mode };
-  let stepped = false; if (dug > 0 && columnPassable(bot, cand)) stepped = await stepCell(bot, me, cand, opts);
+  let stepped = false; if (dug > 0 && columnPassable(bot, cand, me)) stepped = await stepCell(bot, me, cand, opts);
   if (dug > 0) { noteMacroCarve(course, { x: cand.nx + 0.5, y: cand.ny, z: cand.nz + 0.5 }, dug, now); if (course && typeof course === "object") course._lastCarveAt = now; }
   if (dug > 0 || stepped) markVisited(course, stepped ? { x: cand.nx, y: cand.ny, z: cand.nz } : me, now);
   const acted = dug > 0 || stepped;
@@ -153,9 +153,9 @@ async function harvestReachGold(bot, state, course, pick, target, opts, now) {
     if (state.memory?.unreachableIronOres && typeof state.memory.unreachableIronOres === "object") delete state.memory.unreachableIronOres[key];
     if (state._goldRouteMaskedKeys && typeof state._goldRouteMaskedKeys === "object") delete state._goldRouteMaskedKeys[key]; }
   const dug = await holdLocked(bot, pick, async () => { if (neighborsLava(bot, best.p.x, best.p.y, best.p.z)) return 0; const live = blockAt(bot, best.p.x, best.p.y, best.p.z);
-    if (nameOf(live) !== "nether_gold_ore") return 0; try { await bot.dig(live, true); const after = blockAt(bot, best.p.x, best.p.y, best.p.z); return !after || after.boundingBox === "empty" || AIR_RE.test(nameOf(after)) ? 1 : 0; } catch { return 0; } });
+    if (nameOf(live) !== "nether_gold_ore") return 0; try { await bot.dig(live, true); const after = blockAt(bot, best.p.x, best.p.y, best.p.z); return after != null && (after.boundingBox === "empty" || AIR_RE.test(nameOf(after))) ? 1 : 0; } catch { return 0; } });
   if (!dug) return { acted: false, dug: 0, stepped: false };
-  let stepped = false; if (best.cand.adjacent && columnPassable(bot, best.cand)) stepped = await stepCell(bot, me, best.cand, opts);
+  let stepped = false; if (best.cand.adjacent && columnPassable(bot, best.cand, me)) stepped = await stepCell(bot, me, best.cand, opts);
   noteMacroCarve(course, { x: best.p.x + 0.5, y: best.p.y, z: best.p.z }, dug, now); if (course && typeof course === "object") course._lastCarveAt = now; markVisited(course, best.p, now);
   const dir = { dx: best.cand.dx, dy: best.p.y - me.y, dz: best.cand.dz };
   emitDirectLog(course, opts, dir, dug, stepped, "gold", now);

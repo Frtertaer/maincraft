@@ -228,7 +228,7 @@ export function installShieldEat(proto) {
     const slotShield = bot.inventory?.slots?.[45]?.name === "shield";
     if (!slotShield && !this._hasShieldSpare()) return false;
     if (!this._blocking && bot._shieldUseActive !== true && !(slotShield && Number(bot?.health ?? 20) <= 12)) return false;
-    const hold = this._shieldThreat(4.5) || this._groundMeleeContact(4.5);
+    const upAt = Math.max(Number(this._shieldUpAt || 0), Number(this._blockSince || 0)); if (this._blocking === true && (upAt <= 0 || now - upAt < 350) && aggressiveZombifiedPiglinNear(this, 8.0, now)) return true; const hold = this._shieldMeleeHold() || this._shieldThreat(4.5) || this._groundMeleeContact(4.5);
     if (!hold) return false;
     if (Number(bot?.health ?? 20) <= 12 || this._divingPhantom()) return true;
     if (this._blocking && !this._shieldReady(now)) return true;
@@ -538,7 +538,7 @@ export function installShieldEat(proto) {
       const diveNear = !!dive?.position && dive.position.distanceTo(bot.entity.position) <= 4.5;
       if (this._groundMeleeContact(4.5) || diveNear) return false;
     }
-    const criticalNetherEat = this._inNether() && hp <= 15 && food <= 17;
+    const criticalNetherEat = this._inNether() && hp <= 15 && food <= 17; if (!opts.covered && !force && !magmaSafeEat && hp <= 17 && food <= 17 && visibleHostileWithin(this, 8.0)) return false;
     if (this._inNether() && !opts.covered && !magmaSafeEat && !criticalNetherEat && (this._closeMeleeThreats(8).length || this._closeVisibleBlaze(3.4))) return false;
     if (this._inNether() && !opts.covered && !magmaSafeEat && criticalNetherEat) {
       const openMelee = this._closeMeleeThreats(8).some((t) => {
@@ -694,7 +694,7 @@ export function installShieldEat(proto) {
     }
   }
   });
-}
+} export function visibleHostileWithin(self, radius = 8.0) { const bot = self.bot, me = bot?.entity?.position; if (!bot?.entities || !me) return null; for (const e of Object.values(bot.entities)) { if (!e?.position || e === bot.entity || e.isValid === false || e.dead === true) continue; if (Number.isFinite(Number(e.health ?? e.hp)) && Number(e.health ?? e.hp) <= 0) continue; const name = self._mobName(e); if (name === "zombified_piglin") { if (!aggressiveZombifiedPiglinNear(self, radius, Date.now())) continue; } else if (!(self._isHostile(e) || e.kind === "Hostile mobs" || isHostileMobName(name) || NETHER_MELEE_THREATS.has(name) || name === "blaze")) continue; const d = e.position.distanceTo(me); if (Number.isFinite(d) && d <= radius) return e; } return null; }
 function aggressiveZombifiedPiglinNear(self, radius = 6.5, now = Date.now()) {
   const bot = self.bot, me = bot?.entity?.position; if (!me || !bot?.entities) return null;
   const hurt = bot._lastMobHurt, hurtAt = Number(hurt?.at || 0), fresh = hurtAt > 0 && now - hurtAt <= 5000, zpHurt = fresh && String(hurt?.name || "").toLowerCase().replace(/^minecraft:/, "") === "zombified_piglin"; let best = null, bestD = Infinity;
@@ -708,7 +708,7 @@ function aggressiveZombifiedPiglinNear(self, radius = 6.5, now = Date.now()) {
 }
 function quietRegenWindow(self, hp, food, opts = {}) {
   if (opts?.covered || !self.bot?.entity?.position || !Number.isFinite(Number(hp)) || !Number.isFinite(Number(food))) return false;
-  if ((typeof self._burning === "function" && self._burning() === true) || (typeof self._closeMeleeThreats === "function" && (self._closeMeleeThreats(8) || []).length) || (typeof self._groundMeleeContact === "function" && self._groundMeleeContact(8)) || (typeof self._closeVisibleBlaze === "function" && self._closeVisibleBlaze(8))) return false;
+  if ((typeof self._burning === "function" && self._burning() === true) || (typeof self._closeMeleeThreats === "function" && (self._closeMeleeThreats(8) || []).length) || (typeof self._groundMeleeContact === "function" && self._groundMeleeContact(8)) || (typeof self._closeVisibleBlaze === "function" && self._closeVisibleBlaze(8)) || visibleHostileWithin(self, 8.0)) return false;
   const now = Date.now(); if ((typeof self._incomingProjectile === "function" && self._incomingProjectile(12)) || (typeof self._incomingTrident === "function" && self._incomingTrident(TRIDENT_REACT_RANGE)) || (typeof self._rangedDrownedThreat === "function" && self._rangedDrownedThreat(TRIDENT_REACT_RANGE, now)) || aggressiveZombifiedPiglinNear(self, 8, now)) return false;
   return true;
 }

@@ -48,7 +48,7 @@ function openExposedLocal(bot, me, deadline = Infinity) {
     for (let d = 1; d <= 6; d++) { if (deadline !== Infinity && Date.now() >= deadline) break; const b = at(ux * s, -d, uz * s); if (!b) { gap = 4; break; } if (/^(lava|flowing_lava)$/.test(nameOf(b))) { drop = true; break; } if (b.boundingBox === "block") break; gap++; }
     if (drop || gap >= 4) open++;
   }
-  for (const [dx, dz] of CARDS) for (const dy of [0, 1]) { const b = at(dx, dy, dz); if (b && b.boundingBox === "block" && !HOT_RE.test(nameOf(b))) walls++; }
+  for (const [dx, dz] of CARDS) for (const dy of [0, 1]) { if (deadline !== Infinity && Date.now() >= deadline) return false; const b = at(dx, dy, dz); if (b && b.boundingBox === "block" && !HOT_RE.test(nameOf(b))) walls++; }
   return total > 0 && open / total >= 0.6 && walls <= 1;
 }
 export function noteVisitedSector(course, pos, now = Date.now()) {
@@ -57,54 +57,54 @@ export function noteVisitedSector(course, pos, now = Date.now()) {
   map[key] = now;
   for (const k of Object.keys(map)) if (now - Number(map[k] || 0) > 600_000) delete map[k];
 }
-function rockWallAdjacent(bot, c) {
-  for (const [dx, dz] of CARDS) { const f = blockAt(bot, c.x + dx, c.y, c.z + dz), h = blockAt(bot, c.x + dx, c.y + 1, c.z + dz); if (CARVE_RE.test(nameOf(f)) || CARVE_RE.test(nameOf(h))) return true; }
+function rockWallAdjacent(bot, c, deadline = Infinity) {
+  for (const [dx, dz] of CARDS) { if (deadline !== Infinity && Date.now() >= deadline) return false; const f = blockAt(bot, c.x + dx, c.y, c.z + dz), h = blockAt(bot, c.x + dx, c.y + 1, c.z + dz); if (CARVE_RE.test(nameOf(f)) || CARVE_RE.test(nameOf(h))) return true; }
   return false;
 }
-export function noteSafeTrail(bot, course, pos, now = Date.now()) {
+export function noteSafeTrail(bot, course, pos, now = Date.now(), deadline = Date.now() + 38) {
   if (!bot?.blockAt || !course || typeof course !== "object" || !pos || !Number.isFinite(Number(pos.x))) return;
   const cell = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
-  if (!dry(blockAt(bot, cell.x, cell.y - 1, cell.z)) || openExposedLocal(bot, cell) || !rockWallAdjacent(bot, cell)) return;
+  if (Date.now() >= deadline || !dry(blockAt(bot, cell.x, cell.y - 1, cell.z)) || openExposedLocal(bot, cell, deadline) || !rockWallAdjacent(bot, cell, deadline)) return;
   const trail = Array.isArray(course.safeSolidTrail) ? course.safeSolidTrail : (course.safeSolidTrail = []), last = trail[trail.length - 1];
   if (last && Math.hypot(Number(last.x) - Number(pos.x), Number(last.z) - Number(pos.z)) < TRAIL_SPACING) return;
   trail.push({ x: Number(pos.x), y: Number(pos.y), z: Number(pos.z), at: now });
   if (trail.length > TRAIL_LIMIT) trail.splice(0, trail.length - TRAIL_LIMIT);
 }
-export function liveGoldNear(bot, cell, radius = 4.2) {
+export function liveGoldNear(bot, cell, radius = 4.2, deadline = Date.now() + 38) {
   if (typeof bot?.findBlocks === "function") {
     let hits = [];
     try { hits = bot.findBlocks({ matching: b => nameOf(b) === "nether_gold_ore", maxDistance: 24, count: 64 }) || []; } catch { hits = []; }
     for (const hit of Array.isArray(hits) ? hits : []) {
-      const p = hit?.position || hit;
+      if (Date.now() >= deadline) return false; const p = hit?.position || hit;
       if (!p || Math.abs(Number(p.x) - cell.x) > radius || Math.abs(Number(p.y) - cell.y) > radius || Math.abs(Number(p.z) - cell.z) > radius) continue;
       if (Math.hypot(Number(p.x) - cell.x, Number(p.y) - cell.y, Number(p.z) - cell.z) <= radius && nameOf(blockAt(bot, p.x, p.y, p.z)) === "nether_gold_ore") return true;
     }
     return false;
   }
-  const r = Math.ceil(radius), bx = Math.floor(cell.x), by = Math.floor(cell.y), bz = Math.floor(cell.z), deadline = Date.now() + 40;
+  const r = Math.ceil(radius), bx = Math.floor(cell.x), by = Math.floor(cell.y), bz = Math.floor(cell.z);
   for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) { if (Date.now() >= deadline) return false;
     if (Math.hypot(dx, dy, dz) > radius) continue;
     if (nameOf(blockAt(bot, bx + dx, by + dy, bz + dz)) === "nether_gold_ore") return true;
   }
   return false;
 }
-export function lowDescentForbidden(bot, me, cell) { return Number(me?.y) >= 46 && Number(cell?.y) <= 44 && !liveGoldNear(bot, cell, 4.2); }
-export function isSpireCell(bot, cell, cavernAware = false) {
+export function lowDescentForbidden(bot, me, cell, deadline = Date.now() + 38) { return Number(me?.y) >= 46 && Number(cell?.y) <= 44 && !liveGoldNear(bot, cell, 4.2, deadline); }
+export function isSpireCell(bot, cell, cavernAware = false, deadline = Date.now() + 38) {
   if (!bot?.blockAt || !cell) return false;
-  if (openExposedLocal(bot, cell)) return true;
+  if (openExposedLocal(bot, cell, deadline)) return true;
   const x = Math.floor(cell.x), y = Math.floor(cell.y), z = Math.floor(cell.z);
-  if (dryNeighborCount(bot, x, y, z) > 2) return false;
+  if (dryNeighborCount(bot, x, y, z, deadline) > 2) return false;
   if (cavernAware) return true;
-  for (const [dx, dz] of CARDS) if (exposureLocal(bot, x, y, z, dx, dz) > 0) return true;
+  for (const [dx, dz] of CARDS) { if (Date.now() >= deadline) return false; if (exposureLocal(bot, x, y, z, dx, dz, new Map(), deadline) > 0) return true; }
   return false;
 }
-export function selectExpandedFallback(bot, me, cells, course, now = Date.now()) {
-  const mx = Number(me.x), my = Number(me.y), mz = Number(me.z), list = Array.isArray(cells) ? cells : [], deadline = Date.now() + 40;
-  const valid = list.filter(c => Date.now() < deadline && c && Math.hypot(c.x + 0.5 - mx, c.y - my, c.z + 0.5 - mz) >= 1.5 && !lowDescentForbidden(bot, me, c) && dryStandable(bot, c.x, c.y, c.z));
+export function selectExpandedFallback(bot, me, cells, course, now = Date.now(), deadline = Date.now() + 38) {
+  const mx = Number(me.x), my = Number(me.y), mz = Number(me.z), list = Array.isArray(cells) ? cells : [];
+  const valid = list.filter(c => Date.now() < deadline && c && Math.hypot(c.x + 0.5 - mx, c.y - my, c.z + 0.5 - mz) >= 1.5 && !lowDescentForbidden(bot, me, c, deadline) && dryStandable(bot, c.x, c.y, c.z));
   if (!valid.length) return null;
   const wall = [];
   for (const c of valid) { if (Date.now() >= deadline) break;
-    if (!rockWallAdjacent(bot, c)) continue;
+    if (!rockWallAdjacent(bot, c, deadline)) continue;
     let exp = 0;
     for (const [dx, dz] of CARDS) { if (Date.now() >= deadline) break;
       const f = blockAt(bot, c.x + dx, c.y, c.z + dz), h = blockAt(bot, c.x + dx, c.y + 1, c.z + dz);
@@ -139,13 +139,13 @@ export function nextFreeSlot(course, start, now) {
   return null;
 }
 export async function runRockWallFallback(bot, ctx, course, me, cells, opts = {}) {
-  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now(), target = selectExpandedFallback(bot, me, cells, course, now);
+  const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now(), deadline = Number.isFinite(Number(opts.deadline)) ? Number(opts.deadline) : Date.now() + 38, target = selectExpandedFallback(bot, me, cells, course, now, deadline);
   const t0 = Date.now();
   let moved = null, end = null;
   if (target && opts.budgetOk !== false && typeof opts.scoutGoto === "function") {
     moved = await opts.scoutGoto(bot, ctx, target, Math.min(3000, Number(opts.timeoutMs) || 4000), !!opts.ledgeLock);
     end = posOf(bot?.entity?.position) || target;
-    if (moved?.ok) { noteSafeTrail(bot, course, end, now); noteVisitedSector(course, end, now); }
+    if (moved?.ok) { noteSafeTrail(bot, course, end, now, deadline); noteVisitedSector(course, end, now); }
   }
   const failSlot = Number.isInteger(opts.failSlot) ? opts.failSlot : Math.floor(Number(course?.bearing ?? course?.slot ?? 0)) % 8;
   banSlot(course, failSlot, now, 90_000);
