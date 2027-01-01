@@ -4,7 +4,7 @@ import { normalizeName } from "../../planner/snapshot.js";
 export const GOLD_AGGRO_RE = /^(nether_gold_ore|gilded_blackstone|gold_block|raw_gold_block|gold_ore|deepslate_gold_ore)$/;
 export const RETREAT_VISIT_TTL_MS = 45_000;
 export const APPROACH_FAIL_TTL_MS = 60_000;
-const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal)$/;
+const HOT_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal)$/; const LAVA_FIRE_RE = /^(lava|flowing_lava|fire|soul_fire)$/;
 const DRY_BAD_RE = /^(lava|flowing_lava|fire|soul_fire|magma_block|water|flowing_water|nether_portal|gravel|sand|red_sand|suspicious_gravel|suspicious_sand)$/;
 const SOFT_RE = /^(netherrack|basalt|smooth_basalt|polished_basalt|blackstone|polished_blackstone|nether_quartz_ore)$/;
 const nameOf = (b) => normalizeName(b?.name);
@@ -45,9 +45,9 @@ export function retreatCarveDir(bot, me, away) {
     .map(([dx, dz], order) => ({ dx, dz, order, align: dx * adx + dz * adz }))
     .filter((d) => (!adx && !adz) || d.align >= 0)
     .sort((a, b) => b.align - a.align || a.order - b.order);
-  const at = (x, y, z) => { try { return bot.blockAt(new Vec3(x, y, z)); } catch { return null; } };
+  const at = (x, y, z) => { try { return bot.blockAt(new Vec3(x, y, z)); } catch { return null; } }; const hasAdjLava = (x, y, z) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([ax, ay, az]) => LAVA_FIRE_RE.test(nameOf(at(x + ax, y + ay, z + az))));
   for (const d of dirs) {
-    const b0 = at(x0 + d.dx, y0, z0 + d.dz), b1 = at(x0 + d.dx, y0 + 1, z0 + d.dz), bf = at(x0 + d.dx, y0 - 1, z0 + d.dz);
+    const b0 = at(x0 + d.dx, y0, z0 + d.dz), b1 = at(x0 + d.dx, y0 + 1, z0 + d.dz), bf = at(x0 + d.dx, y0 - 1, z0 + d.dz); if (hasAdjLava(x0 + d.dx, y0, z0 + d.dz) && hasAdjLava(x0 + d.dx, y0 + 1, z0 + d.dz)) continue;
     if (hotBlock(b0) || hotBlock(b1) || hotBlock(bf)) continue;
     if (GOLD_AGGRO_RE.test(nameOf(b0)) || GOLD_AGGRO_RE.test(nameOf(b1))) continue;
     if (!drySolid(bf)) continue;
