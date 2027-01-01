@@ -12,7 +12,7 @@ import { installShieldEat, visibleHostileWithin } from "./combat/shield-eat.js";
 import { installThreats } from "./combat/threats.js";
 import { installMovement } from "./combat/movement.js";
 import { installMagmaBurn } from "./combat/magma-burn.js";
-import { installMelee } from "./combat/melee.js"; import { isMagmaThreatActive, isMagmaStandoffIgnored, noteMagmaHurt } from "./planner/magma-standoff.js";
+import { installMelee } from "./combat/melee.js"; import { isMagmaThreatActive, isMagmaStandoffIgnored, noteMagmaHurt, withActiveMagma } from "./planner/magma-standoff.js";
 
 class CombatReflex {
   constructor({ bot, cfg = {}, log = console.log }) {
@@ -631,15 +631,15 @@ class CombatReflex {
     // The contact/fresh-hurt gate below still owns phase interruption.
     const magma = this._inNether() ? this._hostileContactWithin(6, "magma_cube") : null;
     const closeShield = this._shieldMeleeHold() || magma;
-    const magmaOk = (t) => (!t || this._mobName(t.e || t) !== "magma_cube" || isMagmaThreatActive(this.bot, t.e || t, { hp: this.bot.health, lastHurtAt: this._lastHurtAt, now })) ? t : null; const fMagma = magmaOk(magma), fClose = magmaOk(closeShield);
-    const warmCube = fMagma || magmaOk(this._inNether() && this._hostileContactWithin(6.5, "magma_cube")); if (magma && !fMagma && this._blocking && !this._eatLockActive() && !fClose && !magmaOk(this._shieldMeleeHold()) && !magmaOk(this._shieldThreat(6)) && !magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, now)) && !this._rangedDrownedThreat(TRIDENT_HOLD_RANGE, now) && !this._closeVisibleBlaze(3.4)) this._stopBlock("magma-standoff"); if (warmCube && !this._blocking && !this._eatLockActive(now)) await this._magmaCloseCounter(warmCube.e, warmCube.d, now, true);
+    const mOpts = { hp: this.bot.health, lastHurtAt: this._lastHurtAt, now }, act = (fn) => withActiveMagma(this.bot, mOpts, fn), aMagma = act(() => (this._inNether() ? this._hostileContactWithin(6, "magma_cube") : null)), aClose = act(() => this._shieldMeleeHold()) || aMagma; const magmaOk = (t) => (!t || this._mobName(t.e || t) !== "magma_cube" || isMagmaThreatActive(this.bot, t.e || t, mOpts)) ? t : null; const fMagma = magmaOk(aMagma), fClose = magmaOk(aClose);
+    const warmCube = fMagma || magmaOk(act(() => (this._inNether() && this._hostileContactWithin(6.5, "magma_cube")))); if (aMagma && !fMagma && this._blocking && !this._eatLockActive() && !fClose && !magmaOk(act(() => this._shieldMeleeHold())) && !magmaOk(act(() => this._shieldThreat(6))) && !magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, now))) && !this._rangedDrownedThreat(TRIDENT_HOLD_RANGE, now) && !this._closeVisibleBlaze(3.4) && !this._incomingProjectile(24) && !(this._inNether() && this._closestBlaze(6))) this._stopBlock("magma-standoff"); if (warmCube && !this._blocking && !this._eatLockActive(now)) await this._magmaCloseCounter(warmCube.e, warmCube.d, now, true);
     const warmThreat = fClose || warmCube;
     if (warmThreat && !this._eatLockActive() && this._preparedMutationValid()) {
       if (warmThreat.e?.position) this._faceThreat(warmThreat.e.position, warmThreat.name);
       await this._startBlock();
     }
     if (warmCube && (this._eatLockActive() || (!fClose && this._blocking))) return;
-    const holdThreat = bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now) && magmaOk(this._shieldThreat());
+    const holdThreat = bot.inventory?.slots?.[45]?.name !== "shield" && !this._shieldCooldownActive(now) && !this._eatLockActive(now) && magmaOk(act(() => this._shieldThreat()));
     if (holdThreat) {
       const equipped = await this._ensureShieldOffhand(now);
       if (this.mode === "off" || !this._preparedMutationValid() || !this._threatStillLive(holdThreat, 4.5)) return;
@@ -660,7 +660,7 @@ class CombatReflex {
     }
 
     const closeBlaze = this._inNether() ? this._closestBlaze(6) : null;
-    const liveContactAtEntry = magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, Date.now()));
+    const liveContactAtEntry = magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, Date.now())));
     if (closeBlaze && !liveContactAtEntry) {
       this._faceThreat(closeBlaze.position, "blaze");
       void this._startBlock();
@@ -703,13 +703,13 @@ class CombatReflex {
       if (Number(bot.health) <= this.cfg.fleeAtHealth) {
         if (this._lockedId != null) this._stats.flees += 1;
         const lockedFlee = this._lockedId != null ? bot.entities[this._lockedId] : null;
-        const fleeThreat = lockedFlee || this._pickBestThreat({ maxDistance: 24 }) || null;
+        const fleeThreat = lockedFlee || act(() => this._pickBestThreat({ maxDistance: 24 })) || null;
         const fleeName = fleeThreat ? this._mobName(fleeThreat) : "";
         const fleeD = fleeThreat?.position ? fleeThreat.position.distanceTo(bot.entity.position) : Infinity;
         const frontShield = NETHER_MELEE_THREATS.has(fleeName) && fleeD <= 8;
         this._lockedId = null;
         this._engagedUntil = 0;
-        if (!frontShield && !magmaOk(this._shieldMeleeHold())) this._stopBlock("flee");
+        if (!frontShield && !magmaOk(act(() => this._shieldMeleeHold()))) this._stopBlock("flee");
         try {
           if (!bot._phaseMove) bot.pathfinder?.setGoal(null);
           bot.clearControlStates();
@@ -739,8 +739,8 @@ class CombatReflex {
 
     if (!activeNetherMelee && !magma && (hp <= this.cfg.eatBelowHealth || Number(bot.food) <= this.cfg.eatBelowFood)) {
       // eat if not face-tanking (or force golden apple under heavy pressure)
-      const near = this._pickBestThreat({ maxDistance: 3.5 });
-      const coverFirst = this._inNether() && hp <= 14 ? this._pickBestThreat({ maxDistance: 4 }) : null;
+      const near = act(() => this._pickBestThreat({ maxDistance: 3.5 }));
+      const coverFirst = this._inNether() && hp <= 14 ? act(() => this._pickBestThreat({ maxDistance: 4 })) : null;
       if (!coverFirst && (!near || hp <= 10)) {
         void this._tryEat(hp <= 10);
         if (this._eatLockActive()) return;
@@ -830,7 +830,7 @@ class CombatReflex {
     // body that is actually in reach.
     if (this.cfg.autoEngageHostiles && this.mode !== "off" && !this._eatLockActive()
       && Number(bot.health ?? 20) >= SWEEP_MIN_HP && this._isArmed()) {
-      const sweep = magmaOk(this._pickSweepThreat(now));
+      const sweep = magmaOk(act(() => this._pickSweepThreat(now)));
       if (sweep) {
         const locked = this._lockedId != null ? bot.entities[this._lockedId] : null;
         const lockedName = locked ? this._mobName(locked) : "";
@@ -868,7 +868,7 @@ class CombatReflex {
 
     const engaged = now < this._engagedUntil || this.mode === "hold";
     if (!target && (engaged || (this.cfg.autoEngageHostiles && this.mode === "auto"))) {
-      target = this._pickBestThreat();
+      target = act(() => this._pickBestThreat());
       if (target) {
         this._lockedId = target.id;
         this._engagedUntil = Math.max(this._engagedUntil, now + this.cfg.holdMsAfterHit);
@@ -877,7 +877,7 @@ class CombatReflex {
       }
     } else if (target && this.cfg.prioritizeExploders) {
       // retarget creeper if closer bomb appears
-      const bomb = this._pickBestThreat({ maxDistance: 8 });
+      const bomb = act(() => this._pickBestThreat({ maxDistance: 8 }));
       if (bomb && EXPLODER.has(this._mobName(bomb)) && bomb.id !== target.id) {
         const dBomb = bomb.position.distanceTo(bot.entity.position);
         const dCur = target.position.distanceTo(bot.entity.position);
@@ -892,15 +892,15 @@ class CombatReflex {
     // Keep facing a jumping cube across the ledge/LOS selection gap and
     // follow the nearest split instead of a farther locked parent.
     if (magma && (!target || this._mobName(target) === "magma_cube")) target = magma.e;
-    if (!target) {
-      const liveContact = magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, Date.now()));
+    if (target && this._mobName(target) === "magma_cube" && !isMagmaThreatActive(this.bot, target, mOpts)) target = fMagma ? fMagma.e : null; if (!target) {
+      const liveContact = magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, Date.now())));
       if (liveContact?.e?.position) {
         this._faceThreat(liveContact.e.position, liveContact.name);
         await this._startBlock();
       } else if (closeBlaze) {
         this._faceThreat(closeBlaze.position, "blaze");
         await this._startBlock();
-      } else if (magmaOk(this._shieldMeleeHold())) {
+      } else if (magmaOk(act(() => this._shieldMeleeHold()))) {
         await this._startBlock();
       } else {
         // A raised block is held to the wider keep-range: between two throws
@@ -911,7 +911,7 @@ class CombatReflex {
           this._faceThreat(hold.position, hold.name);
           await this._startBlock();
         } else {
-          this._stopBlock(magma && !fMagma ? "magma-standoff" : "no-target");
+          if (this._incomingProjectile(24) || (this._inNether() && this._closestBlaze(6))) await this._startBlock(); else this._stopBlock(magma && !fMagma ? "magma-standoff" : "no-target");
         }
       }
       return;
@@ -940,7 +940,7 @@ class CombatReflex {
       }
     }
     const dist = target.position.distanceTo(bot.entity.position);
-    const tName = this._mobName(target); if (tName === "magma_cube" && !isMagmaThreatActive(this.bot, target, { hp, lastHurtAt: this._lastHurtAt, now })) { if (this._lockedId === target.id) this._lockedId = null; this._engagedUntil = 0; if (this._blocking && !this._eatLockActive() && !magmaOk(closeShield) && !magmaOk(this._shieldMeleeHold()) && !magmaOk(this._shieldThreat(6)) && !magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, now)) && !this._rangedDrownedThreat(TRIDENT_HOLD_RANGE, now) && !this._closeVisibleBlaze(3.4)) this._stopBlock("magma-standoff"); return; }
+    const tName = this._mobName(target); if (tName === "magma_cube" && !isMagmaThreatActive(this.bot, target, mOpts)) { if (this._lockedId === target.id) this._lockedId = null; this._engagedUntil = 0; if (this._blocking && !this._eatLockActive() && !fClose && !magmaOk(act(() => this._shieldMeleeHold())) && !magmaOk(act(() => this._shieldThreat(6))) && !magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, now))) && !this._rangedDrownedThreat(TRIDENT_HOLD_RANGE, now) && !this._closeVisibleBlaze(3.4) && !this._incomingProjectile(24) && !(this._inNether() && this._closestBlaze(6))) this._stopBlock("magma-standoff"); return; }
     if (tName === "piglin" && dist <= AGGRO_PIGLIN_CONTACT_D) {
       const hurtByTarget = target.id != null && bot?._lastMobHurt?.id === target.id && now - Number(bot?._lastMobHurt?.at || 0) < 5000;
       const dy = Math.abs(Number(target.position.y) - Number(bot.entity.position.y));
@@ -980,7 +980,7 @@ class CombatReflex {
         bot._combatInterruptTarget = tName;
       }
       if (tName === "blaze" && this._inNether()) {
-        const liveContact = magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, Date.now()));
+        const liveContact = magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, Date.now())));
         if (!liveContact) this._faceThreat(target.position, "blaze");
         void this._startBlock();
       } else {
@@ -990,7 +990,7 @@ class CombatReflex {
     const bossRange = isBossMobName(tName) ? 96 : this.cfg.maxDistance + 6;
     if (!Number.isFinite(dist) || dist > bossRange) {
       this._lockedId = null;
-      if (!magmaOk(this._shieldMeleeHold())) this._stopBlock("range");
+      if (!magmaOk(act(() => this._shieldMeleeHold()))) this._stopBlock("range");
       return;
     }
 
@@ -1004,12 +1004,12 @@ class CombatReflex {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       }
-      const liveContactBeforeEat = magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, Date.now()));
+      const liveContactBeforeEat = magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, Date.now())));
       if (!liveContactBeforeEat && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
       if (this._criticalBlazeEatWindow(hp, now)) {
         const ate = await this._tryEat(true, null, { covered: true });
         if (ate) {
-          const liveContactAfterEat = magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, Date.now()));
+          const liveContactAfterEat = magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, Date.now())));
           if (!liveContactAfterEat && this._blazeShieldThreat(target, dist)) this._faceThreat(target.position, "blaze");
           await this._startBlock();
           return;
@@ -1089,7 +1089,7 @@ class CombatReflex {
         this._hitWatchAt = now;
         this._hitWatchHits = this._stats.hits;
       } else {
-        const shieldHold = magmaOk(this._shieldMeleeHold());
+        const shieldHold = magmaOk(act(() => this._shieldMeleeHold()));
         if (split5BlazeOwnUntil > now - 1500 || shieldHold) {
           this._hitWatchAt = now;
           this._hitWatchHits = this._stats.hits;
@@ -1251,9 +1251,9 @@ class CombatReflex {
         this._chaseGoal(new goals.GoalFollow(target, heavyMelee ? 2.4 : 2.0));
       }
       const inbound = this._incomingProjectile(24);
-      const liveContact = magmaOk(this._nonBlazeMeleeContact(4.0, 2.2, Date.now()));
+      const liveContact = magmaOk(act(() => this._nonBlazeMeleeContact(4.0, 2.2, Date.now())));
       if (!liveContact && this._inNether() && (this._blazeShieldThreat(target, dist) || inbound)) this._faceThreat(this._blazeShieldThreat(target, dist) ? target.position : inbound.position, this._blazeShieldThreat(target, dist) ? "blaze" : "fireball");
-    } else if (!(heavyMelee && dist <= this.cfg.meleeDistance) && !magmaOk(this._shieldMeleeHold())) {
+    } else if (!(heavyMelee && dist <= this.cfg.meleeDistance) && !magmaOk(act(() => this._shieldMeleeHold()))) {
       this._stopBlock("switch");
     }
 
