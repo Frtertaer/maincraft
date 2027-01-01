@@ -4,7 +4,7 @@ import { controlled } from "../../planner/control.js";
 import { acted, blocked, done, waiting, yielded } from "../../planner/stage.js";
 import { countExact, isFireResistancePotion, isNetherDimension, normalizeName } from "../../planner/snapshot.js";
 import { craftGoldIngotFromNuggets, findSafeGoldOre, GOLD_HELMET_INGOT_COST } from "./equipment.js";
-import { scoutStep } from "./travel.js"; import { combatYieldState } from "./direct-carve.js";
+import { scoutStep } from "./travel.js"; import { combatYieldState, directCarveStep } from "./direct-carve.js"; import { retreatVisited, retreatCellBlocked, markRetreatVisited, retreatCarveDir, noteBarterCarve, piglinApproachKey, pruneApproachFails, recordApproachFail, clearApproachFail } from "./barter-retreat.js";
 import { detectNetherBiome, ensureBiomeExitCourse, isNonPiglinBiome, resetBiomeExitCourse } from "./biome-exit.js";
 
 export const BARTER_TIMEOUT_MS = 7000;
@@ -209,13 +209,13 @@ function nearestGuardDistance(bot, pos, radius = 40) {
   return best;
 }
 
-function retreatTarget(bot, me, away, deadline = Date.now() + 40) {
+function retreatTarget(bot, me, away, deadline = Date.now() + 40, visited = null) {
   if (typeof bot?.blockAt !== "function" || !me) return null; const bx = Math.floor(Number(me.x)), by = Math.floor(Number(me.y)), bz = Math.floor(Number(me.z)); if (![bx, by, bz].every(Number.isFinite)) return null;
   const current = nearestGuardDistance(bot, me), dirs = DIR8.map(([dx, dz]) => { const align = dx * away.dx + dz * away.dz, lateral = Math.abs(dx * away.dz - dz * away.dx); return { dx, dz, align, lateral }; }).filter((d) => d.align >= 0 || (!away.dx && !away.dz)).sort((a, b) => b.align - a.align || a.lateral - b.lateral);
   let fallback = null, fallbackD = current;
   for (const d of dirs) { if (Date.now() >= deadline) return fallback; let cx = bx, cy = by, cz = bz; const cells = [];
-    for (let s = 1; s <= 14; s++) { if (Date.now() >= deadline) return fallback; const nx = bx + d.dx * s, nz = bz + d.dz * s; let ny = null; for (const cand of [cy, cy + 1, cy - 1]) { if (!retreatSafeCell(bot, nx, cand, nz) || (d.dx && d.dz && (!retreatSafeCell(bot, nx, cand, cz) || !retreatSafeCell(bot, cx, cand, nz))) || (cand > cy && !openAirCell(bot, nx, cy + 2, nz)) || (cand < cy && !openAirCell(bot, nx, cy + 1, nz))) continue; ny = cand; break; } if (ny == null) break; cells.push({ x: nx, y: ny, z: nz }); cx = nx; cy = ny; cz = nz; }
-    for (let r = cells.length; r >= 4; r--) { if (Date.now() >= deadline) return fallback; const c = cells[r - 1], cand = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, gap = nearestGuardDistance(bot, cand); if (gap <= current + 0.5) continue; if (gap > GOLD_GUARD_RADIUS) return cand; if (gap > fallbackD) { fallback = cand; fallbackD = gap; } } }
+    for (let s = 1; s <= 14; s++) { if (Date.now() >= deadline) return fallback; const nx = bx + d.dx * s, nz = bz + d.dz * s; let ny = null; for (const cand of [cy, cy + 1, cy - 1]) { if (!retreatSafeCell(bot, nx, cand, nz) || (d.dx && d.dz && (!retreatSafeCell(bot, nx, cand, cz) || !retreatSafeCell(bot, cx, cand, nz))) || (cand > cy && !openAirCell(bot, nx, cy + 2, nz)) || (cand < cy && !openAirCell(bot, nx, cy + 1, nz))) continue; ny = cand; break; } if (ny == null || retreatCellBlocked(visited, nx, ny, nz, Date.now())) break; cells.push({ x: nx, y: ny, z: nz }); cx = nx; cy = ny; cz = nz; }
+    for (let r = cells.length; r >= 4; r--) { if (Date.now() >= deadline) return fallback; const c = cells[r - 1]; if (retreatCellBlocked(visited, c.x, c.y, c.z, Date.now())) continue; const cand = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, gap = nearestGuardDistance(bot, cand); if (gap <= current + 0.5) continue; if (gap > GOLD_GUARD_RADIUS) return cand; if (gap > fallbackD) { fallback = cand; fallbackD = gap; } } }
   return fallback;
 }
 
@@ -224,15 +224,15 @@ async function goldPiglinGuardStep(bot, ctx, state, budget) {
   const danger = liveDangerPiglin(bot, GOLD_GUARD_RADIUS); if (!danger) return denied();
   const trader = nearestCalmPiglin(bot, 20, state); if (trader && !piglinSpooked(bot, trader)) rememberTrader(state, trader, Date.now());
   if (combatYieldState(bot)?.active) return denied();
-  const local = budget && typeof budget === "object" ? budget : { count: 0, max: 2 }; if (!budgetLeft(local)) return denied();
-  const me = bot?.entity?.position; if (!me) return denied();
-  const target = retreatTarget(bot, me, awayDirFromPiglins(bot, me, 20), Date.now() + 40); if (!target) return denied();
-  spendBudget(local);
-  const mv = bot?.pathfinder?.movements, hasCanDig = !!mv && Object.prototype.hasOwnProperty.call(mv, "canDig"), prevCanDig = hasCanDig ? mv.canDig : undefined; if (mv) mv.canDig = false;
-  let moved;
-  try { moved = await controlled(ctx.control, ctx.token, async () => (typeof ctx?.executeAction === "function" ? ctx.executeAction : executeAction)(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 1, timeoutMs: 4500, allowWet: false }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }))); }
-  finally { if (mv) { if (hasCanDig) mv.canDig = prevCanDig; else delete mv.canDig; } }
-  if (moved?.ok) return acted("retreating >16m from piglins to mine gold", { phase: "barter", reason: "gold-piglin-retreat", x: target.x, y: target.y, z: target.z });
+  const local = budget && typeof budget === "object" ? budget : { count: 0, max: 2 }, me = bot?.entity?.position; if (!me) return denied();
+  const now = Date.now(), away = awayDirFromPiglins(bot, me, 20), course = barterCourse(state), visited = retreatVisited(course, now), current = nearestGuardDistance(bot, me);
+  const target = retreatTarget(bot, me, away, now + 40, visited), gap = target ? nearestGuardDistance(bot, target) : -Infinity, wallDir = retreatCarveDir(bot, me, away), streak = Number(course._piglinRetreatStreak || 0);
+  const fullWalk = !!target && gap > GOLD_GUARD_RADIUS, micro = !!target && !fullWalk && gap - current < 4.0, stuck = !!wallDir && micro && streak >= 1, walkOk = !!target && (fullWalk || (!stuck && gap > current + 0.5)) && budgetLeft(local);
+  if (walkOk) { spendBudget(local); const mv = bot?.pathfinder?.movements, hasCanDig = !!mv && Object.prototype.hasOwnProperty.call(mv, "canDig"), prevCanDig = hasCanDig ? mv.canDig : undefined; if (mv) mv.canDig = false;
+    let moved; try { moved = await controlled(ctx.control, ctx.token, async () => (typeof ctx?.executeAction === "function" ? ctx.executeAction : executeAction)(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 1, timeoutMs: 4500, allowWet: false }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }))); } finally { if (mv) { if (hasCanDig) mv.canDig = prevCanDig; else delete mv.canDig; } }
+    if (moved?.ok) { markRetreatVisited(course, me, now); course._piglinRetreatStreak = fullWalk ? 0 : streak + 1; return acted("retreating >16m from piglins to mine gold", { phase: "barter", reason: "gold-piglin-retreat", x: target.x, y: target.y, z: target.z }); }
+    markRetreatVisited(course, target, now); course._piglinRetreatStreak = streak + 1; }
+  if (wallDir) { const dc = await directCarveStep(bot, state, course, { mode: "biome", preferredDir: wallDir, forbidGoldOre: true, log: ctx?.log, now: Date.now(), me }); if (dc?.acted && Number(dc.dug) > 0) { noteBarterCarve(ctx, dc); course._piglinRetreatStreak = 0; return acted("carving >16m from piglins to mine gold", { phase: "barter", reason: "gold-piglin-retreat", carved: dc.dug, stepped: dc.stepped }); } }
   return denied();
 }
 
@@ -338,12 +338,12 @@ export async function barterStep(bot, ctx) {
   }
   rememberTrader(state, piglin, now);
   if (dist(bot.entity?.position, piglin.position) > 3.2) {
-    if (!budgetLeft(budget)) return waiting("barter approach goto budget exhausted", { phase: "barter", reason: "goto-budget", expectedWait: true }); spendBudget(budget);
-    const approached = await controlled(ctx.control, ctx.token, async () =>
-      executeAction(bot, { type: "goto", x: piglin.position.x, y: piglin.position.y, z: piglin.position.z, range: 3, timeoutMs: 9000 }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))
-    );
-    if (!approached?.ok) return blocked(`piglin approach failed: ${approached?.message || "no route"}`, { reason: "piglin-route" });
-    return acted("approached calm adult piglin", { phase: "barter" });
+    const course = barterCourse(state), pkey = piglinApproachKey(piglin), distBefore = dist(bot.entity?.position, piglin.position); pruneApproachFails(course, now); if (!budgetLeft(budget)) return waiting("barter approach goto budget exhausted", { phase: "barter", reason: "goto-budget", expectedWait: true }); spendBudget(budget);
+    const runApproach = (locked) => controlled(ctx.control, ctx.token, async () => (typeof ctx?.executeAction === "function" ? ctx.executeAction : executeAction)(bot, { type: "goto", x: piglin.position.x, y: piglin.position.y, z: piglin.position.z, range: 3, timeoutMs: 9000, ...(locked ? { allowWet: false } : {}) }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || err }))); let approached = await runApproach(false);
+    if (!approached?.ok && /superseded|cliff/i.test(String(approached?.message || approached?.reason || "")) && budgetLeft(budget)) { spendBudget(budget); const mv = bot?.pathfinder?.movements, hasCanDig = !!mv && Object.prototype.hasOwnProperty.call(mv, "canDig"), prevCanDig = hasCanDig ? mv.canDig : undefined, hadLock = Object.prototype.hasOwnProperty.call(bot, "_cliffSneakLock"), prevLock = bot._cliffSneakLock; if (mv) mv.canDig = false; bot._cliffSneakLock = true;
+      try { approached = await runApproach(true); } finally { bot.setControlState?.("sneak", false); if (mv) { if (hasCanDig) mv.canDig = prevCanDig; else delete mv.canDig; } if (hadLock) bot._cliffSneakLock = prevLock; else delete bot._cliffSneakLock; } }
+    if (approached?.ok || distBefore - dist(bot.entity?.position, piglin.position) >= 1.5) clearApproachFail(course, pkey); else if (pkey) { const fails = recordApproachFail(course, pkey, Date.now()); if (fails >= 3) { banPiglin(state, piglin, Date.now()); delete course._piglinApproachFails[pkey]; } }
+    if (!approached?.ok) return blocked(`piglin approach failed: ${approached?.message || "no route"}`, { reason: "piglin-route" }); return acted("approached calm adult piglin", { phase: "barter" });
   }
   const ingot = findGoldIngot(bot);
   if (!ingot) return blocked("no spendable gold ingot outside the helmet reserve", { reason: "gold-shortage" });
