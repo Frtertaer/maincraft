@@ -1,4 +1,4 @@
-import { Vec3 } from "vec3";
+import { Vec3 } from "vec3"; import { isMagmaThreatActive } from "./magma-standoff.js";
 import { MotionControl } from "./control.js";
 import { LegacyAdapter } from "./legacy.js";
 import { collectSnapshot, FireResistanceTracker } from "./snapshot.js";
@@ -1015,7 +1015,7 @@ export class UtilityGoalPlanner {
         if ((e.name ?? e.mobType) !== "magma_cube") continue;
         const dy = Math.abs(e.position.y - me.y);
         const d = Math.hypot(e.position.x - me.x, dy, e.position.z - me.z);
-        if ((d <= 5.5 && dy <= 3.5) || (wounded && d <= 8 && dy <= 4.5)) return "combat-defense";
+        if (((d <= 5.5 && dy <= 3.5) || (wounded && d <= 8 && dy <= 4.5)) && isMagmaThreatActive(bot, e, { me, hp: snapshot.hp, lastHurtAt: bot?._combatReflex?._lastHurtAt ?? bot?._combatReflexInstance?._lastHurtAt ?? bot?._lastHurtAt, now: Date.now() })) return "combat-defense";
       }
     }
     // hp=6 with a zombie at 8m inside an active portal errand is a defense
