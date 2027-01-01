@@ -154,7 +154,7 @@ function openFaces(bot, ore) {
 export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.state?._plannerGoldScout || ctx?.state?._plannerScoutCourse || {}) {
   const me = bot?.entity?.position, bans = course.goldTunnelBans || {}, t0 = Date.now();
   for (const key of Object.keys(bans)) if (bans[key] <= now) delete bans[key];
-  const staleRec = course.committedGoldTarget; if (staleRec && (behindOrigin(staleRec, me, course.macroEscapeOrigin) || behindOrigin(staleRec, me, course.portalPos) || Number(staleRec.stalls || 0) >= 4)) course.committedGoldTarget = null;
+  const staleRec = course.committedGoldTarget; if (staleRec && (behindOrigin(staleRec, me, course.macroEscapeOrigin) || behindOrigin(staleRec, me, course.portalPos) || Number(staleRec.stalls || 0) >= 4)) course.committedGoldTarget = null; const restockOn = restocking(ctx, course); if (restockOn && course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null;
   let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
   for (const ore of scanGold(bot, me, ctx?.state || course, now)) {
     const key = cellKey(ore), dy = ore.y - me.y, d = oreDistance(ore, me);
@@ -173,7 +173,7 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
     if (beltY && score > beltScore) { beltScore = score; belt = ore; }
     if (score > bestScore) { bestScore = score; best = ore; }
   }
-  const out = committedPick(bot, me, course, now, belt || best, scores, cellKey);
+  let out = committedPick(bot, me, course, now, belt || best, scores, cellKey); if (restockOn && out && nearPiglin(bot, out, 17)) { if (course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null; out = belt || best || null; }
   noteNetherPerf(ctx?.state || course, ctx?.log, "pickTunnelGoldTarget", Date.now() - t0, now); return out; }
 
 export function recordGoldTunnel(course, target, before, bot, result, now) {

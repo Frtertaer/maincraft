@@ -126,14 +126,14 @@ function safeIngotDrop(bot, drop, me) {
 }
 
 function cellWalkable(bot, x, y, z) { try { const head = bot.blockAt(new Vec3(x, y + 1, z)), feet = bot.blockAt(new Vec3(x, y, z)), below = bot.blockAt(new Vec3(x, y - 1, z)), deep = bot.blockAt(new Vec3(x, y - 2, z)); return !!feet && feet.boundingBox !== "block" && !HOT_BLOCKS.test(normalizeName(feet.name)) && !(head && (head.boundingBox === "block" || HOT_BLOCKS.test(normalizeName(head.name)))) && drySolidBlock(below) && drySolidBlock(deep); } catch { return false; } }
-
+function retreatSafeCell(bot, x, y, z) { if (!cellWalkable(bot, x, y, z)) return false; const at = (xx, yy, zz) => { try { return bot.blockAt(new Vec3(xx, yy, zz)); } catch { return null; } }, hot = (xx, yy, zz) => { const b = at(xx, yy, zz); return !b || HOT_BLOCKS.test(normalizeName(b.name)); }; for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (hot(x + ox, y, z + oz) || hot(x + ox, y - 1, z + oz)) return false; const sideOk = (sx, sz) => { let solid = false; for (const yy of [y, y - 1, y - 2]) { const b = at(sx, yy, sz); if (b && HOT_BLOCKS.test(normalizeName(b.name))) return false; if (drySolidBlock(b)) solid = true; } return solid; }; return (sideOk(x + 1, z) || sideOk(x - 1, z)) && (sideOk(x, z + 1) || sideOk(x, z - 1)); } function openAirCell(bot, x, y, z) { try { const b = bot.blockAt(new Vec3(x, y, z)); return !!b && b.boundingBox !== "block" && !HOT_BLOCKS.test(normalizeName(b.name)); } catch { return false; } }
 function safePath(bot, from, to) {
   const fx = Number(from?.x), fy = Math.floor(Number(from?.y)), fz = Number(from?.z), tx = Number(to?.x), tz = Number(to?.z);
   if (![fx, fy, fz, tx, tz].every(Number.isFinite) || typeof bot?.blockAt !== "function") return false;
   const d = Math.hypot(tx - fx, tz - fz), steps = Math.max(1, Math.ceil(d / 0.5)); let px = null, pz = null;
   for (let i = 0; i <= steps; i++) {
     const x = Math.floor(fx + (tx - fx) * (i / steps)), z = Math.floor(fz + (tz - fz) * (i / steps));
-    if (!cellWalkable(bot, x, fy, z) || (px != null && px !== x && pz !== z && (!cellWalkable(bot, x, fy, pz) || !cellWalkable(bot, px, fy, z)))) return false;
+    if (!retreatSafeCell(bot, x, fy, z) || (px != null && px !== x && pz !== z && (!retreatSafeCell(bot, x, fy, pz) || !retreatSafeCell(bot, px, fy, z)))) return false;
     px = x; pz = z;
   }
   return true;
@@ -182,10 +182,10 @@ async function resetIngotTimeout(bot, ctx, state, tx, drops, now, budget = ctx?.
 }
 
 function findPiglinSafeGoldOre(bot, ctx, state) {
-  const keep = (hit) => { const pos = hit?.position || hit; return !!pos && !piglinNearPoint(bot, pos, GOLD_PIGLIN_FILTER_RADIUS); };
+  const keep = (hit) => { const pos = hit?.position || hit; return !!pos && !piglinNearPoint(bot, pos, GOLD_PIGLIN_FILTER_RADIUS); }; const wrap = (opts = {}) => { const prev = opts?.useExtraInfo; return { ...opts, useExtraInfo: (blk) => keep(blk) && (typeof prev === "function" ? prev(blk) : true) }; };
   const filtered = new Proxy(bot, { get(target, prop) {
-    if (prop === "findBlocks") return (opts = {}) => { try { return (typeof target.findBlocks === "function" ? target.findBlocks(opts) || [] : []).filter(keep); } catch { return []; } };
-    if (prop === "findBlock") return (opts = {}) => { try { const hit = typeof target.findBlock === "function" ? target.findBlock(opts) : null; return hit && keep(hit) ? hit : null; } catch { return null; } };
+    if (prop === "findBlocks") return (opts = {}) => { try { return (typeof target.findBlocks === "function" ? target.findBlocks(wrap(opts)) || [] : []).filter(keep); } catch { return []; } };
+    if (prop === "findBlock") return (opts = {}) => { try { const hit = typeof target.findBlock === "function" ? target.findBlock(wrap(opts)) : null; return hit && keep(hit) ? hit : null; } catch { return null; } };
     const value = Reflect.get(target, prop, target); return typeof value === "function" ? value.bind(target) : value;
   } });
   return findSafeGoldOre(filtered, 32, state);
@@ -210,28 +210,28 @@ function nearestGuardDistance(bot, pos, radius = 40) {
 }
 
 function retreatTarget(bot, me, away, deadline = Date.now() + 40) {
-  if (typeof bot?.blockAt !== "function" || !me) return null;
-  const bx = Math.floor(Number(me.x)), by = Math.floor(Number(me.y)), bz = Math.floor(Number(me.z));
-  if (![bx, by, bz].every(Number.isFinite)) return null;
-  const current = nearestGuardDistance(bot, me), dirs = DIR8.map(([dx, dz]) => { const align = dx * away.dx + dz * away.dz, lateral = Math.abs(dx * away.dz - dz * away.dx); return { dx, dz, align, lateral }; }).filter((d) => d.align > 0 || (!away.dx && !away.dz)).sort((a, b) => b.align - a.align || a.lateral - b.lateral);
+  if (typeof bot?.blockAt !== "function" || !me) return null; const bx = Math.floor(Number(me.x)), by = Math.floor(Number(me.y)), bz = Math.floor(Number(me.z)); if (![bx, by, bz].every(Number.isFinite)) return null;
+  const current = nearestGuardDistance(bot, me), dirs = DIR8.map(([dx, dz]) => { const align = dx * away.dx + dz * away.dz, lateral = Math.abs(dx * away.dz - dz * away.dx); return { dx, dz, align, lateral }; }).filter((d) => d.align >= 0 || (!away.dx && !away.dz)).sort((a, b) => b.align - a.align || a.lateral - b.lateral);
   let fallback = null, fallbackD = current;
-  for (let r = 14; r >= 4; r--) for (const d of dirs) { if (Date.now() >= deadline) return null; const x = bx + d.dx * r, z = bz + d.dz * r; if (!cellWalkable(bot, x, by, z)) continue; const cand = { x: x + 0.5, y: by, z: z + 0.5 }; if (!safePath(bot, { x: me.x, y: me.y, z: me.z }, cand)) continue; const gap = nearestGuardDistance(bot, cand); if (gap <= current + 0.5) continue; if (gap > GOLD_GUARD_RADIUS) return cand; if (gap > fallbackD) { fallback = cand; fallbackD = gap; } }
+  for (const d of dirs) { if (Date.now() >= deadline) return fallback; let cx = bx, cy = by, cz = bz; const cells = [];
+    for (let s = 1; s <= 14; s++) { if (Date.now() >= deadline) return fallback; const nx = bx + d.dx * s, nz = bz + d.dz * s; let ny = null; for (const cand of [cy, cy + 1, cy - 1]) { if (!retreatSafeCell(bot, nx, cand, nz) || (d.dx && d.dz && (!retreatSafeCell(bot, nx, cand, cz) || !retreatSafeCell(bot, cx, cand, nz))) || (cand > cy && !openAirCell(bot, nx, cy + 2, nz)) || (cand < cy && !openAirCell(bot, nx, cy + 1, nz))) continue; ny = cand; break; } if (ny == null) break; cells.push({ x: nx, y: ny, z: nz }); cx = nx; cy = ny; cz = nz; }
+    for (let r = cells.length; r >= 4; r--) { if (Date.now() >= deadline) return fallback; const c = cells[r - 1], cand = { x: c.x + 0.5, y: c.y, z: c.z + 0.5 }, gap = nearestGuardDistance(bot, cand); if (gap <= current + 0.5) continue; if (gap > GOLD_GUARD_RADIUS) return cand; if (gap > fallbackD) { fallback = cand; fallbackD = gap; } } }
   return fallback;
 }
 
 async function goldPiglinGuardStep(bot, ctx, state, budget) {
   const denied = () => blocked("mining safe gold ore denied: live piglin within 16m", { phase: "barter", reason: "gold-piglin-guard" });
   const danger = liveDangerPiglin(bot, GOLD_GUARD_RADIUS); if (!danger) return denied();
-  const trader = nearestCalmPiglin(bot, 20, state) || liveDangerPiglin(bot, 20); if (trader && !piglinSpooked(bot, trader)) rememberTrader(state, trader, Date.now());
+  const trader = nearestCalmPiglin(bot, 20, state); if (trader && !piglinSpooked(bot, trader)) rememberTrader(state, trader, Date.now());
   if (combatYieldState(bot)?.active) return denied();
   const local = budget && typeof budget === "object" ? budget : { count: 0, max: 2 }; if (!budgetLeft(local)) return denied();
   const me = bot?.entity?.position; if (!me) return denied();
   const target = retreatTarget(bot, me, awayDirFromPiglins(bot, me, 20), Date.now() + 40); if (!target) return denied();
   spendBudget(local);
-  const mv = bot?.pathfinder?.movements, prevCanDig = mv?.canDig; if (mv) mv.canDig = false;
+  const mv = bot?.pathfinder?.movements, hasCanDig = !!mv && Object.prototype.hasOwnProperty.call(mv, "canDig"), prevCanDig = hasCanDig ? mv.canDig : undefined; if (mv) mv.canDig = false;
   let moved;
   try { moved = await controlled(ctx.control, ctx.token, async () => (typeof ctx?.executeAction === "function" ? ctx.executeAction : executeAction)(bot, { type: "goto", x: target.x, y: target.y, z: target.z, range: 1, timeoutMs: 4500, allowWet: false }, ctx.mcData).catch((err) => ({ ok: false, message: err?.message || String(err) }))); }
-  finally { if (mv && prevCanDig !== undefined) mv.canDig = prevCanDig; }
+  finally { if (mv) { if (hasCanDig) mv.canDig = prevCanDig; else delete mv.canDig; } }
   if (moved?.ok) return acted("retreating >16m from piglins to mine gold", { phase: "barter", reason: "gold-piglin-retreat", x: target.x, y: target.y, z: target.z });
   return denied();
 }
@@ -241,7 +241,7 @@ async function digVisibleGold(bot, ctx, state = ctx?.state || {}, budget = ctx?.
   let ore = findSafeGoldOre(bot, 32, state);
   if (ore?.position && piglinNearPoint(bot, ore.position, GOLD_PIGLIN_FILTER_RADIUS)) {
     const safe = findPiglinSafeGoldOre(bot, ctx, state);
-    if (!safe?.position || piglinNearPoint(bot, safe.position, GOLD_PIGLIN_FILTER_RADIUS)) return blocked("mining safe gold ore denied: target within 16m of a live piglin", { phase: "barter", reason: "gold-piglin-guard" });
+    if (!safe?.position || piglinNearPoint(bot, safe.position, GOLD_PIGLIN_FILTER_RADIUS)) return { guardSkipped: true, message: "mining safe gold ore denied: target within 16m of a live piglin", reason: "gold-piglin-guard" };
     ore = safe;
   }
   if (!ore?.position) return null;
@@ -302,10 +302,10 @@ export async function barterStep(bot, ctx) {
     if (doneRestock) restock.active = false;
     else {
       const mined = await digVisibleGold(bot, ctx, state, budget, now);
-      if (mined) return mined;
+      if (mined && !mined.guardSkipped) return mined;
       const scout = await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500 });
-      if (scout.status === "acted") return scout;
-      return blocked(`barter gold exhausted (helmet reserve protected); ${scout.message}`, { reason: "gold-shortage" });
+      if (scout.status === "acted") return mined?.guardSkipped && nearestGuardDistance(bot, bot?.entity?.position) <= GOLD_GUARD_RADIUS ? blocked("mining safe gold ore denied: target within 16m of a live piglin", { phase: "barter", reason: "gold-piglin-guard" }) : scout;
+      if (mined?.guardSkipped) return blocked("mining safe gold ore denied: target within 16m of a live piglin", { phase: "barter", reason: "gold-piglin-guard" }); return blocked(`barter gold exhausted (helmet reserve protected); ${scout.message}`, { reason: "gold-shortage" });
     }
   }
   const goldAvailable = Math.max(barterGoldAvailable(bot, snapshot), goldIngredientCounts(bot, snapshot).ingots);
@@ -315,10 +315,10 @@ export async function barterStep(bot, ctx) {
     const gc = goldIngredientCounts(bot, snapshot), course = barterCourse(state);
     if (gc.ingots === 0 && gc.nuggets < 9 && !barterState(state) && course && course._barterGoldRestock?.active !== true) course._barterGoldRestock = { active: true, startedAt: now, targetIngots: 4 };
     const mined = await digVisibleGold(bot, ctx, state, budget, now);
-    if (mined) return mined;
+    if (mined && !mined.guardSkipped) return mined;
     const scout = await scoutStep(bot, ctx, { key: "_plannerGoldScout", label: "gold", radius: 14, timeoutMs: 6500 });
-    if (scout.status === "acted") return scout;
-    return blocked(`barter gold exhausted (helmet reserve protected); ${scout.message}`, { reason: "gold-shortage" });
+    if (scout.status === "acted") return mined?.guardSkipped && nearestGuardDistance(bot, bot?.entity?.position) <= GOLD_GUARD_RADIUS ? blocked("mining safe gold ore denied: target within 16m of a live piglin", { phase: "barter", reason: "gold-piglin-guard" }) : scout;
+    if (mined?.guardSkipped) return blocked("mining safe gold ore denied: target within 16m of a live piglin", { phase: "barter", reason: "gold-piglin-guard" }); return blocked(`barter gold exhausted (helmet reserve protected); ${scout.message}`, { reason: "gold-shortage" });
   }
   const piglin = nearestCalmPiglin(bot, 18, state);
   if (!piglin?.position) {
@@ -326,7 +326,7 @@ export async function barterStep(bot, ctx) {
     if (course._lastTraderPos && typeof course._lastTraderPos === "object" && (!me || now - Number(course._lastTraderPos.at || 0) > TRADER_TTL_MS || Math.hypot(Number(course._lastTraderPos.x) - Number(me.x), Number(course._lastTraderPos.z) - Number(me.z)) > 96)) course._lastTraderPos = null;
     const biome = detectNetherBiome(bot, me);
     if (isNonPiglinBiome(biome)) {
-      if (!course.portalPos && state?.portalPos) course.portalPos = state.portalPos;
+      if (!course.portalPos && state?.portalPos) course.portalPos = state.portalPos; const tr = course._lastTraderPos, td = tr && me ? Math.hypot(Number(tr.x) - Number(me.x), Number(tr.z) - Number(me.z)) : NaN; if (tr && typeof tr === "object" && [tr.x, tr.y, tr.z].every((v) => Number.isFinite(Number(v))) && now - Number(tr.at || 0) <= TRADER_TTL_MS && td >= 4 && td <= 96 && (!course._lastPiglinBiomePos || Number(tr.at || 0) >= Number(course._lastPiglinBiomePos.at || 0))) course._lastPiglinBiomePos = { x: Number(tr.x), y: Number(tr.y), z: Number(tr.z), at: Number(tr.at || now) };
       ensureBiomeExitCourse(bot, state, course, biome, { log: ctx.log });
       const result = await scoutStep(bot, ctx, { key: "_plannerPiglinScout", label: "biome-exit", radius: 14, timeoutMs: 6500, preferredDir: course.biomeExitDir });
       const tag = `exiting_${biome}_for_piglin`, suffix = result?.reason && result.reason !== "biome-exit" ? `:${result.reason}` : "";
