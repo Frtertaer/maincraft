@@ -7,7 +7,7 @@ import {
   needsOverworldResupply,
   portalSupplyDeficits,
 } from "./equipment.js";
-import { barterComplete, barterStep, barterTransactionActive } from "./barter.js";
+import { barterComplete, barterStep, barterTransactionActive, clearBarterMemory } from "./barter.js";
 import { knownFortressTarget, retreatToShelter, scoutDryBfs, scoutStep, travelStep } from "./travel.js";
 import { syncGoldReachabilityBans } from "./gold-route.js";
 import { ensureNetherStonePickStep, netherGoldApproachBlocked, recordNetherGoldStep } from "./nether-survival.js";
@@ -119,7 +119,7 @@ export function createNetherExpeditionStage() {
       }
 
       const tx = state._plannerBarter, txUntil = tx ? Number(tx.claimedAt ? tx.payoutDeadline : tx.hardDeadline) : 0;
-      if (inNether && snapshot?.armor?.hasGoldHelmet === true && barterComplete(snapshot) && tx) state._plannerBarter = null;
+      if (inNether && snapshot?.armor?.hasGoldHelmet === true && barterComplete(snapshot)) { if (state._plannerBarter) state._plannerBarter = null; clearBarterMemory(state); }
       if (inNether && snapshot?.armor?.hasGoldHelmet === true && !barterComplete(snapshot) && barterTransactionActive(state)) {
         if (!tx?.claimedAt && Number.isFinite(txUntil) && Date.now() >= txUntil) state._plannerBarter = null;
         if (barterTransactionActive(state)) return { phase: "barter", ...(await barterStep(bot, ctx)) };

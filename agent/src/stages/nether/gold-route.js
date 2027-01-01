@@ -3,7 +3,7 @@ import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js"
 
 const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); const oreDistance = (ore, me) => Math.hypot(Number(ore.x) + 0.5 - Number(me.x), Number(ore.y) - Number(me.y), Number(ore.z) + 0.5 - Number(me.z));
-const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8;
+const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8; const guardPig = n => { const x = normalizeName(n); return x === "piglin" || x === "piglin_brute"; }; const aliveMob = e => !!e && e.isValid !== false && e.dead !== true && !(Number.isFinite(Number(e.health ?? e.hp)) && Number(e.health ?? e.hp) <= 0); const nearPiglin = (bot, ore, r = 17) => { const pos = ore?.position || ore; if (!bot?.entities || !pos) return false; for (const e of Object.values(bot.entities)) { if (!e?.position || e === bot.entity || !aliveMob(e) || !guardPig(e?.name ?? e?.displayName)) continue; if (Math.hypot(Number(e.position.x) - Number(pos.x), Number(e.position.y) - Number(pos.y), Number(e.position.z) - Number(pos.z)) <= r) return true; } return false; }; const restocking = (ctx, course) => ctx?.state?._plannerPiglinScout?._barterGoldRestock?.active === true || ctx?.state?._barterGoldRestock?.active === true || course?._barterGoldRestock?.active === true;
 
 function scanGold(bot, me, owner, now = Date.now()) {
   if (!me) return [];
@@ -158,7 +158,7 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
   let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
   for (const ore of scanGold(bot, me, ctx?.state || course, now)) {
     const key = cellKey(ore), dy = ore.y - me.y, d = oreDistance(ore, me);
-    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now) continue;
+    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now || (restocking(ctx, course) && nearPiglin(bot, ore, 17))) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
     if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
     const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14, faces = openFaces(bot, ore);
