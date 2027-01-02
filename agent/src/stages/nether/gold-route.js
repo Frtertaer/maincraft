@@ -158,7 +158,7 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
   let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
   for (const ore of scanGold(bot, me, ctx?.state || course, now)) {
     const key = cellKey(ore), dy = ore.y - me.y, d = oreDistance(ore, me);
-    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now || ((restocking(ctx, course) || nearPiglin(bot, me, 32)) && nearPiglin(bot, ore, 17))) continue;
+    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now || nearPiglin(bot, ore, 17)) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
     if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
     const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14, faces = openFaces(bot, ore);
@@ -173,7 +173,7 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
     if (beltY && score > beltScore) { beltScore = score; belt = ore; }
     if (score > bestScore) { bestScore = score; best = ore; }
   }
-  let out = committedPick(bot, me, course, now, belt || best, scores, cellKey); if ((restockOn || nearPiglin(bot, me, 32)) && out && nearPiglin(bot, out, 17)) { if (course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null; out = belt || best || null; }
+  let out = committedPick(bot, me, course, now, belt || best, scores, cellKey); if (out && nearPiglin(bot, out, 17)) { if (course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null; out = belt || best || null; }
   noteNetherPerf(ctx?.state || course, ctx?.log, "pickTunnelGoldTarget", Date.now() - t0, now); return out; }
 
 export function recordGoldTunnel(course, target, before, bot, result, now) {
