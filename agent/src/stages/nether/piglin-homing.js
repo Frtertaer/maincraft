@@ -1,0 +1,95 @@
+import { detectNetherBiome, isNonPiglinBiome, isPiglinBiome } from "./biome-exit.js";
+const FAR_PIGLIN_TTL_MS = 120_000, FAR_PIGLIN_MAX_H = 48, FAR_PIGLIN_MAX_DY = 28, FAR_PIGLIN_MIN_Y = 34;
+const FAR_PIGLIN_BAN_ATTEMPTS = 3, PIGLIN_DEPTH_PER_HIT = 60, ENTRY_BACK_PENALTY = -350, ENTRY_FORWARD_BONUS = 80;
+const RAY_STEPS = [[6, -600], [12, -400], [20, -250]];
+function entityKey(entity) {
+  if (entity?.id != null) return `id:${entity.id}`;
+  const p = entity?.position;
+  return p && [p.x, p.y, p.z].every((v) => Number.isFinite(Number(v))) ? `pos:${Math.round(Number(p.x))},${Math.round(Number(p.y))},${Math.round(Number(p.z))}` : null;
+}
+function failMap(course) {
+  if (!course || typeof course !== "object") return null;
+  return course._farPiglinFails && typeof course._farPiglinFails === "object" ? course._farPiglinFails : (course._farPiglinFails = {});
+}
+function banMap(course) {
+  if (!course || typeof course !== "object") return null;
+  return course._farPiglinBans && typeof course._farPiglinBans === "object" ? course._farPiglinBans : (course._farPiglinBans = {});
+}
+function pruneFails(map, now) {
+  for (const k of Object.keys(map)) { const at = Number(map[k]?.at ?? 0); if (now - at > FAR_PIGLIN_TTL_MS) delete map[k]; }
+}
+export function findFarCalmPiglin(bot, state, now = Date.now(), opts = {}) {
+  const me = bot?.entity?.position;
+  if (!me || !bot || typeof bot !== "object") return null;
+  const isCalm = opts?.isCalm, isBanned = opts?.isBanned, isSpooked = opts?.isSpooked;
+  let best = null, bestScore = Infinity;
+  for (const entity of Object.values(bot?.entities || {})) {
+    if (!entity?.position || entity === bot.entity || entity.isValid === false || entity.dead === true) continue;
+    const hp = Number(entity.health ?? entity.hp);
+    if (Number.isFinite(hp) && hp <= 0) continue;
+    if (typeof isCalm !== "function" || !isCalm(entity, bot)) continue;
+    const ey = Number(entity.position.y);
+    if (!Number.isFinite(ey) || ey < FAR_PIGLIN_MIN_Y) continue;
+    const dx = Number(entity.position.x) - Number(me.x), dz = Number(entity.position.z) - Number(me.z);
+    const dH = Math.hypot(dx, dz), dy = Math.abs(ey - Number(me.y));
+    if (!Number.isFinite(dH) || dH > FAR_PIGLIN_MAX_H || dH < 0.01) continue;
+    if (!Number.isFinite(dy) || dy > FAR_PIGLIN_MAX_DY) continue;
+    if (typeof isBanned === "function" && isBanned(state, entity, now)) continue;
+    if (typeof isSpooked === "function" && isSpooked(bot, entity)) continue;
+    const score = dH + dy * 1.8 + (ey < 42 ? 10 : 0);
+    if (score < bestScore) { bestScore = score; best = entity; }
+  }
+  return best;
+}
+export function farPiglinFailCount(course, entity, now = Date.now()) {
+  const map = failMap(course), key = entityKey(entity);
+  if (!map || !key) return 0;
+  pruneFails(map, now);
+  return Math.max(0, Number(map[key]?.fails || 0));
+}
+export function recordFarPiglinFail(course, entity, now = Date.now()) {
+  const key = entityKey(entity), map = failMap(course), bans = banMap(course);
+  if (!key || !map || !bans) return 0;
+  pruneFails(map, now);
+  const rec = map[key] && typeof map[key] === "object" ? map[key] : (map[key] = { fails: 0, at: now });
+  rec.fails = Math.max(0, Number(rec.fails || 0)) + 1;
+  rec.at = now;
+  if (rec.fails >= FAR_PIGLIN_BAN_ATTEMPTS) { bans[key] = now + FAR_PIGLIN_TTL_MS; delete map[key]; return rec.fails; }
+  return rec.fails;
+}
+export function clearFarPiglinFail(course, entity) {
+  const key = entityKey(entity), map = failMap(course);
+  if (key && map) delete map[key];
+}
+export function farPiglinBlocked(course, entity, now = Date.now()) {
+  const key = entityKey(entity), bans = banMap(course);
+  if (!key || !bans) return false;
+  for (const k of Object.keys(bans)) if (!(Number(bans[k]) > now)) delete bans[k];
+  return Number(bans[key]) > now;
+}
+export function piglinBiomeRayPenalty(bot, me, dx, dz) {
+  const result = { penalty: 0, hitsNonPiglin: false, piglinHits: 0 };
+  if (!bot || !me) return result;
+  const vx = Number(dx) || 0, vz = Number(dz) || 0, len = Math.hypot(vx, vz);
+  if (!(len > 1e-6)) return result;
+  const ux = vx / len, uz = vz / len;
+  for (const [r, nonPenalty] of RAY_STEPS) {
+    const biome = detectNetherBiome(bot, { x: Number(me.x) + ux * r, y: Number(me.y), z: Number(me.z) + uz * r });
+    if (isNonPiglinBiome(biome)) { result.penalty += nonPenalty; result.hitsNonPiglin = true; }
+    else if (isPiglinBiome(biome)) { result.penalty += PIGLIN_DEPTH_PER_HIT; result.piglinHits += 1; }
+  }
+  return result;
+}
+export function piglinDepthBearingScore(bot, course, me, dx, dz) {
+  const ray = piglinBiomeRayPenalty(bot, me, dx, dz);
+  let score = ray.penalty;
+  const entry = course?._piglinEntryDir;
+  if (!entry) return score;
+  const ex = Number(entry.dx) || 0, ez = Number(entry.dz) || 0, en = Math.hypot(ex, ez);
+  const vx = Number(dx) || 0, vz = Number(dz) || 0, vn = Math.hypot(vx, vz);
+  if (!(en > 1e-6) || !(vn > 1e-6)) return score;
+  const dot = (ex * vx + ez * vz) / (en * vn);
+  if (dot < -0.5) score += ENTRY_BACK_PENALTY;
+  else if (dot >= 0) score += ENTRY_FORWARD_BONUS * dot;
+  return score;
+}
