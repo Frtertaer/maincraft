@@ -243,13 +243,13 @@ describe("m2s35 QA adversarial", () => {
     assert.equal(b2.sneakActive, false);
     assert.equal(Object.prototype.hasOwnProperty.call(b2, "_cliffSneakLock"), false);
 
-    const b3 = new MockBot({ pos: { x: -10.5, y: 48, z: 0.5 }, biome: "nether_wastes", items: [GOLD(), PICK()], entities: { 1: piglin(8.5, 48, 0.5) } });
+    const b3 = new MockBot({ pos: { x: -9.5, y: 48, z: 0.5 }, biome: "nether_wastes", items: [GOLD(), PICK()], entities: { 1: piglin(8.5, 48, 0.5) } });
     for (const x of [-11, -10, -9]) { b3.put(x, 47, 0, "basalt"); b3.put(x, 46, 0, "basalt"); }
     for (const y of [48, 49]) { b3.put(-9, y, 0, "cave_air"); b3.put(-8, y, 0, "basalt"); }
     b3.put(-8, 47, 0, "basalt");
     const c3 = barterCtx(b3, (action, n) => {
       if (n === 1) return { ok: false, message: "goal superseded" };
-      b3.setPos(-9.5, 48, 0.5);
+      b3.setPos(-8.5, 48, 0.5);
       return { ok: false, message: "timeout" };
     });
     const r3 = await barterStep(b3, c3);
@@ -264,7 +264,7 @@ describe("m2s35 QA adversarial", () => {
     for (const y of [48, 49]) { for (const [x, z] of [[-15, 0], [-14, 0], [-15, 1], [-15, -1], [-14, -1], [-13, 1], [-13, -1], [-12, 0]]) b4.put(x, y, z, "lava"); }
     const c4 = barterCtx(b4, (action, n) => {
       if (n === 1) return { ok: false, message: "goal superseded" };
-      b4.setPos(-14.5, 48, 0.5);
+      b4.setPos(-13.5, 48, 0.5);
       return { ok: false, message: "timeout" };
     });
     const r4 = await barterStep(b4, c4);
@@ -353,14 +353,14 @@ describe("m2s35 QA adversarial", () => {
     assert.equal(baseB.state._forceTunnelRelocate, false);
     assert.equal(baseB.course._allBanStreak, 0);
 
-    const a4 = new MockBot({ pos: { x: -10.5, y: 48, z: 0.5 }, biome: "basalt_deltas", items: [PICK()] });
+    const a4 = new MockBot({ pos: { x: -9.5, y: 48, z: 0.5 }, biome: "basalt_deltas", items: [PICK()] });
     a4.fill(-14, 2, -3, 3, 47, "basalt");
     for (const y of [48, 49]) { a4.put(-11, y, 0, "basalt"); a4.put(-10, y, -1, "basalt"); a4.put(-10, y, 1, "basalt"); }
     for (let x = -9; x <= -1; x++) for (const y of [48, 49]) a4.put(x, y, 0, "cave_air");
     const ca4 = { slot: 0, ring: 0, biomeExitDir: { dx: -1, dz: 0 }, biomeExitMacroHeading: { dx: -1, dz: 0 }, biomeExitMacroOrigin: { x: 0.5, y: 48, z: 0.5 }, biomeExitMaxMacroProj: 11, biomeExitExhaustedHeadings: {} };
     const { ctx: ctxA4, state: sA4 } = travelCtx(ca4);
     sA4._forceTunnelRelocate = true;
-    for (let i = 0; i < 3; i++) recordMacroStall(ca4, { x: -10.5, y: 48, z: 0.5 }, "forced", Date.now());
+    for (let i = 0; i < 3; i++) recordMacroStall(ca4, { x: -9.5, y: 48, z: 0.5 }, "forced", Date.now());
     const r4a = await scoutStep(a4, ctxA4, { label: "biome-exit", forcedRelocate: true });
     assert.equal(r4a.status, "acted", `4a status ${r4a.status}:${r4a.reason}`);
     assert.ok(a4.digs.some((d) => d.x === -11), `4a digs=${JSON.stringify(a4.digs)}`);
@@ -368,14 +368,14 @@ describe("m2s35 QA adversarial", () => {
     assert.equal(sA4._forceTunnelRelocate, false);
     assert.equal(ctxA4.planner._migratedHolds, 0);
 
-    const b4i = new MockBot({ pos: { x: -10.5, y: 48, z: 0.5 }, biome: "basalt_deltas", items: [PICK()] });
+    const b4i = new MockBot({ pos: { x: -9.5, y: 48, z: 0.5 }, biome: "basalt_deltas", items: [PICK()] });
     b4i.fill(-15, 2, -3, 3, 47, "basalt");
     for (const y of [48, 49]) { b4i.put(-10, y, 1, "basalt"); b4i.put(-11, y, 0, "basalt"); }
     b4i.put(-10, 48, 2, "lava");
     const cb4 = { slot: 0, ring: 0, biomeExitDir: { dx: -1, dz: 0 }, biomeExitMacroHeading: { dx: -1, dz: 0 }, biomeExitMacroOrigin: { x: 0.5, y: 48, z: 0.5 }, biomeExitMaxMacroProj: 11, biomeExitExhaustedHeadings: {}, biomeExitBannedDirs: new Map([["0,1", Date.now() + 180000]]), biomeExitBanMeta: new Map([["0,1", { x: -10, z: 0, cause: "hazard", at: Date.now() }]]) };
-    assert.equal(isSpireCell(b4i, { x: -10.5, y: 48, z: 0.5 }, false), false);
+    assert.equal(isSpireCell(b4i, { x: -9.5, y: 48, z: 0.5 }, false), false);
     const { ctx: ctxB4, state: sB4 } = travelCtx(cb4);
-    for (let i = 0; i < 3; i++) recordMacroStall(cb4, { x: -10.5, y: 48, z: -0.5 }, "forced", Date.now());
+    for (let i = 0; i < 3; i++) recordMacroStall(cb4, { x: -9.5, y: 48, z: -0.5 }, "forced", Date.now());
     const rB4 = await scoutStep(b4i, ctxB4, { label: "biome-exit", preferredDir: { dx: -1, dz: 0 }, forcedRelocate: true });
     assert.equal(rB4.status, "acted", `4b-i status ${rB4.status}:${rB4.reason}`);
     assert.ok(Number(rB4.carved) >= 1);
