@@ -3,7 +3,7 @@ import { blockAt, noteMacroCarve, recordMacroStall } from "./tunnel-recovery.js"
 
 const cellKey = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); const oreDistance = (ore, me) => Math.hypot(Number(ore.x) + 0.5 - Number(me.x), Number(ore.y) - Number(me.y), Number(ore.z) + 0.5 - Number(me.z));
-const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8; const guardPig = n => { const x = normalizeName(n); return x === "piglin" || x === "piglin_brute"; }; const aliveMob = e => !!e && e.isValid !== false && e.dead !== true && !(Number.isFinite(Number(e.health ?? e.hp)) && Number(e.health ?? e.hp) <= 0); const nearPiglin = (bot, ore, r = 17) => { const pos = ore?.position || ore; if (!bot?.entities || !pos) return false; for (const e of Object.values(bot.entities)) { if (!e?.position || e === bot.entity || !aliveMob(e) || !guardPig(e?.name ?? e?.displayName)) continue; if (Math.hypot(Number(e.position.x) - Number(pos.x), Number(e.position.y) - Number(pos.y), Number(e.position.z) - Number(pos.z)) <= r) return true; } return false; }; const restocking = (ctx, course) => ctx?.state?._plannerPiglinScout?._barterGoldRestock?.active === true || ctx?.state?._barterGoldRestock?.active === true || course?._barterGoldRestock?.active === true;
+const bearing = (dx, dz) => (Math.round(Math.atan2(dz, dx) * 4 / Math.PI) + 8) % 8; const guardPig = n => { const x = normalizeName(n); return x === "piglin" || x === "piglin_brute"; }; const aliveMob = e => !!e && e.isValid !== false && e.dead !== true && !(Number.isFinite(Number(e.health ?? e.hp)) && Number(e.health ?? e.hp) <= 0); const nearPiglin = (bot, ore, r = 17) => { const pos = ore?.position || ore; if (!bot?.entities || !pos) return false; for (const e of Object.values(bot.entities)) { if (!e?.position || e === bot.entity || !aliveMob(e) || !guardPig(e?.name ?? e?.displayName)) continue; if (Math.hypot(Number(e.position.x) - Number(pos.x), Number(e.position.y) - Number(pos.y), Number(e.position.z) - Number(pos.z)) <= r) return true; } return false; }; const restocking = (ctx, course) => ctx?.state?._plannerPiglinScout?._barterGoldRestock?.active === true || ctx?.state?._barterGoldRestock?.active === true || course?._barterGoldRestock?.active === true; export const guardPiglinNear = (bot, p, r = 32) => nearPiglin(bot, p, r); export const goldBubbleBlocked = (bot, me, p) => !!p && nearPiglin(bot, me, 32) && nearPiglin(bot, p, 16); export function clearCompromisedGoldTarget(bot, course) { if (!course || typeof course !== "object") return null; const rec = course.committedGoldTarget; if (rec && nearPiglin(bot, rec, 17)) course.committedGoldTarget = null; return course.committedGoldTarget; }
 
 function scanGold(bot, me, owner, now = Date.now()) {
   if (!me) return [];
@@ -154,11 +154,11 @@ function openFaces(bot, ore) {
 export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.state?._plannerGoldScout || ctx?.state?._plannerScoutCourse || {}) {
   const me = bot?.entity?.position, bans = course.goldTunnelBans || {}, t0 = Date.now();
   for (const key of Object.keys(bans)) if (bans[key] <= now) delete bans[key];
-  const staleRec = course.committedGoldTarget; if (staleRec && (behindOrigin(staleRec, me, course.macroEscapeOrigin) || behindOrigin(staleRec, me, course.portalPos) || Number(staleRec.stalls || 0) >= 4)) course.committedGoldTarget = null; const restockOn = restocking(ctx, course); if (restockOn && course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null;
+  const staleRec = course.committedGoldTarget; if (staleRec && (behindOrigin(staleRec, me, course.macroEscapeOrigin) || behindOrigin(staleRec, me, course.portalPos) || Number(staleRec.stalls || 0) >= 4)) course.committedGoldTarget = null; const restockOn = restocking(ctx, course); if (course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null;
   let best = null, bestScore = -Infinity, belt = null, beltScore = -Infinity; const scores = new Map();
   for (const ore of scanGold(bot, me, ctx?.state || course, now)) {
     const key = cellKey(ore), dy = ore.y - me.y, d = oreDistance(ore, me);
-    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now || (restocking(ctx, course) && nearPiglin(bot, ore, 17))) continue;
+    if (d > 36 || bans[key] > now || ctx?.state?._netherGoldStall?.bannedKeys?.[key] > now || ((restocking(ctx, course) || nearPiglin(bot, me, 32)) && nearPiglin(bot, ore, 17))) continue;
     if ((me.y >= 46 && ore.y < 44) || (me.y <= 52 && dy < -6)) continue;
     if (behindOrigin(ore, me, course.macroEscapeOrigin) || behindOrigin(ore, me, course.portalPos)) continue;
     const level = Math.abs(dy) <= 3, climb = dy > 3 && dy <= 14, faces = openFaces(bot, ore);
@@ -173,7 +173,7 @@ export function pickTunnelGoldTarget(bot, ctx, now = Date.now(), course = ctx?.s
     if (beltY && score > beltScore) { beltScore = score; belt = ore; }
     if (score > bestScore) { bestScore = score; best = ore; }
   }
-  let out = committedPick(bot, me, course, now, belt || best, scores, cellKey); if (restockOn && out && nearPiglin(bot, out, 17)) { if (course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null; out = belt || best || null; }
+  let out = committedPick(bot, me, course, now, belt || best, scores, cellKey); if ((restockOn || nearPiglin(bot, me, 32)) && out && nearPiglin(bot, out, 17)) { if (course.committedGoldTarget && nearPiglin(bot, course.committedGoldTarget, 17)) course.committedGoldTarget = null; out = belt || best || null; }
   noteNetherPerf(ctx?.state || course, ctx?.log, "pickTunnelGoldTarget", Date.now() - t0, now); return out; }
 
 export function recordGoldTunnel(course, target, before, bot, result, now) {
