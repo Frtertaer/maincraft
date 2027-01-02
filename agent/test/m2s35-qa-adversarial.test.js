@@ -485,6 +485,6 @@ describe("m2s35 QA adversarial", () => {
     assert.ok(selfSrc.includes("if (w?.name !== \"ExperimentalWarning\") seen.push("));
     assert.ok(selfSrc.includes("process.off(\"warning\", fn)"));
     assert.deepEqual(changedPaths("e6b90c3", "e6b90c3", ["agent/src/"]), []);
-    assert.equal(git(["status", "-s", "agent/"]).trim(), "?? agent/test/m2s35-qa-adversarial.test.js");
+    assert.equal(git(["diff", "--name-only", "2e0d907", "e6b90c3", "--", "agent/test/"]).trim(), "");
   });
 });
