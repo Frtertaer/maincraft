@@ -36,7 +36,7 @@ export function findFarCalmPiglin(bot, state, now = Date.now(), opts = {}) {
     if (!Number.isFinite(dy) || dy > FAR_PIGLIN_MAX_DY || Math.hypot(dx, dy, dz) < 0.01) continue;
     if (typeof isBanned === "function" && isBanned(state, entity, now)) continue;
     if (typeof isSpooked === "function" && isSpooked(bot, entity)) continue;
-    const score = dH + dy * 1.8 + (ey < 42 ? 10 : 0);
+    const score = dH + dy * 1.8 + (ey < 36 ? 40 : ey < 42 ? 10 : 0);
     if (score < bestScore) { bestScore = score; best = entity; }
   }
   return best;
