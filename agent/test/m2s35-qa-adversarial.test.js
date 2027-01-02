@@ -244,7 +244,7 @@ describe("m2s35 QA adversarial", () => {
     assert.equal(Object.prototype.hasOwnProperty.call(b2, "_cliffSneakLock"), false);
 
     const b3 = new MockBot({ pos: { x: -9.5, y: 48, z: 0.5 }, biome: "nether_wastes", items: [GOLD(), PICK()], entities: { 1: piglin(8.5, 48, 0.5) } });
-    for (const x of [-11, -10, -9]) { b3.put(x, 47, 0, "basalt"); b3.put(x, 46, 0, "basalt"); }
+    for (const x of [-11, -10, -9, -8, -7, -6]) for (const z of [-1, 0, 1]) { b3.put(x, 47, z, "basalt"); b3.put(x, 46, z, "basalt"); }
     for (const y of [48, 49]) { b3.put(-9, y, 0, "cave_air"); b3.put(-8, y, 0, "basalt"); }
     b3.put(-8, 47, 0, "basalt");
     const c3 = barterCtx(b3, (action, n) => {
@@ -260,8 +260,8 @@ describe("m2s35 QA adversarial", () => {
     const b4 = new MockBot({ pos: { x: -21.5, y: 48, z: 0.5 }, biome: "nether_wastes", items: [GOLD(), PICK()], entities: { 1: piglin(0.5, 48, 0.5) } });
     b4.put(-22, 47, 0, "basalt");
     for (const y of [48, 49]) { b4.put(-13, y, 0, "nether_gold_ore"); b4.put(-14, y, 1, "basalt"); }
-    b4.put(-13, 47, 0, "basalt"); b4.put(-14, 47, 1, "basalt");
-    for (const y of [48, 49]) { for (const [x, z] of [[-15, 0], [-14, 0], [-15, 1], [-15, -1], [-14, -1], [-13, 1], [-13, -1], [-12, 0]]) b4.put(x, y, z, "lava"); }
+    for (const x of [-15, -14, -13, -12]) for (const z of [-1, 0, 1, 2, 3]) { b4.put(x, 47, z, "basalt"); b4.put(x, 46, z, "basalt"); }
+    for (const y of [48, 49]) { for (const [x, z] of [[-15, 0], [-14, -1]]) b4.put(x, y, z, "lava"); }
     const c4 = barterCtx(b4, (action, n) => {
       if (n === 1) return { ok: false, message: "goal superseded" };
       b4.setPos(-13.5, 48, 0.5);
